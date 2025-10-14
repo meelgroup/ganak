@@ -99,6 +99,8 @@ target_link_libraries(ganak
   PUBLIC
     Threads::Threads
     cryptominisat5
+    ${kahypar}
+    Boost::program_options
 )
 
 set_target_properties(ganak PROPERTIES

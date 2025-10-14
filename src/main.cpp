@@ -287,6 +287,8 @@ void add_ganak_options()
     add_arg("--arjunweakenlim", simp_conf.weaken_limit,  "Arjun's weaken limitation");
 
     // TD options
+    add_arg("--hc", conf.do_hyper, "Run hyper-cut at toplevel");
+    add_arg("--hcmult", conf.hyper_mult, "Amount of multiplication for hypercut");
     add_arg("--td", conf.do_td, "Run TD decompose");
     add_arg("--tdmaxw", conf.td_maxweight, "TD max weight");
     add_arg("--tdminw", conf.td_minweight, "TD min weight");
@@ -1302,6 +1304,7 @@ int main(int argc, char *argv[]) try {
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
   run_weighted_counter(counter, cnf, start_time);
+  mpfr_free_cache();
   return 0;
 } catch (const std::bad_alloc&) {
   std::fputs("ERROR: Ganak ran out of memory.\n", stderr);

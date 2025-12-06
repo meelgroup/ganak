@@ -511,7 +511,11 @@ if(NOT BUILD_SHARED_LIBS)
     set(Boost_USE_STATIC_LIBS ON)
 endif()
 find_package(Boost COMPONENTS program_options REQUIRED)
-find_library(kahypar REQUIRED NAMES libkahypar kahypar PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu)
+set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, with the library built in build/lib")
+find_library(kahypar
+  NAMES libkahypar kahypar
+  PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu ${KAHYPAR_DIR}/build/lib
+  REQUIRED)
 
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)

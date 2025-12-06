@@ -102,6 +102,7 @@ target_link_libraries(ganak
     ${kahypar}
     Boost::program_options
 )
+target_include_directories(ganak PRIVATE ${KAHYPAR_DIR}/include)
 
 set_target_properties(ganak PROPERTIES
   VERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}

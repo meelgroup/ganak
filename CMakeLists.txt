@@ -597,6 +597,9 @@ if(ENABLE_TESTING)
   enable_testing()
   add_subdirectory(tests/cnf-files)
   add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 2000 --seed 1)
+  add_executable(frontier-count-test tests/frontier_counts.cpp)
+  target_include_directories(frontier-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME frontier_counts COMMAND frontier-count-test)
 
 endif()
 

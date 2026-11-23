@@ -97,6 +97,15 @@ variables, mutations, and random `--placementbudget`/`--placementdomain`
 budgets, checked against `--placementcnt 0`. Failures land in
 `fuzz-placement-out/`.
 
+### Table-counter fuzzer (after touching `src/frontier*.hpp` or `Counter::try_sweep`)
+
+`--frontierstates N` (off by default) counts residual components of at most
+62 independent vars with bounded table methods. `scripts/fuzz_sweep.py --num 1000`
+generates CNFs shaped for each method (small k-CNFs, binary-heavy residuals,
+banded clauses, some projected), runs random budgets with and without Arjun,
+and checks against `--frontierstates 0`.
+It prints how often each method fired. Failures land in `fuzz-sweep-out/`.
+
 ### ganak-model fuzzer (after touching `src/gmodel_*` or the web page's model tab)
 
 `scripts/fuzz_gmodel.py --num 500` builds random models (its own syntax trees,

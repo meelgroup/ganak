@@ -41,6 +41,7 @@ build-vivif/
 fuzz-vivif-out/
 fuzz-gmodel-out/
 fuzz-color-out/
+fuzz-sweep-out/
 /build-*
 fuzz-placement-out/
 /CaraSolver

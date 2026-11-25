@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "counter_config.hpp"
+#include <array>
 #include "comp_cache_if.hpp"
 #include "common.hpp"
 #include "lit.hpp"
@@ -124,8 +125,10 @@ public:
   uint64_t zero_sat_unsat = 0;
   uint64_t sat_rst = 0;
 
-  // buddy stats
   uint64_t buddy_called = 0;
+  uint64_t buddy_counted = 0;
+  uint64_t buddy_gave_up = 0;
+  uint64_t buddy_declined = 0;
   uint64_t buddy_unsat = 0;
   uint64_t buddy_num_vars = 0;
   uint64_t buddy_num_bin_cls = 0;
@@ -133,6 +136,26 @@ public:
   uint64_t buddy_max_bin_cls = 0;
   uint64_t buddy_max_long_cls = 0;
   uint64_t buddy_max_num_vars = 0;
+  double buddy_time = 0;
+  double buddy_time_counted = 0;
+  double buddy_time_gave_up = 0;
+  uint64_t buddy_gc = 0;
+  double buddy_gc_time = 0;
+  uint64_t buddy_bdd_nodes = 0; // final BDD sizes, counted comps only
+  uint64_t buddy_max_bdd_nodes = 0;
+  uint64_t buddy_max_table_used = 0; // nodes in use (live + garbage) right after a build
+  uint64_t buddy_max_table_alloc = 0;
+  // buckets by comp vars: 4-7, 8-15, 16-31, 32-61
+  static constexpr int buddy_nbuckets = 4;
+  static int buddy_bucket(uint32_t n) { return n < 8 ? 0 : n < 16 ? 1 : n < 32 ? 2 : 3; }
+  std::array<uint64_t, buddy_nbuckets> buddy_b_called{};
+  std::array<uint64_t, buddy_nbuckets> buddy_b_counted{};
+  std::array<uint64_t, buddy_nbuckets> buddy_b_gave_up{};
+  std::array<uint64_t, buddy_nbuckets> buddy_b_skipped{};
+  std::array<uint64_t, buddy_nbuckets> buddy_b_long_cls{};
+  std::array<uint64_t, buddy_nbuckets> buddy_b_bdd_nodes{};
+  std::array<double, buddy_nbuckets> buddy_b_time{};
+  void print_buddy() const;
 
   /* cache statistics */
   uint64_t max_cache_size_bytes = 0;

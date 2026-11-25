@@ -172,6 +172,7 @@ string print_version()
     ss << "c o CadiBack SHA1: " << CMSat::SATSolver::get_cadiback_version_sha1() << endl;
     ss << "c o ApproxMC SHA1: " << ApproxMC::AppMC::get_version_sha1() << endl;
     ss << "c o TreeDecomp SHA1: " << TWD::get_version_sha1() << endl;
+    ss << "c o BuDDy: " << (GANAK::buddy_enabled() ? "enabled" : "not compiled in") << endl;
     /* ss << "c o BreakID SHA1: " << BID::BreakID::get_version_sha1() << endl; */
     ss << ArjunNS::Arjun::get_thanks_info("c o ") << endl;
     ss << CMSat::SATSolver::get_thanks_info("c o ") << endl;
@@ -328,11 +329,15 @@ void add_ganak_options()
     add_arg("--lru", conf.lru_eviction, "Cache eviction: 1 = LRU (evict oldest), 0 = reverse-LRU/default (evict newest)");
 
     // BuDDy options
-    add_arg("--buddy", conf.do_buddy, "Run BuDDy");
+    add_arg("--buddy", conf.do_buddy, "Count small unweighted components with BuDDy BDDs (needs cmake -DBUDDY=ON)");
     add_arg("--bce", conf.do_bce, "Dynamic blocked clause elimination on non-indep vars during search");
     add_arg("--bceocclim", conf.bce_occ_lim, "BCE: skip a literal as blocking literal if |occ(l)|*|occ(~l)| is above this");
     add_arg("--bcecandlim", conf.bce_cand_lim, "BCE: stop setting up blocking literals once this many resolution candidates are stored");
-    add_arg("--buddymaxcls", conf.buddy_max_cls, "Run BuDDy");
+    add_arg("--buddymaxcls", conf.buddy_max_cls, "BuDDy: max long clauses in a component");
+    add_arg("--buddymaxnodes", conf.buddy_max_nodes, "BuDDy: max live BDD nodes; above it, give up and branch");
+    add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up");
+    add_arg("--buddycache", conf.buddy_cache, "BuDDy: operator cache entries (every GC clears it)");
+    add_arg("--buddybackoff", conf.buddy_backoff, "BuDDy: after a give-up, skip exponentially many attempts on comps of that size bucket");
 
     // Shrinking options
     add_arg("--shrink", conf.do_shrink, "Block-wise secondary UIP shrinking (CaDiCaL-style)");
@@ -1115,9 +1120,14 @@ int main(int argc, char *argv[]) {
     read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   }
 
-  if (cnf.get_weighted() && conf.do_buddy) {
-    cerr << "ERROR: Cannot run BuDDy with weighted CNF" << endl;
+  if (conf.do_buddy && !GANAK::buddy_enabled()) {
+    cerr << "ERROR: --buddy needs a ganak built with cmake -DBUDDY=ON" << endl;
     exit(EXIT_FAILURE);
+  }
+  if (conf.do_buddy && (num_threads != 1 || debug_threads)) {
+    // BuDDy keeps one global node table
+    verb_print(1, "[buddy] not thread-safe, turned off with --threads");
+    conf.do_buddy = 0;
   }
   cnf.clean_idiotic_mccomp_weights();
   cnf.check_cnf_sampl_sanity();

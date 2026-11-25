@@ -66,6 +66,9 @@ set(SOURCES
 )
 
 add_library(ganak ${SOURCES})
+if (BUDDY)
+  target_compile_definitions(ganak PRIVATE BUDDY_ENABLED)
+endif()
 
 # MurmurHash3.cpp intentionally falls through in its switch; silence the warning.
 if (NOT MSVC)

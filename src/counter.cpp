@@ -21,8 +21,13 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "counter.hpp"
+#include "GitSHA1.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <climits>
 #include <atomic>
 #include <cryptominisat5/cryptominisat.h>
 #include <cstdint>
@@ -1343,15 +1348,14 @@ void Counter::count_loop() {
         if (run_sat_solver(state, true)) continue;
         goto start11;
       }
+      if (conf.do_buddy && try_buddy()) {
+        if (decisions.top().branch_found_unsat()) goto backtrack;
+        continue;
+      }
       decide_lit();
       if (!is_indep) {
         if (run_sat_solver(state, false)) goto backtrack;
         else goto start11;
-      }
-
-      if (conf.do_buddy && should_do_buddy_count()) {
-        if (do_buddy_count()) break;
-        goto start11;
       }
 
       while (!propagate()) {
@@ -4632,183 +4636,257 @@ void Counter::check_sat_solution() const {
   assert(good);
 }
 
+bool GANAK::buddy_enabled() {
 #ifdef BUDDY_ENABLED
-#define mybdd_or(a,l) \
-  do { \
-  if (!(l).sign()) tmp |= bdd_ithvar(vmap_rev[(l).var()]); \
-  else tmp |= bdd_nithvar(vmap_rev[(l).var()]); \
-  } while(0)
-
-bdd Counter::mybdd_two_or(Lit l, Lit r) {
-  auto to_bdd = [this](Lit lit) {
-    return !lit.sign() ? bdd_ithvar(vmap_rev[lit.var()]) : bdd_nithvar(vmap_rev[lit.var()]);
-  };
-  return bdd_or(to_bdd(l), to_bdd(r));
-}
-
-bool Counter::should_do_buddy_count() const {
-  const auto& d = decisions.at(dec_level()-1);
-  const Comp& c = comp_manager->get_super_comp(d);
-  if (c.nVars() >= 62 || c.nVars() <= 3 || c.num_long_cls() > conf.buddy_max_cls) {
-    /* cout << "vars: " << c->nVars() << " cls: " << c->numBinCls() + c->num_long_cls() << endl; */
-    return false;
-  }
   return true;
+#else
+  return false;
+#endif
 }
 
-bool Counter::do_buddy_count() {
-  stats.buddy_called++;
-  uint64_t cnt = buddy_count();
+#ifdef BUDDY_ENABLED
+namespace {
+int buddy_users = 0;
+bool buddy_out_of_nodes = false;
+DataAndStatistics* buddy_stats = nullptr;
 
-  debug_print("Buddy count: " << cnt);
-  if (cnt > 0) {
-    FF ff_cnt = std::make_unique<ArjunNS::FMpz>(mpz_class(cnt));
-    decisions.top().reset();
-    decisions.top().change_to_right_branch();
-    decisions.top().include_solution(ff_cnt);
-  } else {
-    decisions.top().mark_branch_unsat();
-    decisions.top().change_to_right_branch();
-    decisions.top().mark_branch_unsat();
-  }
-  return cnt > 0;
+void buddy_gbc_handler(int pre, bddGbcStat* s) {
+  if (pre || !buddy_stats) return;
+  buddy_stats->buddy_gc++;
+  buddy_stats->buddy_gc_time = (double)s->sumtime / CLOCKS_PER_SEC;
 }
 
-// TODO Yash's ideas:
-// * merge the BDDs in a tree-like manner
-// * Mate: tune bdd_setcacheratio
-// * need to use double bdd_satcountlnset(BDD r, BDD varset) to do projected counting
-//   --> NOTE: double needs to be changed to int64_t
-uint64_t Counter::buddy_count() {
-  const Lit top_lit = trail.back();
-  const uint32_t top_var = top_lit.var();
-  const auto& s = decisions.top();
-  auto const& sup_at = s.super_comp(); //TODO bad -- it doesn't take into account
-                                       //that it could have already fallen into pieces
-                                       //at current level
-  const auto& c = comp_manager->at(sup_at);
-  vmap.clear();
-  vmap_rev.resize(nVars()+1);
-
-  // variable mapping
-  uint32_t proj_end = 63;
-  bool proj = false;
-  for(uint32_t i = 0; i < c->nVars(); i++) {
-    const uint32_t var = c->vars_begin()[i];
-    assert(var == top_var || val(var) == X_TRI);
-    if (var >= indep_support_end && !proj) {
-      proj_end = i;
-      proj = true;
-    }
-    vmap.push_back(var);
-    vmap_rev[vmap[i]] = i;
+void buddy_err_handler(int e) {
+  if (e == BDD_NODENUM) {
+    buddy_out_of_nodes = true;
+    return;
   }
-  VERBOSE_DEBUG_DO(cout << "Vars in BDD: "; for(const auto& v: vmap) cout << v << " "; cout << endl);
-  debug_print("proj_end: " << proj_end << " indep_support_end: " << indep_support_end);
+  cerr << "ERROR: BuDDy: " << bdd_errstring(e) << endl;
+  exit(EXIT_FAILURE);
+}
 
-  // The final built bdd
-  uint32_t num_total = 0;
-  bdd fin;
-  bdd backup;
-
-  // Long clauses
-  uint32_t actual_long = 0;
-  const auto& ana = comp_manager->get_ana();
-  for (auto it_cl = c->cls_begin(); *it_cl != sentinel; it_cl++) {
-    auto idx = *it_cl;
-    debug_print("IDX: " << idx);
-    Lit const* cl = ana.get_idx_to_cl(idx);
-    VERBOSE_DEBUG_DO(cout << "Long cl." << endl;
-      for(Lit const* l = cl; *l != SENTINEL_LIT; l++) cout << *l << " ";
-      cout << endl);
-
-    auto tmp = bdd_false();
-    for(Lit const* l = cl; *l != SENTINEL_LIT; l++) {
-      assert(l->var() == top_var || val(*l) != T_TRI);
-      if (l->var() != top_var && val(*l) != X_TRI) continue;
-      mybdd_or(tmp, *l);
-    }
-    if (num_total % 2 == 0) backup = tmp;
-    else if (num_total == 1) fin = bdd_and(backup, tmp);
-    else fin &= bdd_and(backup, tmp);
-    num_total++;
-    actual_long++;
-  }
-
-  // Binary clauses
-  uint32_t actual_bin = 0;
-  for(const auto& v: vmap) for(bool sign : {false, true}) {
-    Lit l(v, sign);
-    if (v != top_var && val(l) != X_TRI) continue;
-    for(const auto& ws: watches[l].binaries) {
-      if (!ws.irred() || ws.lit() < l) continue;
-      if (ws.lit().var() != top_var && val(ws.lit()) == T_TRI) continue;
-      SLOW_DEBUG_DO(assert(
-            ws.lit().var() == top_var ||
-            val(ws.lit()) == X_TRI)); // otherwise would have propagated/conflicted
-
-      const auto tmp = mybdd_two_or(l, ws.lit());
-      if (num_total % 2 == 0) backup = tmp;
-      else if (num_total == 1) fin = bdd_and(backup, tmp);
-      else fin &= bdd_and(backup, tmp);
-      num_total++;
-      actual_bin++;
-
-      debug_print("bin cl: " << l << " " << ws.lit() << " 0");
-    }
-  }
-  if (num_total == 0) fin = bdd_true();
-  else if (num_total == 1) fin = backup;
-  else if (num_total % 2 == 1) fin = bdd_and(backup, fin);
-
-  stats.buddy_num_bin_cls += actual_bin;
-  stats.buddy_num_long_cls += actual_long;
-  stats.buddy_num_vars += vmap.size();
-  stats.buddy_max_bin_cls = std::max<uint64_t>(actual_bin, stats.buddy_max_bin_cls);
-  stats.buddy_max_long_cls = std::max<uint64_t>(actual_long, stats.buddy_max_long_cls);
-  stats.buddy_max_num_vars = std::max<uint64_t>(vmap.size(), stats.buddy_max_num_vars);
-
-  VERBOSE_DEBUG_DO(
-  if (actual_long != c->num_long_cls()) {
-    cout << "WARN: numlong: " << c->num_long_cls() << " actual long: " << actual_long << endl;
-  });
-  /* cout << "bin cls: " << actual_bin << " long cls: " << actual_long << " vars: " << vmap.size() << endl; */
-
-  assert(c->num_long_cls() == actual_long);
-
-#ifdef VERBOSE_DEBUG
-  std::stringstream fname;
-  fname << "bdd-" << stats.buddy_called << ".dot";
-  bdd_fnprintdot(fname.str().c_str(), fin, proj_end);
-  debug_print("BDD written to: " << fname.str());
+bdd lit_bdd(const Lit l, const int level) { return l.sign() ? bdd_ithvar(level) : bdd_nithvar(level); }
+}
 #endif
 
-  // Trick: when all is projected, we can set 64, and then subtract. This is
-  // more generic. Otherwise, bdd cache will not match if we set the correct value
-  // This way, we are more generic on non-projected, and can still use it on projected
-  uint64_t cnt;
-  if (proj_end == 63)
-    cnt = bdd_satcount_i64(fin, proj_end)>>(63-vmap.size());
-  else
-    cnt = bdd_satcount_i64(fin, proj_end);
-  VERBOSE_DEBUG_DO(
-  cout << "cnt: " << cnt << endl;
-  cout << "num bin cls: " << actual_bin << endl;
-  cout << "num long cls: " << actual_long << endl;
-  cout << "----------------------------------------------" << endl);
+// Count the cache miss selected by the parent with a BDD instead of branching
+// on it. Returns true if the component was counted.
+bool Counter::try_buddy() {
+  auto& parent = decisions.top();
+  const auto index = parent.curr_remain_comp();
+  const Comp& comp = *comp_manager->at(index);
+  const uint32_t n = comp.nVars();
+  if (n <= 3 || n >= 62 || comp.num_long_cls() > conf.buddy_max_cls) return false;
+  if (weighted() || compiler->active()) return false;
+  // no var to count: the SAT oracle path handles it
+  if (comp.vars_begin()[0] >= indep_support_end) return false;
+  if (!dynamic_cast<const ArjunNS::FMpz*>(two.get())) return false;
+#ifdef BUDDY_ENABLED
+  // getrusage() per call was 8% of a BuDDy-heavy run
+  const auto start = std::chrono::steady_clock::now();
+  buddy_stats = &stats;
+  stats.buddy_called++;
+  const int b = DataAndStatistics::buddy_bucket(n);
+  // after a give-up, its children usually give up too: back off per size bucket
+  if (buddy_skip[b] > 0) {
+    buddy_skip[b]--;
+    stats.buddy_b_skipped[b]++;
+    return false;
+  }
+  stats.buddy_b_called[b]++;
+  stats.buddy_b_long_cls[b] += comp.num_long_cls();
+  const uint64_t gave_up_before = stats.buddy_gave_up;
+  uint64_t cnt = 0;
+  uint32_t nodes = 0;
+  const bool counted = buddy_count(comp, cnt, nodes);
+  const auto now = std::chrono::steady_clock::now();
+  const double t = std::chrono::duration<double>(now - start).count();
+  stats.buddy_time += t;
+  stats.buddy_b_time[b] += t;
+  if (counted) {
+    stats.buddy_time_counted += t;
+    if (buddy_misses[b] > 0) buddy_misses[b]--;
+  } else if (stats.buddy_gave_up != gave_up_before) {
+    stats.buddy_time_gave_up += t;
+    stats.buddy_b_gave_up[b]++;
+    if (conf.buddy_backoff) {
+      buddy_misses[b] = std::min(12u, buddy_misses[b]+1);
+      buddy_skip[b] = (1u << buddy_misses[b]) - 1;
+    }
+  }
+  // the periodic stat line needs cache lookups or conflicts, which BuDDy takes away
+  if (conf.verb && now > buddy_next_print) {
+    stats.print_buddy();
+    buddy_next_print = now + std::chrono::seconds(10);
+  }
+  if (!counted) return false;
+  stats.buddy_counted++;
+  stats.buddy_b_counted[b]++;
+  stats.buddy_b_bdd_nodes[b] += nodes;
   stats.buddy_unsat += cnt == 0;
-
-  return cnt;
-}
+  FF count = std::make_unique<ArjunNS::FMpz>(mpz_class(cnt));
+  if (conf.do_use_cache) comp_manager->save_count(index, count);
+  if (cnt != 0) parent.include_solution(count);
+  else parent.mark_branch_unsat();
+  parent.next_unproc_comp();
+  return true;
 #else
-bool Counter::should_do_buddy_count() const { // NOLINT(readability-convert-member-functions-to-static)
-  cerr << "ERROR: you must recompile with buddy enabled for BDD counting to work" << endl;
-  exit(EXIT_FAILURE);
   return false;
+#endif
 }
-bool Counter::do_buddy_count() { // NOLINT(readability-convert-member-functions-to-static)
-  cerr << "ERROR: you must recompile with buddy enabled for BDD counting to work" << endl;
-  exit(EXIT_FAILURE);
+
+#ifdef BUDDY_ENABLED
+// Levels for the comp's local vars 0..n-1 (the comp's order: indep vars first).
+// --buddyorder 2: min-degree elimination order on the primal graph, the first
+// eliminated var at the bottom. Non-indep vars are eliminated first, so they
+// stay below every indep var, as the projected satcount needs.
+void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
+  buddy_level.resize(n);
+  if (conf.buddy_order < 2) {
+    for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)i;
+    return;
+  }
+  std::array<uint64_t, 64> adj{};
+  for (size_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    uint64_t mask = 0;
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) mask |= 1ULL << buddy_lits[k].var();
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) adj[buddy_lits[k].var()] |= mask;
+  }
+  const uint64_t all = (n == 64) ? ~0ULL : ((1ULL << n) - 1);
+  const uint64_t indep_mask = (num_indep == 64) ? ~0ULL : ((1ULL << num_indep) - 1);
+  uint64_t alive = all;
+  for (uint32_t pos = 0; pos < n; pos++) {
+    const uint64_t cands = (alive & ~indep_mask) ? (alive & ~indep_mask) : alive;
+    uint32_t best = 64;
+    int best_deg = INT_MAX;
+    for (uint64_t m = cands; m; m &= m-1) {
+      const uint32_t v = std::countr_zero(m);
+      const int deg = std::popcount(adj[v] & alive);
+      if (deg < best_deg) { best_deg = deg; best = v; }
+    }
+    const uint64_t nb = adj[best] & alive & ~(1ULL << best);
+    for (uint64_t m = nb; m; m &= m-1) adj[std::countr_zero(m)] |= nb;
+    alive &= ~(1ULL << best);
+    buddy_level[best] = (int)(n-1-pos);
+  }
+}
+
+bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
+  const uint32_t n = comp.nVars();
+  const uint32_t* vars = comp.vars_begin();
+  vmap_rev.resize(nVars()+1);
+  uint32_t num_indep = n;
+  for (uint32_t i = 0; i < n; i++) {
+    if (val(vars[i]) != X_TRI) {
+      stats.buddy_declined++;
+      return false;
+    }
+    if (vars[i] >= indep_support_end && num_indep == n) num_indep = i;
+    vmap_rev[vars[i]] = i;
+  }
+  auto local = [&](const uint32_t v) {
+    const uint32_t i = vmap_rev[v];
+    return (i < n && vars[i] == v) ? (int)i : -1;
+  };
+
+  // The comp's clauses over local vars. Unassigned lits only.
+  buddy_lits.clear();
+  buddy_cl_start.clear();
+  buddy_cl_start.push_back(0);
+  uint32_t num_long = 0;
+  uint32_t num_bin = 0;
+  const auto& ana = comp_manager->get_ana();
+  for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
+    for (const Lit l : ana.long_cl_lits(*it)) {
+      if (val(l) == F_TRI) continue;
+      const int i = local(l.var());
+      if (val(l) == T_TRI || i < 0) {
+        stats.buddy_declined++;
+        return false;
+      }
+      buddy_lits.emplace_back((uint32_t)i, l.sign());
+    }
+    buddy_cl_start.push_back(buddy_lits.size());
+    num_long++;
+  }
+  for (uint32_t i = 0; i < n; i++) {
+    for (const bool sign : {false, true}) {
+      const Lit l(vars[i], sign);
+      for (const auto& w : watches[l].binaries) {
+        if (!w.irred() || w.lit() < l || val(w.lit()) == T_TRI) continue;
+        const int j = local(w.lit().var());
+        // An unassigned partner outside the comp: BCE removed the clause. A
+        // blocked binary inside the comp does not change its projected count.
+        if (val(w.lit()) == F_TRI || j < 0) {
+          stats.buddy_declined++;
+          return false;
+        }
+        buddy_lits.emplace_back(i, sign);
+        buddy_lits.emplace_back((uint32_t)j, w.lit().sign());
+        buddy_cl_start.push_back(buddy_lits.size());
+        num_bin++;
+      }
+    }
+  }
+  // num_bin_cls() counts var pairs, not clauses, so only the long ones can be checked
+  if (num_long != comp.num_long_cls()) {
+    stats.buddy_declined++;
+    return false;
+  }
+
+  buddy_order(n, num_indep);
+  const uint32_t num_cls = buddy_cl_start.size()-1;
+  buddy_cl_order.resize(num_cls);
+  std::iota(buddy_cl_order.begin(), buddy_cl_order.end(), 0);
+  if (conf.buddy_order >= 1) {
+    // bottom-up: clauses whose topmost var is deepest first
+    buddy_cl_top.resize(num_cls);
+    for (uint32_t c = 0; c < num_cls; c++) {
+      int top = INT_MAX;
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++)
+        top = std::min(top, buddy_level[buddy_lits[k].var()]);
+      buddy_cl_top[c] = top;
+    }
+    std::stable_sort(buddy_cl_order.begin(), buddy_cl_order.end(),
+        [&](uint32_t a, uint32_t b) { return buddy_cl_top[a] > buddy_cl_top[b]; });
+  }
+
+  buddy_out_of_nodes = false;
+  bdd fin = bddtrue;
+  for (const uint32_t c : buddy_cl_order) {
+    bdd cl = bddfalse;
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++)
+      cl |= lit_bdd(buddy_lits[k], buddy_level[buddy_lits[k].var()]);
+    fin &= cl;
+    if (buddy_out_of_nodes) break;
+  }
+  stats.buddy_max_table_used = std::max<uint64_t>(stats.buddy_max_table_used, bdd_getnodenum());
+  stats.buddy_max_table_alloc = std::max<uint64_t>(stats.buddy_max_table_alloc, bdd_getallocnum());
+  if (buddy_out_of_nodes) {
+    fin = bddfalse;
+    // also resets the operator caches, which may hold results computed without nodes
+    bdd_clear_error();
+    stats.buddy_gave_up++;
+    return false;
+  }
+
+  // Non-projected: count over all 63 levels and shift, so the satcount cache
+  // is shared between comps of different sizes
+  // bdd_nodecount was 7% of a BuDDy-heavy run
+  nodes = (conf.verb >= 2) ? bdd_nodecount(fin) : 0;
+  stats.buddy_bdd_nodes += nodes;
+  stats.buddy_max_bdd_nodes = std::max<uint64_t>(stats.buddy_max_bdd_nodes, nodes);
+  const uint32_t proj_end = (num_indep == n) ? 63 : num_indep;
+  const uint64_t c = bdd_satcount_i64(fin, proj_end);
+  cnt = (proj_end == 63) ? c >> (63-n) : c;
+
+  stats.buddy_num_bin_cls += num_bin;
+  stats.buddy_num_long_cls += num_long;
+  stats.buddy_num_vars += n;
+  stats.buddy_max_bin_cls = std::max<uint64_t>(num_bin, stats.buddy_max_bin_cls);
+  stats.buddy_max_long_cls = std::max<uint64_t>(num_long, stats.buddy_max_long_cls);
+  stats.buddy_max_num_vars = std::max<uint64_t>(n, stats.buddy_max_num_vars);
+  return true;
 }
 #endif
 
@@ -5193,17 +5271,6 @@ void Counter::init_and_preproc() {
   CHECK_PROPAGATED_DO(check_trail(true));
 }
 
-#ifdef BUDDY_ENABLED
-void my_gbchandler(int pre, bddGbcStat *) {
-   if (!pre) {
-      /* printf("Garbage collection #%d: %d nodes / %d free", s->num, s->nodes, s->freenodes); */
-      /* printf(" / %.1fs / %.1fs total\n", */
-      /* (double)s->time/(double)(CLOCKS_PER_SEC), */
-      /* (double)s->sumtime/(double)CLOCKS_PER_SEC); */
-   }
-}
-#endif
-
 Counter::Counter(const CounterConfiguration& _conf, const FG& _fg) :
     fg(_fg->dup())
     , is_weighted(fg->weighted())
@@ -5219,16 +5286,20 @@ Counter::Counter(const CounterConfiguration& _conf, const FG& _fg) :
   two = fg->one();
   *two += *fg->one();
 
-  BUDDY_DO(if (conf.do_buddy) {
-    bdd_init(10000, 100000);
-    bdd_gbc_hook(my_gbchandler);
+  // BuDDy is one global table, shared by Counters that live at the same time
+  BUDDY_DO(if (conf.do_buddy && buddy_users++ == 0) {
+    const int nodes = std::max(conf.buddy_max_nodes, 1000);
+    bdd_init(std::min(10000, nodes/2), conf.buddy_cache);
+    bdd_error_hook(buddy_err_handler);
+    bdd_gbc_hook(buddy_gbc_handler);
     bdd_setvarnum(63);
     bdd_autoreorder(BDD_REORDER_NONE);
+    bdd_setmaxnodenum(nodes);
   });
 }
 
 Counter::~Counter() {
-  BUDDY_DO(if (conf.do_buddy) bdd_done());
+  BUDDY_DO(if (conf.do_buddy && --buddy_users == 0) bdd_done());
 }
 
 void Counter::simple_preprocess() {

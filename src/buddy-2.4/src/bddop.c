@@ -139,6 +139,7 @@ static BDD    satoneset_rec(BDD, BDD);
 static int    fullsatone_rec(int);
 static void   allsat_rec(BDD r);
 static uint64_t satcount_rec_i64(int, uint32_t);
+static void satmemo_done(void);
 static void   varprofile_rec(int);
 static int    varset2vartable(BDD);
 static int    varset2svartable(BDD);
@@ -212,6 +213,7 @@ void bdd_operator_done(void)
    BddCache_done(&appexcache);
    BddCache_done(&replacecache);
    BddCache_done(&misccache);
+   satmemo_done();
 
    if (supportSet != NULL)
      free(supportSet);
@@ -2454,13 +2456,44 @@ static unsigned min(unsigned int a, unsigned int b)
    return a < b ? a : b;
 }
 
+/* A memo of its own, per call: in misccache, hash collisions on a small
+   cache made the recursion exponential */
+static uint64_t *satmemo = NULL;
+static unsigned *satmemo_stamp = NULL;
+static int satmemo_size = 0;
+static unsigned satmemo_cur = 0;
+
+static void satmemo_done(void)
+{
+   free(satmemo);
+   free(satmemo_stamp);
+   satmemo = NULL;
+   satmemo_stamp = NULL;
+   satmemo_size = 0;
+   satmemo_cur = 0;
+}
+
 uint64_t bdd_satcount_i64(BDD r, uint32_t proj_end)
 {
    uint64_t size=1;
 
    CHECKa(r, 0);
 
-   miscid = CACHEID_SATCOI64;
+   if (satmemo_size < bddnodesize)
+   {
+      satmemo_done();
+      satmemo = NEW(uint64_t, bddnodesize);
+      satmemo_stamp = (unsigned*)calloc(bddnodesize, sizeof(unsigned));
+      if (satmemo == NULL || satmemo_stamp == NULL)
+	 return bdd_error(BDD_MEMORY);
+      satmemo_size = bddnodesize;
+   }
+   if (++satmemo_cur == 0)
+   {
+      memset(satmemo_stamp, 0, sizeof(unsigned)*satmemo_size);
+      satmemo_cur = 1;
+   }
+
    size = ((uint64_t)1) << min(LEVEL(r), proj_end);
 
    return size * satcount_rec_i64(r, proj_end);
@@ -2468,23 +2501,22 @@ uint64_t bdd_satcount_i64(BDD r, uint32_t proj_end)
 
 static uint64_t satcount_rec_i64(int root, uint32_t proj_end)
 {
-   BddCacheData *entry;
    BddNode *node;
    uint64_t size, s;
 
    if (root < 2)
       return root;
 
-   entry = BddCache_lookup(&misccache, SATCOUHASH(root));
-   if (entry->a == root  &&  entry->c == miscid && entry->proj_end == proj_end) {
-      return entry->r.res;
-   }
+   if (satmemo_stamp[root] == satmemo_cur)
+      return satmemo[root];
 
    node = &bddnodes[root];
    size = 0;
 
+   /* Below proj_end only satisfiability matters, and every node of a reduced
+      BDD except bddfalse is satisfiable */
    if (LEVELp(node) >= proj_end)
-      return (satcount_rec_i64(LOWp(node), proj_end) + satcount_rec_i64(HIGHp(node), proj_end)) > 0;
+      return 1;
 
    s = ((uint64_t)1) << (min(LEVEL(LOWp(node)), proj_end) - LEVELp(node) - 1);
    size += s * satcount_rec_i64(LOWp(node), proj_end);
@@ -2492,10 +2524,8 @@ static uint64_t satcount_rec_i64(int root, uint32_t proj_end)
    s = ((uint64_t)1) << (min(LEVEL(HIGHp(node)), proj_end) - LEVELp(node) - 1);
    size += s * satcount_rec_i64(HIGHp(node), proj_end);
 
-   entry->a = root;
-   entry->c = miscid;
-   entry->r.res = size;
-   entry->proj_end = proj_end;
+   satmemo[root] = size;
+   satmemo_stamp[root] = satmemo_cur;
 
    return size;
 }

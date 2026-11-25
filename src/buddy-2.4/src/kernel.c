@@ -1311,6 +1311,14 @@ int bdd_makenode(unsigned int level, int low, int high)
 
       if ((bddfreenum*100) / bddnodesize <= minfreenodes)
       {
+	 /* At the user's max the table cannot grow: rather than collect
+	    garbage every few nodes until it is completely full, give up now */
+	 if (bddmaxnodesize > 0  &&  bddnodesize >= bddmaxnodesize)
+	 {
+	    bdd_error(BDD_NODENUM);
+	    bdderrorcond = abs(BDD_NODENUM);
+	    return 0;
+	 }
 	 bdd_noderesize(1);
 	 hash = NODEHASH(level, low, high);
       }

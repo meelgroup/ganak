@@ -48,6 +48,7 @@ THE SOFTWARE.
 #endif
 
 #include <cryptominisat5/cryptominisat.h>
+#include <chrono>
 
 namespace GanakInt {
 
@@ -432,14 +433,19 @@ public:
   uint64_t next_print_stat_cache = 4LL*1000LL*1000LL;
   uint64_t next_print_stat_confl = 100LL*1000LL;
 
-  // BDD
-  bool should_do_buddy_count() const;
-  bool do_buddy_count();
+  bool try_buddy();
 #ifdef BUDDY_ENABLED
-  uint64_t buddy_count();
-  vector<uint32_t> vmap;
+  bool buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes);
+  std::chrono::steady_clock::time_point buddy_next_print{};
+  std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_misses{};
+  std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_skip{};
+  void buddy_order(uint32_t n, uint32_t num_indep);
   vector<uint32_t> vmap_rev;
-  bdd mybdd_two_or(Lit l, Lit r);
+  vector<Lit> buddy_lits; // clauses over the comp's local var indices
+  vector<uint32_t> buddy_cl_start;
+  vector<uint32_t> buddy_cl_order;
+  vector<int> buddy_cl_top;
+  vector<int> buddy_level;
 #endif
 
   //  Conflict analysis below

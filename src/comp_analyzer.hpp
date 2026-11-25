@@ -180,6 +180,8 @@ public:
   uint32_t get_max_var() const { return max_var; }
   CompArchetype& get_archetype() { return archetype; }
   BCE* get_bce() { return bce.get(); }
+  // Literals of long irredundant clause `id`, as the comps see them; only kept with --buddy
+  const vector<Lit>& long_cl_lits(uint32_t id) const { return buddy_cls.at(id); }
 
 private:
   // the id of the last clause
@@ -192,6 +194,7 @@ private:
 
   MyHolder holder;
   vector<Lit> long_clauses_data;
+  vector<vector<Lit>> buddy_cls;
   const LiteralIndexedVector<TriValue> & values;
 
   const CounterConfiguration& conf;

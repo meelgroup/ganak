@@ -34,6 +34,39 @@ using std::setprecision;
 
 using namespace GanakInt;
 
+void DataAndStatistics::print_buddy() const {
+  verb_print(1, "[buddy] called/counted/gave up   "
+    << setw(5) << buddy_called << " / " << setw(5) << buddy_counted << " / "
+    << setw(5) << buddy_gave_up << " declined: " << buddy_declined
+    << " unsat: " << buddy_unsat << " T: " << buddy_time
+    << " T-counted: " << buddy_time_counted << " T-gave-up: " << buddy_time_gave_up);
+  verb_print(1, "[buddy] avg num bin/long cls/vs  "
+    << setw(5) << safe_div(buddy_num_bin_cls,buddy_counted) << " / "
+    << setw(5) << safe_div(buddy_num_long_cls,buddy_counted) << " / "
+    << setw(5) << safe_div(buddy_num_vars,buddy_counted));
+  verb_print(1, "[buddy] max num bin/long cls/vs  "
+    << setw(5) << buddy_max_bin_cls << " / "
+    << setw(5) << buddy_max_long_cls << " / "
+    << setw(5) << buddy_max_num_vars);
+  verb_print(1, "[buddy] BDD nodes (verb >= 2) avg/max: " << safe_div(buddy_bdd_nodes, buddy_counted)
+    << " / " << buddy_max_bdd_nodes << " table used max: " << buddy_max_table_used
+    << " table alloc max: " << buddy_max_table_alloc
+    << " GCs: " << buddy_gc << " GC T: " << buddy_gc_time);
+  const char* names[buddy_nbuckets] = {" 4-7", "8-15", "16-31", "32-61"};
+  for (int b = 0; b < buddy_nbuckets; b++) {
+    if (buddy_b_called[b] + buddy_b_skipped[b] == 0) continue;
+    verb_print(1, "[buddy] vars " << setw(5) << names[b]
+      << " called: " << setw(9) << buddy_b_called[b]
+      << " counted: " << setw(9) << buddy_b_counted[b]
+      << " gave up: " << setw(8) << buddy_b_gave_up[b]
+      << " skipped: " << setw(8) << buddy_b_skipped[b]
+      << " avg long cls: " << setw(6) << setprecision(3) << safe_div(buddy_b_long_cls[b], buddy_b_called[b])
+      << " avg BDD nodes: " << setw(8) << safe_div(buddy_b_bdd_nodes[b], buddy_b_counted[b])
+      << " T: " << setw(8) << buddy_b_time[b]
+      << " us/call: " << setw(7) << safe_div(1e6*buddy_b_time[b], (double)buddy_b_called[b]));
+  }
+}
+
 void DataAndStatistics::print_short(const Counter* counter, const std::unique_ptr<CompCacheIF>& cache) const {
   verb_print(1, "total time so far: " << cpu_time());
   verb_print(1, "count time: " << cpu_time() - counter->get_start_time());
@@ -87,17 +120,7 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
     << setw(5) << sat_rst << " ");
   verb_print(1, "zero branch SAT checks/unsat   "
     << setw(5) << zero_sat_checks << " / " << setw(5) << zero_sat_unsat);
-  verb_print(1, "buddy called /unsat ratio           "
-    << setw(5) << buddy_called << " / "
-    << setw(5) << safe_div(buddy_unsat, buddy_called) << " ");
-  verb_print(1, "buddy avg num bin/long cls/vs  "
-    << setw(5) << safe_div(buddy_num_bin_cls,buddy_called) << " / "
-    << setw(5) << safe_div(buddy_num_long_cls,buddy_called) << " / "
-    << setw(5) << safe_div(buddy_num_vars,buddy_called));
-  verb_print(1, "buddy max num bin/long cls/vs  "
-    << setw(5) << buddy_max_bin_cls << " / "
-    << setw(5) << buddy_max_long_cls << " / "
-    << setw(5) << buddy_max_num_vars);
+  if (conf.do_buddy) print_buddy();
 
   verb_print(1, "orig cubes/lit-r avg/exten avg "
     << setw(5) << num_cubes_orig << " / "

@@ -70,9 +70,12 @@ void CompAnalyzer::initialize(
   vector<vector<ClData>> unif_occ_long(n);
   long_clauses_data.clear();
   long_clauses_data.push_back(SENTINEL_LIT); // MUST start with a sentinel!
+  buddy_cls.clear();
+  if (conf.do_buddy) buddy_cls.emplace_back(); // clause IDs start at one
   for (const auto& off: long_irred_cls) {
     const Clause& cl = *alloc->ptr(off);
     assert(cl.size() > 2);
+    if (conf.do_buddy) buddy_cls.emplace_back(cl.begin(), cl.end());
     const uint32_t long_cl_off = long_clauses_data.size();
     if (use_bce) bce_cls.emplace_back(cl.begin(), cl.end());
     if (cl.size() > 3) {

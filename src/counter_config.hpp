@@ -101,7 +101,11 @@ struct CounterConfiguration {
   int backbone_lucky = 0;
   uint64_t bce_occ_lim = 10000;
   uint64_t bce_cand_lim = 20000000;
-  uint32_t buddy_max_cls = 6;
+  uint32_t buddy_max_cls = 64;
+  int buddy_max_nodes = 100000;
+  int buddy_order = 2;
+  int buddy_backoff = 1;
+  int buddy_cache = 2000;
 #ifdef CHECK_COUNT
   int do_cube_check_count = 1;
 #else

@@ -335,8 +335,10 @@ void add_ganak_options()
     add_arg("--bcecandlim", conf.bce_cand_lim, "BCE: stop setting up blocking literals once this many resolution candidates are stored");
     add_arg("--buddymaxcls", conf.buddy_max_cls, "BuDDy: max long clauses in a component");
     add_arg("--buddymaxnodes", conf.buddy_max_nodes, "BuDDy: max live BDD nodes; above it, give up and branch");
-    add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up");
+    add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up; 3 = FORCE order from var id order, clauses bottom-up");
+    add_arg("--buddyforceiters", conf.buddy_force_iters, "BuDDy: max FORCE iterations (--buddyorder 3)");
     add_arg("--buddycache", conf.buddy_cache, "BuDDy: operator cache entries (every GC clears it)");
+    add_arg("--buddyglobal", conf.buddy_global, "BuDDy: level = var id for the whole run (shared nodes and cache across comps) instead of renumbering each comp");
     add_arg("--buddybackoff", conf.buddy_backoff, "BuDDy: after a give-up, skip exponentially many attempts on comps of that size bucket");
 
     // Shrinking options

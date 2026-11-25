@@ -140,6 +140,10 @@ public:
   double buddy_time_counted = 0;
   double buddy_time_gave_up = 0;
   uint64_t buddy_gc = 0;
+  uint64_t buddy_op_hit = 0;
+  uint64_t buddy_op_miss = 0;
+  uint64_t buddy_unique_hit = 0;
+  uint64_t buddy_unique_miss = 0;
   double buddy_gc_time = 0;
   uint64_t buddy_bdd_nodes = 0; // final BDD sizes, counted comps only
   uint64_t buddy_max_bdd_nodes = 0;

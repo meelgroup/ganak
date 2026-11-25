@@ -2499,6 +2499,62 @@ uint64_t bdd_satcount_i64(BDD r, uint32_t proj_end)
    return size * satcount_rec_i64(r, proj_end);
 }
 
+/* The count over the vars whose levels have a rank: rank[level] is the
+   var's position among them, rank[bddvarnum] (the terminals' level) is their
+   number. Vars of rank >= proj are projected away. The BDD's support must
+   be among the ranked levels. */
+static const int *satrank = NULL;
+static int satproj = 0;
+
+static uint64_t satcount_rank_rec(int root)
+{
+   BddNode *node;
+   uint64_t size;
+   int r;
+
+   if (root < 2)
+      return root;
+   if (satmemo_stamp[root] == satmemo_cur)
+      return satmemo[root];
+
+   node = &bddnodes[root];
+   r = satrank[LEVELp(node)];
+   if (r >= satproj)
+      return 1;
+
+   size = (((uint64_t)1) << (min(satrank[LEVEL(LOWp(node))], satproj) - r - 1))
+	 * satcount_rank_rec(LOWp(node));
+   size += (((uint64_t)1) << (min(satrank[LEVEL(HIGHp(node))], satproj) - r - 1))
+	 * satcount_rank_rec(HIGHp(node));
+
+   satmemo[root] = size;
+   satmemo_stamp[root] = satmemo_cur;
+   return size;
+}
+
+uint64_t bdd_satcount_i64_rank(BDD r, const int *rank, int proj)
+{
+   CHECKa(r, 0);
+
+   if (satmemo_size < bddnodesize)
+   {
+      satmemo_done();
+      satmemo = NEW(uint64_t, bddnodesize);
+      satmemo_stamp = (unsigned*)calloc(bddnodesize, sizeof(unsigned));
+      if (satmemo == NULL || satmemo_stamp == NULL)
+	 return bdd_error(BDD_MEMORY);
+      satmemo_size = bddnodesize;
+   }
+   if (++satmemo_cur == 0)
+   {
+      memset(satmemo_stamp, 0, sizeof(unsigned)*satmemo_size);
+      satmemo_cur = 1;
+   }
+   satrank = rank;
+   satproj = proj;
+   return (((uint64_t)1) << min(rank[LEVEL(r)], proj)) * satcount_rank_rec(r);
+}
+
 static uint64_t satcount_rec_i64(int root, uint32_t proj_end)
 {
    BddNode *node;

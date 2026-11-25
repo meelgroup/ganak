@@ -4682,6 +4682,11 @@ bool Counter::try_buddy() {
   if (comp.vars_begin()[0] >= indep_support_end) return false;
   if (!dynamic_cast<const ArjunNS::FMpz*>(two.get())) return false;
 #ifdef BUDDY_ENABLED
+  if (conf.buddy_global && bdd_varnum() < (int)nVars()+1) {
+    // the var nodes are permanent: keep the budget for the BDDs themselves
+    bdd_setmaxnodenum(std::max(conf.buddy_max_nodes, 1000) + 2*((int)nVars()+1) + 2);
+    bdd_setvarnum((int)nVars()+1);
+  }
   // getrusage() per call was 8% of a BuDDy-heavy run
   const auto start = std::chrono::steady_clock::now();
   buddy_stats = &stats;
@@ -4715,6 +4720,12 @@ bool Counter::try_buddy() {
     }
   }
   // the periodic stat line needs cache lookups or conflicts, which BuDDy takes away
+  bddCacheStat cs;
+  bdd_cachestats(&cs);
+  stats.buddy_op_hit = cs.opHit;
+  stats.buddy_op_miss = cs.opMiss;
+  stats.buddy_unique_hit = cs.uniqueHit;
+  stats.buddy_unique_miss = cs.uniqueMiss;
   if (conf.verb && now > buddy_next_print) {
     stats.print_buddy();
     buddy_next_print = now + std::chrono::seconds(10);
@@ -4742,8 +4753,19 @@ bool Counter::try_buddy() {
 // stay below every indep var, as the projected satcount needs.
 void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
   buddy_level.resize(n);
+  if (conf.buddy_global) {
+    // level = var id for the whole run, so BDDs of different comps share nodes
+    // and operator cache entries
+    const uint32_t* vars = comp_manager->at(decisions.top().curr_remain_comp())->vars_begin();
+    for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)vars[i];
+    return;
+  }
   if (conf.buddy_order < 2) {
     for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)i;
+    return;
+  }
+  if (conf.buddy_order == 3) {
+    buddy_order_force(n, num_indep);
     return;
   }
   std::array<uint64_t, 64> adj{};
@@ -4768,6 +4790,62 @@ void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
     for (uint64_t m = nb; m; m &= m-1) adj[std::countr_zero(m)] |= nb;
     alive &= ~(1ULL << best);
     buddy_level[best] = (int)(n-1-pos);
+  }
+}
+
+// FORCE (Aloul, Markov, Sakallah 2003): move every var to the mean position
+// of the clauses it is in, starting from the var id order; keep the order
+// with the smallest total clause span. Indep vars stay above non-indep ones.
+void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
+  const uint32_t num_cls = buddy_cl_start.size()-1;
+  std::array<double, 64> pos;
+  std::array<double, 64> sum;
+  std::array<uint32_t, 64> nocc;
+  std::array<uint32_t, 64> ord;
+  std::array<int, 64> rank;
+  for (uint32_t i = 0; i < n; i++) { pos[i] = i; rank[i] = (int)i; }
+  auto span = [&]() {
+    uint64_t tot = 0;
+    for (uint32_t c = 0; c < num_cls; c++) {
+      int lo = INT_MAX, hi = 0;
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+        lo = std::min(lo, rank[buddy_lits[k].var()]);
+        hi = std::max(hi, rank[buddy_lits[k].var()]);
+      }
+      tot += hi-lo;
+    }
+    return tot;
+  };
+  uint64_t best = span();
+  for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)i;
+  uint32_t no_gain = 0;
+  for (uint32_t iter = 0; iter < conf.buddy_force_iters && no_gain < 2; iter++) {
+    for (uint32_t i = 0; i < n; i++) { sum[i] = 0; nocc[i] = 0; }
+    for (uint32_t c = 0; c < num_cls; c++) {
+      double cog = 0;
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) cog += pos[buddy_lits[k].var()];
+      cog /= (buddy_cl_start[c+1]-buddy_cl_start[c]);
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+        sum[buddy_lits[k].var()] += cog;
+        nocc[buddy_lits[k].var()]++;
+      }
+    }
+    for (uint32_t i = 0; i < n; i++) {
+      if (nocc[i]) pos[i] = sum[i]/nocc[i];
+      ord[i] = i;
+    }
+    std::stable_sort(ord.begin(), ord.begin()+n, [&](uint32_t a, uint32_t b) {
+      const bool pa = a >= num_indep, pb = b >= num_indep;
+      if (pa != pb) return pb;
+      return pos[a] < pos[b];
+    });
+    for (uint32_t r = 0; r < n; r++) { rank[ord[r]] = (int)r; pos[ord[r]] = r; }
+    const uint64_t s = span();
+    if (s < best) {
+      best = s;
+      no_gain = 0;
+      for (uint32_t i = 0; i < n; i++) buddy_level[i] = rank[i];
+    } else no_gain++;
   }
 }
 
@@ -4838,7 +4916,7 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
   const uint32_t num_cls = buddy_cl_start.size()-1;
   buddy_cl_order.resize(num_cls);
   std::iota(buddy_cl_order.begin(), buddy_cl_order.end(), 0);
-  if (conf.buddy_order >= 1) {
+  if (conf.buddy_order >= 1 || conf.buddy_global) {
     // bottom-up: clauses whose topmost var is deepest first
     buddy_cl_top.resize(num_cls);
     for (uint32_t c = 0; c < num_cls; c++) {
@@ -4876,9 +4954,17 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
   nodes = (conf.verb >= 2) ? bdd_nodecount(fin) : 0;
   stats.buddy_bdd_nodes += nodes;
   stats.buddy_max_bdd_nodes = std::max<uint64_t>(stats.buddy_max_bdd_nodes, nodes);
-  const uint32_t proj_end = (num_indep == n) ? 63 : num_indep;
-  const uint64_t c = bdd_satcount_i64(fin, proj_end);
-  cnt = (proj_end == 63) ? c >> (63-n) : c;
+  if (conf.buddy_global) {
+    const int varnum = bdd_varnum();
+    buddy_rank.resize(varnum+1);
+    for (uint32_t i = 0; i < n; i++) buddy_rank[buddy_level[i]] = (int)i;
+    buddy_rank[varnum] = (int)n;
+    cnt = bdd_satcount_i64_rank(fin, buddy_rank.data(), (int)num_indep);
+  } else {
+    const uint32_t proj_end = (num_indep == n) ? 63 : num_indep;
+    const uint64_t c = bdd_satcount_i64(fin, proj_end);
+    cnt = (proj_end == 63) ? c >> (63-n) : c;
+  }
 
   stats.buddy_num_bin_cls += num_bin;
   stats.buddy_num_long_cls += num_long;

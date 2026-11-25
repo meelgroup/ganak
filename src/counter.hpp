@@ -440,12 +440,14 @@ public:
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_misses{};
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_skip{};
   void buddy_order(uint32_t n, uint32_t num_indep);
+  void buddy_order_force(uint32_t n, uint32_t num_indep);
   vector<uint32_t> vmap_rev;
   vector<Lit> buddy_lits; // clauses over the comp's local var indices
   vector<uint32_t> buddy_cl_start;
   vector<uint32_t> buddy_cl_order;
   vector<int> buddy_cl_top;
   vector<int> buddy_level;
+  vector<int> buddy_rank;
 #endif
 
   //  Conflict analysis below

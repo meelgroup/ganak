@@ -1086,6 +1086,11 @@ int main(int argc, char *argv[]) {
           cout << "c o [arjun] ERROR: Must provide prime field for mode 5 via --prime" << endl;
           exit(EXIT_FAILURE);
         }
+        // weights are divided by, so it must be a field
+        if (prime_field < 2 || mpz_probab_prime_p(mpz_class(prime_field).get_mpz_t(), 30) == 0) {
+          cout << "c o ERROR: --prime " << prime_field << " is not a prime" << endl;
+          exit(EXIT_FAILURE);
+        }
         fg = std::make_unique<FGenPrime>(prime_field);
         break;
     default:

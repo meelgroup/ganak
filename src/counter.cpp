@@ -4716,11 +4716,12 @@ bool Counter::try_buddy() {
   const Comp& comp = *comp_manager->at(index);
   const uint32_t n = comp.nVars();
   if (n <= 3 || n >= 62 || comp.num_long_cls() > conf.buddy_max_cls) return false;
-  if (weighted() || compiler->active()) return false;
+  if (compiler->active()) return false;
   // no var to count: the SAT oracle path handles it
   if (comp.vars_begin()[0] >= indep_support_end) return false;
-  if (!dynamic_cast<const ArjunNS::FMpz*>(two.get())) return false;
 #ifdef BUDDY_ENABLED
+  if (buddy_field_path < 0)
+    buddy_field_path = weighted() || !dynamic_cast<const ArjunNS::FMpz*>(two.get());
   if (conf.buddy_global && bdd_varnum() < (int)nVars()+1) {
     // the var nodes are permanent: keep the budget for the BDDs themselves
     bdd_setmaxnodenum(std::max(conf.buddy_max_nodes, 1000) + 2*((int)nVars()+1) + 2);
@@ -4752,10 +4753,11 @@ bool Counter::try_buddy() {
   stats.buddy_called++;
   bs.called++;
   bs.long_cls += comp.num_long_cls();
-  uint64_t cnt = 0;
+  FF count;
+  bool unsat = false;
   uint32_t nodes = 0;
   uint32_t cut = 0;
-  const BuddyOutcome out = buddy_count(comp, cnt, nodes, cut);
+  const BuddyOutcome out = buddy_count(comp, count, unsat, nodes, cut);
   bdd_cachestats(&cs);
   const uint64_t work = cs.opMiss - op_miss_before;
   stats.buddy_op_hit = cs.opHit;
@@ -4802,10 +4804,10 @@ bool Counter::try_buddy() {
   stats.buddy_counted++;
   bs.counted++;
   bs.bdd_nodes += nodes;
-  stats.buddy_unsat += cnt == 0;
-  FF count = std::make_unique<ArjunNS::FMpz>(mpz_class(cnt));
+  stats.buddy_unsat += unsat;
   if (conf.do_use_cache) comp_manager->save_count(index, count);
-  if (cnt != 0) parent.include_solution(count);
+  // weighted, a zero count need not be UNSAT: count_loop's zero-branch SAT check sorts it out
+  if (!unsat) parent.include_solution(count);
   else parent.mark_branch_unsat();
   parent.next_unproc_comp();
   return true;
@@ -4961,7 +4963,7 @@ void Counter::buddy_global_force() {
     }
     for (uint32_t v = 1; v < nv; v++) if (nocc[v]) pos[v] = sum[v]/nocc[v];
     std::stable_sort(ord.begin(), ord.end(), [&](uint32_t a, uint32_t b) {
-      const bool pa = a >= indep_support_end, pb = b >= indep_support_end;
+      const bool pa = a >= opt_indep_support_end, pb = b >= opt_indep_support_end;
       if (pa != pb) return pb;
       return pos[a] < pos[b];
     });
@@ -5030,6 +5032,84 @@ void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
   }
 }
 
+// The comp's count in the field, for weighted counting or any field but the
+// integers. Over the vars of the first `counted` ranks, each with its literal
+// weights (1 if unweighted); a var a path skips counts w(v)+w(-v). The vars
+// below are projected away: every node of a reduced BDD but bddfalse is
+// satisfiable, so they count 1. Ranks: buddy_rank (by level, the terminals'
+// level ranked n) and buddy_var_of_rank, as buddy_count sets them.
+FF Counter::buddy_field_count(const int root, const uint32_t counted) {
+  buddy_fcounted = counted;
+  if (buddy_fone == nullptr) { buddy_fone = fg->one(); buddy_fzero = fg->zero(); }
+  const size_t table = bdd_getallocnum();
+  if (buddy_fmemo.size() < table) {
+    buddy_fmemo.resize(table);
+    buddy_fstamp.resize(table, 0);
+  }
+  if (++buddy_fcur == 0) {
+    std::fill(buddy_fstamp.begin(), buddy_fstamp.end(), 0);
+    std::fill(buddy_skipw_stamp.begin(), buddy_skipw_stamp.end(), 0);
+    buddy_fcur = 1;
+  }
+  for (uint32_t r = 0; r < counted; r++) {
+    FF& sw = buddy_sw[r];
+    if (weighted()) {
+      const uint32_t v = buddy_var_of_rank[r];
+      if (sw == nullptr) sw = get_weight(Lit(v, false))->dup();
+      else *sw = *get_weight(Lit(v, false));
+      *sw += *get_weight(Lit(v, true));
+    } else if (sw == nullptr) sw = two->dup();
+  }
+  FF ret = buddy_skip_prod(0, std::min<uint32_t>(buddy_frank(root), counted))->dup();
+  if (root == 0) ret->set_zero();
+  else *ret *= *buddy_frec(root, 0);
+  return ret;
+}
+
+int Counter::buddy_frank(const int node) const {
+  if (node < 2) return (int)buddy_var_of_rank.size();
+  return buddy_rank[bdd_var(node)];
+}
+
+// The product of w(v)+w(-v) over the vars of ranks [a, b)
+const CMSat::Field* Counter::buddy_skip_prod(const uint32_t a, const uint32_t b) {
+  if (a >= b) return buddy_fone.get();
+  const size_t at = a*65 + b;
+  if (buddy_skipw_stamp[at] == buddy_fcur) return buddy_skipw[at].get();
+  const CMSat::Field* prev = buddy_skip_prod(a, b-1);
+  FF& slot = buddy_skipw[at];
+  if (slot == nullptr) slot = prev->dup();
+  else *slot = *prev;
+  *slot *= *buddy_sw[b-1];
+  buddy_skipw_stamp[at] = buddy_fcur;
+  return slot.get();
+}
+
+const CMSat::Field* Counter::buddy_frec(const int node, const uint32_t depth) {
+  if (node == 0) return buddy_fzero.get();
+  if (node == 1) return buddy_fone.get();
+  const int r = buddy_rank[bdd_var(node)];
+  if (r >= (int)buddy_fcounted) return buddy_fone.get();
+  if (buddy_fstamp[node] == buddy_fcur) return buddy_fmemo[node].get();
+  FF& scratch = buddy_fscratch[depth];
+  if (scratch == nullptr) scratch = fg->zero();
+  FF& slot = buddy_fmemo[node];
+  if (slot == nullptr) slot = fg->zero();
+  else slot->set_zero();
+  const uint32_t v = buddy_var_of_rank[r];
+  for (const bool sign : {false, true}) {
+    const int child = sign ? bdd_high(node) : bdd_low(node);
+    if (child == 0) continue;
+    const CMSat::Field* c = buddy_frec(child, depth+1);
+    *scratch = *c;
+    *scratch *= *buddy_skip_prod(r+1, std::min<uint32_t>(buddy_frank(child), buddy_fcounted));
+    if (weighted()) *scratch *= *get_weight(Lit(v, sign));
+    *slot += *scratch;
+  }
+  buddy_fstamp[node] = buddy_fcur;
+  return slot.get();
+}
+
 // The order's cut width: the most vars above a cut that share a clause with a
 // var below it. A BDD level has at most 2^cut nodes, so it predicts blow-ups
 // before anything is built.
@@ -5059,7 +5139,7 @@ uint32_t Counter::buddy_cut_width(const uint32_t n) {
   return (uint32_t)best;
 }
 
-Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes, uint32_t& cut) {
+Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& unsat, uint32_t& nodes, uint32_t& cut) {
   const uint32_t n = comp.nVars();
   const uint32_t* vars = comp.vars_begin();
   vmap_rev.resize(nVars()+1);
@@ -5068,7 +5148,7 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint
     if (val(vars[i]) != X_TRI) {
       return BuddyOutcome::declined;
     }
-    if (vars[i] >= indep_support_end && num_indep == n) num_indep = i;
+    if (vars[i] >= opt_indep_support_end && num_indep == n) num_indep = i;
     vmap_rev[vars[i]] = i;
   }
   auto local = [&](const uint32_t v) {
@@ -5191,22 +5271,34 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint
   nodes = (conf.verb >= 2) ? bdd_nodecount(fin) : 0;
   stats.buddy_bdd_nodes += nodes;
   stats.buddy_max_bdd_nodes = std::max<uint64_t>(stats.buddy_max_bdd_nodes, nodes);
-  if (conf.buddy_global) {
+  unsat = (fin == bddfalse);
+  if (buddy_field_path || conf.buddy_global) {
     const int varnum = bdd_varnum();
     buddy_rank.resize(varnum+1);
-    // ranks by level; the global order keeps the indep vars above the others,
-    // so the first num_indep ranks are the comp's indep vars
+    // ranks by level; the order keeps the vars below opt_indep_support_end
+    // above the others, so they are the first num_indep ranks
     buddy_by_level.resize(n);
     std::iota(buddy_by_level.begin(), buddy_by_level.end(), 0);
     std::sort(buddy_by_level.begin(), buddy_by_level.end(),
         [&](uint32_t a, uint32_t b) { return buddy_level[a] < buddy_level[b]; });
-    for (uint32_t r = 0; r < n; r++) buddy_rank[buddy_level[buddy_by_level[r]]] = (int)r;
+    buddy_var_of_rank.resize(n);
+    for (uint32_t r = 0; r < n; r++) {
+      buddy_rank[buddy_level[buddy_by_level[r]]] = (int)r;
+      buddy_var_of_rank[r] = vars[buddy_by_level[r]];
+    }
     buddy_rank[varnum] = (int)n;
-    cnt = bdd_satcount_i64_rank(fin, buddy_rank.data(), (int)num_indep);
+  }
+  if (buddy_field_path) {
+    count = unsat ? fg->zero() : buddy_field_count(fin.id(), num_indep);
   } else {
-    const uint32_t proj_end = (num_indep == n) ? 63 : num_indep;
-    const uint64_t c = bdd_satcount_i64(fin, proj_end);
-    cnt = (proj_end == 63) ? c >> (63-n) : c;
+    uint64_t cnt;
+    if (conf.buddy_global) cnt = bdd_satcount_i64_rank(fin, buddy_rank.data(), (int)num_indep);
+    else {
+      const uint32_t proj_end = (num_indep == n) ? 63 : num_indep;
+      const uint64_t c = bdd_satcount_i64(fin, proj_end);
+      cnt = (proj_end == 63) ? c >> (63-n) : c;
+    }
+    count = std::make_unique<ArjunNS::FMpz>(mpz_class(cnt));
   }
 
   stats.buddy_num_bin_cls += num_bin;

@@ -445,7 +445,24 @@ public:
   }
 #ifdef BUDDY_ENABLED
   enum class BuddyOutcome { counted, gave_up, cut, declined };
-  BuddyOutcome buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes, uint32_t& cut);
+  BuddyOutcome buddy_count(const Comp& comp, FF& count, bool& unsat, uint32_t& nodes, uint32_t& cut);
+  // weighted counting, or a field other than the integers: count in the field
+  int buddy_field_path = -1;
+  FF buddy_field_count(int root, uint32_t counted);
+  const CMSat::Field* buddy_frec(int node, uint32_t depth);
+  const CMSat::Field* buddy_skip_prod(uint32_t a, uint32_t b);
+  int buddy_frank(int node) const;
+  vector<FF> buddy_fmemo;
+  vector<uint32_t> buddy_fstamp;
+  uint32_t buddy_fcur = 0;
+  uint32_t buddy_fcounted = 0;
+  FF buddy_fone;
+  FF buddy_fzero;
+  std::array<FF, 66> buddy_fscratch{};
+  std::array<FF, 64> buddy_sw{};
+  std::array<FF, 64*65> buddy_skipw{};
+  std::array<uint32_t, 64*65> buddy_skipw_stamp{};
+  vector<uint32_t> buddy_var_of_rank;
   uint32_t buddy_cut_width(uint32_t n);
   bool buddy_race_pick(int b);
   void buddy_race_buddy_sample(int b, uint64_t work, bool gave_up);

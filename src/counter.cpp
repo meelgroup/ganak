@@ -4703,7 +4703,6 @@ void buddy_err_handler(int e) {
   exit(EXIT_FAILURE);
 }
 
-bdd lit_bdd(const Lit l, const int level) { return l.sign() ? bdd_ithvar(level) : bdd_nithvar(level); }
 }
 #endif
 
@@ -5017,10 +5016,13 @@ void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
       if (nocc[i]) pos[i] = sum[i]/nocc[i];
       ord[i] = i;
     }
-    std::stable_sort(ord.begin(), ord.begin()+n, [&](uint32_t a, uint32_t b) {
+    // stable_sort's merge allocated a buffer every call: the index tie-break
+    // gives the same order
+    std::sort(ord.begin(), ord.begin()+n, [&](uint32_t a, uint32_t b) {
       const bool pa = a >= num_indep, pb = b >= num_indep;
       if (pa != pb) return pb;
-      return pos[a] < pos[b];
+      if (pos[a] != pos[b]) return pos[a] < pos[b];
+      return a < b;
     });
     for (uint32_t r = 0; r < n; r++) { rank[ord[r]] = (int)r; pos[ord[r]] = r; }
     const uint64_t s = span();
@@ -5234,28 +5236,46 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& un
     }
     stats.buddy_proj_comps++;
   }
+  // The C API, with a reference only on what must survive the next
+  // operation: the C++ wrapper's temporaries were 4% of a BuDDy-heavy run
   buddy_out_of_nodes = false;
-  bdd fin = bddtrue;
+  BDD fin_root = 1; // bddtrue: terminals need no reference
   for (uint32_t p = 0; p < num_cls; p++) {
     const uint32_t c = buddy_cl_order[p];
-    bdd cl = bddfalse;
     buddy_qlevels.clear();
+    buddy_cl_lv.clear();
     for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
       const uint32_t v = buddy_lits[k].var();
-      cl |= lit_bdd(buddy_lits[k], buddy_level[v]);
+      buddy_cl_lv.emplace_back(buddy_level[v], buddy_lits[k].sign());
       if (quant && v >= num_indep && buddy_last[v] == (int)p) {
         buddy_qlevels.push_back(buddy_level[v]);
         buddy_last[v] = -1;
       }
     }
-    if (buddy_qlevels.empty()) fin &= cl;
+    std::sort(buddy_cl_lv.begin(), buddy_cl_lv.end());
+    buddy_cl_levels.clear();
+    buddy_cl_pos.clear();
+    for (const auto& [lev, sign] : buddy_cl_lv) {
+      buddy_cl_levels.push_back(lev);
+      buddy_cl_pos.push_back(sign);
+    }
+    const BDD cl = bdd_addref(bdd_clause(buddy_cl_levels.data(), buddy_cl_pos.data(), (int)buddy_cl_lv.size()));
+    BDD next;
+    if (buddy_qlevels.empty()) next = bdd_apply(fin_root, cl, bddop_and);
     else {
-      const bdd vs = bdd_makesetpp(buddy_qlevels.data(), (int)buddy_qlevels.size());
-      fin = bdd_appex(fin, cl, bddop_and, vs);
+      const bdd vs = bdd_makeset(buddy_qlevels.data(), (int)buddy_qlevels.size());
+      next = bdd_appex(fin_root, cl, bddop_and, vs.id());
       stats.buddy_quantified += buddy_qlevels.size();
     }
+    bdd_addref(next);
+    bdd_delref(cl);
+    bdd_delref(fin_root);
+    fin_root = next;
     if (buddy_out_of_nodes) break;
   }
+  bdd fin = bdd_true();
+  if (!buddy_out_of_nodes) fin = bdd_fromroot(fin_root);
+  bdd_delref(fin_root);
   stats.buddy_max_table_used = std::max<uint64_t>(stats.buddy_max_table_used, bdd_getnodenum());
   stats.buddy_max_table_alloc = std::max<uint64_t>(stats.buddy_max_table_alloc, bdd_getallocnum());
   if (buddy_out_of_nodes) {

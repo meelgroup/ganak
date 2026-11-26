@@ -476,6 +476,9 @@ public:
   vector<int> buddy_glevel; // --buddyglobal 2: level of each var
   vector<int> buddy_last;
   vector<int> buddy_qlevels;
+  vector<std::pair<int, int>> buddy_cl_lv; // a clause's (level, positive) pairs
+  vector<int> buddy_cl_levels;
+  vector<int> buddy_cl_pos;
   vector<uint32_t> buddy_by_level;
   vector<uint32_t> vmap_rev;
   vector<Lit> buddy_lits; // clauses over the comp's local var indices

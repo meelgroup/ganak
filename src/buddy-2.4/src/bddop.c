@@ -542,6 +542,30 @@ BDD bdd_apply(BDD l, BDD r, int op)
 }
 
 
+/* The clause (OR) of k literals, built as a chain of nodes from the deepest
+   one up, without apply and its cache. levels[] must be strictly increasing;
+   pos[i] says if literal i is positive. */
+BDD bdd_clause(const int *levels, const int *pos, int k)
+{
+   BDD r;
+   int i;
+
+   if (k == 0)
+      return BDDZERO;
+   INITREF;
+   r = pos[k-1] ? bdd_makenode(levels[k-1], BDDZERO, BDDONE)
+                : bdd_makenode(levels[k-1], BDDONE, BDDZERO);
+   PUSHREF(r);
+   for (i = k-2 ; i >= 0 ; i--)
+   {
+      r = pos[i] ? bdd_makenode(levels[i], r, BDDONE)
+                 : bdd_makenode(levels[i], BDDONE, r);
+      PUSHREF(r);
+   }
+   checkresize();
+   return r;
+}
+
 static BDD apply_rec(BDD l, BDD r)
 {
    BddCacheData *entry;

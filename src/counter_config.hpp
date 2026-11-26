@@ -112,7 +112,7 @@ struct CounterConfiguration {
   uint64_t buddy_ratio = 20;
   uint64_t buddy_call_cost = 20;
   uint64_t buddy_explore = 256;
-  uint32_t buddy_force_iters = 20;
+  uint32_t buddy_force_iters = 3;
   int buddy_cache = 2000;
 #ifdef CHECK_COUNT
   int do_cube_check_count = 1;

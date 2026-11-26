@@ -123,6 +123,7 @@ extern bddCacheStat bddcachestats;
    /* Internal prototypes */
 static BDD    not_rec(BDD);
 static BDD    apply_rec(BDD, BDD);
+static BDD    and_rec(BDD, BDD);
 static BDD    ite_rec(BDD, BDD, BDD);
 static int    simplify_rec(BDD, BDD);
 static int    quant_rec(int);
@@ -524,7 +525,7 @@ BDD bdd_apply(BDD l, BDD r, int op)
 
       if (!firstReorder)
 	 bdd_disable_reorder();
-      res = apply_rec(l, r);
+      res = (op == bddop_and) ? and_rec(l, r) : apply_rec(l, r);
       if (!firstReorder)
 	 bdd_enable_reorder();
    }
@@ -564,6 +565,67 @@ BDD bdd_clause(const int *levels, const int *pos, int k)
    }
    checkresize();
    return r;
+}
+
+/* apply_rec for AND only: no switch on the global applyop at every step,
+   and the operands ordered, so AND(a,b) and AND(b,a) share a cache entry */
+static BDD and_rec(BDD l, BDD r)
+{
+   BddCacheData *entry;
+   BDD res;
+
+   if (l == r)
+      return l;
+   if (ISZERO(l)  ||  ISZERO(r))
+      return 0;
+   if (ISONE(l))
+      return r;
+   if (ISONE(r))
+      return l;
+   if (l > r)
+   {
+      const BDD t = l;
+      l = r;
+      r = t;
+   }
+
+   entry = BddCache_lookup(&applycache, APPLYHASH(l,r,bddop_and));
+   if (entry->a == l  &&  entry->b == r  &&  entry->c == bddop_and)
+   {
+#ifdef CACHESTATS
+      bddcachestats.opHit++;
+#endif
+      return entry->r.res;
+   }
+#ifdef CACHESTATS
+   bddcachestats.opMiss++;
+#endif
+
+   if (LEVEL(l) == LEVEL(r))
+   {
+      PUSHREF( and_rec(LOW(l), LOW(r)) );
+      PUSHREF( and_rec(HIGH(l), HIGH(r)) );
+      res = bdd_makenode(LEVEL(l), READREF(2), READREF(1));
+   }
+   else if (LEVEL(l) < LEVEL(r))
+   {
+      PUSHREF( and_rec(LOW(l), r) );
+      PUSHREF( and_rec(HIGH(l), r) );
+      res = bdd_makenode(LEVEL(l), READREF(2), READREF(1));
+   }
+   else
+   {
+      PUSHREF( and_rec(l, LOW(r)) );
+      PUSHREF( and_rec(l, HIGH(r)) );
+      res = bdd_makenode(LEVEL(r), READREF(2), READREF(1));
+   }
+   POPREF(2);
+
+   entry->a = l;
+   entry->b = r;
+   entry->c = bddop_and;
+   entry->r.res = res;
+   return res;
 }
 
 static BDD apply_rec(BDD l, BDD r)

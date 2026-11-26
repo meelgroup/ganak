@@ -4804,9 +4804,11 @@ bool Counter::try_buddy() {
   bs.counted++;
   bs.bdd_nodes += nodes;
   stats.buddy_unsat += unsat;
-  if (conf.do_use_cache) comp_manager->save_count(index, count);
+  // the integer path fills buddy_int_count, which the cache copies
+  const FF& cnt = buddy_field_path ? count : buddy_int_count;
+  if (conf.do_use_cache) comp_manager->save_count(index, cnt);
   // weighted, a zero count need not be UNSAT: count_loop's zero-branch SAT check sorts it out
-  if (!unsat) parent.include_solution(count);
+  if (!unsat) parent.include_solution(cnt);
   else parent.mark_branch_unsat();
   parent.next_unproc_comp();
   return true;
@@ -4986,32 +4988,36 @@ void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
   std::array<uint32_t, 64> ord;
   std::array<int, 64> rank;
   for (uint32_t i = 0; i < n; i++) { pos[i] = i; rank[i] = (int)i; }
-  auto span = [&]() {
-    uint64_t tot = 0;
-    for (uint32_t c = 0; c < num_cls; c++) {
-      int lo = INT_MAX, hi = 0;
-      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
-        lo = std::min(lo, rank[buddy_lits[k].var()]);
-        hi = std::max(hi, rank[buddy_lits[k].var()]);
-      }
-      tot += hi-lo;
-    }
-    return tot;
-  };
-  uint64_t best = span();
   for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)i;
+  uint64_t best = std::numeric_limits<uint64_t>::max();
   uint32_t no_gain = 0;
-  for (uint32_t iter = 0; iter < conf.buddy_force_iters && no_gain < 2; iter++) {
+  // Each pass measures the span of the current order (pos is its rank) and
+  // gathers the clauses' centres of gravity for the next one
+  for (uint32_t iter = 0; ; iter++) {
+    uint64_t span = 0;
     for (uint32_t i = 0; i < n; i++) { sum[i] = 0; nocc[i] = 0; }
     for (uint32_t c = 0; c < num_cls; c++) {
       double cog = 0;
-      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) cog += pos[buddy_lits[k].var()];
+      int lo = INT_MAX, hi = 0;
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+        const uint32_t v = buddy_lits[k].var();
+        cog += pos[v];
+        lo = std::min(lo, rank[v]);
+        hi = std::max(hi, rank[v]);
+      }
+      span += hi-lo;
       cog /= (buddy_cl_start[c+1]-buddy_cl_start[c]);
       for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
         sum[buddy_lits[k].var()] += cog;
         nocc[buddy_lits[k].var()]++;
       }
     }
+    if (span < best) {
+      best = span;
+      no_gain = 0;
+      for (uint32_t i = 0; i < n; i++) buddy_level[i] = rank[i];
+    } else no_gain++;
+    if (iter == conf.buddy_force_iters || no_gain >= 2) break;
     for (uint32_t i = 0; i < n; i++) {
       if (nocc[i]) pos[i] = sum[i]/nocc[i];
       ord[i] = i;
@@ -5025,12 +5031,6 @@ void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
       return a < b;
     });
     for (uint32_t r = 0; r < n; r++) { rank[ord[r]] = (int)r; pos[ord[r]] = r; }
-    const uint64_t s = span();
-    if (s < best) {
-      best = s;
-      no_gain = 0;
-      for (uint32_t i = 0; i < n; i++) buddy_level[i] = rank[i];
-    } else no_gain++;
   }
 }
 
@@ -5206,8 +5206,11 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& un
   }
 
   buddy_order(n, num_indep);
-  cut = buddy_cut_width(n);
-  if (cut > conf.buddy_max_cut) return BuddyOutcome::cut;
+  // only for --buddymaxcut and the verb 2 histogram
+  if (conf.buddy_max_cut < 64 || conf.verb >= 2) {
+    cut = buddy_cut_width(n);
+    if (cut > conf.buddy_max_cut) return BuddyOutcome::cut;
+  }
   const uint32_t num_cls = buddy_cl_start.size()-1;
   buddy_cl_order.resize(num_cls);
   std::iota(buddy_cl_order.begin(), buddy_cl_order.end(), 0);
@@ -5220,8 +5223,10 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& un
         top = std::min(top, buddy_level[buddy_lits[k].var()]);
       buddy_cl_top[c] = top;
     }
-    std::stable_sort(buddy_cl_order.begin(), buddy_cl_order.end(),
-        [&](uint32_t a, uint32_t b) { return buddy_cl_top[a] > buddy_cl_top[b]; });
+    std::sort(buddy_cl_order.begin(), buddy_cl_order.end(), [&](uint32_t a, uint32_t b) {
+      if (buddy_cl_top[a] != buddy_cl_top[b]) return buddy_cl_top[a] > buddy_cl_top[b];
+      return a < b;
+    });
   }
 
   // Early quantification: a non-indep var is existentially quantified (in
@@ -5318,7 +5323,8 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& un
       const uint64_t c = bdd_satcount_i64(fin, proj_end);
       cnt = (proj_end == 63) ? c >> (63-n) : c;
     }
-    count = std::make_unique<ArjunNS::FMpz>(mpz_class(cnt));
+    if (buddy_int_count == nullptr) buddy_int_count = std::make_unique<ArjunNS::FMpz>(0);
+    static_cast<ArjunNS::FMpz&>(*buddy_int_count).val = (unsigned long)cnt;
   }
 
   stats.buddy_num_bin_cls += num_bin;

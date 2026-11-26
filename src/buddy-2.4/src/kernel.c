@@ -139,7 +139,7 @@ static char *errorstrings[BDD_ERRNUM] =
 
 /*=== OTHER INTERNAL DEFINITIONS =======================================*/
 
-#define NODEHASH(lvl,l,h) (TRIPLE(lvl,l,h) % bddnodesize)
+#define NODEHASH(lvl,l,h) (bdd_fastrange(TRIPLE(lvl,l,h), (unsigned int)bddnodesize))
 
 
 /*************************************************************************
@@ -1261,7 +1261,7 @@ int bdd_makenode(unsigned int level, int low, int high)
    register unsigned int hash;
    register int res;
 
-#ifdef CACHESTATS
+#ifdef CACHESTATS_FULL
    bddcachestats.uniqueAccess++;
 #endif
 
@@ -1277,20 +1277,20 @@ int bdd_makenode(unsigned int level, int low, int high)
    {
       if (LEVEL(res) == level  &&  LOW(res) == low  &&  HIGH(res) == high)
       {
-#ifdef CACHESTATS
+#ifdef CACHESTATS_FULL
 	 bddcachestats.uniqueHit++;
 #endif
 	 return res;
       }
 
       res = bddnodes[res].next;
-#ifdef CACHESTATS
+#ifdef CACHESTATS_FULL
       bddcachestats.uniqueChain++;
 #endif
    }
 
       /* No existing node -> build one */
-#ifdef CACHESTATS
+#ifdef CACHESTATS_FULL
    bddcachestats.uniqueMiss++;
 #endif
 

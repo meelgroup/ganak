@@ -448,6 +448,7 @@ public:
   BuddyOutcome buddy_count(const Comp& comp, FF& count, bool& unsat, uint32_t& nodes, uint32_t& cut);
   // weighted counting, or a field other than the integers: count in the field
   int buddy_field_path = -1;
+  FF buddy_int_count; // the integer path's count, reused
   FF buddy_field_count(int root, uint32_t counted);
   const CMSat::Field* buddy_frec(int node, uint32_t depth);
   const CMSat::Field* buddy_skip_prod(uint32_t a, uint32_t b);

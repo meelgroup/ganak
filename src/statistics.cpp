@@ -76,7 +76,8 @@ void DataAndStatistics::print_buddy() const {
     << " | GCs " << H::human(buddy_gc) << " (" << H::human_time(buddy_gc_time) << ")"
     << " | op cache hit " << std::fixed << setprecision(1)
     << 100.0*safe_div(buddy_op_hit, buddy_op_hit+buddy_op_miss) << "%"
-    << " | unique hit " << 100.0*safe_div(buddy_unique_hit, buddy_unique_hit+buddy_unique_miss) << "%");
+    << (buddy_unique_hit+buddy_unique_miss ? " | unique hit " : "")
+    << (buddy_unique_hit+buddy_unique_miss ? std::to_string(100.0*safe_div(buddy_unique_hit, buddy_unique_hit+buddy_unique_miss)) + "%" : std::string()));
   buddy_line("counted comps avg vars/long/bin " << setprecision(1)
     << safe_div(buddy_num_vars, buddy_counted) << " / "
     << safe_div(buddy_num_long_cls, buddy_counted) << " / "
@@ -121,7 +122,7 @@ void DataAndStatistics::print_buddy() const {
       << 100.0*safe_div(buddy_cut_gave_up[c], buddy_cut_calls[c]) << "% gave up, "
       << H::human(safe_div(buddy_cut_work[c], buddy_cut_calls[c])) << " work/try |";
   }
-  buddy_line("by cut width:" << cuts.str());
+  if (!cuts.str().empty()) buddy_line("by cut width:" << cuts.str());
 }
 
 

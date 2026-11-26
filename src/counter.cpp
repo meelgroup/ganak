@@ -1533,6 +1533,8 @@ void Counter::decide_lit() {
   if (buddy_pending_bucket >= 0) {
     decisions.top().buddy_bucket = (int8_t)buddy_pending_bucket;
     decisions.top().buddy_work_start = buddy_work_now();
+    if (buddy_snap.size() < decisions.size()) buddy_snap.resize(decisions.size());
+    buddy_snap[decisions.size()-1] = {stats.work_vec(), std::chrono::steady_clock::now()};
     buddy_pending_bucket = -1;
   }
 
@@ -1647,6 +1649,7 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
   double br_min_td = 1e9;
   uint32_t br_td_ties = 0;
 
+  stats.work_branch += comp_manager->get_super_comp(decisions.top()).nVars();
   all_vars_in_comp(comp_manager->get_super_comp(decisions.top()), it) {
     const uint32_t v = *it;
     // Update at[v] for ALL vars in the component (including already-set ones) so that
@@ -2757,6 +2760,8 @@ bool Counter::propagate(bool out_of_order) {
   confl = Antecedent();
   debug_print("qhead in propagate(): " << qhead << " trail sz: " << trail.size() << " dec lev: " << dec_level() << " trail follows.");
   VERBOSE_DEBUG_DO(print_trail());
+  uint64_t prop_cl = 0;
+  const uint32_t qhead_start = qhead;
   for (; qhead < trail.size(); qhead++) {
     const Lit plit = trail[qhead].neg();
     const int32_t lev = var(plit).decision_level;
@@ -2801,6 +2806,7 @@ bool Counter::propagate(bool out_of_order) {
 
       const auto ofs = it->ofs;
       Clause& c = *alloc->ptr(ofs);
+      prop_cl++;
       if (c[0] == plit) { std::swap(c[0], c[1]); }
 
 #ifdef VERBOSE_DEBUG
@@ -2875,6 +2881,8 @@ bool Counter::propagate(bool out_of_order) {
     });
   CHECK_PROPAGATED_DO(if (confl.isNull()) check_all_propagated_conflicted());
   debug_print("After propagate, qhead is: " << qhead << " conflict: " << std::boolalpha << !confl.isNull());
+  stats.work_prop_cl += prop_cl;
+  stats.work_prop += qhead - qhead_start;
   return confl.isNull();
 }
 
@@ -4727,7 +4735,7 @@ bool Counter::try_buddy() {
     bdd_setvarnum((int)nVars()+1);
   }
   buddy_stats = &stats;
-  const int b = DataAndStatistics::buddy_bucket(n);
+  const int b = DataAndStatistics::buddy_bucket(n, comp.num_long_cls(), conf.buddy_cost == 3);
   auto& bs = stats.buddy_b[b];
   bs.seen++;
   // after a give-up, its children usually give up too: back off per size bucket
@@ -4749,6 +4757,11 @@ bool Counter::try_buddy() {
   bddCacheStat cs;
   bdd_cachestats(&cs);
   const uint64_t op_miss_before = cs.opMiss;
+  bddStat ks;
+  bdd_stats(&ks);
+  const long produced_before = ks.produced;
+  const uint64_t work_before = buddy_work_now();
+  const auto wv_before = stats.work_vec();
   stats.buddy_called++;
   bs.called++;
   bs.long_cls += comp.num_long_cls();
@@ -4757,6 +4770,9 @@ bool Counter::try_buddy() {
   uint32_t nodes = 0;
   uint32_t cut = 0;
   const BuddyOutcome out = buddy_count(comp, count, unsat, nodes, cut);
+  bdd_stats(&ks);
+  stats.work_bdd_produced += ks.produced - produced_before;
+  stats.work_bdd_lits += buddy_lits.size() + n;
   bdd_cachestats(&cs);
   const uint64_t work = cs.opMiss - op_miss_before;
   stats.buddy_op_hit = cs.opHit;
@@ -4769,7 +4785,9 @@ bool Counter::try_buddy() {
   const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   stats.buddy_time += t;
   bs.time += t;
-  const uint64_t race_cost = work + conf.buddy_call_cost;
+  const uint64_t race_cost = conf.buddy_cost ? buddy_work_now() - work_before : work + conf.buddy_call_cost;
+  const auto wv_after = stats.work_vec();
+  for (int i = 0; i < DataAndStatistics::nwork; i++) bs.buddy_w[i] += wv_after[i] - wv_before[i];
   if (out != BuddyOutcome::cut && out != BuddyOutcome::declined) {
     const int cb = std::min<int>(cut/4, DataAndStatistics::buddy_ncuts-1);
     stats.buddy_cut_calls[cb]++;
@@ -4832,8 +4850,16 @@ bool Counter::buddy_race_pick(const int b) {
   r.picks++;
   if (r.buddy_n < 8) return true;
   if (r.dpll_n < 8) return r.picks & 1;
-  bool pick = bs.race_buddy + bs.race_giveup * bs.race_dpll < bs.race_dpll;
-  const uint64_t every = (r.picks < 4096) ? 32 : conf.buddy_explore;
+  const double eb = bs.race_buddy + bs.race_giveup * bs.race_dpll;
+  bool pick = eb < bs.race_dpll;
+  uint64_t every = (r.picks < 4096) ? 32 : conf.buddy_explore;
+  // exploring the loser costs (ratio-1)/every of the bucket's work: keep that
+  // under --buddyexplorecost per mille
+  if (r.picks >= 4096 && every && conf.buddy_explore_cost) {
+    const double lo = std::max(std::min(eb, bs.race_dpll), 1.0);
+    const double ratio = std::max(eb, bs.race_dpll) / lo;
+    every = std::max<uint64_t>(every, (uint64_t)std::min(ratio * 1000.0 / (double)conf.buddy_explore_cost, (double)(1 << 20)));
+  }
   if (every && r.picks % every == 0) pick = !pick;
   return pick;
 }
@@ -4854,6 +4880,10 @@ void Counter::buddy_race_dpll_sample(const StackLevel& lev) {
   r.dpll_n++;
   bs.dpll_samples++;
   bs.dpll_work += cost;
+  const auto& snap = buddy_snap[decisions.size()-1];
+  const auto now = stats.work_vec();
+  for (int i = 0; i < DataAndStatistics::nwork; i++) bs.dpll_w[i] += now[i] - snap.w[i];
+  bs.dpll_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - snap.t).count();
   race_update(bs.race_dpll, r.dpll_n, cost);
 }
 
@@ -5083,6 +5113,7 @@ const CMSat::Field* Counter::buddy_skip_prod(const uint32_t a, const uint32_t b)
   if (slot == nullptr) slot = prev->dup();
   else *slot = *prev;
   *slot *= *buddy_sw[b-1];
+  stats.work_bdd_fops += 2;
   buddy_skipw_stamp[at] = buddy_fcur;
   return slot.get();
 }
@@ -5107,6 +5138,7 @@ const CMSat::Field* Counter::buddy_frec(const int node, const uint32_t depth) {
     *scratch *= *buddy_skip_prod(r+1, std::min<uint32_t>(buddy_frank(child), buddy_fcounted));
     if (weighted()) *scratch *= *get_weight(Lit(v, sign));
     *slot += *scratch;
+    stats.work_bdd_fops += 4;
   }
   buddy_fstamp[node] = buddy_fcur;
   return slot.get();
@@ -6034,6 +6066,7 @@ void Counter::reactivate_comps_and_backtrack_trail([[maybe_unused]] bool check_w
   VERY_SLOW_DEBUG_DO(if (check_ws && !check_watchlists()) {
       print_trail(false, false);assert(false);});
   if (!sat_mode()) comp_manager->clean_remain_comps_of(decisions.top());
+  stats.work_bt += trail.size() - keep_from;
   trail.resize(jt - trail.begin());
   if (bce) bce->backtrack(keep_from);
   if (dec_level() == 0) qhead = 0;

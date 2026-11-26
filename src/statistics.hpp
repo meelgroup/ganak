@@ -155,17 +155,44 @@ public:
   uint64_t buddy_max_table_alloc = 0;
   // BuDDy work: operator cache misses, i.e. apply recursion steps that did work
   uint64_t buddy_work = 0;
+  // Deterministic work counters, the race's cost model
+  uint64_t work_prop = 0;      // lits propagated
+  uint64_t work_prop_cl = 0;   // long clauses dereferenced in propagation
+  uint64_t work_ana = 0;       // vars, bin and long occurrences scanned by record_comp
+  uint64_t work_comp = 0;      // vars + long cls of the comps made (packing, hashing)
+  uint64_t work_setup = 0;     // vars + long cls of the super comps analysed
+  uint64_t work_bt = 0;        // trail entries walked in backtracking
+  uint64_t work_branch = 0;    // vars scanned by find_best_branch
+  uint64_t work_bdd_produced = 0; // BuDDy nodes made
+  uint64_t work_bdd_lits = 0;  // lits + vars collected for BuDDy (clause collection, FORCE)
+  uint64_t work_bdd_fops = 0;  // field ops of BuDDy's field-valued count
+  // field ops of branching: about one per cache lookup and two per decision
+  uint64_t work_fops() const { return num_cache_look_ups + 2*decisions; }
+  static constexpr int nwork = 13;
+  using WorkVec = std::array<uint64_t, nwork>;
+  static const char* work_name(int i) {
+    static const char* n[nwork] = {"prop", "propcl", "ana", "comp", "setup", "bt", "branch",
+      "confl", "bddop", "bddnode", "bddlits", "fops", "bddfops"};
+    return n[i];
+  }
+  WorkVec work_vec() const {
+    return {work_prop, work_prop_cl, work_ana, work_comp, work_setup, work_bt, work_branch,
+      conflicts, buddy_work, work_bdd_produced, work_bdd_lits, work_fops(), work_bdd_fops};
+  }
   uint64_t buddy_cut_skipped = 0;
   uint64_t buddy_raced_dpll = 0;
   uint64_t buddy_backoff_skipped = 0;
 
-  static constexpr int buddy_nbuckets = 8;
-  static int buddy_bucket(uint32_t n) {
-    return n < 6 ? 0 : n < 8 ? 1 : n < 12 ? 2 : n < 16 ? 3 : n < 24 ? 4 : n < 32 ? 5 : n < 48 ? 6 : 7;
+  // by size, and with --buddycost 3 also by long clauses (0-2, 3-6, 7+)
+  static constexpr int buddy_nbuckets = 24;
+  static int buddy_bucket(uint32_t n, uint32_t nlong, bool split) {
+    const int s = n < 6 ? 0 : n < 8 ? 1 : n < 12 ? 2 : n < 16 ? 3 : n < 24 ? 4 : n < 32 ? 5 : n < 48 ? 6 : 7;
+    return 3*s + (split ? (nlong <= 2 ? 0 : nlong <= 6 ? 1 : 2) : 0);
   }
-  static const char* buddy_bucket_name(int b) {
-    static const char* names[buddy_nbuckets] = {"4-5", "6-7", "8-11", "12-15", "16-23", "24-31", "32-47", "48-61"};
-    return names[b];
+  static std::string buddy_bucket_name(int b, bool split) {
+    static const char* names[8] = {"4-5", "6-7", "8-11", "12-15", "16-23", "24-31", "32-47", "48-61"};
+    static const char* lnames[3] = {"/L0-2", "/L3-6", "/L7+"};
+    return std::string(names[b/3]) + (split ? lnames[b%3] : "");
   }
   struct BuddyBucket {
     uint64_t seen = 0;            // comps of this size that reached the route choice
@@ -185,6 +212,10 @@ public:
     double race_buddy = 0;        // the race's current estimates
     double race_dpll = 0;
     double race_giveup = 0;
+    // for calibrating the costs offline: the work counters' deltas and the
+    // time, summed over the branched comps sampled and over the BuDDy calls
+    WorkVec dpll_w{}, buddy_w{};
+    double dpll_time = 0;
   };
   std::array<BuddyBucket, buddy_nbuckets> buddy_b{};
   // counted comps by the order's cut width: 0-3, 4-7, ... 28+

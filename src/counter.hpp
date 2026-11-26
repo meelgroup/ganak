@@ -441,13 +441,28 @@ public:
   int buddy_pending_bucket = -1;
   void buddy_race_dpll_sample(const StackLevel& lev);
   uint64_t buddy_work_now() const {
-    return stats.decisions*conf.buddy_ratio + stats.buddy_work + stats.buddy_called*conf.buddy_call_cost;
+    if (!conf.buddy_cost)
+      return stats.decisions*conf.buddy_ratio + stats.buddy_work + stats.buddy_called*conf.buddy_call_cost;
+    const bool reduced = conf.buddy_cost == 2;
+    const auto& w = reduced ? conf.wc_reduced : conf.wc_full;
+    const auto v = stats.work_vec();
+    uint64_t s = 0;
+    for (int i = 0; i < DataAndStatistics::nwork-2; i++) s += w[i]*v[i];
+    const uint64_t fw = buddy_field_path <= 0 ? w[DataAndStatistics::nwork-1]
+      : reduced ? conf.wc_fop_field_reduced : conf.wc_fop_field;
+    return s + (v[DataAndStatistics::nwork-2] + v[DataAndStatistics::nwork-1])*fw;
   }
+  // per decision level: the work counters and the time when a raced comp's branching started
+  struct BuddySnap {
+    DataAndStatistics::WorkVec w;
+    std::chrono::steady_clock::time_point t;
+  };
+  vector<BuddySnap> buddy_snap;
+  // weighted counting, or a field other than the integers: count in the field
+  int buddy_field_path = -1;
 #ifdef BUDDY_ENABLED
   enum class BuddyOutcome { counted, gave_up, cut, declined };
   BuddyOutcome buddy_count(const Comp& comp, FF& count, bool& unsat, uint32_t& nodes, uint32_t& cut);
-  // weighted counting, or a field other than the integers: count in the field
-  int buddy_field_path = -1;
   FF buddy_int_count; // the integer path's count, reused
   FF buddy_field_count(int root, uint32_t counted);
   const CMSat::Field* buddy_frec(int node, uint32_t depth);

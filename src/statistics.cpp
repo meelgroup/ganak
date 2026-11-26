@@ -92,7 +92,7 @@ void DataAndStatistics::print_buddy() const {
       << " | non-indep vars quantified early " << H::human(buddy_quantified)
       << " | BCE-removed bins skipped " << H::human(buddy_bce_skipped));
 
-  buddy_line(COLCYN << std::left << setw(6) << "vars" << std::right
+  buddy_line(COLCYN << std::left << setw(10) << "vars" << std::right
     << setw(8) << "seen" << setw(8) << "->dpll" << setw(8) << "tried" << setw(8) << "counted"
     << setw(8) << "gaveup" << setw(8) << "wide" << setw(6) << "long" << setw(6) << "cut"
     << setw(9) << "us/try" << setw(9) << "work/try" << setw(10) << "dpll/comp"
@@ -103,7 +103,7 @@ void DataAndStatistics::print_buddy() const {
     std::string use = "-";
     if (conf.buddy_race && x.dpll_samples >= 8 && x.called >= 8)
       use = (x.race_buddy + x.race_giveup*x.race_dpll < x.race_dpll) ? "bdd" : "branch";
-    buddy_line(std::left << setw(6) << buddy_bucket_name(b) << std::right
+    buddy_line(std::left << setw(10) << buddy_bucket_name(b, conf.buddy_cost == 3) << std::right
       << setw(8) << H::human(x.seen) << setw(8) << H::human(x.raced_dpll)
       << setw(8) << H::human(x.called) << setw(8) << H::human(x.counted)
       << setw(8) << H::human(x.gave_up) << setw(8) << H::human(x.cut_skipped)
@@ -123,6 +123,30 @@ void DataAndStatistics::print_buddy() const {
       << H::human(safe_div(buddy_cut_work[c], buddy_cut_calls[c])) << " work/try |";
   }
   if (!cuts.str().empty()) buddy_line("by cut width:" << cuts.str());
+
+  // Raw sums for calibrating the race's costs offline from the logs
+  if (conf.buddy_cost) {
+    const auto& w = (conf.buddy_cost == 2) ? conf.wc_reduced : conf.wc_full;
+    std::ostringstream ws;
+    ws << "cost " << conf.buddy_cost << ", cycles per unit:";
+    for (int i = 0; i < nwork; i++) ws << " " << work_name(i) << "=" << w[i];
+    ws << " field fops=" << (conf.buddy_cost == 2 ? conf.wc_fop_field_reduced : conf.wc_fop_field);
+    verb_print(1, "[buddy-raw] " << ws.str());
+  }
+  for (int b = 0; b < buddy_nbuckets; b++) {
+    const auto& x = buddy_b[b];
+    for (const bool dpll : {true, false}) {
+      const uint64_t n = dpll ? x.dpll_samples : x.called;
+      if (n == 0) continue;
+      std::ostringstream l;
+      l << buddy_bucket_name(b, conf.buddy_cost == 3) << " " << (dpll ? "dpll" : "bdd")
+        << " n=" << n << " t=" << std::scientific << setprecision(4) << (dpll ? x.dpll_time : x.time)
+        << std::defaultfloat;
+      const auto& v = dpll ? x.dpll_w : x.buddy_w;
+      for (int i = 0; i < nwork; i++) l << " " << work_name(i) << "=" << v[i];
+      verb_print(1, "[buddy-raw] " << l.str());
+    }
+  }
 }
 
 
@@ -209,6 +233,13 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
     << setprecision(2));
   stat_line("comps recordK/non-reset ratio  ", << comps_recorded/1000 << " / "
         << safe_div(comps_non_reset, comps_reset+comps_non_reset));
+  stat_line("work prop/cl/ana/cmp/sup/bt/br  ", << human(work_prop) << " / " << human(work_prop_cl)
+        << " / " << human(work_ana) << " / " << human(work_comp) << " / " << human(work_setup)
+        << " / " << human(work_bt) << " / " << human(work_branch));
+  if (buddy_called > 0)
+    stat_line("work bdd produced/lits/opmiss   ", << human(work_bdd_produced) << " / "
+        << human(work_bdd_lits) << " / " << human(buddy_work));
+  stat_line("work fops branching/bdd         ", << human(work_fops()) << " / " << human(work_bdd_fops));
   if (bce_init_time > 0 || bce_blocked > 0)
     stat_line("bce blockedK/movesK/pops/reproc/T ", << bce_blocked/1000 << " / "
       << bce_moves/1000 << " / " << bce_pops << " / " << bce_reproc << " / " << bce_init_time);

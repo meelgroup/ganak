@@ -16,7 +16,7 @@ rm -rf deps
 rm -rf _deps
 SAT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 echo "solvers dir: $SAT_DIR"
-cmake -DENABLE_TESTING=ON \
+cmake -DENABLE_TESTING=ON -DBUDDY=ON \
     -Dcadical_DIR="${SAT_DIR}/cadical/build" \
     -Dcadiback_DIR="${SAT_DIR}/cadiback/build" \
     -Dcryptominisat5_DIR="${SAT_DIR}/cryptominisat/build" \

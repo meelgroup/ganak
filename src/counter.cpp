@@ -4835,6 +4835,7 @@ bool Counter::try_buddy() {
 #endif
 }
 
+#ifdef BUDDY_ENABLED
 // The cost race: per size bucket, the expected cost of trying BuDDy (its work,
 // plus branching after a give-up) against the measured cost of branching.
 // Both in BuDDy work units, a decision being --buddyratio of them, so the
@@ -4886,6 +4887,9 @@ void Counter::buddy_race_dpll_sample(const StackLevel& lev) {
   bs.dpll_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - snap.t).count();
   race_update(bs.race_dpll, r.dpll_n, cost);
 }
+#else
+void Counter::buddy_race_dpll_sample(const StackLevel&) {}
+#endif
 
 #ifdef BUDDY_ENABLED
 // Levels for the comp's local vars 0..n-1 (the comp's order: indep vars first).

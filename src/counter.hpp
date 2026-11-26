@@ -441,6 +441,11 @@ public:
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_skip{};
   void buddy_order(uint32_t n, uint32_t num_indep);
   void buddy_order_force(uint32_t n, uint32_t num_indep);
+  void buddy_global_force();
+  vector<int> buddy_glevel; // --buddyglobal 2: level of each var
+  vector<int> buddy_last;
+  vector<int> buddy_qlevels;
+  vector<uint32_t> buddy_by_level;
   vector<uint32_t> vmap_rev;
   vector<Lit> buddy_lits; // clauses over the comp's local var indices
   vector<uint32_t> buddy_cl_start;

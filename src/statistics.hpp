@@ -140,6 +140,9 @@ public:
   double buddy_time_counted = 0;
   double buddy_time_gave_up = 0;
   uint64_t buddy_gc = 0;
+  uint64_t buddy_proj_comps = 0;
+  uint64_t buddy_quantified = 0;
+  uint64_t buddy_bce_skipped = 0;
   uint64_t buddy_op_hit = 0;
   uint64_t buddy_op_miss = 0;
   uint64_t buddy_unique_hit = 0;

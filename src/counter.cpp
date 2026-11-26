@@ -4754,10 +4754,12 @@ bool Counter::try_buddy() {
 void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
   buddy_level.resize(n);
   if (conf.buddy_global) {
-    // level = var id for the whole run, so BDDs of different comps share nodes
-    // and operator cache entries
+    // one level per var for the whole run, so BDDs of different comps share
+    // nodes and operator cache entries
     const uint32_t* vars = comp_manager->at(decisions.top().curr_remain_comp())->vars_begin();
-    for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)vars[i];
+    if (conf.buddy_global == 2 && buddy_glevel.empty()) buddy_global_force();
+    for (uint32_t i = 0; i < n; i++)
+      buddy_level[i] = (conf.buddy_global == 2) ? buddy_glevel[vars[i]] : (int)vars[i];
     return;
   }
   if (conf.buddy_order < 2) {
@@ -4791,6 +4793,77 @@ void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
     alive &= ~(1ULL << best);
     buddy_level[best] = (int)(n-1-pos);
   }
+}
+
+// FORCE over the whole formula, once: the global levels of --buddyglobal 2.
+// Indep vars stay above non-indep ones, as the projected satcount needs.
+void Counter::buddy_global_force() {
+  const uint32_t nv = nVars()+1;
+  vector<uint32_t> lits;
+  vector<uint32_t> start{0};
+  const auto& ana = comp_manager->get_ana();
+  for (uint32_t id = 1; id < ana.get_max_clid(); id++) {
+    for (const Lit l : ana.long_cl_lits(id)) lits.push_back(l.var());
+    start.push_back(lits.size());
+  }
+  for (uint32_t v = 1; v < nv; v++) {
+    const Lit l(v, false);
+    for (const Lit lit : {l, l.neg()})
+      for (const auto& w : watches[lit].binaries) {
+        if (!w.irred() || w.lit() < lit) continue;
+        lits.push_back(v);
+        lits.push_back(w.lit().var());
+        start.push_back(lits.size());
+      }
+  }
+  const uint32_t num_cls = start.size()-1;
+  vector<double> pos(nv), sum(nv);
+  vector<uint32_t> nocc(nv), ord(nv-1);
+  vector<int> rank(nv);
+  for (uint32_t v = 0; v < nv; v++) { pos[v] = v; rank[v] = (int)v; }
+  auto span = [&]() {
+    uint64_t tot = 0;
+    for (uint32_t c = 0; c < num_cls; c++) {
+      int lo = INT_MAX, hi = 0;
+      for (uint32_t k = start[c]; k < start[c+1]; k++) {
+        lo = std::min(lo, rank[lits[k]]);
+        hi = std::max(hi, rank[lits[k]]);
+      }
+      tot += hi-lo;
+    }
+    return tot;
+  };
+  buddy_glevel.assign(nv, 0);
+  auto take = [&]() { for (uint32_t v = 1; v < nv; v++) buddy_glevel[v] = rank[v]-1; };
+  std::iota(ord.begin(), ord.end(), 1);
+  // var ids already put the indep vars first
+  take();
+  uint64_t best = span();
+  const uint64_t span0 = best;
+  uint32_t no_gain = 0;
+  uint32_t iters = 0;
+  for (; iters < conf.buddy_force_iters && no_gain < 2; iters++) {
+    std::fill(sum.begin(), sum.end(), 0.0);
+    std::fill(nocc.begin(), nocc.end(), 0);
+    for (uint32_t c = 0; c < num_cls; c++) {
+      double cog = 0;
+      for (uint32_t k = start[c]; k < start[c+1]; k++) cog += pos[lits[k]];
+      cog /= (start[c+1]-start[c]);
+      for (uint32_t k = start[c]; k < start[c+1]; k++) { sum[lits[k]] += cog; nocc[lits[k]]++; }
+    }
+    for (uint32_t v = 1; v < nv; v++) if (nocc[v]) pos[v] = sum[v]/nocc[v];
+    std::stable_sort(ord.begin(), ord.end(), [&](uint32_t a, uint32_t b) {
+      const bool pa = a >= indep_support_end, pb = b >= indep_support_end;
+      if (pa != pb) return pb;
+      return pos[a] < pos[b];
+    });
+    for (uint32_t r = 0; r < nv-1; r++) { rank[ord[r]] = (int)r+1; pos[ord[r]] = r+1; }
+    const uint64_t s = span();
+    if (s < best) { best = s; no_gain = 0; take(); }
+    else no_gain++;
+  }
+  verb_print(1, "[buddy] global FORCE order over " << nv-1 << " vars, " << num_cls
+    << " cls: span " << span0 << " -> " << best << " in " << iters << " iters");
 }
 
 // FORCE (Aloul, Markov, Sakallah 2003): move every var to the mean position
@@ -4892,12 +4965,17 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
       const Lit l(vars[i], sign);
       for (const auto& w : watches[l].binaries) {
         if (!w.irred() || w.lit() < l || val(w.lit()) == T_TRI) continue;
-        const int j = local(w.lit().var());
-        // An unassigned partner outside the comp: BCE removed the clause. A
-        // blocked binary inside the comp does not change its projected count.
-        if (val(w.lit()) == F_TRI || j < 0) {
+        if (val(w.lit()) == F_TRI) {
           stats.buddy_declined++;
           return false;
+        }
+        // An unassigned partner outside the comp: BCE removed the clause, and
+        // the analyzer left it out of the comp, so skip it too. A blocked
+        // binary inside the comp does not change its projected count.
+        const int j = local(w.lit().var());
+        if (j < 0) {
+          stats.buddy_bce_skipped++;
+          continue;
         }
         buddy_lits.emplace_back(i, sign);
         buddy_lits.emplace_back((uint32_t)j, w.lit().sign());
@@ -4929,13 +5007,38 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
         [&](uint32_t a, uint32_t b) { return buddy_cl_top[a] > buddy_cl_top[b]; });
   }
 
+  // Early quantification: a non-indep var is existentially quantified (in
+  // the same pass as the AND, bdd_appex) by the last clause that has it.
+  const bool quant = conf.buddy_quant && num_indep < n;
+  if (quant) {
+    buddy_last.assign(n, -1);
+    for (uint32_t p = 0; p < num_cls; p++) {
+      const uint32_t c = buddy_cl_order[p];
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++)
+        buddy_last[buddy_lits[k].var()] = (int)p;
+    }
+    stats.buddy_proj_comps++;
+  }
   buddy_out_of_nodes = false;
   bdd fin = bddtrue;
-  for (const uint32_t c : buddy_cl_order) {
+  for (uint32_t p = 0; p < num_cls; p++) {
+    const uint32_t c = buddy_cl_order[p];
     bdd cl = bddfalse;
-    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++)
-      cl |= lit_bdd(buddy_lits[k], buddy_level[buddy_lits[k].var()]);
-    fin &= cl;
+    buddy_qlevels.clear();
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+      const uint32_t v = buddy_lits[k].var();
+      cl |= lit_bdd(buddy_lits[k], buddy_level[v]);
+      if (quant && v >= num_indep && buddy_last[v] == (int)p) {
+        buddy_qlevels.push_back(buddy_level[v]);
+        buddy_last[v] = -1;
+      }
+    }
+    if (buddy_qlevels.empty()) fin &= cl;
+    else {
+      const bdd vs = bdd_makesetpp(buddy_qlevels.data(), (int)buddy_qlevels.size());
+      fin = bdd_appex(fin, cl, bddop_and, vs);
+      stats.buddy_quantified += buddy_qlevels.size();
+    }
     if (buddy_out_of_nodes) break;
   }
   stats.buddy_max_table_used = std::max<uint64_t>(stats.buddy_max_table_used, bdd_getnodenum());
@@ -4957,7 +5060,13 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
   if (conf.buddy_global) {
     const int varnum = bdd_varnum();
     buddy_rank.resize(varnum+1);
-    for (uint32_t i = 0; i < n; i++) buddy_rank[buddy_level[i]] = (int)i;
+    // ranks by level; the global order keeps the indep vars above the others,
+    // so the first num_indep ranks are the comp's indep vars
+    buddy_by_level.resize(n);
+    std::iota(buddy_by_level.begin(), buddy_by_level.end(), 0);
+    std::sort(buddy_by_level.begin(), buddy_by_level.end(),
+        [&](uint32_t a, uint32_t b) { return buddy_level[a] < buddy_level[b]; });
+    for (uint32_t r = 0; r < n; r++) buddy_rank[buddy_level[buddy_by_level[r]]] = (int)r;
     buddy_rank[varnum] = (int)n;
     cnt = bdd_satcount_i64_rank(fin, buddy_rank.data(), (int)num_indep);
   } else {

@@ -52,6 +52,9 @@ void DataAndStatistics::print_buddy() const {
     << " / " << buddy_max_bdd_nodes << " table used max: " << buddy_max_table_used
     << " table alloc max: " << buddy_max_table_alloc
     << " GCs: " << buddy_gc << " GC T: " << buddy_gc_time);
+  verb_print(1, "[buddy] comps with non-indep vars: " << buddy_proj_comps
+    << " non-indep vars quantified early: " << buddy_quantified
+    << " BCE-removed binaries skipped: " << buddy_bce_skipped);
   verb_print(1, "[buddy] op cache hit/miss: " << buddy_op_hit << " / " << buddy_op_miss
     << " hit%: " << 100.0*safe_div(buddy_op_hit, buddy_op_hit+buddy_op_miss)
     << " unique table hit/miss: " << buddy_unique_hit << " / " << buddy_unique_miss

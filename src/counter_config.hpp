@@ -106,6 +106,7 @@ struct CounterConfiguration {
   int buddy_order = 3;
   int buddy_backoff = 1;
   int buddy_global = 0;
+  int buddy_quant = 1;
   uint32_t buddy_force_iters = 20;
   int buddy_cache = 2000;
 #ifdef CHECK_COUNT

@@ -338,7 +338,8 @@ void add_ganak_options()
     add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up; 3 = FORCE order from var id order, clauses bottom-up");
     add_arg("--buddyforceiters", conf.buddy_force_iters, "BuDDy: max FORCE iterations (--buddyorder 3)");
     add_arg("--buddycache", conf.buddy_cache, "BuDDy: operator cache entries (every GC clears it)");
-    add_arg("--buddyglobal", conf.buddy_global, "BuDDy: level = var id for the whole run (shared nodes and cache across comps) instead of renumbering each comp");
+    add_arg("--buddyglobal", conf.buddy_global, "BuDDy: one level per var for the whole run (shared nodes and cache across comps) instead of renumbering each comp: 0 = off, 1 = var id order, 2 = FORCE over the whole formula");
+    add_arg("--buddyquant", conf.buddy_quant, "BuDDy: quantify each non-indep var away right after the last clause it is in");
     add_arg("--buddybackoff", conf.buddy_backoff, "BuDDy: after a give-up, skip exponentially many attempts on comps of that size bucket");
 
     // Shrinking options

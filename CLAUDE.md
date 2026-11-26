@@ -74,6 +74,26 @@ If `build/ganak --version` says `BuDDy: enabled` (configure with `-DBUDDY=ON`),
 fuzz.py adds `--buddy 1` with random `--buddymaxcls`/`--buddymaxnodes` to half
 the runs.
 
+### BuDDy fuzzer (after EVERY significant change, like count_fuzzer)
+
+Run it for a short while after every significant change, next to count_fuzzer,
+and always after touching `src/buddy-2.4/` or ganak's `--buddy` code:
+
+```
+CCACHE_DISABLE=1 cmake --build build --target buddy-fuzz -j16
+seq 1 16 | xargs -P16 -I{} sh -c './build/buddy-fuzz --num 2000 --seed {} | tail -1'
+```
+
+`src/buddy_fuzz.cpp` drives our BuDDy fork exactly as `buddy_count` does
+(`bdd_clause`, AND, `bdd_appex` early quantification, local and global levels,
+var-count growth, node caps that force give-ups and then resume the failed op,
+caches down to size 1, init/done cycles, sibling instances sharing clauses).
+CNFs of at most 14 vars are checked against truth tables (function, canonicity
+vs another clause order and a Shannon build, `bdd_satcount_i64`, `_rank`, the
+weighted walk mod p), wider ones against each other; kept BDDs are rechecked
+later and no node may leak. It needs no `-DBUDDY=ON`. ctest runs `--num 2000
+--seed 1`. A failure prints the seed and the CNF with its levels.
+
 ### Vivification fuzzer (after touching vivification / watches / backtracking)
 
 `scripts/fuzz_vivif.py --num 300` runs `build-vivif/ganak` (configured with

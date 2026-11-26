@@ -36,17 +36,7 @@ endif()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/GitSHA1.cpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/GitSHA1.cpp" @ONLY)
 
-set(SOURCES
-    bce.cpp
-    comp_analyzer.cpp
-    comp_types/comp_archetype.cpp
-    comp_management.cpp
-    compiler.cpp
-    counter.cpp
-    outer_counter.cpp
-    statistics.cpp
-    clauseallocator.cpp
-    MurmurHash3.cpp
+set(BUDDY_SOURCES
     buddy-2.4/src/bddio.c
     buddy-2.4/src/bddop.c
     buddy-2.4/src/bvec.c
@@ -59,6 +49,20 @@ set(SOURCES
     buddy-2.4/src/reorder.c
     buddy-2.4/src/tree.c
     buddy-2.4/src/cppext.cxx
+)
+
+set(SOURCES
+    bce.cpp
+    comp_analyzer.cpp
+    comp_types/comp_archetype.cpp
+    comp_management.cpp
+    compiler.cpp
+    counter.cpp
+    outer_counter.cpp
+    statistics.cpp
+    clauseallocator.cpp
+    MurmurHash3.cpp
+    ${BUDDY_SOURCES}
     ganak.cpp
     ganak_c.cpp
     comp_cache_if.cpp
@@ -120,6 +124,11 @@ target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
 add_executable(ganak-model-bin gmodel_main.cpp gmodel_parse.cpp gmodel_encode.cpp)
 add_executable(bdnnf-compact-fuzz bdnnf_compact_fuzz.cpp)
 set_target_properties(bdnnf-compact-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+add_executable(buddy-fuzz buddy_fuzz.cpp ${BUDDY_SOURCES})
+target_compile_definitions(buddy-fuzz PRIVATE CACHESTATS)
+target_include_directories(buddy-fuzz PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/ ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/src/)
+set_target_properties(buddy-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
 if(ZSTD_FOUND)
   # Plain library paths, not an imported target: keeps the exported static
   # ganak target usable without a matching find_dependency.

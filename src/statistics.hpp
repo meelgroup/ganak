@@ -28,6 +28,7 @@ THE SOFTWARE.
 
 #include "counter_config.hpp"
 #include <array>
+#include <string>
 #include "comp_cache_if.hpp"
 #include "common.hpp"
 #include "lit.hpp"
@@ -152,17 +153,49 @@ public:
   uint64_t buddy_max_bdd_nodes = 0;
   uint64_t buddy_max_table_used = 0; // nodes in use (live + garbage) right after a build
   uint64_t buddy_max_table_alloc = 0;
-  // buckets by comp vars: 4-7, 8-15, 16-31, 32-61
-  static constexpr int buddy_nbuckets = 4;
-  static int buddy_bucket(uint32_t n) { return n < 8 ? 0 : n < 16 ? 1 : n < 32 ? 2 : 3; }
-  std::array<uint64_t, buddy_nbuckets> buddy_b_called{};
-  std::array<uint64_t, buddy_nbuckets> buddy_b_counted{};
-  std::array<uint64_t, buddy_nbuckets> buddy_b_gave_up{};
-  std::array<uint64_t, buddy_nbuckets> buddy_b_skipped{};
-  std::array<uint64_t, buddy_nbuckets> buddy_b_long_cls{};
-  std::array<uint64_t, buddy_nbuckets> buddy_b_bdd_nodes{};
-  std::array<double, buddy_nbuckets> buddy_b_time{};
+  // BuDDy work: operator cache misses, i.e. apply recursion steps that did work
+  uint64_t buddy_work = 0;
+  uint64_t buddy_cut_skipped = 0;
+  uint64_t buddy_raced_dpll = 0;
+  uint64_t buddy_backoff_skipped = 0;
+
+  static constexpr int buddy_nbuckets = 8;
+  static int buddy_bucket(uint32_t n) {
+    return n < 6 ? 0 : n < 8 ? 1 : n < 12 ? 2 : n < 16 ? 3 : n < 24 ? 4 : n < 32 ? 5 : n < 48 ? 6 : 7;
+  }
+  static const char* buddy_bucket_name(int b) {
+    static const char* names[buddy_nbuckets] = {"4-5", "6-7", "8-11", "12-15", "16-23", "24-31", "32-47", "48-61"};
+    return names[b];
+  }
+  struct BuddyBucket {
+    uint64_t seen = 0;            // comps of this size that reached the route choice
+    uint64_t backoff_skipped = 0;
+    uint64_t raced_dpll = 0;      // the cost race sent them to branching
+    uint64_t called = 0;          // BuDDy tried
+    uint64_t cut_skipped = 0;     // the order's cut width was too wide
+    uint64_t counted = 0;
+    uint64_t gave_up = 0;
+    uint64_t long_cls = 0;        // of the called ones
+    uint64_t cut_sum = 0;         // of the called ones
+    uint64_t work = 0;            // BuDDy work, all calls
+    uint64_t bdd_nodes = 0;
+    double time = 0;
+    uint64_t dpll_samples = 0;    // branched comps whose cost the race measured
+    double dpll_work = 0;         // their total cost, in BuDDy work units
+    double race_buddy = 0;        // the race's current estimates
+    double race_dpll = 0;
+    double race_giveup = 0;
+  };
+  std::array<BuddyBucket, buddy_nbuckets> buddy_b{};
+  // counted comps by the order's cut width: 0-3, 4-7, ... 28+
+  static constexpr int buddy_ncuts = 8;
+  std::array<uint64_t, buddy_ncuts> buddy_cut_calls{};
+  std::array<uint64_t, buddy_ncuts> buddy_cut_gave_up{};
+  std::array<uint64_t, buddy_ncuts> buddy_cut_work{};
   void print_buddy() const;
+  // 3 significant digits with K/M/G/T
+  static std::string human(double x);
+  static std::string human_time(double secs);
 
   /* cache statistics */
   uint64_t max_cache_size_bytes = 0;

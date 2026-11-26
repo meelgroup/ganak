@@ -107,6 +107,11 @@ struct CounterConfiguration {
   int buddy_backoff = 1;
   int buddy_global = 0;
   int buddy_quant = 1;
+  uint32_t buddy_max_cut = 64;
+  int buddy_race = 1;
+  uint64_t buddy_ratio = 20;
+  uint64_t buddy_call_cost = 20;
+  uint64_t buddy_explore = 256;
   uint32_t buddy_force_iters = 20;
   int buddy_cache = 2000;
 #ifdef CHECK_COUNT

@@ -430,13 +430,27 @@ public:
   void print_conflict_info() const;
   void print_comp_stack_info() const;
   void print_stat_line();
-  uint64_t next_print_stat_cache = 4LL*1000LL*1000LL;
-  uint64_t next_print_stat_confl = 100LL*1000LL;
+  void print_progress(double t) const;
+  uint64_t stat_line_calls = 0;
+  double next_progress_t = 2;
+  double next_full_t = 60;
+  std::chrono::steady_clock::time_point count_wall_start = std::chrono::steady_clock::now();
 
   bool try_buddy();
+  // the cost race measures how much branching a comp of this bucket costs
+  int buddy_pending_bucket = -1;
+  void buddy_race_dpll_sample(const StackLevel& lev);
+  uint64_t buddy_work_now() const {
+    return stats.decisions*conf.buddy_ratio + stats.buddy_work + stats.buddy_called*conf.buddy_call_cost;
+  }
 #ifdef BUDDY_ENABLED
-  bool buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes);
-  std::chrono::steady_clock::time_point buddy_next_print{};
+  enum class BuddyOutcome { counted, gave_up, cut, declined };
+  BuddyOutcome buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes, uint32_t& cut);
+  uint32_t buddy_cut_width(uint32_t n);
+  bool buddy_race_pick(int b);
+  void buddy_race_buddy_sample(int b, uint64_t work, bool gave_up);
+  struct BuddyRace { uint64_t picks = 0, buddy_n = 0, dpll_n = 0; };
+  std::array<BuddyRace, DataAndStatistics::buddy_nbuckets> buddy_race{};
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_misses{};
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_skip{};
   void buddy_order(uint32_t n, uint32_t num_indep);

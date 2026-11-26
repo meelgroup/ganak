@@ -1170,6 +1170,7 @@ FF Counter::outer_count() {
   auto ret = sat_solver->solve();
 
   start_time = cpu_time();
+  count_wall_start = std::chrono::steady_clock::now();
   bool done = false;
   while(ret == CMSat::l_True) {
     init_and_preproc();
@@ -1303,13 +1304,44 @@ void Counter::print_all_levels() const {
   cout << COLORG "--- Went through all levels now --" << COLDEF << endl;
 }
 
+// Paced by wall time, not by conflicts or cache lookups: inputs differ by
+// orders of magnitude in both, so those either flooded the log or never printed.
+// One progress line at 2, 4, ..., 64s, then every minute; the full statistics
+// (which get_data_ganak.py reads for timed-out runs) at 1, 2, 4, 8 minutes,
+// then every 5.
 void Counter::print_stat_line() {
-  // Either will do: low-conflict instances would otherwise never print
-  if (next_print_stat_cache > stats.num_cache_look_ups &&
-      next_print_stat_confl > stats.conflicts) return;
-  if (conf.verb) stats.print_short(this, comp_manager->get_cache());
-  next_print_stat_cache = stats.num_cache_look_ups + (20LL*1000LL*1000LL);
-  next_print_stat_confl = stats.conflicts + 150LL*1000LL;
+  if (!conf.verb || (++stat_line_calls & 15) != 0) return;
+  const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - count_wall_start).count();
+  if (t >= next_progress_t) {
+    print_progress(t);
+    while (next_progress_t <= t && next_progress_t < 64) next_progress_t *= 2;
+    if (next_progress_t <= t) next_progress_t = t + 60;
+  }
+  if (t >= next_full_t) {
+    stats.print_short(this, comp_manager->get_cache());
+    while (next_full_t <= t && next_full_t < 480) next_full_t *= 2;
+    if (next_full_t <= t) next_full_t = t + 300;
+  }
+}
+
+void Counter::print_progress(const double t) const {
+  using H = DataAndStatistics;
+  const double ct = std::max(t, 1e-9);
+  std::ostringstream ss;
+  ss << COLCYN "[progress] " COLDEF << COLWHT << std::left << std::setw(7) << H::human_time(t) << COLDEF
+    << " dec " COLWHT << H::human(stats.decisions) << COLDEF << " (" << H::human(stats.decisions/ct) << "/s)"
+    << "  confl " COLWHT << H::human(stats.conflicts) << COLDEF << " (" << H::human(stats.conflicts/ct) << "/s)"
+    << "  cache " COLWHT << std::fixed << std::setprecision(1)
+    << 100.0*safe_div(stats.num_cache_hits, stats.num_cache_look_ups) << "%" COLDEF " hit, "
+    << H::human(comp_manager->get_cache()->get_num_entries_used()) << " ent, "
+    << H::human(stats.cache_bytes_memory_usage()/(1024.0*1024.0)) << "MB"
+    << "  lev " << dec_level()
+    << "  rst " << stats.num_restarts;
+  if (conf.do_buddy && stats.buddy_called + stats.buddy_raced_dpll > 0)
+    ss << "  " COLYEL2 "buddy" COLDEF " " << H::human(stats.buddy_counted) << " cnt, "
+      << H::human(stats.buddy_gave_up) << " up, " << H::human(stats.buddy_raced_dpll) << " ->br, "
+      << std::setprecision(0) << 100.0*safe_div(stats.buddy_time, t) << "% T";
+  verb_print(1, ss.str());
 }
 
 bool Counter::chrono_check() {
@@ -1498,6 +1530,11 @@ void Counter::decide_lit() {
 
   decisions.top().var = v;
   decisions.top().is_indep = is_indep;
+  if (buddy_pending_bucket >= 0) {
+    decisions.top().buddy_bucket = (int8_t)buddy_pending_bucket;
+    decisions.top().buddy_work_start = buddy_work_now();
+    buddy_pending_bucket = -1;
+  }
 
   Lit const lit = Lit(v, get_polarity(v));
   /* cout << "decided on: " << setw(4) << lit.var() << " sign:" << lit.sign() <<  endl; */
@@ -2337,6 +2374,7 @@ RetState Counter::backtrack() {
     const auto parent_count_before_left = (decisions.end() - 2)->left_model_count()->dup();
     const auto parent_count_before_right = (decisions.end() - 2)->right_model_count()->dup();
 #endif
+    if (decisions.top().buddy_bucket >= 0) buddy_race_dpll_sample(decisions.top());
     // so the parent's cache cleanup runs
     if (decisions.top().comp_unsat()) (decisions.end() - 2)->mark_branch_unsat();
     else (decisions.end() - 2)->include_solution(tot);
@@ -4672,6 +4710,7 @@ bdd lit_bdd(const Lit l, const int level) { return l.sign() ? bdd_ithvar(level) 
 // Count the cache miss selected by the parent with a BDD instead of branching
 // on it. Returns true if the component was counted.
 bool Counter::try_buddy() {
+  buddy_pending_bucket = -1;
   auto& parent = decisions.top();
   const auto index = parent.curr_remain_comp();
   const Comp& comp = *comp_manager->at(index);
@@ -4687,53 +4726,82 @@ bool Counter::try_buddy() {
     bdd_setmaxnodenum(std::max(conf.buddy_max_nodes, 1000) + 2*((int)nVars()+1) + 2);
     bdd_setvarnum((int)nVars()+1);
   }
-  // getrusage() per call was 8% of a BuDDy-heavy run
-  const auto start = std::chrono::steady_clock::now();
   buddy_stats = &stats;
-  stats.buddy_called++;
   const int b = DataAndStatistics::buddy_bucket(n);
+  auto& bs = stats.buddy_b[b];
+  bs.seen++;
   // after a give-up, its children usually give up too: back off per size bucket
   if (buddy_skip[b] > 0) {
     buddy_skip[b]--;
-    stats.buddy_b_skipped[b]++;
+    bs.backoff_skipped++;
+    stats.buddy_backoff_skipped++;
     return false;
   }
-  stats.buddy_b_called[b]++;
-  stats.buddy_b_long_cls[b] += comp.num_long_cls();
-  const uint64_t gave_up_before = stats.buddy_gave_up;
-  uint64_t cnt = 0;
-  uint32_t nodes = 0;
-  const bool counted = buddy_count(comp, cnt, nodes);
-  const auto now = std::chrono::steady_clock::now();
-  const double t = std::chrono::duration<double>(now - start).count();
-  stats.buddy_time += t;
-  stats.buddy_b_time[b] += t;
-  if (counted) {
-    stats.buddy_time_counted += t;
-    if (buddy_misses[b] > 0) buddy_misses[b]--;
-  } else if (stats.buddy_gave_up != gave_up_before) {
-    stats.buddy_time_gave_up += t;
-    stats.buddy_b_gave_up[b]++;
-    if (conf.buddy_backoff) {
-      buddy_misses[b] = std::min(12u, buddy_misses[b]+1);
-      buddy_skip[b] = (1u << buddy_misses[b]) - 1;
-    }
+  if (conf.buddy_race && !buddy_race_pick(b)) {
+    bs.raced_dpll++;
+    stats.buddy_raced_dpll++;
+    buddy_pending_bucket = b; // decide_lit records where this comp's branching starts
+    return false;
   }
-  // the periodic stat line needs cache lookups or conflicts, which BuDDy takes away
+
+  // getrusage() per call was 8% of a BuDDy-heavy run
+  const auto start = std::chrono::steady_clock::now();
   bddCacheStat cs;
   bdd_cachestats(&cs);
+  const uint64_t op_miss_before = cs.opMiss;
+  stats.buddy_called++;
+  bs.called++;
+  bs.long_cls += comp.num_long_cls();
+  uint64_t cnt = 0;
+  uint32_t nodes = 0;
+  uint32_t cut = 0;
+  const BuddyOutcome out = buddy_count(comp, cnt, nodes, cut);
+  bdd_cachestats(&cs);
+  const uint64_t work = cs.opMiss - op_miss_before;
   stats.buddy_op_hit = cs.opHit;
   stats.buddy_op_miss = cs.opMiss;
   stats.buddy_unique_hit = cs.uniqueHit;
   stats.buddy_unique_miss = cs.uniqueMiss;
-  if (conf.verb && now > buddy_next_print) {
-    stats.print_buddy();
-    buddy_next_print = now + std::chrono::seconds(10);
+  stats.buddy_work += work;
+  bs.work += work;
+  bs.cut_sum += cut;
+  const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  stats.buddy_time += t;
+  bs.time += t;
+  const uint64_t race_cost = work + conf.buddy_call_cost;
+  if (out != BuddyOutcome::cut && out != BuddyOutcome::declined) {
+    const int cb = std::min<int>(cut/4, DataAndStatistics::buddy_ncuts-1);
+    stats.buddy_cut_calls[cb]++;
+    stats.buddy_cut_work[cb] += work;
+    if (out == BuddyOutcome::gave_up) stats.buddy_cut_gave_up[cb]++;
   }
-  if (!counted) return false;
+  switch (out) {
+    case BuddyOutcome::counted:
+      stats.buddy_time_counted += t;
+      if (buddy_misses[b] > 0) buddy_misses[b]--;
+      if (conf.buddy_race) buddy_race_buddy_sample(b, race_cost, false);
+      break;
+    case BuddyOutcome::gave_up:
+      stats.buddy_time_gave_up += t;
+      stats.buddy_gave_up++;
+      bs.gave_up++;
+      if (conf.buddy_race) buddy_race_buddy_sample(b, race_cost, true);
+      if (conf.buddy_backoff) {
+        buddy_misses[b] = std::min(12u, buddy_misses[b]+1);
+        buddy_skip[b] = (1u << buddy_misses[b]) - 1;
+      }
+      return false;
+    case BuddyOutcome::cut:
+      stats.buddy_cut_skipped++;
+      bs.cut_skipped++;
+      return false;
+    case BuddyOutcome::declined:
+      stats.buddy_declined++;
+      return false;
+  }
   stats.buddy_counted++;
-  stats.buddy_b_counted[b]++;
-  stats.buddy_b_bdd_nodes[b] += nodes;
+  bs.counted++;
+  bs.bdd_nodes += nodes;
   stats.buddy_unsat += cnt == 0;
   FF count = std::make_unique<ArjunNS::FMpz>(mpz_class(cnt));
   if (conf.do_use_cache) comp_manager->save_count(index, count);
@@ -4744,6 +4812,46 @@ bool Counter::try_buddy() {
 #else
   return false;
 #endif
+}
+
+// The cost race: per size bucket, the expected cost of trying BuDDy (its work,
+// plus branching after a give-up) against the measured cost of branching.
+// Both in BuDDy work units, a decision being --buddyratio of them, so the
+// choice is deterministic. Every 32nd pick goes the other way to keep both
+// estimates fresh, every --buddyexplore-th after a bucket's first 4096.
+static void race_update(double& avg, const uint64_t n, const double x) {
+  avg += (x - avg) / (double)std::min<uint64_t>(n, 16);
+}
+
+bool Counter::buddy_race_pick(const int b) {
+  auto& r = buddy_race[b];
+  auto& bs = stats.buddy_b[b];
+  r.picks++;
+  if (r.buddy_n < 8) return true;
+  if (r.dpll_n < 8) return r.picks & 1;
+  bool pick = bs.race_buddy + bs.race_giveup * bs.race_dpll < bs.race_dpll;
+  const uint64_t every = (r.picks < 4096) ? 32 : conf.buddy_explore;
+  if (every && r.picks % every == 0) pick = !pick;
+  return pick;
+}
+
+void Counter::buddy_race_buddy_sample(const int b, const uint64_t work, const bool gave_up) {
+  auto& r = buddy_race[b];
+  auto& bs = stats.buddy_b[b];
+  r.buddy_n++;
+  race_update(bs.race_buddy, r.buddy_n, (double)work);
+  race_update(bs.race_giveup, r.buddy_n, gave_up ? 1.0 : 0.0);
+}
+
+void Counter::buddy_race_dpll_sample(const StackLevel& lev) {
+  const int b = lev.buddy_bucket;
+  auto& r = buddy_race[b];
+  auto& bs = stats.buddy_b[b];
+  const double cost = (double)(buddy_work_now() - lev.buddy_work_start);
+  r.dpll_n++;
+  bs.dpll_samples++;
+  bs.dpll_work += cost;
+  race_update(bs.race_dpll, r.dpll_n, cost);
 }
 
 #ifdef BUDDY_ENABLED
@@ -4922,15 +5030,43 @@ void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
   }
 }
 
-bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
+// The order's cut width: the most vars above a cut that share a clause with a
+// var below it. A BDD level has at most 2^cut nodes, so it predicts blow-ups
+// before anything is built.
+uint32_t Counter::buddy_cut_width(const uint32_t n) {
+  std::array<int, 64> rank;
+  if (conf.buddy_global) {
+    buddy_by_level.resize(n);
+    std::iota(buddy_by_level.begin(), buddy_by_level.end(), 0);
+    std::sort(buddy_by_level.begin(), buddy_by_level.end(),
+        [&](uint32_t a, uint32_t b) { return buddy_level[a] < buddy_level[b]; });
+    for (uint32_t r = 0; r < n; r++) rank[buddy_by_level[r]] = (int)r;
+  } else for (uint32_t i = 0; i < n; i++) rank[i] = buddy_level[i];
+  std::array<int, 64> reach;
+  for (uint32_t i = 0; i < n; i++) reach[i] = rank[i];
+  for (size_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    int hi = 0;
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) hi = std::max(hi, rank[buddy_lits[k].var()]);
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+      int& r = reach[buddy_lits[k].var()];
+      r = std::max(r, hi);
+    }
+  }
+  std::array<int, 65> diff{};
+  for (uint32_t i = 0; i < n; i++) if (reach[i] > rank[i]) { diff[rank[i]]++; diff[reach[i]]--; }
+  int run = 0, best = 0;
+  for (uint32_t r = 0; r < n; r++) { run += diff[r]; best = std::max(best, run); }
+  return (uint32_t)best;
+}
+
+Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes, uint32_t& cut) {
   const uint32_t n = comp.nVars();
   const uint32_t* vars = comp.vars_begin();
   vmap_rev.resize(nVars()+1);
   uint32_t num_indep = n;
   for (uint32_t i = 0; i < n; i++) {
     if (val(vars[i]) != X_TRI) {
-      stats.buddy_declined++;
-      return false;
+      return BuddyOutcome::declined;
     }
     if (vars[i] >= indep_support_end && num_indep == n) num_indep = i;
     vmap_rev[vars[i]] = i;
@@ -4952,8 +5088,7 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
       if (val(l) == F_TRI) continue;
       const int i = local(l.var());
       if (val(l) == T_TRI || i < 0) {
-        stats.buddy_declined++;
-        return false;
+        return BuddyOutcome::declined;
       }
       buddy_lits.emplace_back((uint32_t)i, l.sign());
     }
@@ -4966,8 +5101,7 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
       for (const auto& w : watches[l].binaries) {
         if (!w.irred() || w.lit() < l || val(w.lit()) == T_TRI) continue;
         if (val(w.lit()) == F_TRI) {
-          stats.buddy_declined++;
-          return false;
+          return BuddyOutcome::declined;
         }
         // An unassigned partner outside the comp: BCE removed the clause, and
         // the analyzer left it out of the comp, so skip it too. A blocked
@@ -4986,11 +5120,12 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
   }
   // num_bin_cls() counts var pairs, not clauses, so only the long ones can be checked
   if (num_long != comp.num_long_cls()) {
-    stats.buddy_declined++;
-    return false;
+    return BuddyOutcome::declined;
   }
 
   buddy_order(n, num_indep);
+  cut = buddy_cut_width(n);
+  if (cut > conf.buddy_max_cut) return BuddyOutcome::cut;
   const uint32_t num_cls = buddy_cl_start.size()-1;
   buddy_cl_order.resize(num_cls);
   std::iota(buddy_cl_order.begin(), buddy_cl_order.end(), 0);
@@ -5047,8 +5182,7 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
     fin = bddfalse;
     // also resets the operator caches, which may hold results computed without nodes
     bdd_clear_error();
-    stats.buddy_gave_up++;
-    return false;
+    return BuddyOutcome::gave_up;
   }
 
   // Non-projected: count over all 63 levels and shift, so the satcount cache
@@ -5081,7 +5215,7 @@ bool Counter::buddy_count(const Comp& comp, uint64_t& cnt, uint32_t& nodes) {
   stats.buddy_max_bin_cls = std::max<uint64_t>(num_bin, stats.buddy_max_bin_cls);
   stats.buddy_max_long_cls = std::max<uint64_t>(num_long, stats.buddy_max_long_cls);
   stats.buddy_max_num_vars = std::max<uint64_t>(n, stats.buddy_max_num_vars);
-  return true;
+  return BuddyOutcome::counted;
 }
 #endif
 

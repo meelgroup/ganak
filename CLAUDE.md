@@ -305,6 +305,10 @@ grep these for anything not in the DB (e.g. `[cover-drop]`/`[cover]` lines with
 `--arjunverb 2`). They are parsed into `build/data/data.sqlite3` by
 `./get_data_ganak.py` (run it in `build/data/` if a new run is missing from the
 DB). Note `fname` in the DB drops the `.gz`.
+While counting, ganak prints a one-line `[progress]` at 2, 4, ..., 64 s and
+then every minute, and the full statistics at 1, 2, 4, 8 minutes and then
+every 5 (wall time since counting started). For a timed-out run the DB holds
+the last full statistics, so they can be up to 5 minutes old.
 
 The exact binaries the cluster ran are in `build/oldbins/`, named as in each
 run's `ganak_call`: `ganak_<ganak>_<arjun>_<approxmc>_<cms>_<treedecomp>_<cadiback>` (short

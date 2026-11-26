@@ -227,7 +227,8 @@ def parse_ganak_output(fname):
 
     with open(fname, "r") as f:
         for line in f:
-            line = line.replace("[0m", "").replace("\x1b", "")
+            # every colour, not just the reset: "[33m" left over broke startswith()
+            line = _ANSI_RE.sub("", line).replace("[0m", "").replace("\x1b", "")
             line = ''.join(filter(lambda x: x in string.printable, line))
             line = line.strip()
 

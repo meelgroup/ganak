@@ -164,7 +164,22 @@ def td_update(c, width, t):
 _COMP_SUM_KEYS = ["newnvars", "indepsz", "optindepsz", "irred_bin", "irred_long", "irred_tri",
                   "conflicts", "decisionsK", "compsK",
                   "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
-                  "count_time"]
+                  "count_time", "buddy_seen", "buddy_tried", "buddy_counted", "buddy_gaveup",
+                  "buddy_raced", "buddy_time", "comps_recordK"]
+BUDDY_COLS = [("buddy_seen", "INT"), ("buddy_tried", "INT"), ("buddy_counted", "INT"), ("buddy_gaveup", "INT"),
+              ("buddy_raced", "INT"), ("buddy_time", "FLOAT"), ("comps_recordK", "FLOAT")]
+_BUDDY_BUCKET_RE = re.compile(r'^c o \[buddy\] \d+-\d+(?:/L\S+)?\s+(\S+)\s')
+
+
+def _human(x):
+    m = {"K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
+    return float(x[:-1]) * m[x[-1]] if x[-1] in m else float(x)
+
+
+def _human_time(x):
+    return sum(float(v) * {"h": 3600, "m": 60, "s": 1}[u] for v, u in re.findall(r'([0-9.]+)([hms])', x))
+
+
 FORMULA_KEYS = {
     False: [("f_binfrac", "binfrac"), ("f_avglong", "avglong"), ("f_clsvar", "cls/var"), ("f_occcv", "cv")],
     True: [("f_modallen", "modal-len-frac"), ("f_horn", "horn"), ("f_polarity", "polarity"), ("f_binonly", "bin-only-vars"), ("f_span", "span"), ("f_random", "randomness"), ("f_cluster", "clustering"), ("f_wbits", "bits")],
@@ -402,6 +417,20 @@ def parse_ganak_output(fname):
                 comp()["bce_skipped_lits"] = int(w[w.index("lits:") + 1])
             elif line.startswith("c o count time:"):
                 comp()["count_time"] = float(line.split()[4])
+            # BuDDy: per Counter, with every stats block; the size buckets follow the "tried" line
+            elif line.startswith("c o [buddy] tried "):
+                m = re.search(r'tried (\S+): counted (\S+), gave up (\S+),.*race sent to branching (\S+)', line)
+                if m:
+                    c = comp()
+                    c["buddy_tried"], c["buddy_counted"], c["buddy_gaveup"], c["buddy_raced"] = (
+                        int(_human(m.group(i))) for i in range(1, 5))
+                    c["buddy_seen"] = 0
+            elif line.startswith("c o [buddy] time "):
+                comp()["buddy_time"] = _human_time(line.split()[4])
+            elif line.startswith("c o [buddy] ") and _BUDDY_BUCKET_RE.match(line):
+                comp()["buddy_seen"] = comp().get("buddy_seen", 0) + int(_human(_BUDDY_BUCKET_RE.match(line).group(1)))
+            elif line.startswith("c o comps recordK/non-reset ratio"):
+                comp()["comps_recordK"] = float(line.split()[5])
             elif line.startswith("c o cache miss rate"):
                 comp()["cache_miss_rate"] = float(line.split()[5])
             elif line.startswith("c o cache K (lookup/ stores/ hits/ dels)"):
@@ -959,7 +988,14 @@ def main():
           f_span FLOAT,
           f_random FLOAT,
           f_cluster FLOAT,
-          f_wbits FLOAT
+          f_wbits FLOAT,
+          buddy_seen INT,
+          buddy_tried INT,
+          buddy_counted INT,
+          buddy_gaveup INT,
+          buddy_raced INT,
+          buddy_time FLOAT,
+          comps_recordK FLOAT
         );
         CREATE TABLE IF NOT EXISTS preproc (
           dirname STRING NOT NULL,
@@ -1114,6 +1150,7 @@ def main():
             n(f.get("f_random", "")),
             n(f.get("f_cluster", "")),
             n(f.get("f_wbits", "")),
+            *(n(f.get(col, "")) for col, _ in BUDDY_COLS),
         ))
 
     # an older data.sqlite3 predates the td_* columns, add them rather than
@@ -1155,7 +1192,7 @@ def main():
                      ("f_span", "FLOAT"),
                      ("f_random", "FLOAT"),
                      ("f_cluster", "FLOAT"),
-                     ("f_wbits", "FLOAT")):
+                     ("f_wbits", "FLOAT"), *BUDDY_COLS):
         if col not in have:
             conn.execute(f"ALTER TABLE data ADD COLUMN {col} {typ}")
 
@@ -1180,7 +1217,7 @@ def main():
                "irred_cls", "mc_log10", "cong_calls", "cong_and", "cong_xor",
                "cong_merged", "cong_units", "cong_time", "autarky_vars", "autarky_time",
                "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
-               "count_time", "f_binfrac", "f_avglong", "f_clsvar", "f_occcv", "f_modallen", "f_horn", "f_polarity", "f_binonly", "f_span", "f_random", "f_cluster", "f_wbits"]
+               "count_time", "f_binfrac", "f_avglong", "f_clsvar", "f_occcv", "f_modallen", "f_horn", "f_polarity", "f_binonly", "f_span", "f_random", "f_cluster", "f_wbits"] + [col for col, _ in BUDDY_COLS]
     assert sorted(ordered) == sorted(data_cols), (set(ordered) ^ set(data_cols))
     conn.executemany(
         "INSERT INTO data (" + ",".join(ordered) + ") VALUES ("

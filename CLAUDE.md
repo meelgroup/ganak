@@ -406,6 +406,8 @@ SELECT dirname, count(*), avg(ganak_time), avg(cache_miss_rate) FROM data GROUP 
 | `f_binfrac` / `f_avglong` / `f_clsvar` / `f_occcv` | `[formula]` line at count start: binary share of the clauses, avg long-clause length, clauses per var, var-occurrence coefficient of variation |
 | `f_modallen` / `f_horn` / `f_polarity` / `f_binonly` | share of long clauses with the most common length (1 = uniform k-SAT), Horn clauses, avg per-var polarity imbalance, vars in no long clause (2-CNF part) |
 | `f_span` / `f_random` / `f_cluster` / `f_wbits` | avg var-id span of a clause / #vars, occ CV x sqrt(mean occ) (~1 Poisson-random, 0 regular), sampled primal clustering coefficient, avg bits of the weights (FMpq) |
+| `buddy_seen` / `buddy_tried` / `buddy_counted` / `buddy_gaveup` / `buddy_raced` / `buddy_time` | `--buddy 1`: comps in BuDDy's size range, sent to BuDDy, counted by it, given up, sent to branching by the race; BuDDy's time |
+| `comps_recordK` | all comps recorded (thousands): with `buddy_seen`, the share BuDDy could take |
 
 ### Branching heuristic notes
 

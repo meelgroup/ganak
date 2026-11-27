@@ -335,8 +335,10 @@ void add_ganak_options()
     add_arg("--bcecandlim", conf.bce_cand_lim, "BCE: stop setting up blocking literals once this many resolution candidates are stored");
     add_arg("--buddymaxcls", conf.buddy_max_cls, "BuDDy: max long clauses in a component");
     add_arg("--buddymaxnodes", conf.buddy_max_nodes, "BuDDy: max live BDD nodes; above it, give up and branch");
-    add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up; 3 = FORCE order from var id order, clauses bottom-up");
-    add_arg("--buddyforceiters", conf.buddy_force_iters, "BuDDy: max FORCE iterations (--buddyorder 3)");
+    add_arg("--buddymaxwork", conf.buddy_max_work, "BuDDy: give a comp up after this many op cache misses (0 = never)");
+    add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up; 3 = FORCE order from var id order, clauses bottom-up; 4 = FORCE or a greedy small-frontier order, whichever scores better, clauses bottom-up");
+    add_arg("--buddyforceiters", conf.buddy_force_iters, "BuDDy: max FORCE iterations (--buddyorder 3 and 4)");
+    add_arg("--buddyorderminvars", conf.buddy_order_min_vars, "BuDDy: --buddyorder 4 tries the greedy order only on comps of at least this many vars");
     add_arg("--buddycache", conf.buddy_cache, "BuDDy: operator cache entries (every GC clears it)");
     add_arg("--buddyglobal", conf.buddy_global, "BuDDy: one level per var for the whole run (shared nodes and cache across comps) instead of renumbering each comp: 0 = off, 1 = var id order, 2 = FORCE over the whole formula");
     add_arg("--buddymaxcut", conf.buddy_max_cut, "BuDDy: skip comps whose var order has a wider cut (vars above a cut sharing a clause with one below)");

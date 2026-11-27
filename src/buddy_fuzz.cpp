@@ -86,7 +86,7 @@ struct Kept {
 
 struct {
   uint64_t rounds = 0, wide = 0, epochs = 0, tight = 0, gave_up = 0, unsat = 0;
-  uint64_t quant = 0, rechecks = 0, grown = 0, shannon = 0, retried = 0, siblings = 0;
+  uint64_t quant = 0, rechecks = 0, grown = 0, shannon = 0, retried = 0, siblings = 0, work_capped = 0;
 } st;
 
 uint64_t round_no = 0;
@@ -226,6 +226,14 @@ bool build(const Inst& in, const std::vector<uint32_t>& ord, const bool quant, b
       for (const auto& l : in.cls[ord[p]]) last[l.v] = (int)p;
   }
   out_of_nodes = false;
+  // ganak's --buddymaxwork: give up after so many op cache misses
+  const bool work_cap = coin(30);
+  if (work_cap) {
+    bddCacheStat cs;
+    bdd_cachestats(&cs);
+    bdd_setopmisslimit(cs.opMiss + 1 + rnd(coin(50) ? 50 : 3000));
+    st.work_capped++;
+  }
   BDD f = 1;
   std::vector<std::pair<int, int>> lv;
   std::vector<int> levels, pos, qlevels;
@@ -258,8 +266,11 @@ bool build(const Inst& in, const std::vector<uint32_t>& ord, const bool quant, b
       st.gave_up++;
       st.retried++;
       retry = false;
-      cap *= 2;
-      bdd_setmaxnodenum(cap);
+      if (work_cap) bdd_setopmisslimit(0);
+      else {
+        cap *= 2;
+        bdd_setmaxnodenum(cap);
+      }
       out_of_nodes = false;
       next = op();
     }
@@ -269,6 +280,7 @@ bool build(const Inst& in, const std::vector<uint32_t>& ord, const bool quant, b
     f = next;
     if (out_of_nodes) break;
   }
+  bdd_setopmisslimit(0);
   if (out_of_nodes) {
     bdd_delref(f);
     bdd_clear_error();
@@ -619,11 +631,11 @@ int main(int argc, char** argv) {
   end_epoch();
   printf("buddy-fuzz: OK, %llu rounds (%llu wide, %llu quantified, %llu unsat), %llu Shannon checks, "
       "%llu kept rechecks, %llu siblings; %llu epochs (%llu with a tight cap), %llu give-ups (%llu retried), "
-      "%llu GCs, %llu var growths\n",
+      "%llu work-capped builds, %llu GCs, %llu var growths\n",
       (unsigned long long)st.rounds, (unsigned long long)st.wide, (unsigned long long)st.quant,
       (unsigned long long)st.unsat, (unsigned long long)st.shannon, (unsigned long long)st.rechecks,
       (unsigned long long)st.siblings, (unsigned long long)st.epochs, (unsigned long long)st.tight,
       (unsigned long long)st.gave_up, (unsigned long long)st.retried,
-      (unsigned long long)num_gc, (unsigned long long)st.grown);
+      (unsigned long long)st.work_capped, (unsigned long long)num_gc, (unsigned long long)st.grown);
   return 0;
 }

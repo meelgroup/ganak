@@ -86,7 +86,7 @@ seq 1 16 | xargs -P16 -I{} sh -c './build/buddy-fuzz --num 2000 --seed {} | tail
 
 `src/buddy_fuzz.cpp` drives our BuDDy fork exactly as `buddy_count` does
 (`bdd_clause`, AND, `bdd_appex` early quantification, local and global levels,
-var-count growth, node caps that force give-ups and then resume the failed op,
+var-count growth, node caps and op-miss caps (`--buddymaxwork`) that force give-ups and then resume the failed op,
 caches down to size 1, init/done cycles, sibling instances sharing clauses).
 CNFs of at most 14 vars are checked against truth tables (function, canonicity
 vs another clause order and a Shannon build, `bdd_satcount_i64`, `_rank`, the

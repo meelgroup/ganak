@@ -87,6 +87,7 @@ static int minfreenodes=20;
 
 int          bddrunning;            /* Flag - package initialized */
 int          bdderrorcond;          /* Some error condition */
+unsigned long bddopmisslimit = 0;
 int          bddnodesize;           /* Number of allocated nodes */
 int          bddmaxnodesize;        /* Maximum allowed number of nodes */
 int          bddmaxnodeincrease;    /* Max. # of nodes used to inc. table */
@@ -566,6 +567,8 @@ DESCR {* This function sets the maximal number of bdd nodes the package may
 RETURN {* The old threshold on succes, otherwise a negative error code. *}
 ALSO   {* bdd\_setmaxincrease, bdd\_setminfreenodes *}
 */
+void bdd_setopmisslimit(unsigned long limit) { bddopmisslimit = limit; }
+
 int bdd_setmaxnodenum(int size)
 {
    if (size > bddnodesize  ||  size == 0)

@@ -4912,7 +4912,11 @@ void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
     return;
   }
   if (conf.buddy_order == 3) {
-    buddy_order_force(n, num_indep);
+    buddy_order_force(n, num_indep, conf.buddy_force_iters);
+    return;
+  }
+  if (conf.buddy_order == 4) {
+    buddy_order_select(n, num_indep);
     return;
   }
   std::array<uint64_t, 64> adj{};
@@ -5014,7 +5018,7 @@ void Counter::buddy_global_force() {
 // FORCE (Aloul, Markov, Sakallah 2003): move every var to the mean position
 // of the clauses it is in, starting from the var id order; keep the order
 // with the smallest total clause span. Indep vars stay above non-indep ones.
-void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
+void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep, const uint32_t max_iters) {
   const uint32_t num_cls = buddy_cl_start.size()-1;
   std::array<double, 64> pos;
   std::array<double, 64> sum;
@@ -5051,7 +5055,7 @@ void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
       no_gain = 0;
       for (uint32_t i = 0; i < n; i++) buddy_level[i] = rank[i];
     } else no_gain++;
-    if (iter == conf.buddy_force_iters || no_gain >= 2) break;
+    if (iter == max_iters || no_gain >= 2) break;
     for (uint32_t i = 0; i < n; i++) {
       if (nocc[i]) pos[i] = sum[i]/nocc[i];
       ord[i] = i;
@@ -5066,6 +5070,127 @@ void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep) {
     });
     for (uint32_t r = 0; r < n; r++) { rank[ord[r]] = (int)r; pos[ord[r]] = r; }
   }
+}
+
+double Counter::buddy_order_score(const uint32_t n, const std::array<int, 64>& lev) const {
+  // BDD width at a level is at most 2^(vars above with a binary clause
+  // reaching below + long clauses crossing it): a long clause needs one bit
+  std::array<int, 66> diff{};
+  std::array<int, 64> lastb;
+  for (uint32_t v = 0; v < n; v++) lastb[v] = lev[v];
+  for (uint32_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    const uint32_t b = buddy_cl_start[c], e = buddy_cl_start[c+1];
+    if (e-b == 2) {
+      const uint32_t x = buddy_lits[b].var(), y = buddy_lits[b+1].var();
+      lastb[x] = std::max(lastb[x], lev[y]);
+      lastb[y] = std::max(lastb[y], lev[x]);
+      continue;
+    }
+    int lo = INT_MAX, hi = 0;
+    for (uint32_t k = b; k < e; k++) {
+      lo = std::min(lo, lev[buddy_lits[k].var()]);
+      hi = std::max(hi, lev[buddy_lits[k].var()]);
+    }
+    diff[lo+1]++;
+    diff[hi+1]--;
+  }
+  for (uint32_t v = 0; v < n; v++)
+    if (lastb[v] > lev[v]) { diff[lev[v]+1]++; diff[lastb[v]+1]--; }
+  double score = 0;
+  int h = diff[0];
+  for (uint32_t i = 1; i < n; i++) { h += diff[i]; score += std::ldexp(1.0, h); }
+  return score;
+}
+
+uint64_t Counter::buddy_order_span(const uint32_t) const {
+  uint64_t span = 0;
+  for (uint32_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    int lo = INT_MAX, hi = 0;
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+      lo = std::min(lo, buddy_level[buddy_lits[k].var()]);
+      hi = std::max(hi, buddy_level[buddy_lits[k].var()]);
+    }
+    span += hi-lo;
+  }
+  return span;
+}
+
+// --buddyorder 4: FORCE, and, unless long clauses dominate, a greedy
+// top-down order that keeps the frontier small: the vars above a level with a
+// binary clause reaching below, plus the long clauses crossing it (one bit
+// each); the BDD's width grows like 2 to that. The order with the smaller
+// buddy_order_score wins. FORCE's levels break the greedy's ties; indep vars
+// stay on top.
+void Counter::buddy_order_select(const uint32_t n, const uint32_t num_indep) {
+  buddy_order_force(n, num_indep, conf.buddy_force_iters);
+  const uint32_t num_cls = buddy_cl_start.size()-1;
+  uint32_t long_lits = 0, num_long = 0;
+  for (uint32_t c = 0; c < num_cls; c++) {
+    const uint32_t len = buddy_cl_start[c+1]-buddy_cl_start[c];
+    if (len > 2) { long_lits += len; num_long++; }
+  }
+  if (n < conf.buddy_order_min_vars || long_lits > n || num_long > 64) return;
+
+  std::array<int, 64> force_lev, gh;
+  for (uint32_t v = 0; v < n; v++) force_lev[v] = buddy_level[v];
+  std::array<uint64_t, 64> bnb{}, lmem{};
+  std::array<int, 64> unb{}, lleft{}, lsize{};
+  uint32_t li = 0;
+  for (uint32_t c = 0; c < num_cls; c++) {
+    const uint32_t b = buddy_cl_start[c], e = buddy_cl_start[c+1];
+    if (e-b == 2) {
+      const uint32_t x = buddy_lits[b].var(), y = buddy_lits[b+1].var();
+      bnb[x] |= 1ULL << y;
+      bnb[y] |= 1ULL << x;
+      continue;
+    }
+    for (uint32_t k = b; k < e; k++) lmem[buddy_lits[k].var()] |= 1ULL << li;
+    lsize[li] = lleft[li] = (int)(e-b);
+    li++;
+  }
+  for (uint32_t v = 0; v < n; v++) unb[v] = std::popcount(bnb[v]);
+  const uint64_t all = (1ULL << n) - 1;
+  const uint64_t indep = (num_indep >= 64) ? ~0ULL : ((1ULL << num_indep) - 1);
+  uint64_t placed = 0, one_left = 0;
+  for (uint32_t step = 0; step < n; step++) {
+    const uint64_t unpl = all & ~placed;
+    const uint64_t cands = (unpl & indep) ? (unpl & indep) : unpl;
+    uint32_t best = 64;
+    int bd = INT_MAX, bt = INT_MAX, bl = INT_MAX;
+    for (uint64_t x = cands; x; x &= x-1) {
+      const uint32_t u = std::countr_zero(x);
+      int d = (unb[u] > 0) - std::popcount(bnb[u] & one_left);
+      for (uint64_t m = lmem[u]; m; m &= m-1) {
+        const int l = std::countr_zero(m);
+        d += (lleft[l] == lsize[l]) - (lleft[l] == 1);
+      }
+      const int tie = -std::popcount(bnb[u] & placed);
+      if (d < bd || (d == bd && (tie < bt || (tie == bt && force_lev[u] < bl)))) {
+        bd = d; bt = tie; bl = force_lev[u]; best = u;
+      }
+    }
+    placed |= 1ULL << best;
+    gh[best] = (int)step;
+    if (unb[best] == 1) one_left |= 1ULL << best;
+    for (uint64_t m = bnb[best]; m; m &= m-1) {
+      const uint32_t w = std::countr_zero(m);
+      unb[w]--;
+      if ((placed >> w) & 1) {
+        if (unb[w] == 1) one_left |= 1ULL << w;
+        else one_left &= ~(1ULL << w);
+      }
+    }
+    for (uint64_t m = lmem[best]; m; m &= m-1) lleft[std::countr_zero(m)]--;
+  }
+  stats.work_bdd_lits += n*n/8;
+
+  const double fs = buddy_order_score(n, force_lev);
+  const double gs = buddy_order_score(n, gh);
+  if (gs > fs) return;
+  const uint64_t force_span = buddy_order_span(n);
+  for (uint32_t v = 0; v < n; v++) buddy_level[v] = gh[v];
+  if (gs == fs && buddy_order_span(n) >= force_span)
+    for (uint32_t v = 0; v < n; v++) buddy_level[v] = force_lev[v];
 }
 
 // The comp's count in the field, for weighted counting or any field but the
@@ -5280,6 +5405,12 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& un
   // The C API, with a reference only on what must survive the next
   // operation: the C++ wrapper's temporaries were 4% of a BuDDy-heavy run
   buddy_out_of_nodes = false;
+  // the node cap bounds memory, not work: near it, a small op cache recomputes
+  if (conf.buddy_max_work) {
+    bddCacheStat cs;
+    bdd_cachestats(&cs);
+    bdd_setopmisslimit(cs.opMiss + conf.buddy_max_work);
+  }
   BDD fin_root = 1; // bddtrue: terminals need no reference
   for (uint32_t p = 0; p < num_cls; p++) {
     const uint32_t c = buddy_cl_order[p];
@@ -5314,6 +5445,7 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& un
     fin_root = next;
     if (buddy_out_of_nodes) break;
   }
+  bdd_setopmisslimit(0);
   bdd fin = bdd_true();
   if (!buddy_out_of_nodes) fin = bdd_fromroot(fin_root);
   bdd_delref(fin_root);

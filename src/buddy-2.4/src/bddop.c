@@ -44,6 +44,17 @@
 #include "kernel.h"
 #include "cache.h"
 
+/* past the op miss limit, give up like at the node cap; once in error, stop
+   recursing: the caller throws the result away (bdd_clear_error) */
+#ifdef CACHESTATS
+#define OPMISS_CHECK() do { \
+   if (bddopmisslimit && bddcachestats.opMiss > bddopmisslimit && !bdderrorcond) { \
+      bdd_error(BDD_NODENUM); bdderrorcond = abs(BDD_NODENUM); } \
+   if (bdderrorcond) return 0; } while (0)
+#else
+#define OPMISS_CHECK() do { if (bdderrorcond) return 0; } while (0)
+#endif
+
    /* Hash value modifiers to distinguish between entries in misccache */
 #define CACHEID_CONSTRAIN   0x0
 #define CACHEID_RESTRICT    0x1
@@ -600,6 +611,7 @@ static BDD and_rec(BDD l, BDD r)
 #ifdef CACHESTATS
    bddcachestats.opMiss++;
 #endif
+   OPMISS_CHECK();
 
    if (LEVEL(l) == LEVEL(r))
    {
@@ -697,6 +709,7 @@ static BDD apply_rec(BDD l, BDD r)
 #ifdef CACHESTATS
       bddcachestats.opMiss++;
 #endif
+   OPMISS_CHECK();
 
       if (LEVEL(l) == LEVEL(r))
       {
@@ -1799,6 +1812,7 @@ static int quant_rec(int r)
 #ifdef CACHESTATS
    bddcachestats.opMiss++;
 #endif
+   OPMISS_CHECK();
 
    PUSHREF( quant_rec(LOW(r)) );
    PUSHREF( quant_rec(HIGH(r)) );
@@ -2088,6 +2102,7 @@ static int appquant_rec(int l, int r)
 #ifdef CACHESTATS
       bddcachestats.opMiss++;
 #endif
+   OPMISS_CHECK();
 
       if (LEVEL(l) == LEVEL(r))
       {

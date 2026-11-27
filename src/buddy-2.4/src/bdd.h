@@ -234,6 +234,7 @@ extern int      bdd_setvarnum(int);
 extern int      bdd_extvarnum(int);
 extern int      bdd_isrunning(void);
 extern int      bdd_setmaxnodenum(int);
+extern void     bdd_setopmisslimit(unsigned long);
 extern int      bdd_setmaxincrease(int);
 extern int      bdd_setminfreenodes(int);
 extern int      bdd_getnodenum(void);

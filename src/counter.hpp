@@ -487,7 +487,10 @@ public:
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_misses{};
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_skip{};
   void buddy_order(uint32_t n, uint32_t num_indep);
-  void buddy_order_force(uint32_t n, uint32_t num_indep);
+  void buddy_order_force(uint32_t n, uint32_t num_indep, uint32_t max_iters);
+  void buddy_order_select(uint32_t n, uint32_t num_indep);
+  uint64_t buddy_order_span(uint32_t n) const;
+  double buddy_order_score(uint32_t n, const std::array<int, 64>& lev) const;
   void buddy_global_force();
   vector<int> buddy_glevel; // --buddyglobal 2: level of each var
   vector<int> buddy_last;

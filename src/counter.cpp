@@ -1386,6 +1386,9 @@ bool Counter::try_sweep() {
   const bool sweep_candidate = (sweep_enabled && num_clauses <= 64) || wide_candidate;
   const bool grouped_candidate = conf.grouped_sweep && sweep_stats.grouped_attempts < 32 && num_clauses > 64;
   if (!sweep_candidate && !grouped_candidate) return false;
+  // a field op costs far more than a uint64_t one: weighted comps can get a smaller budget
+  const unsigned limit = weighted() && conf.frontier_field_states > 0
+    ? std::min(conf.frontier_states, conf.frontier_field_states) : conf.frontier_states;
   const auto* vars = comp.vars_begin();
   if (vars[n-1] >= indep_support_end) return false;
   if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
@@ -1484,8 +1487,8 @@ bool Counter::try_sweep() {
       }
     }
     if (eligible) {
-      // a field op costs far more than a uint64_t add: give it the bucket's budget
-      const uint64_t max_work = weighted() ? 16*uint64_t(std::max(conf.frontier_states, 1)) : grouped::max_plan_work;
+      // the bucket's budget
+      const uint64_t max_work = weighted() ? 16*uint64_t(std::max(limit, 1u)) : grouped::max_plan_work;
       if (auto order = grouped::plan(groups.factors, n, max_work)) {
         ++sweep_stats.grouped_finished;
         done(grouped::execute<uint64_t>(groups.factors, *order, n), [&] {
@@ -1496,7 +1499,6 @@ bool Counter::try_sweep() {
   }
   if (!sweep_candidate) return false;
   ++sweep_stats.attempts;
-  const unsigned limit = conf.frontier_states;
   auto finish_int = [&](uint64_t value, auto&& recount) {
     ++sweep_stats.finished;
     if (wide_candidate) wide_misses = wide_skip = 0;

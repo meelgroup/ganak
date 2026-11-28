@@ -43,3 +43,6 @@ fuzz-gmodel-out/
 fuzz-color-out/
 /build-*
 fuzz-placement-out/
+/CaraSolver
+/Hydra
+/cudd

@@ -62,9 +62,9 @@ cd ../count_fuzzer
 ./fuzz.py --unweighted           # only unweighted
 ./fuzz.py --weighted             # only weighted
 ./fuzz.py --proj | --unproj      # projected / unprojected only
-./fuzz.py --buddy                # fuzz buddy too
 ./fuzz.py --threads K            # fuzz with --threads K passed to ganak
 ./fuzz.py -t T                   # per-instance timeout (default 4s)
+./fuzz.py --valgrind P           # P% of ganak runs under valgrind (default 1); any error fails
 ./fuzz.py                        # non-stop: EVERYTHING (cpx, proj, weighted, ...)
 ```
 
@@ -97,6 +97,17 @@ banded clause groups, selector blocks, some projected), runs random budgets
 with and without Arjun, and checks against `--frontierstates 0 --groupedsweep 0`.
 It prints how often each method fired. Failures land in `fuzz-sweep-out/`.
 
+### Placement fuzzer (after touching `src/placement_count.hpp`)
+
+`--placementcnt` (on by default) counts the models directly when the whole
+unweighted, unprojected input is a labeled exact cover: Sudokus of any box
+shape, Latin squares, diagonal and irregular-region variants. count_fuzzer never
+generates those, so use `scripts/fuzz_placement.py --num 300`: random puzzles in
+the pairwise and the capacity encoding, with clues, excluded values, renamed
+variables, mutations, and random `--placementbudget`/`--placementdomain`
+budgets, checked against `--placementcnt 0`. Failures land in
+`fuzz-placement-out/`.
+
 ### ganak-model fuzzer (after touching `src/gmodel_*` or the web page's model tab)
 
 `scripts/fuzz_gmodel.py --num 500` builds random models (its own syntax trees,
@@ -111,8 +122,12 @@ Uses `build/ganak-model`, `build/ganak`, `build/bdnnf`.
 count_fuzzer checks it with `--bdnnf PERC` (default 20% of tests; `--bdnnf 100`
 for all; `--compile` for all, skipping the other counters so it runs several
 times more compile tests per minute): it compiles with ganak, then checks the circuit
-with scalable C++ tools only — `bdnnf verify` (format + every claimed property,
-streamed), `bdnnf count` and `bdnnf sample` (the weighted/projected count, N sampled models
+with scalable C++ tools only — `bdnnf verify --cnf F' --cnf F` (format + every
+claimed property, streamed, and every circuit model satisfies every clause,
+exactly; F' is the CNF the circuit is compiled from, written by `ganak
+--arjundebugcnf FILE` in the input's numbering; clauses of F with a defined var
+are skipped, 1 in 10 compiles checks them with `--compilecheckthorough`: Arjun's
+definitions against F and the projection-defined vars by Padoa, by SAT calls), `bdnnf count` and `bdnnf sample` (the weighted/projected count, N sampled models
 checked against the clauses, `--assume` conditioning on random literals, and the
 count under fresh random weights), all against ganak; `bdnnf lits`/`core`/`batch`/`atomic`/`opt`
 against `bdnnf count --assume`/`opt --assume`, `bdnnf twise` (uncovered tuples
@@ -137,9 +152,10 @@ d4 (the d-DNNF compiler, for comparisons) is in `../d4-mccomp2026`: build with
 d4 `.nnf` that ddnnife reads with `-t <nvars>`.
 
 `ganak --compile out.bdnnf in.cnf` writes a faithful d-DNNF (`spec-bdnnf.md`).
-Building with `SLOW_DEBUG` checks every node at emission: decomposability, arc
-literals vs the child, smoothness of unprojected ORs, and each level's count
-against ganak's.
+Building with `SLOW_DEBUG` (or `--compilecheck 1`) checks every node at emission:
+decomposability, arc literals vs the child, smoothness of unprojected ORs, that
+every arc, SAT witness and the root covers every var of its comp, and each
+level's count against ganak's.
 
 ## Running Tests
 ```
@@ -161,7 +177,8 @@ cd build && lit tests/cnf-files/a.cnf
 properties) — never the byte-exact `.bdnnf` — so they
 do not break when search heuristics reshape the circuit:
 - `tests/cnf-files/ddnnf/*.cnf` — lit fixtures: `--compile`, then
-  `bdnnf verify --expect-count N` (format, count, claimed properties),
+  `bdnnf verify --cnf --expect-count N` (format, count, claimed properties,
+  every model satisfies the CNF),
   `bdnnf sample --cnf` (sampled models satisfy the CNF), and `bdnnf dot`.
   All the tools stream
   the file, with one var bitset per node at most.
@@ -244,7 +261,6 @@ slow when enabled. Turn on the least expensive flag that catches your bug.
 | `CHECK_TRAIL_ENTAILMENT` | trail-entailment check | The slowest check that does *not* verify counts: re-verifies the whole trail is entailed at each step. Last resort for trail/entailment bugs. | extreme |
 | `CHECK_COUNT` | `CHECK_COUNT_DO` | **The flag for wrong-count bugs.** Cross-checks every (sub-)count against an independent recount (`check_count*`). Also disables count reuse so cross-checking is valid — additionally pass `--cache 0` on the command line (see the note next to the define). Only `CHECK_COUNT_DO`/`check_count_norestart*` code may call those checkers (see "Notes about the code"). | extreme |
 | `CHECK_VIVIF` | `CHECK_VIVIF_DO` | Around every `vivify_all`: clause lists, both watches, reasons, nothing unit/conflicting, watches still valid after popping any number of levels, trail unchanged, new clauses implied and the formula equivalent (CMS). Pass via `-DCMAKE_CXX_FLAGS=-DCHECK_VIVIF` in `build-vivif/` and fuzz with `scripts/fuzz_vivif.py`. | high |
-| `BUDDY_ENABLED` | BuDDy code | Not a debug check: compile-time enable of BuDDy BDD-based counting of small components (pairs with the `--buddy` option). | n/a |
 
 ## Debugging a fuzzer-found bug
 
@@ -363,6 +379,11 @@ SELECT dirname, count(*), avg(ganak_time), avg(cache_miss_rate) FROM data GROUP 
 | `gates_extended` / `gates_extend_t` | Gates added by extension + time |
 | `padoa_extended` / `padoa_extend_t` | Vars added by Padoa extension + time |
 | `primal_density` / `primal_edge_var_ratio` | Primal graph density metrics |
+| `f_binfrac` / `f_avglong` / `f_clsvar` / `f_occcv` | `[formula]` line at count start: binary share of the clauses, avg long-clause length, clauses per var, var-occurrence coefficient of variation |
+| `f_modallen` / `f_horn` / `f_polarity` / `f_binonly` | share of long clauses with the most common length (1 = uniform k-SAT), Horn clauses, avg per-var polarity imbalance, vars in no long clause (2-CNF part) |
+| `f_span` / `f_random` / `f_cluster` / `f_wbits` | avg var-id span of a clause / #vars, occ CV x sqrt(mean occ) (~1 Poisson-random, 0 regular), sampled primal clustering coefficient, avg bits of the weights (FMpq) |
+| `comps_recordK` | All comps recorded (thousands) |
+| `work_propK` / `work_proplK` / `work_anaK` / `work_compK` / `work_setupK` / `work_btK` / `work_branchK` | Deterministic work counters (thousands): lits propagated, long clauses visited in propagation, record_comp scans, vars+long cls of comps made, of super comps set up, trail entries undone, vars scanned by branching |
 
 ### Branching heuristic notes
 

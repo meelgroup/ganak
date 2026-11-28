@@ -22,15 +22,19 @@ THE SOFTWARE.
 
 // bdnnf verify: checks a BDNNF circuit (spec-bdnnf.md) in streamed passes, with
 // one var bitset per node: the format, the structural count, and every
-// property the file claims (DECOMPOSABLE, DETERMINISTIC, SMOOTH, CLEAN).
+// property the file claims (DECOMPOSABLE, DETERMINISTIC, SMOOTH, CLEAN); with
+// --cnf, that every model of the file satisfies the CNF.
 //
 // Usage:  bdnnf verify <in.bdnnf>               streamed structural count only
-//         bdnnf verify <in.bdnnf> [--expect-count N] [-q]
+//         bdnnf verify <in.bdnnf> [--expect-count N] [--cnf F] [-q]
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -76,6 +80,17 @@ Streamed streamed_check(const std::string& path, bool det, bool decomp, bool smo
   auto bit = [](uint64_t* s, uint32_t v) { return (s[v >> 6] >> (v & 63)) & 1; };
   auto set = [](uint64_t* s, uint32_t v) { s[v >> 6] |= 1ULL << (v & 63); };
   auto fail_once = [&](const std::string& m) { if (out.err.empty()) out.err = m; };
+  // Projected: arcs must also differ on the projection, or the projected count
+  // adds a projection twice. A var outside it that is a function of the
+  // projection (header key projection-defined) separates them too.
+  std::vector<char> sep(r.nvars + 1, 1);
+  const bool projected = r.has(r.header_kv, "projection");
+  if (projected) {
+    sep.assign(r.nvars + 1, 0);
+    for (const char* key : {"projection", "projection-defined"})
+      for (uint32_t v : bdnnf::parse_var_list(r.get(r.header_kv, key)))
+        if (v >= 1 && v <= r.nvars) sep[v] = 1;
+  }
   r.scan([&](uint64_t id, const bdnnf::Node& nd) {
     mpz_class x;
     if (nd.kind == bdnnf::K_AND) {
@@ -106,12 +121,20 @@ Streamed streamed_check(const std::string& path, bool det, bool decomp, bool smo
       if (det)
         for (size_t i = 0; i < nd.arcs.size(); i++)
           for (size_t j = i + 1; j < nd.arcs.size(); j++) {
-            bool clash = false;
+            bool clash = false, sep_clash = false;
             for (int l : nd.arcs[i].lits)
-              for (int m : nd.arcs[j].lits) clash |= (l == -m);
+              for (int m : nd.arcs[j].lits)
+                if (l == -m) {
+                  clash = true;
+                  sep_clash |= sep[(uint32_t)std::abs(l)] != 0;
+                }
             if (!clash)
               fail_once("OR " + std::to_string(id) + " arcs " + std::to_string(i) + " and " +
                         std::to_string(j) + " share no complementary literal (not DETERMINISTIC)");
+            else if (!sep_clash)
+              fail_once("OR " + std::to_string(id) + " arcs " + std::to_string(i) + " and " +
+                        std::to_string(j) + " differ only outside the projection: the projected count adds "
+                        "their common projections twice");
           }
       if (sets) {
         uint64_t* me = row(id);
@@ -230,6 +253,111 @@ mpz_class model_count(const std::string& path) {
   return res << gap;
 }
 
+// --cnf: every model of the file satisfies every clause, i.e. the circuit and
+// the clause's negation have no common model. On a decomposable circuit that is
+// a bottom-up SAT pass, 64 clauses per pass, over all vars: the projection does
+// not matter, a var on no path takes any value. A clause with a defined var is
+// skipped: check the circuit against the CNF it was compiled from (ganak
+// --arjundebugcnf), which has none, and the definitions with ganak
+// --compilecheckthorough.
+struct CnfCheck {
+  uint64_t clauses = 0, skipped = 0;
+  std::string err;
+};
+
+CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
+  const uint32_t nv = r.nvars;
+  const size_t n = (size_t)r.nnodes + 2;
+  std::vector<char> defined((size_t)nv + 1, 0);
+  for (const auto& [v, rf] : r.defs.defs) defined[v] = 1;
+
+  CnfCheck out;
+  auto lidx = [](int l) { return 2 * (size_t)std::abs(l) + (l < 0 ? 1 : 0); };
+  std::vector<uint64_t> kill(2 * (size_t)nv + 2, 0), sm(n, 0);
+  std::vector<std::vector<int>> qs;
+  std::vector<std::vector<int>> cls;  // of the queries in qs
+
+  auto run_chunk = [&]() {
+    if (qs.empty() || !out.err.empty()) return;
+    const size_t k = qs.size();
+    const uint64_t all = k == 64 ? ~0ULL : (1ULL << k) - 1;
+    for (size_t j = 0; j < k; j++)
+      for (int l : qs[j]) kill[lidx(-l)] |= 1ULL << j;
+    auto killed = [&](const std::vector<int32_t>& ls) {
+      uint64_t m = 0;
+      for (int l : ls) m |= kill[lidx(l)];
+      return m;
+    };
+    sm[0] = 0;
+    sm[1] = all;
+    r.scan([&](uint64_t id, const bdnnf::Node& nd) {
+      uint64_t m;
+      if (nd.kind == bdnnf::K_AND) {
+        m = all & ~killed(nd.units);
+        for (uint64_t c : nd.kids) m &= sm[c];
+      } else {
+        m = 0;
+        for (const auto& a : nd.arcs) m |= sm[a.child] & ~killed(a.lits);
+      }
+      sm[id] = m;
+    });
+    const uint64_t sat = sm[r.root];
+    for (size_t j = 0; j < k && out.err.empty(); j++) {
+      if (!((sat >> j) & 1)) continue;
+      out.err = "clause (";
+      for (int l : cls[j]) out.err += std::to_string(l) + " ";
+      out.err += "0) of " + cnf_path + " is not implied: the circuit has a model with";
+      for (int l : qs[j]) out.err += " " + std::to_string(l);
+    }
+    for (size_t j = 0; j < k; j++)
+      for (int l : qs[j]) kill[lidx(-l)] = 0;
+    qs.clear();
+    cls.clear();
+  };
+
+  std::ifstream f(cnf_path);
+  if (!f.good()) throw bdnnf::Error("cannot open " + cnf_path);
+  std::string line;
+  std::vector<int> cl;
+  auto add_clause = [&]() {
+    out.clauses++;
+    bool taut = false, has_def = false;
+    for (int l : cl) {
+      has_def |= defined[(uint32_t)std::abs(l)] != 0;
+      taut |= std::find(cl.begin(), cl.end(), -l) != cl.end();
+    }
+    if (taut || has_def) {
+      out.skipped += has_def ? 1 : 0;
+      cl.clear();
+      return;
+    }
+    std::vector<int> q;
+    for (int l : cl) if (std::find(q.begin(), q.end(), -l) == q.end()) q.push_back(-l);
+    qs.push_back(std::move(q));
+    cls.push_back(cl);
+    cl.clear();
+    if (qs.size() == 64) run_chunk();
+  };
+  while (std::getline(f, line) && out.err.empty()) {
+    if (line.empty() || line[0] == 'c' || line[0] == 'p') continue;
+    std::istringstream ss(line);
+    long x;
+    while (ss >> x) {
+      if (x == 0) {
+        if (!cl.empty()) add_clause();
+        continue;
+      }
+      if ((uint64_t)std::labs(x) > nv)
+        throw bdnnf::Error("CNF var " + std::to_string(std::labs(x)) + " is beyond the circuit's " +
+                           std::to_string(nv) + " vars");
+      cl.push_back((int)x);
+    }
+  }
+  if (!cl.empty()) add_clause();
+  run_chunk();
+  return out;
+}
+
 // CLEAN: root last, no dead nodes (backward scan, one bit per node).
 std::string check_clean(const std::string& path, const Streamed& st) {
   if (st.nnodes > 0 && st.root != st.nnodes + 1)
@@ -258,13 +386,16 @@ int bdnnf_verify(int argc, char** argv) {
   bool have_expect = false;
   bool quiet = false;
   bool any_opt = false;
+  std::vector<std::string> cnfs;
 
   auto usage = [&]() {
     std::cerr <<
       "Usage: bdnnf verify <in.bdnnf>\n"
-      "         [--expect-count N] [-q|--quiet]\n"
+      "         [--expect-count N] [--cnf F] [-q|--quiet]\n"
       "\n"
-      "With no option, prints the structural count.\n";
+      "With no option, prints the structural count. --cnf F (repeatable): every\n"
+      "model of the file must satisfy every clause of F without a defined var\n"
+      "(checked exactly, not by sampling).\n";
     std::exit(EXIT_FAILURE);
   };
 
@@ -282,6 +413,11 @@ int bdnnf_verify(int argc, char** argv) {
         usage();
       }
       have_expect = true;
+      any_opt = true;
+    }
+    else if (a == "--cnf") {
+      if (i + 1 >= argc) usage();
+      cnfs.emplace_back(argv[++i]);
       any_opt = true;
     }
     else if (!a.empty() && a[0] == '-' && a != "-") {
@@ -323,6 +459,21 @@ int bdnnf_verify(int argc, char** argv) {
     if (props & bdnnf::P_CLEAN) {
       const std::string e = check_clean(path, st);
       if (!e.empty()) fail(e);
+    }
+    if (!cnfs.empty()) {
+      bdnnf::Reader r;
+      r.open(path);
+      // small circuits stay in memory for the passes; a scan decodes the definitions
+      if (std::filesystem::file_size(path) <= (64ULL << 20)) r.cache_all();
+      else r.scan([](uint64_t, const bdnnf::Node&) {});
+      for (const auto& cnf : cnfs) {
+        const CnfCheck cc = check_cnf(r, cnf);
+        if (!cc.err.empty()) fail(cc.err);
+        if (!quiet)
+          std::cout << "bdnnf verify: every model satisfies the " << cc.clauses - cc.skipped << " clauses of "
+                    << cnf << (cc.skipped ? " without a defined var (" + std::to_string(cc.skipped) +
+                               " have one)" : std::string()) << "\n";
+      }
     }
     if (!quiet)
       std::cout << "bdnnf verify: OK (count=" << st.count.get_str() << ", nodes=" << st.nnodes << ")\n";

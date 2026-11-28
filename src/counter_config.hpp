@@ -100,12 +100,10 @@ struct CounterConfiguration {
   int frontier_min_vars = 4;
   int frontier_bucket = 1;
   int grouped_sweep = 1;
-  int do_buddy = 0;
   int do_bce = 1;
   int backbone_lucky = 0;
   uint64_t bce_occ_lim = 10000;
   uint64_t bce_cand_lim = 20000000;
-  uint32_t buddy_max_cls = 6;
 #ifdef CHECK_COUNT
   int do_cube_check_count = 1;
 #else

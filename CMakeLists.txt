@@ -603,6 +603,7 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
+  add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 2000 --seed 1)
 
 endif()
 

@@ -87,17 +87,6 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
     << setw(5) << sat_rst << " ");
   verb_print(1, "zero branch SAT checks/unsat   "
     << setw(5) << zero_sat_checks << " / " << setw(5) << zero_sat_unsat);
-  verb_print(1, "buddy called /unsat ratio           "
-    << setw(5) << buddy_called << " / "
-    << setw(5) << safe_div(buddy_unsat, buddy_called) << " ");
-  verb_print(1, "buddy avg num bin/long cls/vs  "
-    << setw(5) << safe_div(buddy_num_bin_cls,buddy_called) << " / "
-    << setw(5) << safe_div(buddy_num_long_cls,buddy_called) << " / "
-    << setw(5) << safe_div(buddy_num_vars,buddy_called));
-  verb_print(1, "buddy max num bin/long cls/vs  "
-    << setw(5) << buddy_max_bin_cls << " / "
-    << setw(5) << buddy_max_long_cls << " / "
-    << setw(5) << buddy_max_num_vars);
 
   verb_print(1, "orig cubes/lit-r avg/exten avg "
     << setw(5) << num_cubes_orig << " / "
@@ -122,6 +111,10 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
     << setprecision(2));
   verb_print(1, "comps recordK/non-reset ratio  " << comps_recorded/1000 << " / "
         << safe_div(comps_non_reset, comps_reset+comps_non_reset));
+  verb_print(1, "work K prop/cl/ana/cmp/sup/bt/br " << work_prop/1000 << " / " << work_prop_cl/1000
+        << " / " << work_ana/1000 << " / " << work_comp/1000 << " / " << work_setup/1000
+        << " / " << work_bt/1000 << " / " << work_branch/1000);
+  verb_print(1, "work K field ops                " << work_fops()/1000);
   if (bce_init_time > 0 || bce_blocked > 0)
     verb_print(1, "bce blockedK/movesK/pops/reproc/T " << bce_blocked/1000 << " / "
       << bce_moves/1000 << " / " << bce_pops << " / " << bce_reproc << " / " << bce_init_time);

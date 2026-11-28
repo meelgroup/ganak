@@ -43,3 +43,4 @@ fuzz-gmodel-out/
 fuzz-color-out/
 fuzz-sweep-out/
 /build-*
+fuzz-placement-out/

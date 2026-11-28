@@ -1,4 +1,5 @@
 #include "src/frontier_tables.hpp"
+#include "src/grouped_sweep.hpp"
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -24,6 +25,44 @@ static Mask brute(unsigned n, const std::vector<Clause>& clauses) {
   return total;
 }
 
+// Small integer weights, zeros included, so the weighted kernels stay exact in uint64_t
+struct TestRing : IntRing {
+  static constexpr bool weighted = true;
+  std::array<V, 2*62> w{};
+  V lit(unsigned v, bool value) const { return w[2*v + value]; }
+};
+
+static Mask brute_weighted(unsigned n, const std::vector<Clause>& clauses, const TestRing& ring) {
+  Mask total = 0;
+  for (Mask assignment = 0; assignment < bit(n); ++assignment) {
+    bool valid = true;
+    for (auto c : clauses) {
+      if (!(assignment & c.pos) && !(~assignment & c.neg)) { valid = false; break; }
+    }
+    if (!valid) continue;
+    Mask prod = 1;
+    for (unsigned v = 0; v < n; ++v) prod *= ring.lit(v, assignment >> v & 1);
+    total += prod;
+  }
+  return total;
+}
+
+static std::optional<Mask> grouped_count(unsigned n, const std::vector<Clause>& clauses, const TestRing& ring) {
+  GanakInt::grouped::Factors groups;
+  for (auto c : clauses) {
+    std::vector<int> lits;
+    for (unsigned v = 0; v < n; ++v) {
+      if (c.pos & bit(v)) lits.push_back(int(v + 1));
+      if (c.neg & bit(v)) lits.push_back(-int(v + 1));
+    }
+    if (lits.empty()) return 0;
+    if (!groups.add(lits)) return {};
+  }
+  auto order = GanakInt::grouped::plan(groups.factors, n);
+  if (!order) return {};
+  return GanakInt::grouped::execute_ring(groups.factors, *order, n, ring);
+}
+
 int main() {
   std::mt19937_64 rng(20261118);
   for (unsigned trial = 0; trial < 2000; ++trial) {
@@ -44,6 +83,17 @@ int main() {
       uint64_t peak = 0;
       check(sweep(n, clauses, 1u << 20, peak, variable_bound), expected, "sparse", trial);
       check(sweep(n, clauses, 2, peak, variable_bound), expected, "bounded sparse", trial, false);
+    }
+    TestRing ring;
+    for (unsigned v = 0; v < n; ++v)
+      for (unsigned value = 0; value < 2; ++value) ring.w[2*v + value] = rng()%4;
+    Mask weighted = brute_weighted(n, clauses, ring);
+    check(word_count(n, clauses, 8192, ring), weighted, "weighted word", trial, n <= 12);
+    check(bucket_count(n, clauses, 8192, ring), weighted, "weighted bucket", trial, n <= 12);
+    check(grouped_count(n, clauses, ring), weighted, "weighted grouped", trial, false);
+    for (bool variable_bound : {false, true}) {
+      uint64_t peak = 0;
+      check(sweep(n, clauses, 1u << 20, peak, variable_bound, ring), weighted, "weighted sparse", trial);
     }
   }
 

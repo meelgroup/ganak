@@ -33,6 +33,7 @@ THE SOFTWARE.
 #include <random>
 #include <vector>
 #include <gmpxx.h>
+#include "frontier.hpp"
 
 namespace GanakInt::grouped {
 using Scope = std::vector<unsigned>;
@@ -80,7 +81,9 @@ struct Plan {
 };
 // Choose the cheapest of eight tie orders by total table entries touched.
 // Peak width bounds scratch memory independently of the total-work limit.
-inline std::optional<Plan> plan(const std::vector<Factor> &factors, unsigned n) {
+constexpr uint64_t max_plan_work = 8000000;
+inline std::optional<Plan> plan(const std::vector<Factor> &factors, unsigned n,
+                                uint64_t max_work = max_plan_work) {
   std::mt19937 rng(2024);
   std::optional<Plan> best;
   std::vector<unsigned> degree(n + 1);
@@ -116,7 +119,7 @@ inline std::optional<Plan> plan(const std::vector<Factor> &factors, unsigned n) 
       if (rank.second > (n > 63 ? 18 : 20))
         break;
       trial.work += uint64_t{1} << rank.second;
-      if (trial.work > 8000000 || (best && trial.work >= best->work))
+      if (trial.work > max_work || (best && trial.work >= best->work))
         break;
       for (auto v : factors[*chosen].vars)
         live[v] = --rem[v] > 0;
@@ -175,6 +178,55 @@ template <class Count> mpz_class execute(const std::vector<Factor> &fs, const Pl
   else
     result = count[0];
   return result << free;
+}
+// The same sweep over a weighted ring (see frontier::IntRing), var v is local
+// var v-1 of the ring. Each var's weight is taken when it is summed out.
+template <class R> typename R::V execute_ring(const std::vector<Factor> &fs, const Plan &p, unsigned n,
+                                              const R &ring) {
+  using V = typename R::V;
+  std::vector<unsigned> rem(n + 1);
+  for (auto &f : fs)
+    for (auto v : f.vars)
+      ++rem[v];
+  V result = ring.one();
+  for (unsigned v = 1; v <= n; ++v) {
+    if (rem[v])
+      continue;
+    V both = ring.copy(ring.lit(v - 1, false));
+    ring.add(both, ring.lit(v - 1, true));
+    ring.mul(result, both);
+  }
+  Scope live;
+  std::vector<V> count;
+  count.push_back(ring.one());
+  for (auto id : p.order) {
+    auto &f = fs[id];
+    Scope merged, next, gone;
+    std::set_union(live.begin(), live.end(), f.vars.begin(), f.vars.end(), std::back_inserter(merged));
+    for (auto v : f.vars)
+      --rem[v];
+    for (auto v : merged)
+      (rem[v] ? next : gone).push_back(v);
+    auto old = projection(merged, live), factor = projection(merged, f.vars),
+         dest = projection(merged, next), drop = projection(merged, gone);
+    std::vector<bool> allowed(1u << f.vars.size(), true);
+    for (auto a : f.forbidden)
+      allowed[a] = false;
+    auto gone_w = frontier::ring_table(ring, 1u << gone.size());
+    for (unsigned a = 0; a < gone_w.size(); ++a)
+      for (unsigned i = 0; i < gone.size(); ++i)
+        ring.mul(gone_w[a], ring.lit(gone[i] - 1, a >> i & 1));
+    auto out = frontier::ring_table(ring, 1u << next.size());
+    for (auto &o : out)
+      ring.set_zero(o);
+    for (unsigned i = 0; i < old.size(); ++i)
+      if (allowed[factor[i]])
+        ring.muladd(out[dest[i]], count[old[i]], gone_w[drop[i]]);
+    live.swap(next);
+    count.swap(out);
+  }
+  ring.mul(result, count[0]);
+  return result;
 }
 inline std::optional<mpz_class> solve(const Factors &groups, unsigned n) {
   auto order = plan(groups.factors, n);

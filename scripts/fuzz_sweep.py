@@ -83,8 +83,8 @@ def run(ganak, opts, fname, timeout):
         out = subprocess.run([ganak] + opts + [fname], capture_output=True, text=True, timeout=timeout).stdout
     except subprocess.TimeoutExpired:
         return None, ""
-    m = re.search(r"^c s exact arb int (\d+)", out, re.M)
-    return (int(m.group(1)) if m else "NOCOUNT"), out
+    m = re.search(r"^c s exact .*$", out, re.M)
+    return (m.group(0) if m else "NOCOUNT"), out
 
 def one(args):
     seed, ganak, tmpdir, timeout = args
@@ -92,13 +92,24 @@ def one(args):
     nv, cls = build(rng)
     rng.shuffle(cls)
     fname = os.path.join(tmpdir, f"sweep-{seed}.cnf")
+    mode = rng.choice([0, 0, 0, 1, 1, 2, 4, 5, 5])
+    weighted = mode in (1, 2, 5) and rng.random() < 0.8
     with open(fname, "w") as f:
         f.write(f"p cnf {nv} {len(cls)}\n")
+        show = None
         if rng.random() < 0.15:
             show = sorted(rng.sample(range(1, nv + 1), rng.randint(1, nv)))
             f.write("c p show " + " ".join(map(str, show)) + " 0\n")
+        if weighted:
+            f.write("c t pwmc\n" if show else "c t wmc\n")
+            def w(): return rng.choice([0, 0.1, 0.3, 0.5, 0.7, 1, 1.5, 2, -1])
+            for v in show or range(1, nv + 1):
+                for lit in (v, -v):
+                    if rng.random() < 0.7:
+                        f.write(f"c p weight {lit} {w()} + {w()}i 0\n" if mode == 2 else f"c p weight {lit} {w()} 0\n")
         for c in cls: f.write(" ".join(map(str, c)) + " 0\n")
-    common = ["--arjun", str(rng.choice([0, 0, 1])), "--td", str(rng.choice([0, 1]))]
+    common = ["--arjun", str(rng.choice([0, 0, 1])), "--td", str(rng.choice([0, 1])), "--mode", str(mode)]
+    if mode == 5: common += ["--prime", str(rng.choice([3, 7, 101, 65537, 2147483647]))]
     opts = common + [
         "--frontierstates", str(rng.choice([0, 1, 2, 64, 8192, 8192, 1 << 20])),
         "--frontierminvars", str(rng.choice([4, 4, 12, 30])),
@@ -112,6 +123,9 @@ def one(args):
     elif got is not None and ref is not None and got != ref:
         msg = f"WRONG: sweep {got} vs normal {ref}"
     used = set()
+    if weighted: used.add(f"weighted-mode{mode}")
+    elif mode: used.add(f"mode{mode}")
+    if re.search(r"field recounts [1-9]", out): used.add("field-recount")
     if "grouped root selector" in out: used.add("root-selector")
     if "grouped root scopes" in out: used.add("root-grouped")
     m = re.search(r"residual attempts \d+ finished \d+ \(words (\d+) buckets (\d+) sparse (\d+)", out)

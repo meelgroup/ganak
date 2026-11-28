@@ -44,6 +44,33 @@ struct Clause {
 };
 inline Mask bit(unsigned i) { return Mask{1} << i; }
 
+// The kernels count over a ring R. lit(v, value) is the weight of local var v
+// set to value; R::weighted = false skips the weights altogether.
+struct IntRing {
+  using V = uint64_t;
+  static constexpr bool weighted = false;
+  V zero() const { return 0; }
+  V one() const { return 1; }
+  V copy(V a) const { return a; }
+  void set(V& a, V b) const { a = b; }
+  void set_zero(V& a) const { a = 0; }
+  void add(V& a, V b) const { a += b; }
+  void mul(V& a, V b) const { a *= b; }
+  void muladd(V& a, V b, V c) const { a += b*c; }
+  bool is_zero(V a) const { return a == 0; }
+  V lit(unsigned, bool) const { return 1; }
+};
+template <class R> std::vector<typename R::V> ring_table(const R& ring, std::size_t size) {
+  if constexpr (std::is_trivially_copyable_v<typename R::V>)
+    return std::vector<typename R::V>(size, ring.one());
+  else {
+    std::vector<typename R::V> t;
+    t.reserve(size);
+    for (std::size_t i = 0; i < size; ++i) t.push_back(ring.one());
+    return t;
+  }
+}
+
 // Clause-index masks for components with more than 64 clauses.
 template <unsigned Words> struct WideMask {
   std::array<uint64_t, Words> w{};
@@ -88,9 +115,12 @@ template <unsigned Words> std::size_t hash_key(const WideMask<Words>& key) {
 
 // Keep frontier states contiguous for iteration. The hash index stores entry
 // indices plus one, so every clause mask is a valid key (including zero).
-template <class Key = Mask> class StateTable {
-  using Entry = std::pair<Key, Mask>;
-  std::vector<Entry> entries;
+// Entries past `used` keep their values allocated for the next layer.
+template <class Key, class R> class StateTable {
+  using V = typename R::V;
+  const R* ring;
+  std::vector<std::pair<Key, V>> entries;
+  std::size_t used = 0;
   // Ganak caps a layer at a signed-int limit. Four slots per entry keep
   // collision chains short on correlated clause masks.
   std::vector<uint32_t> slots = std::vector<uint32_t>(16);
@@ -103,41 +133,51 @@ template <class Key = Mask> class StateTable {
   }
 
 public:
+  explicit StateTable(const R& r) : ring(&r) {}
   auto begin() const { return entries.begin(); }
-  auto end() const { return entries.end(); }
-  std::size_t size() const { return entries.size(); }
+  auto end() const { return entries.begin() + used; }
+  std::size_t size() const { return used; }
   void clear() {
-    entries.clear();
+    used = 0;
     std::fill(slots.begin(), slots.end(), 0);
   }
-  void add(const Key& key, Mask count) {
+  // Adds count*w (count if R is unweighted) to the state of key
+  void add(const Key& key, const V& count, const V& w) {
     std::size_t slot = find_slot(key);
     if (slots[slot]) {
-      entries[slots[slot] - 1].second += count;
+      auto& e = entries[slots[slot] - 1].second;
+      if constexpr (R::weighted) ring->muladd(e, count, w);
+      else ring->add(e, count);
       return;
     }
-    if (entries.size() >= slots.size() / 4) {
+    if (used >= slots.size() / 4) {
       slots.assign(slots.size() * 2, 0);
-      for (std::size_t i = 0; i < entries.size(); ++i)
+      for (std::size_t i = 0; i < used; ++i)
         slots[find_slot(entries[i].first)] = i + 1;
       slot = find_slot(key);
     }
-    entries.emplace_back(key, count);
-    slots[slot] = entries.size();
+    if (used == entries.size()) entries.emplace_back(key, ring->copy(count));
+    else {
+      entries[used].first = key;
+      ring->set(entries[used].second, count);
+    }
+    if constexpr (R::weighted) ring->mul(entries[used].second, w);
+    slots[slot] = ++used;
   }
 };
 
 // Bits in a DP key are open clauses whose processed literals are all false.
 // With at most 62 variables, even an unconstrained count fits in uint64_t.
 // CM holds one bit per clause.
-template <class CM>
-std::optional<Mask> sweep_impl(unsigned n, const std::vector<Clause>& clauses,
-                               unsigned state_limit, uint64_t& peak, bool use_variable_bound) {
+template <class CM, class R>
+std::optional<typename R::V> sweep_impl(unsigned n, const std::vector<Clause>& clauses,
+                               unsigned state_limit, uint64_t& peak, bool use_variable_bound,
+                               const R& ring) {
   std::array<CM, 62> pos{}, neg{}, others{};
   std::array<Mask, 62> neighbors{};
   for (unsigned j = 0; j < clauses.size(); ++j) {
     auto c = clauses[j];
-    if (!c.vars()) return 0;
+    if (!c.vars()) return ring.zero();
     const CM cb = clause_bit<CM>(j);
     for (Mask vs = c.vars(); vs; vs &= vs-1) {
       unsigned v = std::countr_zero(vs);
@@ -148,8 +188,8 @@ std::optional<Mask> sweep_impl(unsigned n, const std::vector<Clause>& clauses,
   }
   CM seen{};
   Mask remaining = bit(n)-1;
-  StateTable<CM> counts, next;
-  counts.add(CM{}, 1);
+  StateTable<CM, R> counts(ring), next(ring);
+  counts.add(CM{}, ring.one(), ring.one());
   while (remaining) {
     // Prefix/suffix unions give the clauses remaining after each candidate.
     CM suffix{};
@@ -193,30 +233,32 @@ std::optional<Mask> sweep_impl(unsigned n, const std::vector<Clause>& clauses,
     CM opened = touched & ~seen, closed = touched & ~others[best];
     next.clear();
     for (const auto& [owed, count] : counts) {
-      for (const CM& satisfied : {pos[best], neg[best]}) {
-        CM pending = (owed | opened) & ~satisfied;
-        if (!(pending & closed)) next.add(pending, count);
+      for (const bool value : {true, false}) {
+        CM pending = (owed | opened) & ~(value ? pos[best] : neg[best]);
+        if (!(pending & closed)) next.add(pending, count, ring.lit(best, value));
       }
       if (next.size() > state_limit) return {};
     }
     peak = std::max<uint64_t>(peak, next.size());
-    if (next.size() == 0) return 0;
+    if (next.size() == 0) return ring.zero();
     std::swap(counts, next);
     seen |= touched;
     remaining &= ~bit(best);
   }
-  return counts.begin()->second; // All clauses have closed; only key zero survives.
+  return ring.copy(counts.begin()->second); // All clauses have closed; only key zero survives.
 }
 
 constexpr unsigned max_sweep_clauses = 256;
 constexpr unsigned wide_sweep_states = 128; // state cap with more than 64 clauses
-inline std::optional<Mask> sweep(unsigned n, const std::vector<Clause>& clauses,
-                                 unsigned state_limit, uint64_t& peak, bool use_variable_bound = false) {
+template <class R = IntRing>
+std::optional<typename R::V> sweep(unsigned n, const std::vector<Clause>& clauses,
+                                   unsigned state_limit, uint64_t& peak, bool use_variable_bound = false,
+                                   const R& ring = R{}) {
   if (n > 62 || !state_limit) return {};
   const auto m = clauses.size();
-  if (m <= 64) return sweep_impl<Mask>(n, clauses, state_limit, peak, use_variable_bound);
-  if (m <= 128) return sweep_impl<WideMask<2>>(n, clauses, state_limit, peak, use_variable_bound);
-  if (m <= max_sweep_clauses) return sweep_impl<WideMask<4>>(n, clauses, state_limit, peak, use_variable_bound);
+  if (m <= 64) return sweep_impl<Mask>(n, clauses, state_limit, peak, use_variable_bound, ring);
+  if (m <= 128) return sweep_impl<WideMask<2>>(n, clauses, state_limit, peak, use_variable_bound, ring);
+  if (m <= max_sweep_clauses) return sweep_impl<WideMask<4>>(n, clauses, state_limit, peak, use_variable_bound, ring);
   return {};
 }
 }

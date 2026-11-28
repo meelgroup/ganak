@@ -1322,12 +1322,42 @@ bool Counter::chrono_check() {
   return false;
 }
 
+namespace {
+// frontier:: ring over ganak's field; w[2*v + value] is the weight of local var v
+struct FieldRing {
+  using V = FF;
+  static constexpr bool weighted = true;
+  const CMSat::FieldGen* fg;
+  std::vector<const FF*> w;
+  mutable FF scratch;
+  explicit FieldRing(const CMSat::FieldGen* g) : fg(g), scratch(g->zero()) {}
+  V zero() const { return fg->zero(); }
+  V one() const { return fg->one(); }
+  V copy(const V& a) const { return a->dup(); }
+  void set(V& a, const V& b) const { *a = *b; }
+  void set_zero(V& a) const { a->set_zero(); }
+  void add(V& a, const V& b) const { *a += *b; }
+  // mpq pays a gcd even for zeros and ones, and most weights are one
+  void mul(V& a, const V& b) const {
+    if (b->is_zero()) a->set_zero();
+    else if (!a->is_zero() && !b->is_one()) *a *= *b;
+  }
+  void muladd(V& a, const V& b, const V& c) const {
+    if (b->is_zero() || c->is_zero()) return;
+    if (c->is_one()) { *a += *b; return; }
+    *scratch = *b; *scratch *= *c; *a += *scratch;
+  }
+  bool is_zero(const V& a) const { return a->is_zero(); }
+  const V& lit(unsigned v, bool value) const { return *w[2*v + value]; }
+};
+}
+
 void Counter::print_sweep_stats() const {
   const auto& s = sweep_stats;
   if (conf.frontier_states > 0)
     verb_print(1, "[sweep] residual attempts " << s.attempts << " finished " << s.finished
       << " (words " << s.word << " buckets " << s.bucket << " sparse " << s.sparse << ")"
-      << " peak states " << s.peak << " T: " << s.cpu);
+      << " peak states " << s.peak << " field recounts " << s.field << " T: " << s.cpu);
   if (conf.grouped_sweep)
     verb_print(1, "[sweep] grouped residual attempts " << s.grouped_attempts
       << " finished " << s.grouped_finished);
@@ -1335,14 +1365,17 @@ void Counter::print_sweep_stats() const {
 
 // Count the cache miss selected by the parent with a bounded table method
 // instead of branching on it. Returns true if the component was counted.
-// Only unweighted components over independent variables, of at most 62
-// variables, qualify; each method gives up as soon as it exceeds its bound.
+// Only components over independent variables, of at most 62 variables,
+// qualify; each method gives up as soon as it exceeds its bound. The methods
+// count in uint64_t first: whether they finish and whether the comp is UNSAT
+// depend only on its clauses. A weighted comp is then recounted in the field
+// by the method that finished.
 bool Counter::try_sweep() {
   auto& parent = decisions.top();
   const auto index = parent.curr_remain_comp();
   const auto& comp = *comp_manager->at(index);
   const unsigned n = comp.nVars();
-  if (weighted() || compiler->active() || n < 4 || n > 62) return false;
+  if (compiler->active() || n < 4 || n > 62) return false;
   const unsigned num_clauses = comp.num_long_cls() + comp.num_bin_cls()/2;
   const bool sweep_enabled = conf.frontier_states > 0 && int(n) >= conf.frontier_min_vars;
   bool wide_candidate = sweep_enabled && num_clauses > 64 && num_clauses <= 256;
@@ -1355,7 +1388,7 @@ bool Counter::try_sweep() {
   if (!sweep_candidate && !grouped_candidate) return false;
   const auto* vars = comp.vars_begin();
   if (vars[n-1] >= indep_support_end) return false;
-  if (!dynamic_cast<const ArjunNS::FMpz*>(two.get())) return false;
+  if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
 
   struct SweepTimer {
     double& total;
@@ -1373,7 +1406,7 @@ bool Counter::try_sweep() {
   auto add_lit = [&](frontier::Clause& clause, Lit l) {
     auto* p = std::lower_bound(vars, vars+n, l.var());
     if (p == vars+n || *p != l.var()) return false;
-    (l.sign() ? clause.neg : clause.pos) |= frontier::bit(p-vars);
+    (l.sign() ? clause.pos : clause.neg) |= frontier::bit(p-vars);
     return true;
   };
   const auto& analyzer = comp_manager->get_ana();
@@ -1402,12 +1435,38 @@ bool Counter::try_sweep() {
   // The analyzer counts binary incidences at both endpoints. Decline if
   // its active component and our watch-based view disagree (e.g. BCE).
   if (clauses.size() != num_clauses) return false;
-  auto finish = [&](const mpz_class &value) {
-    FF count = std::make_unique<ArjunNS::FMpz>(value);
+  auto finish = [&](FF count, const bool unsat) {
     if (conf.do_use_cache) comp_manager->save_count(index, count);
-    if (value != 0) parent.include_solution(count);
+    // weighted, a zero count need not be UNSAT: count_loop's zero-branch SAT check sorts it out
+    if (!unsat) parent.include_solution(count);
     else parent.mark_branch_unsat();
     parent.next_unproc_comp();
+  };
+  auto to_field = [&](const mpz_class& value) -> FF {
+    if (sweep_int_field) return std::make_unique<ArjunNS::FMpz>(value);
+    FF one = fg->one(), ret = fg->zero();
+    for (size_t b = mpz_sizeinbase(value.get_mpz_t(), 2); b-- > 0;) {
+      *ret += *ret;
+      if (mpz_tstbit(value.get_mpz_t(), b)) *ret += *one;
+    }
+    return ret;
+  };
+  std::optional<FieldRing> ring;
+  if (weighted()) {
+    ring.emplace(fg.get());
+    ring->w.resize(2*n);
+    for (unsigned i = 0; i < n; ++i)
+      for (const bool value : {false, true}) ring->w[2*i + value] = &get_weight(Lit(vars[i], value));
+  }
+  auto done = [&](const mpz_class& value, auto&& recount) {
+    if (value == 0) finish(fg->zero(), true);
+    else if (!weighted()) finish(to_field(value), false);
+    else {
+      ++sweep_stats.field;
+      auto c = recount();
+      assert(c);
+      finish(std::move(*c), false);
+    }
   };
   if (grouped_candidate) {
     ++sweep_stats.grouped_attempts;
@@ -1425,9 +1484,12 @@ bool Counter::try_sweep() {
       }
     }
     if (eligible) {
-      if (auto result = grouped::solve(groups, n)) {
+      // a field op costs far more than a uint64_t add: give it the bucket's budget
+      const uint64_t max_work = weighted() ? 16*uint64_t(std::max(conf.frontier_states, 1)) : grouped::max_plan_work;
+      if (auto order = grouped::plan(groups.factors, n, max_work)) {
         ++sweep_stats.grouped_finished;
-        finish(*result);
+        done(grouped::execute<uint64_t>(groups.factors, *order, n), [&] {
+          return std::optional<FF>(grouped::execute_ring(groups.factors, *order, n, *ring)); });
         return true;
       }
     }
@@ -1435,13 +1497,25 @@ bool Counter::try_sweep() {
   if (!sweep_candidate) return false;
   ++sweep_stats.attempts;
   const unsigned limit = conf.frontier_states;
-  auto result = frontier::word_count(n, clauses, limit);
-  if (result) ++sweep_stats.word;
-  if (!result && conf.frontier_bucket && (wide_candidate || n >= 20)) {
-    result = frontier::bucket_count(n, clauses, limit);
-    if (result) ++sweep_stats.bucket;
+  auto finish_int = [&](uint64_t value, auto&& recount) {
+    ++sweep_stats.finished;
+    if (wide_candidate) wide_misses = wide_skip = 0;
+    mpz_class exact;
+    mpz_import(exact.get_mpz_t(), 1, 1, sizeof(value), 0, 0, &value);
+    done(exact, recount);
+    return true;
+  };
+  if (auto r = frontier::word_count(n, clauses, limit)) {
+    ++sweep_stats.word;
+    return finish_int(*r, [&] { return frontier::word_count(n, clauses, limit, *ring); });
   }
-  if (!result && num_clauses <= frontier::max_sweep_clauses) {
+  if (conf.frontier_bucket && (wide_candidate || n >= 20)) {
+    if (auto r = frontier::bucket_count(n, clauses, limit)) {
+      ++sweep_stats.bucket;
+      return finish_int(*r, [&] { return frontier::bucket_count(n, clauses, limit, *ring); });
+    }
+  }
+  if (num_clauses <= frontier::max_sweep_clauses) {
     // On binary-heavy residuals many open clauses can share one boundary
     // variable. The assignment bound makes that visible to the orderer.
     const bool variable_bound = n >= 20 && 2*std::count_if(clauses.begin(), clauses.end(),
@@ -1449,17 +1523,15 @@ bool Counter::try_sweep() {
     // Components with more than 64 clauses mostly either need a few dozen
     // states or blow up; a small cap keeps the failed attempts cheap.
     const unsigned wide_limit = std::min(limit, frontier::wide_sweep_states);
-    result = frontier::sweep(n, clauses, num_clauses > 64 ? wide_limit : limit,
-                             sweep_stats.peak, variable_bound);
-    if (result) ++sweep_stats.sparse;
+    const unsigned lim = num_clauses > 64 ? wide_limit : limit;
+    if (auto r = frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound)) {
+      ++sweep_stats.sparse;
+      return finish_int(*r, [&] {
+        uint64_t peak = 0;
+        return frontier::sweep(n, clauses, lim, peak, variable_bound, *ring); });
+    }
   }
-  if (!result) return false;
-  ++sweep_stats.finished;
-  if (wide_candidate) wide_misses = wide_skip = 0;
-  mpz_class exact;
-  mpz_import(exact.get_mpz_t(), 1, 1, sizeof(*result), 0, 0, &*result);
-  finish(exact);
-  return true;
+  return false;
 }
 
 void Counter::count_loop() {

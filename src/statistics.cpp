@@ -67,7 +67,7 @@ void DataAndStatistics::print_buddy() const {
     << ", gave up " << H::human(buddy_gave_up)
     << ", too wide (cut > " << conf.buddy_max_cut << ") " << H::human(buddy_cut_skipped)
     << ", declined " << H::human(buddy_declined)
-    << " | race sent to branching " << H::human(buddy_raced_dpll)
+    << " | cost model sent to branching " << H::human(buddy_cm_dpll)
     << " | backoff skipped " << H::human(buddy_backoff_skipped));
   buddy_line("time " << H::human_time(buddy_time)
     << " (counted " << H::human_time(buddy_time_counted)
@@ -101,10 +101,10 @@ void DataAndStatistics::print_buddy() const {
     const auto& x = buddy_b[b];
     if (x.seen == 0) continue;
     std::string use = "-";
-    if (conf.buddy_race && x.dpll_samples >= 8 && x.called >= 8)
-      use = (x.race_buddy + x.race_giveup*x.race_dpll < x.race_dpll) ? "bdd" : "branch";
+    if (conf.buddy_cost_model && x.dpll_samples >= 8 && x.called >= 8)
+      use = (x.est_buddy + x.est_giveup*x.est_dpll < x.est_dpll) ? "bdd" : "branch";
     buddy_line(std::left << setw(10) << buddy_bucket_name(b, conf.buddy_cost == 3) << std::right
-      << setw(8) << H::human(x.seen) << setw(8) << H::human(x.raced_dpll)
+      << setw(8) << H::human(x.seen) << setw(8) << H::human(x.cm_dpll)
       << setw(8) << H::human(x.called) << setw(8) << H::human(x.counted)
       << setw(8) << H::human(x.gave_up) << setw(8) << H::human(x.cut_skipped)
       << setw(6) << setprecision(1) << safe_div(x.long_cls, x.called)
@@ -124,7 +124,7 @@ void DataAndStatistics::print_buddy() const {
   }
   if (!cuts.str().empty()) buddy_line("by cut width:" << cuts.str());
 
-  // Raw sums for calibrating the race's costs offline from the logs
+  // Raw sums for calibrating the cost model offline from the logs
   if (conf.buddy_cost) {
     const auto& w = (conf.buddy_cost == 2) ? conf.wc_reduced : conf.wc_full;
     std::ostringstream ws;

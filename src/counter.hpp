@@ -437,9 +437,9 @@ public:
   std::chrono::steady_clock::time_point count_wall_start = std::chrono::steady_clock::now();
 
   bool try_buddy();
-  // the cost race measures how much branching a comp of this bucket costs
+  // the cost model measures how much branching a comp of this bucket costs
   int buddy_pending_bucket = -1;
-  void buddy_race_dpll_sample(const StackLevel& lev);
+  void buddy_cm_dpll_sample(const StackLevel& lev);
   uint64_t buddy_work_now() const {
     if (!conf.buddy_cost)
       return stats.decisions*conf.buddy_ratio + stats.buddy_work + stats.buddy_called*conf.buddy_call_cost;
@@ -452,7 +452,7 @@ public:
       : reduced ? conf.wc_fop_field_reduced : conf.wc_fop_field;
     return s + (v[DataAndStatistics::nwork-2] + v[DataAndStatistics::nwork-1])*fw;
   }
-  // per decision level: the work counters and the time when a raced comp's branching started
+  // per decision level: the work counters and the time when the branching of a comp the cost model sent there started
   struct BuddySnap {
     DataAndStatistics::WorkVec w;
     std::chrono::steady_clock::time_point t;
@@ -480,10 +480,10 @@ public:
   std::array<uint32_t, 64*65> buddy_skipw_stamp{};
   vector<uint32_t> buddy_var_of_rank;
   uint32_t buddy_cut_width(uint32_t n);
-  bool buddy_race_pick(int b);
-  void buddy_race_buddy_sample(int b, uint64_t work, bool gave_up);
-  struct BuddyRace { uint64_t picks = 0, buddy_n = 0, dpll_n = 0; };
-  std::array<BuddyRace, DataAndStatistics::buddy_nbuckets> buddy_race{};
+  bool buddy_cm_pick(int b);
+  void buddy_cm_buddy_sample(int b, uint64_t work, bool gave_up);
+  struct BuddyCm { uint64_t picks = 0, buddy_n = 0, dpll_n = 0; };
+  std::array<BuddyCm, DataAndStatistics::buddy_nbuckets> buddy_cm{};
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_misses{};
   std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_skip{};
   void buddy_order(uint32_t n, uint32_t num_indep);

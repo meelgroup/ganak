@@ -165,9 +165,9 @@ _COMP_SUM_KEYS = ["newnvars", "indepsz", "optindepsz", "irred_bin", "irred_long"
                   "conflicts", "decisionsK", "compsK",
                   "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
                   "count_time", "buddy_seen", "buddy_tried", "buddy_counted", "buddy_gaveup",
-                  "buddy_raced", "buddy_time", "comps_recordK"]
+                  "buddy_to_branch", "buddy_time", "comps_recordK"]
 BUDDY_COLS = [("buddy_seen", "INT"), ("buddy_tried", "INT"), ("buddy_counted", "INT"), ("buddy_gaveup", "INT"),
-              ("buddy_raced", "INT"), ("buddy_time", "FLOAT"), ("comps_recordK", "FLOAT")]
+              ("buddy_to_branch", "INT"), ("buddy_time", "FLOAT"), ("comps_recordK", "FLOAT")]
 _BUDDY_BUCKET_RE = re.compile(r'^c o \[buddy\] \d+-\d+(?:/L\S+)?\s+(\S+)\s')
 
 
@@ -419,10 +419,10 @@ def parse_ganak_output(fname):
                 comp()["count_time"] = float(line.split()[4])
             # BuDDy: per Counter, with every stats block; the size buckets follow the "tried" line
             elif line.startswith("c o [buddy] tried "):
-                m = re.search(r'tried (\S+): counted (\S+), gave up (\S+),.*race sent to branching (\S+)', line)
+                m = re.search(r'tried (\S+): counted (\S+), gave up (\S+),.*(?:race|cost model) sent to branching (\S+)', line)
                 if m:
                     c = comp()
-                    c["buddy_tried"], c["buddy_counted"], c["buddy_gaveup"], c["buddy_raced"] = (
+                    c["buddy_tried"], c["buddy_counted"], c["buddy_gaveup"], c["buddy_to_branch"] = (
                         int(_human(m.group(i))) for i in range(1, 5))
                     c["buddy_seen"] = 0
             elif line.startswith("c o [buddy] time "):
@@ -993,7 +993,7 @@ def main():
           buddy_tried INT,
           buddy_counted INT,
           buddy_gaveup INT,
-          buddy_raced INT,
+          buddy_to_branch INT,
           buddy_time FLOAT,
           comps_recordK FLOAT
         );
@@ -1156,6 +1156,9 @@ def main():
     # an older data.sqlite3 predates the td_* columns, add them rather than
     # forcing a full --reparse
     have = {r[1] for r in conn.execute("PRAGMA table_info(data)")}
+    if "buddy_raced" in have:  # the cost model's old name
+        conn.execute("ALTER TABLE data RENAME COLUMN buddy_raced TO buddy_to_branch")
+        have = {r[1] for r in conn.execute("PRAGMA table_info(data)")}
     for col, typ in (("td_nodes", "INT"), ("td_split", "FLOAT"), ("td_bags", "INT"),
                      ("td_src", "STRING"), ("td_band", "INT"), ("td_cands", "INT"),
                      ("td_accepts", "INT"),

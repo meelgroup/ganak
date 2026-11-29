@@ -342,12 +342,12 @@ void add_ganak_options()
     add_arg("--buddycache", conf.buddy_cache, "BuDDy: operator cache entries (every GC clears it)");
     add_arg("--buddyglobal", conf.buddy_global, "BuDDy: one level per var for the whole run (shared nodes and cache across comps) instead of renumbering each comp: 0 = off, 1 = var id order, 2 = FORCE over the whole formula");
     add_arg("--buddymaxcut", conf.buddy_max_cut, "BuDDy: skip comps whose var order has a wider cut (vars above a cut sharing a clause with one below)");
-    add_arg("--buddyrace", conf.buddy_race, "BuDDy: per comp size, measure the cost of BuDDy and of branching (in work units), and use the cheaper");
-    add_arg("--buddyexplore", conf.buddy_explore, "BuDDy: after a size bucket's first 4096 race picks, every N-th pick goes the other way (0 = never)");
-    add_arg("--buddycallcost", conf.buddy_call_cost, "BuDDy: fixed cost of a BuDDy call in work units, for --buddyrace");
-    add_arg("--buddyexplorecost", conf.buddy_explore_cost, "BuDDy: explore the race's loser only so often that it costs at most this many per mille of the bucket's work (0: every --buddyexplore-th pick)");
-    add_arg("--buddycost", conf.buddy_cost, "BuDDy: the race's costs. 1 = work counters weighted by calibrated cycles per unit, 0 = decisions times --buddyratio");
-    add_arg("--buddyratio", conf.buddy_ratio, "BuDDy: the cost of one decision in BuDDy work units (operator cache misses), for --buddyrace");
+    add_arg("--buddycostmodel", conf.buddy_cost_model, "BuDDy: per comp size, measure the cost of BuDDy and of branching (in work units), and use the cheaper");
+    add_arg("--buddyexplore", conf.buddy_explore, "BuDDy: after a size bucket's first 4096 cost model picks, every N-th pick goes the other way (0 = never)");
+    add_arg("--buddycallcost", conf.buddy_call_cost, "BuDDy: fixed cost of a BuDDy call in work units, for --buddycostmodel");
+    add_arg("--buddyexplorecost", conf.buddy_explore_cost, "BuDDy: explore the cost model's loser only so often that it costs at most this many per mille of the bucket's work (0: every --buddyexplore-th pick)");
+    add_arg("--buddycost", conf.buddy_cost, "BuDDy: the cost model's units. 1 = work counters weighted by calibrated cycles per unit, 0 = decisions times --buddyratio");
+    add_arg("--buddyratio", conf.buddy_ratio, "BuDDy: the cost of one decision in BuDDy work units (operator cache misses), for --buddycostmodel");
     add_arg("--buddyquant", conf.buddy_quant, "BuDDy: quantify each non-indep var away right after the last clause it is in");
     add_arg("--buddybackoff", conf.buddy_backoff, "BuDDy: after a give-up, skip exponentially many attempts on comps of that size bucket");
 

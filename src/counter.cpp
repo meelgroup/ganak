@@ -1337,9 +1337,9 @@ void Counter::print_progress(const double t) const {
     << H::human(stats.cache_bytes_memory_usage()/(1024.0*1024.0)) << "MB"
     << "  lev " << dec_level()
     << "  rst " << stats.num_restarts;
-  if (conf.do_buddy && stats.buddy_called + stats.buddy_raced_dpll > 0)
+  if (conf.do_buddy && stats.buddy_called + stats.buddy_cm_dpll > 0)
     ss << "  " COLYEL2 "buddy" COLDEF " " << H::human(stats.buddy_counted) << " cnt, "
-      << H::human(stats.buddy_gave_up) << " up, " << H::human(stats.buddy_raced_dpll) << " ->br, "
+      << H::human(stats.buddy_gave_up) << " up, " << H::human(stats.buddy_cm_dpll) << " ->br, "
       << std::setprecision(0) << 100.0*safe_div(stats.buddy_time, t) << "% T";
   verb_print(1, ss.str());
 }
@@ -2377,7 +2377,7 @@ RetState Counter::backtrack() {
     const auto parent_count_before_left = (decisions.end() - 2)->left_model_count()->dup();
     const auto parent_count_before_right = (decisions.end() - 2)->right_model_count()->dup();
 #endif
-    if (decisions.top().buddy_bucket >= 0) buddy_race_dpll_sample(decisions.top());
+    if (decisions.top().buddy_bucket >= 0) buddy_cm_dpll_sample(decisions.top());
     // so the parent's cache cleanup runs
     if (decisions.top().comp_unsat()) (decisions.end() - 2)->mark_branch_unsat();
     else (decisions.end() - 2)->include_solution(tot);
@@ -4745,9 +4745,9 @@ bool Counter::try_buddy() {
     stats.buddy_backoff_skipped++;
     return false;
   }
-  if (conf.buddy_race && !buddy_race_pick(b)) {
-    bs.raced_dpll++;
-    stats.buddy_raced_dpll++;
+  if (conf.buddy_cost_model && !buddy_cm_pick(b)) {
+    bs.cm_dpll++;
+    stats.buddy_cm_dpll++;
     buddy_pending_bucket = b; // decide_lit records where this comp's branching starts
     return false;
   }
@@ -4785,7 +4785,7 @@ bool Counter::try_buddy() {
   const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   stats.buddy_time += t;
   bs.time += t;
-  const uint64_t race_cost = conf.buddy_cost ? buddy_work_now() - work_before : work + conf.buddy_call_cost;
+  const uint64_t cm_cost = conf.buddy_cost ? buddy_work_now() - work_before : work + conf.buddy_call_cost;
   const auto wv_after = stats.work_vec();
   for (int i = 0; i < DataAndStatistics::nwork; i++) bs.buddy_w[i] += wv_after[i] - wv_before[i];
   if (out != BuddyOutcome::cut && out != BuddyOutcome::declined) {
@@ -4798,13 +4798,13 @@ bool Counter::try_buddy() {
     case BuddyOutcome::counted:
       stats.buddy_time_counted += t;
       if (buddy_misses[b] > 0) buddy_misses[b]--;
-      if (conf.buddy_race) buddy_race_buddy_sample(b, race_cost, false);
+      if (conf.buddy_cost_model) buddy_cm_buddy_sample(b, cm_cost, false);
       break;
     case BuddyOutcome::gave_up:
       stats.buddy_time_gave_up += t;
       stats.buddy_gave_up++;
       bs.gave_up++;
-      if (conf.buddy_race) buddy_race_buddy_sample(b, race_cost, true);
+      if (conf.buddy_cost_model) buddy_cm_buddy_sample(b, cm_cost, true);
       if (conf.buddy_backoff) {
         buddy_misses[b] = std::min(12u, buddy_misses[b]+1);
         buddy_skip[b] = (1u << buddy_misses[b]) - 1;
@@ -4836,46 +4836,46 @@ bool Counter::try_buddy() {
 }
 
 #ifdef BUDDY_ENABLED
-// The cost race: per size bucket, the expected cost of trying BuDDy (its work,
+// The cost model: per size bucket, the expected cost of trying BuDDy (its work,
 // plus branching after a give-up) against the measured cost of branching.
 // Both in BuDDy work units, a decision being --buddyratio of them, so the
 // choice is deterministic. Every 32nd pick goes the other way to keep both
 // estimates fresh, every --buddyexplore-th after a bucket's first 4096.
-static void race_update(double& avg, const uint64_t n, const double x) {
+static void cm_update(double& avg, const uint64_t n, const double x) {
   avg += (x - avg) / (double)std::min<uint64_t>(n, 16);
 }
 
-bool Counter::buddy_race_pick(const int b) {
-  auto& r = buddy_race[b];
+bool Counter::buddy_cm_pick(const int b) {
+  auto& r = buddy_cm[b];
   auto& bs = stats.buddy_b[b];
   r.picks++;
   if (r.buddy_n < 8) return true;
   if (r.dpll_n < 8) return r.picks & 1;
-  const double eb = bs.race_buddy + bs.race_giveup * bs.race_dpll;
-  bool pick = eb < bs.race_dpll;
+  const double eb = bs.est_buddy + bs.est_giveup * bs.est_dpll;
+  bool pick = eb < bs.est_dpll;
   uint64_t every = (r.picks < 4096) ? 32 : conf.buddy_explore;
   // exploring the loser costs (ratio-1)/every of the bucket's work: keep that
   // under --buddyexplorecost per mille
   if (r.picks >= 4096 && every && conf.buddy_explore_cost) {
-    const double lo = std::max(std::min(eb, bs.race_dpll), 1.0);
-    const double ratio = std::max(eb, bs.race_dpll) / lo;
+    const double lo = std::max(std::min(eb, bs.est_dpll), 1.0);
+    const double ratio = std::max(eb, bs.est_dpll) / lo;
     every = std::max<uint64_t>(every, (uint64_t)std::min(ratio * 1000.0 / (double)conf.buddy_explore_cost, (double)(1 << 20)));
   }
   if (every && r.picks % every == 0) pick = !pick;
   return pick;
 }
 
-void Counter::buddy_race_buddy_sample(const int b, const uint64_t work, const bool gave_up) {
-  auto& r = buddy_race[b];
+void Counter::buddy_cm_buddy_sample(const int b, const uint64_t work, const bool gave_up) {
+  auto& r = buddy_cm[b];
   auto& bs = stats.buddy_b[b];
   r.buddy_n++;
-  race_update(bs.race_buddy, r.buddy_n, (double)work);
-  race_update(bs.race_giveup, r.buddy_n, gave_up ? 1.0 : 0.0);
+  cm_update(bs.est_buddy, r.buddy_n, (double)work);
+  cm_update(bs.est_giveup, r.buddy_n, gave_up ? 1.0 : 0.0);
 }
 
-void Counter::buddy_race_dpll_sample(const StackLevel& lev) {
+void Counter::buddy_cm_dpll_sample(const StackLevel& lev) {
   const int b = lev.buddy_bucket;
-  auto& r = buddy_race[b];
+  auto& r = buddy_cm[b];
   auto& bs = stats.buddy_b[b];
   const double cost = (double)(buddy_work_now() - lev.buddy_work_start);
   r.dpll_n++;
@@ -4885,10 +4885,10 @@ void Counter::buddy_race_dpll_sample(const StackLevel& lev) {
   const auto now = stats.work_vec();
   for (int i = 0; i < DataAndStatistics::nwork; i++) bs.dpll_w[i] += now[i] - snap.w[i];
   bs.dpll_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - snap.t).count();
-  race_update(bs.race_dpll, r.dpll_n, cost);
+  cm_update(bs.est_dpll, r.dpll_n, cost);
 }
 #else
-void Counter::buddy_race_dpll_sample(const StackLevel&) {}
+void Counter::buddy_cm_dpll_sample(const StackLevel&) {}
 #endif
 
 #ifdef BUDDY_ENABLED

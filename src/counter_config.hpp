@@ -110,12 +110,12 @@ struct CounterConfiguration {
   int buddy_global = 0;
   int buddy_quant = 1;
   uint32_t buddy_max_cut = 64;
-  int buddy_race = 1;
+  int buddy_cost_model = 1;
   uint64_t buddy_ratio = 20;
   uint64_t buddy_call_cost = 20;
   uint64_t buddy_explore = 256;
   uint64_t buddy_explore_cost = 30;
-  // 1: the race's costs are the work counters, weighted by cycles per unit
+  // 1: the cost model's costs are the work counters, weighted by cycles per unit
   // (calibrated with perf on track1-4 instances); 0: decisions*buddy_ratio
   int buddy_cost = 1;
   // 2: the same with only the largest terms; 3: as 1, buckets also by long clauses

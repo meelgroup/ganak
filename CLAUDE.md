@@ -331,7 +331,7 @@ every 5 (wall time since counting started). For a timed-out run the DB holds
 the last full statistics, so they can be up to 5 minutes old.
 
 With `--buddy 1 --buddycost >= 1`, the stats end with `[buddy-raw]` lines: the
-race's weights, and per size bucket and side (branching/BuDDy) the samples,
+cost model's weights, and per size bucket and side (branching/BuDDy) the samples,
 their time and every work counter's sum. `scripts/data/buddy_calib.py LOGS`
 refits the weights from them (NNLS of time on the counters, integer and field
 modes apart) and shows per bucket how well they predict the time.
@@ -406,7 +406,7 @@ SELECT dirname, count(*), avg(ganak_time), avg(cache_miss_rate) FROM data GROUP 
 | `f_binfrac` / `f_avglong` / `f_clsvar` / `f_occcv` | `[formula]` line at count start: binary share of the clauses, avg long-clause length, clauses per var, var-occurrence coefficient of variation |
 | `f_modallen` / `f_horn` / `f_polarity` / `f_binonly` | share of long clauses with the most common length (1 = uniform k-SAT), Horn clauses, avg per-var polarity imbalance, vars in no long clause (2-CNF part) |
 | `f_span` / `f_random` / `f_cluster` / `f_wbits` | avg var-id span of a clause / #vars, occ CV x sqrt(mean occ) (~1 Poisson-random, 0 regular), sampled primal clustering coefficient, avg bits of the weights (FMpq) |
-| `buddy_seen` / `buddy_tried` / `buddy_counted` / `buddy_gaveup` / `buddy_raced` / `buddy_time` | `--buddy 1`: comps in BuDDy's size range, sent to BuDDy, counted by it, given up, sent to branching by the race; BuDDy's time |
+| `buddy_seen` / `buddy_tried` / `buddy_counted` / `buddy_gaveup` / `buddy_to_branch` / `buddy_time` | `--buddy 1`: comps in BuDDy's size range, sent to BuDDy, counted by it, given up, sent to branching by the cost model; BuDDy's time |
 | `comps_recordK` | all comps recorded (thousands): with `buddy_seen`, the share BuDDy could take |
 
 ### Branching heuristic notes

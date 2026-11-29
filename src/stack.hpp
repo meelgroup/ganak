@@ -50,7 +50,7 @@ public:
   const FG& fg;
   uint64_t tstamp;
   bool is_indep;
-  // --buddyrace: the size bucket of a comp the race sent to branching (-1 if
+  // --buddycostmodel: the size bucket of a comp the cost model sent to branching (-1 if
   // none), and Counter::buddy_work_now() when that branching started
   int8_t buddy_bucket = -1;
   uint64_t buddy_work_start = 0;

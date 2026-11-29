@@ -155,7 +155,7 @@ public:
   uint64_t buddy_max_table_alloc = 0;
   // BuDDy work: operator cache misses, i.e. apply recursion steps that did work
   uint64_t buddy_work = 0;
-  // Deterministic work counters, the race's cost model
+  // Deterministic work counters, the BuDDy cost model's units
   uint64_t work_prop = 0;      // lits propagated
   uint64_t work_prop_cl = 0;   // long clauses dereferenced in propagation
   uint64_t work_ana = 0;       // vars, bin and long occurrences scanned by record_comp
@@ -180,7 +180,7 @@ public:
       conflicts, buddy_work, work_bdd_produced, work_bdd_lits, work_fops(), work_bdd_fops};
   }
   uint64_t buddy_cut_skipped = 0;
-  uint64_t buddy_raced_dpll = 0;
+  uint64_t buddy_cm_dpll = 0;
   uint64_t buddy_backoff_skipped = 0;
 
   // by size, and with --buddycost 3 also by long clauses (0-2, 3-6, 7+)
@@ -197,7 +197,7 @@ public:
   struct BuddyBucket {
     uint64_t seen = 0;            // comps of this size that reached the route choice
     uint64_t backoff_skipped = 0;
-    uint64_t raced_dpll = 0;      // the cost race sent them to branching
+    uint64_t cm_dpll = 0;      // the cost model sent them to branching
     uint64_t called = 0;          // BuDDy tried
     uint64_t cut_skipped = 0;     // the order's cut width was too wide
     uint64_t counted = 0;
@@ -207,11 +207,11 @@ public:
     uint64_t work = 0;            // BuDDy work, all calls
     uint64_t bdd_nodes = 0;
     double time = 0;
-    uint64_t dpll_samples = 0;    // branched comps whose cost the race measured
+    uint64_t dpll_samples = 0;    // branched comps whose cost the cost model measured
     double dpll_work = 0;         // their total cost, in BuDDy work units
-    double race_buddy = 0;        // the race's current estimates
-    double race_dpll = 0;
-    double race_giveup = 0;
+    double est_buddy = 0;        // the cost model's current estimates
+    double est_dpll = 0;
+    double est_giveup = 0;
     // for calibrating the costs offline: the work counters' deltas and the
     // time, summed over the branched comps sampled and over the BuDDy calls
     WorkVec dpll_w{}, buddy_w{};

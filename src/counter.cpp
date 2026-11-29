@@ -1375,7 +1375,8 @@ bool Counter::try_sweep() {
   const auto index = parent.curr_remain_comp();
   const auto& comp = *comp_manager->at(index);
   const unsigned n = comp.nVars();
-  if (compiler->active() || n < 4 || n > 62) return false;
+  // run 2963257: the field recounts lost 4-14 solves on track2/4, off by default
+  if (compiler->active() || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
   const unsigned num_clauses = comp.num_long_cls() + comp.num_bin_cls()/2;
   const bool sweep_enabled = conf.frontier_states > 0 && int(n) >= conf.frontier_min_vars;
   bool wide_candidate = sweep_enabled && num_clauses > 64 && num_clauses <= 256;
@@ -1386,9 +1387,7 @@ bool Counter::try_sweep() {
   const bool sweep_candidate = (sweep_enabled && num_clauses <= 64) || wide_candidate;
   const bool grouped_candidate = conf.grouped_sweep && sweep_stats.grouped_attempts < 32 && num_clauses > 64;
   if (!sweep_candidate && !grouped_candidate) return false;
-  // a field op costs far more than a uint64_t one: weighted comps can get a smaller budget
-  const unsigned limit = weighted() && conf.frontier_field_states > 0
-    ? std::min(conf.frontier_states, conf.frontier_field_states) : conf.frontier_states;
+  const unsigned limit = weighted() ? std::min(conf.frontier_states, conf.frontier_field_states) : conf.frontier_states;
   const auto* vars = comp.vars_begin();
   if (vars[n-1] >= indep_support_end) return false;
   if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;

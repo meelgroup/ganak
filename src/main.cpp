@@ -333,7 +333,7 @@ void add_ganak_options()
     add_arg("--frontierstates", conf.frontier_states, "Count residual components of at most 62 independent vars with bounded table methods (word table, bucket elimination, clause-frontier sweep); the max states or table entries per step. 0 = off");
     add_arg("--frontierminvars", conf.frontier_min_vars, "Smallest residual component (in vars) that --frontierstates tries to count");
     add_arg("--frontierbucket", conf.frontier_bucket, "Try bucket elimination on residual components of at least 20 vars, or more than 64 clauses");
-    add_arg("--frontierfieldstates", conf.frontier_field_states, "Weighted counting: the --frontierstates budget of the table counters, which then recount in the field. 0 = same as --frontierstates");
+    add_arg("--frontierfieldstates", conf.frontier_field_states, "Weighted counting: the --frontierstates budget of the table counters, which then recount in the field. 0 = weighted comps are never counted by them");
     add_arg("--groupedsweep", conf.grouped_sweep, "Count the whole input, and residuals with more than 64 clauses, by a table sweep over groups of clauses with equal scope, or over selector blocks. 0 = off");
 
     add_arg("--bce", conf.do_bce, "Dynamic blocked clause elimination on non-indep vars during search");

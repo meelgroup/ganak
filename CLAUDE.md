@@ -102,7 +102,9 @@ budgets, checked against `--placementcnt 0`. Failures land in
 `--frontierstates N` counts residual components of at most 62 independent
 vars with bounded table methods, and `--groupedsweep 1` counts the whole
 input (and wide residuals) by a sweep over equal-scope clause groups or
-selector blocks. Both are on by default (`--frontierstates 8192 --groupedsweep 1`). `scripts/fuzz_sweep.py --num 1000`
+selector blocks. Both are on by default (`--frontierstates 8192 --groupedsweep 1`). Weighted comps
+are counted (then recounted in the field) only with `--frontierfieldstates N`: off
+by default, as in run 2963257 it lost 4-14 solves on track2/4. `scripts/fuzz_sweep.py --num 1000`
 generates CNFs shaped for each method (small k-CNFs, binary-heavy residuals,
 banded clause groups, selector blocks, some projected, modes 0/1/2/4/5, some
 weighted), runs random budgets

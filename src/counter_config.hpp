@@ -99,7 +99,7 @@ struct CounterConfiguration {
   int frontier_states = 8192; // 0 disables the bounded residual counters
   int frontier_min_vars = 4;
   int frontier_bucket = 1;
-  int frontier_field_states = 0; // weighted comps: budget, 0 = frontier_states
+  int frontier_field_states = 0; // weighted comps: budget, 0 = not counted by the table counters
   int grouped_sweep = 1;
   int do_bce = 1;
   int backbone_lucky = 0;

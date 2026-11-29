@@ -2638,7 +2638,8 @@ only_dirs = [
     # "out-ganak-mccomp2324-2898948-0",  # merging different branches, chris v2
     # "out-ganak-mccomp2324-2906509", # more
     # "out-ganak-mccomp2324-2916601-", # FRONTIER
-    "out-ganak-mccomp2324-2939082-", # buddy
+    # "out-ganak-mccomp2324-2939082-", # buddy
+    "out-ganak-mccomp2324-2963257" # weighted frontier
 
 ]
 # only_dirs = [

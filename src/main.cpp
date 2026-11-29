@@ -1130,7 +1130,8 @@ int main(int argc, char *argv[]) {
 
   const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
-      && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+      && conf.compile_fname.empty() && debug_arjun_cnf.empty()
+      && conf.td_dump_cnf_file.empty() && conf.td_visualize_dot_file.empty();
   if (color_cnt && whole_unweighted_cnf) {
     if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses())) {
       const double t = cpu_time();

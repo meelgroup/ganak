@@ -1331,20 +1331,24 @@ struct FieldRing {
   std::vector<const FF*> w;
   mutable FF scratch;
   explicit FieldRing(const CMSat::FieldGen* g) : fg(g), scratch(g->zero()) {}
-  V zero() const { return fg->zero(); }
-  V one() const { return fg->one(); }
-  V copy(const V& a) const { return a->dup(); }
-  void set(V& a, const V& b) const { *a = *b; }
+  mutable uint64_t units = 0, ops = 0; // ops: field ops done, allocations included
+  void work(uint64_t k) const { units += k; }
+  V zero() const { ops++; return fg->zero(); }
+  V one() const { ops++; return fg->one(); }
+  V copy(const V& a) const { ops++; return a->dup(); }
+  void set(V& a, const V& b) const { ops++; *a = *b; }
   void set_zero(V& a) const { a->set_zero(); }
-  void add(V& a, const V& b) const { *a += *b; }
+  void add(V& a, const V& b) const { ops++; *a += *b; }
   // mpq pays a gcd even for zeros and ones, and most weights are one
   void mul(V& a, const V& b) const {
     if (b->is_zero()) a->set_zero();
-    else if (!a->is_zero() && !b->is_one()) *a *= *b;
+    else if (!a->is_zero() && !b->is_one()) { ops++; *a *= *b; }
   }
   void muladd(V& a, const V& b, const V& c) const {
     if (b->is_zero() || c->is_zero()) return;
+    ops++;
     if (c->is_one()) { *a += *b; return; }
+    ops++;
     *scratch = *b; *scratch *= *c; *a += *scratch;
   }
   bool is_zero(const V& a) const { return a->is_zero(); }
@@ -1358,6 +1362,21 @@ void Counter::print_sweep_stats() const {
     verb_print(1, "[sweep] residual attempts " << s.attempts << " finished " << s.finished
       << " (words " << s.word << " buckets " << s.bucket << " sparse " << s.sparse << ")"
       << " peak states " << s.peak << " field recounts " << s.field << " T: " << s.cpu);
+  if (s.field)
+    verb_print(1, "[sweep] weighted: int units " << s.int_units << " T: " << s.cpu - s.field_cpu
+      << " | field units " << s.field_units << " ops " << s.field_ops << " T: " << s.field_cpu);
+  if (conf.frontier_cost && weighted()) {
+    uint64_t picks = 0, br = 0, tab = 0;
+    for (const auto& r : sweep_cost) { picks += r.picks; br += r.br_n; tab += r.tab_n; }
+    verb_print(1, "[sweep] cost picks " << picks << " to branching " << s.cost_to_branch
+      << " table samples " << tab << " branching samples " << br);
+    for (int b = 0; b < sweep_nbuckets; b++) {
+      const auto& r = sweep_cost[b];
+      if (r.picks) verb_print(2, "[sweep] cost vars " << 4+4*(b/4) << "-" << 7+4*(b/4)
+        << " cls-class " << b%4 << " picks " << r.picks << " table " << r.tab << " giveup " << r.giveup
+        << " branch " << r.br << " (" << r.tab_n << "/" << r.br_n << " samples)");
+    }
+  }
   if (conf.grouped_sweep)
     verb_print(1, "[sweep] grouped residual attempts " << s.grouped_attempts
       << " finished " << s.grouped_finished);
@@ -1370,7 +1389,48 @@ void Counter::print_sweep_stats() const {
 // count in uint64_t first: whether they finish and whether the comp is UNSAT
 // depend only on its clauses. A weighted comp is then recounted in the field
 // by the method that finished.
+// --frontiercost: the table counter's measured cost (plus branching after a
+// give-up) against branching's. Branching a comp also caches its sub-comps for
+// other comps to hit, which its own cost does not show: the table must be
+// --frontiercostmargin times cheaper. Every 32nd pick goes the other way to
+// keep both estimates fresh; after 4096 picks every 1024th at most, and only
+// as often as costs --frontiercostexplore per mille of the bucket's work. As
+// the BuDDy cost model on develop-buddy.
+static void sweep_cost_update(double& avg, const uint64_t n, const double x) {
+  avg += (x - avg) / (double)std::min<uint64_t>(n, 64);
+}
+
+bool Counter::sweep_cost_pick(const int b) {
+  auto& r = sweep_cost[b];
+  r.picks++;
+  if (r.tab_n < 8) return true;
+  if (r.br_n < 8) return r.picks & 1;
+  const double et = r.tab + r.giveup * r.br;
+  bool pick = et * conf.frontier_cost_margin < r.br;
+  uint64_t every = 32;
+  if (r.picks >= 4096) {
+    const double ratio = std::max(et, r.br) / std::max(std::min(et, r.br), 1.0);
+    every = std::max<uint64_t>(1024, (uint64_t)std::min(ratio * 1000.0 / std::max(conf.frontier_cost_explore, 1), (double)(1 << 20)));
+  }
+  if (r.picks % every == 0) pick = !pick;
+  return pick;
+}
+
+void Counter::sweep_cost_sample(const int b, const uint64_t work, const bool gave_up) {
+  auto& r = sweep_cost[b];
+  r.tab_n++;
+  sweep_cost_update(r.tab, r.tab_n, (double)work);
+  sweep_cost_update(r.giveup, r.tab_n, gave_up ? 1.0 : 0.0);
+}
+
+void Counter::sweep_cost_branch_sample(const StackLevel& lev) {
+  auto& r = sweep_cost[lev.sweep_bucket];
+  r.br_n++;
+  sweep_cost_update(r.br, r.br_n, (double)(sweep_work_now() - lev.sweep_work_start));
+}
+
 bool Counter::try_sweep() {
+  sweep_pending_bucket = -1;
   auto& parent = decisions.top();
   const auto index = parent.curr_remain_comp();
   const auto& comp = *comp_manager->at(index);
@@ -1391,6 +1451,21 @@ bool Counter::try_sweep() {
   const auto* vars = comp.vars_begin();
   if (vars[n-1] >= indep_support_end) return false;
   if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
+  const int cost_b = (weighted() && conf.frontier_cost) ? sweep_bucket_of(n, num_clauses) : -1;
+  if (cost_b >= 0 && !sweep_cost_pick(cost_b)) {
+    ++sweep_stats.cost_to_branch;
+    sweep_pending_bucket = cost_b;
+    return false;
+  }
+  // a table attempt is sampled when it ends; a give-up's branching too
+  struct CostSample {
+    Counter& c; int b; uint64_t start; bool counted = false;
+    ~CostSample() {
+      if (b < 0) return;
+      c.sweep_cost_sample(b, c.sweep_work_now() - start, !counted);
+      if (!counted) c.sweep_pending_bucket = b;
+    }
+  } cost_sample{*this, cost_b, cost_b >= 0 ? sweep_work_now() : 0};
 
   struct SweepTimer {
     double& total;
@@ -1438,6 +1513,7 @@ bool Counter::try_sweep() {
   // its active component and our watch-based view disagree (e.g. BCE).
   if (clauses.size() != num_clauses) return false;
   auto finish = [&](FF count, const bool unsat) {
+    cost_sample.counted = true;
     if (conf.do_use_cache) comp_manager->save_count(index, count);
     // weighted, a zero count need not be UNSAT: count_loop's zero-branch SAT check sorts it out
     if (!unsat) parent.include_solution(count);
@@ -1460,13 +1536,19 @@ bool Counter::try_sweep() {
     for (unsigned i = 0; i < n; ++i)
       for (const bool value : {false, true}) ring->w[2*i + value] = &get_weight(Lit(vars[i], value));
   }
+  frontier::IntRing iring;
   auto done = [&](const mpz_class& value, auto&& recount) {
+    if (weighted()) sweep_stats.int_units += iring.units;
     if (value == 0) finish(fg->zero(), true);
     else if (!weighted()) finish(to_field(value), false);
     else {
       ++sweep_stats.field;
+      const double t = cpu_time();
       auto c = recount();
       assert(c);
+      sweep_stats.field_cpu += cpu_time() - t;
+      sweep_stats.field_units += ring->units;
+      sweep_stats.field_ops += ring->ops;
       finish(std::move(*c), false);
     }
   };
@@ -1490,6 +1572,7 @@ bool Counter::try_sweep() {
       const uint64_t max_work = weighted() ? 16*uint64_t(std::max(limit, 1u)) : grouped::max_plan_work;
       if (auto order = grouped::plan(groups.factors, n, max_work)) {
         ++sweep_stats.grouped_finished;
+        iring.work(order->work);
         done(grouped::execute<uint64_t>(groups.factors, *order, n), [&] {
           return std::optional<FF>(grouped::execute_ring(groups.factors, *order, n, *ring)); });
         return true;
@@ -1506,12 +1589,12 @@ bool Counter::try_sweep() {
     done(exact, recount);
     return true;
   };
-  if (auto r = frontier::word_count(n, clauses, limit)) {
+  if (auto r = frontier::word_count(n, clauses, limit, iring)) {
     ++sweep_stats.word;
     return finish_int(*r, [&] { return frontier::word_count(n, clauses, limit, *ring); });
   }
   if (conf.frontier_bucket && (wide_candidate || n >= 20)) {
-    if (auto r = frontier::bucket_count(n, clauses, limit)) {
+    if (auto r = frontier::bucket_count(n, clauses, limit, iring)) {
       ++sweep_stats.bucket;
       return finish_int(*r, [&] { return frontier::bucket_count(n, clauses, limit, *ring); });
     }
@@ -1525,13 +1608,14 @@ bool Counter::try_sweep() {
     // states or blow up; a small cap keeps the failed attempts cheap.
     const unsigned wide_limit = std::min(limit, frontier::wide_sweep_states);
     const unsigned lim = num_clauses > 64 ? wide_limit : limit;
-    if (auto r = frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound)) {
+    if (auto r = frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring)) {
       ++sweep_stats.sparse;
       return finish_int(*r, [&] {
         uint64_t peak = 0;
         return frontier::sweep(n, clauses, lim, peak, variable_bound, *ring); });
     }
   }
+  if (weighted()) sweep_stats.int_units += iring.units;
   return false;
 }
 
@@ -1701,12 +1785,18 @@ void Counter::decide_lit() {
 
   if (v == 0) {
     decisions.pop_back();
+    sweep_pending_bucket = -1;
     return;
   }
   assert(val(v) == X_TRI);
 
   decisions.top().var = v;
   decisions.top().is_indep = is_indep;
+  if (sweep_pending_bucket >= 0) {
+    decisions.top().sweep_bucket = (int8_t)sweep_pending_bucket;
+    decisions.top().sweep_work_start = sweep_work_now();
+    sweep_pending_bucket = -1;
+  }
 
   Lit const lit = Lit(v, get_polarity(v));
   /* cout << "decided on: " << setw(4) << lit.var() << " sign:" << lit.sign() <<  endl; */
@@ -2547,6 +2637,7 @@ RetState Counter::backtrack() {
     const auto parent_count_before_left = (decisions.end() - 2)->left_model_count()->dup();
     const auto parent_count_before_right = (decisions.end() - 2)->right_model_count()->dup();
 #endif
+    if (decisions.top().sweep_bucket >= 0) sweep_cost_branch_sample(decisions.top());
     // so the parent's cache cleanup runs
     if (decisions.top().comp_unsat()) (decisions.end() - 2)->mark_branch_unsat();
     else (decisions.end() - 2)->include_solution(tot);

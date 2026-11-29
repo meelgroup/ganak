@@ -216,6 +216,7 @@ template <class R> typename R::V execute_ring(const std::vector<Factor> &fs, con
     for (unsigned a = 0; a < gone_w.size(); ++a)
       for (unsigned i = 0; i < gone.size(); ++i)
         ring.mul(gone_w[a], ring.lit(gone[i] - 1, a >> i & 1));
+    ring.work(old.size());
     auto out = frontier::ring_table(ring, 1u << next.size());
     for (auto &o : out)
       ring.set_zero(o);

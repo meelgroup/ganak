@@ -49,6 +49,7 @@ std::optional<typename R::V> word_count(unsigned n, const std::vector<Clause>& c
   };
   std::array<Mask, 4096> allowed;
   std::fill_n(allowed.begin(), blocks, ~Mask{0});
+  ring.work(blocks);
   for (auto c : clauses) {
     if (c.pos & c.neg) continue;
     Mask low = 0;
@@ -56,6 +57,7 @@ std::optional<typename R::V> word_count(unsigned n, const std::vector<Clause>& c
     for (Mask vs = c.neg & 63; vs; vs &= vs-1) low |= ~truth[std::countr_zero(vs)];
     const unsigned fixed = c.neg >> 6;
     const unsigned free = (blocks-1) & ~(c.vars() >> 6);
+    ring.work(1u << std::popcount(free));
     for (unsigned subset = free;; subset = (subset-1) & free) {
       allowed[fixed | subset] &= low;
       if (!subset) break;
@@ -164,6 +166,7 @@ std::optional<typename R::V> bucket_count(unsigned n, const std::vector<Clause>&
   for (unsigned step = 0; step < n; ++step) {
     Mask rest = permute(later[step]), bag = rest | bit(step);
     const unsigned size = 1u << std::popcount(bag);
+    ring.work(size*(2 + incoming[step].size()) + local[step].size());
     auto table = ring_table(ring, size);
     for (auto c : local[step]) {
       unsigned fixed = extract_bits(c.neg, bag);

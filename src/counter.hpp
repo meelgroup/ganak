@@ -376,10 +376,28 @@ public:
   struct SweepStats {
     uint64_t attempts = 0, finished = 0, peak = 0;
     uint64_t word = 0, bucket = 0, sparse = 0, field = 0;
+    uint64_t int_units = 0, field_units = 0, field_ops = 0, cost_to_branch = 0; // weighted comps only
+    double field_cpu = 0;
     uint32_t grouped_attempts = 0, grouped_finished = 0;
     double cpu = 0;
   } sweep_stats;
   int sweep_int_field = -1; // the field is FMpz
+  // --frontiercost, in develop-buddy's calibrated cycle units (field op 600)
+  static constexpr int sweep_nbuckets = 60;
+  static int sweep_bucket_of(unsigned n, unsigned num_clauses) {
+    return int((n-4)/4)*4 + (num_clauses <= 64 ? 0 : num_clauses <= 128 ? 1 : num_clauses <= 256 ? 2 : 3);
+  }
+  struct SweepCost { uint64_t picks = 0, tab_n = 0, br_n = 0, tab_picked = 0; double tab = 0, giveup = 0, br = 0; };
+  std::array<SweepCost, sweep_nbuckets> sweep_cost{};
+  int sweep_pending_bucket = -1;
+  uint64_t sweep_work_now() const {
+    return 75*stats.work_prop + 123*stats.work_prop_cl + 12*stats.work_ana + 40*stats.work_comp
+      + 12*stats.work_setup + 60*stats.work_bt + 30*stats.work_branch + 25000*stats.conflicts
+      + 600*stats.work_fops() + 6*sweep_stats.int_units + 600*sweep_stats.field_ops;
+  }
+  bool sweep_cost_pick(int b);
+  void sweep_cost_sample(int b, uint64_t work, bool gave_up);
+  void sweep_cost_branch_sample(const StackLevel& lev);
   unsigned wide_misses = 0, wide_skip = 0; // backoff for components with more than 64 clauses
   void decide_lit();
   uint32_t find_best_branch(const bool ignore_td = false, const bool also_nonindep = false);

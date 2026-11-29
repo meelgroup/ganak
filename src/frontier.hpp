@@ -59,6 +59,9 @@ struct IntRing {
   void muladd(V& a, V b, V c) const { a += b*c; }
   bool is_zero(V a) const { return a == 0; }
   V lit(unsigned, bool) const { return 1; }
+  // deterministic effort, reported per layer or step: table entries touched
+  mutable uint64_t units = 0;
+  void work(uint64_t k) const { units += k; }
 };
 template <class R> std::vector<typename R::V> ring_table(const R& ring, std::size_t size) {
   if constexpr (std::is_trivially_copyable_v<typename R::V>)
@@ -232,6 +235,7 @@ std::optional<typename R::V> sweep_impl(unsigned n, const std::vector<Clause>& c
     CM touched = pos[best] | neg[best];
     CM opened = touched & ~seen, closed = touched & ~others[best];
     next.clear();
+    ring.work(2*counts.size() + std::popcount(remaining)*sizeof(CM)/8);
     for (const auto& [owed, count] : counts) {
       for (const bool value : {true, false}) {
         CM pending = (owed | opened) & ~(value ? pos[best] : neg[best]);

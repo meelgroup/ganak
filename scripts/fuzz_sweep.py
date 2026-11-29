@@ -114,7 +114,10 @@ def one(args):
         "--frontierstates", str(rng.choice([0, 1, 2, 64, 8192, 8192, 1 << 20])),
         "--frontierminvars", str(rng.choice([4, 4, 12, 30])),
         "--frontierbucket", str(rng.choice([0, 1, 1])),
-        "--frontierfieldstates", str(rng.choice([0, 0, 1, 64, 256, 1024])),
+        "--frontierfieldstates", str(rng.choice([0, 1, 64, 256, 1024, 8192])),
+        "--frontiercost", str(rng.choice([0, 1, 1])),
+        "--frontiercostmargin", str(rng.choice([1, 3, 3, 100])),
+        "--frontiercostexplore", str(rng.choice([1, 30, 1000])),
         "--groupedsweep", str(rng.choice([0, 1]))]
     got, out = run(ganak, opts, fname, timeout)
     ref, _ = run(ganak, common + ["--frontierstates", "0", "--groupedsweep", "0"], fname, timeout)

@@ -1198,7 +1198,8 @@ def main():
                "cong_merged", "cong_units", "cong_time", "autarky_vars", "autarky_time",
                "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
                "count_time", "f_binfrac", "f_avglong", "f_clsvar", "f_occcv", "f_modallen", "f_horn", "f_polarity", "f_binonly", "f_span", "f_random", "f_cluster", "f_wbits"] + [col for col, _ in STAT_COLS]
-    assert sorted(ordered) == sorted(data_cols), (set(ordered) ^ set(data_cols))
+    # the DB may have columns another branch's parser added (e.g. buddy_*): they stay NULL
+    assert len(set(ordered)) == len(ordered) and set(ordered) <= set(data_cols), set(ordered) - set(data_cols)
     conn.executemany(
         "INSERT INTO data (" + ",".join(ordered) + ") VALUES ("
         + ",".join(["?"] * len(ordered)) + ")",

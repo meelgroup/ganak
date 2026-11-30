@@ -43,8 +43,12 @@ THE SOFTWARE.
 #include <treedecomp/TreeDecomposition.hpp>
 #include "structures.hpp"
 #include "heap.hpp"
+#ifdef BUDDY_ENABLED
+#include "bdd.h"
+#endif
 
 #include <cryptominisat5/cryptominisat.h>
+#include <chrono>
 
 namespace GanakInt {
 
@@ -454,8 +458,83 @@ public:
   void print_conflict_info() const;
   void print_comp_stack_info() const;
   void print_stat_line();
-  uint64_t next_print_stat_cache = 4LL*1000LL*1000LL;
-  uint64_t next_print_stat_confl = 100LL*1000LL;
+  void print_progress(double t) const;
+  uint64_t stat_line_calls = 0;
+  double next_progress_t = 2;
+  double next_full_t = 60;
+  std::chrono::steady_clock::time_point count_wall_start = std::chrono::steady_clock::now();
+
+  bool try_buddy();
+  // the cost model measures how much branching a comp of this bucket costs
+  int buddy_pending_bucket = -1;
+  void buddy_cm_dpll_sample(const StackLevel& lev);
+  uint64_t buddy_work_now() const {
+    if (!conf.buddy_cost)
+      return stats.decisions*conf.buddy_ratio + stats.buddy_work + stats.buddy_called*conf.buddy_call_cost;
+    const bool reduced = conf.buddy_cost == 2;
+    const auto& w = reduced ? conf.wc_reduced : conf.wc_full;
+    const auto v = stats.work_vec();
+    uint64_t s = 0;
+    for (int i = 0; i < DataAndStatistics::nwork-2; i++) s += w[i]*v[i];
+    const uint64_t fw = buddy_field_path <= 0 ? w[DataAndStatistics::nwork-1]
+      : reduced ? conf.wc_fop_field_reduced : conf.wc_fop_field;
+    return s + (v[DataAndStatistics::nwork-2] + v[DataAndStatistics::nwork-1])*fw;
+  }
+  // per decision level: the work counters and the time when the branching of a comp the cost model sent there started
+  struct BuddySnap {
+    DataAndStatistics::WorkVec w;
+    std::chrono::steady_clock::time_point t;
+  };
+  vector<BuddySnap> buddy_snap;
+  // weighted counting, or a field other than the integers: count in the field
+  int buddy_field_path = -1;
+#ifdef BUDDY_ENABLED
+  enum class BuddyOutcome { counted, gave_up, cut, declined };
+  BuddyOutcome buddy_count(const Comp& comp, FF& count, bool& unsat, uint32_t& nodes, uint32_t& cut);
+  FF buddy_int_count; // the integer path's count, reused
+  FF buddy_field_count(int root, uint32_t counted);
+  const CMSat::Field* buddy_frec(int node, uint32_t depth);
+  const CMSat::Field* buddy_skip_prod(uint32_t a, uint32_t b);
+  int buddy_frank(int node) const;
+  vector<FF> buddy_fmemo;
+  vector<uint32_t> buddy_fstamp;
+  uint32_t buddy_fcur = 0;
+  uint32_t buddy_fcounted = 0;
+  FF buddy_fone;
+  FF buddy_fzero;
+  std::array<FF, 66> buddy_fscratch{};
+  std::array<FF, 64> buddy_sw{};
+  std::array<FF, 64*65> buddy_skipw{};
+  std::array<uint32_t, 64*65> buddy_skipw_stamp{};
+  vector<uint32_t> buddy_var_of_rank;
+  uint32_t buddy_cut_width(uint32_t n);
+  bool buddy_cm_pick(int b);
+  void buddy_cm_buddy_sample(int b, uint64_t work, bool gave_up);
+  struct BuddyCm { uint64_t picks = 0, buddy_n = 0, dpll_n = 0; };
+  std::array<BuddyCm, DataAndStatistics::buddy_nbuckets> buddy_cm{};
+  std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_misses{};
+  std::array<uint32_t, DataAndStatistics::buddy_nbuckets> buddy_skip{};
+  void buddy_order(uint32_t n, uint32_t num_indep);
+  void buddy_order_force(uint32_t n, uint32_t num_indep, uint32_t max_iters);
+  void buddy_order_select(uint32_t n, uint32_t num_indep);
+  uint64_t buddy_order_span(uint32_t n) const;
+  double buddy_order_score(uint32_t n, const std::array<int, 64>& lev) const;
+  void buddy_global_force();
+  vector<int> buddy_glevel; // --buddyglobal 2: level of each var
+  vector<int> buddy_last;
+  vector<int> buddy_qlevels;
+  vector<std::pair<int, int>> buddy_cl_lv; // a clause's (level, positive) pairs
+  vector<int> buddy_cl_levels;
+  vector<int> buddy_cl_pos;
+  vector<uint32_t> buddy_by_level;
+  vector<uint32_t> vmap_rev;
+  vector<Lit> buddy_lits; // clauses over the comp's local var indices
+  vector<uint32_t> buddy_cl_start;
+  vector<uint32_t> buddy_cl_order;
+  vector<int> buddy_cl_top;
+  vector<int> buddy_level;
+  vector<int> buddy_rank;
+#endif
 
   //  Conflict analysis below
   RetState resolve_conflict();

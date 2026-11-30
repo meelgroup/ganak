@@ -174,6 +174,7 @@ string print_version()
     ss << "c o CadiBack SHA1: " << CMSat::SATSolver::get_cadiback_version_sha1() << endl;
     ss << "c o ApproxMC SHA1: " << ApproxMC::AppMC::get_version_sha1() << endl;
     ss << "c o TreeDecomp SHA1: " << TWD::get_version_sha1() << endl;
+    ss << "c o BuDDy: " << (GANAK::buddy_enabled() ? "enabled" : "not compiled in") << endl;
     /* ss << "c o BreakID SHA1: " << BID::BreakID::get_version_sha1() << endl; */
     ss << ArjunNS::Arjun::get_thanks_info("c o ") << endl;
     ss << CMSat::SATSolver::get_thanks_info("c o ") << endl;
@@ -340,6 +341,25 @@ void add_ganak_options()
     add_arg("--bce", conf.do_bce, "Dynamic blocked clause elimination on non-indep vars during search");
     add_arg("--bceocclim", conf.bce_occ_lim, "BCE: skip a literal as blocking literal if |occ(l)|*|occ(~l)| is above this");
     add_arg("--bcecandlim", conf.bce_cand_lim, "BCE: stop setting up blocking literals once this many resolution candidates are stored");
+    // BuDDy options
+    add_arg("--buddy", conf.do_buddy, "Count small unweighted components with BuDDy BDDs (needs cmake -DBUDDY=ON)");
+    add_arg("--buddymaxcls", conf.buddy_max_cls, "BuDDy: max long clauses in a component");
+    add_arg("--buddymaxnodes", conf.buddy_max_nodes, "BuDDy: max live BDD nodes; above it, give up and branch");
+    add_arg("--buddymaxwork", conf.buddy_max_work, "BuDDy: give a comp up after this many op cache misses (0 = never)");
+    add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up; 3 = FORCE order from var id order, clauses bottom-up; 4 = FORCE or a greedy small-frontier order, whichever scores better, clauses bottom-up");
+    add_arg("--buddyforceiters", conf.buddy_force_iters, "BuDDy: max FORCE iterations (--buddyorder 3 and 4)");
+    add_arg("--buddyorderminvars", conf.buddy_order_min_vars, "BuDDy: --buddyorder 4 tries the greedy order only on comps of at least this many vars");
+    add_arg("--buddycache", conf.buddy_cache, "BuDDy: operator cache entries (every GC clears it)");
+    add_arg("--buddyglobal", conf.buddy_global, "BuDDy: one level per var for the whole run (shared nodes and cache across comps) instead of renumbering each comp: 0 = off, 1 = var id order, 2 = FORCE over the whole formula");
+    add_arg("--buddymaxcut", conf.buddy_max_cut, "BuDDy: skip comps whose var order has a wider cut (vars above a cut sharing a clause with one below)");
+    add_arg("--buddycostmodel", conf.buddy_cost_model, "BuDDy: per comp size, measure the cost of BuDDy and of branching (in work units), and use the cheaper");
+    add_arg("--buddyexplore", conf.buddy_explore, "BuDDy: after a size bucket's first 4096 cost model picks, every N-th pick goes the other way (0 = never)");
+    add_arg("--buddycallcost", conf.buddy_call_cost, "BuDDy: fixed cost of a BuDDy call in work units, for --buddycostmodel");
+    add_arg("--buddyexplorecost", conf.buddy_explore_cost, "BuDDy: explore the cost model's loser only so often that it costs at most this many per mille of the bucket's work (0: every --buddyexplore-th pick)");
+    add_arg("--buddycost", conf.buddy_cost, "BuDDy: the cost model's units. 1 = work counters weighted by calibrated cycles per unit, 0 = decisions times --buddyratio");
+    add_arg("--buddyratio", conf.buddy_ratio, "BuDDy: the cost of one decision in BuDDy work units (operator cache misses), for --buddycostmodel");
+    add_arg("--buddyquant", conf.buddy_quant, "BuDDy: quantify each non-indep var away right after the last clause it is in");
+    add_arg("--buddybackoff", conf.buddy_backoff, "BuDDy: after a give-up, skip exponentially many attempts on comps of that size bucket");
 
     // Shrinking options
     add_arg("--shrink", conf.do_shrink, "Block-wise secondary UIP shrinking (CaDiCaL-style)");
@@ -1079,6 +1099,11 @@ int main(int argc, char *argv[]) {
           cout << "c o [arjun] ERROR: Must provide prime field for mode 5 via --prime" << endl;
           exit(EXIT_FAILURE);
         }
+        // weights are divided by, so it must be a field
+        if (prime_field < 2 || mpz_probab_prime_p(mpz_class(prime_field).get_mpz_t(), 30) == 0) {
+          cout << "c o ERROR: --prime " << prime_field << " is not a prime" << endl;
+          exit(EXIT_FAILURE);
+        }
         fg = std::make_unique<FGenPrime>(prime_field);
         break;
     default:
@@ -1121,6 +1146,15 @@ int main(int argc, char *argv[]) {
     read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   }
 
+  if (conf.do_buddy && !GANAK::buddy_enabled()) {
+    cerr << "ERROR: --buddy needs a ganak built with cmake -DBUDDY=ON" << endl;
+    exit(EXIT_FAILURE);
+  }
+  if (conf.do_buddy && (num_threads != 1 || debug_threads)) {
+    // BuDDy keeps one global node table
+    verb_print(1, "[buddy] not thread-safe, turned off with --threads");
+    conf.do_buddy = 0;
+  }
   cnf.clean_idiotic_mccomp_weights();
   cnf.check_cnf_sampl_sanity();
   cnf.check_cnf_vars();

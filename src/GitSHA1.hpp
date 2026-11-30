@@ -27,5 +27,6 @@ namespace GANAK {
 const char* get_version_sha1();
 const char* get_version_tag();
 const char* get_compilation_env();
+bool buddy_enabled();
 
 }

@@ -22,6 +22,7 @@ THE SOFTWARE.
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -102,10 +103,36 @@ struct CounterConfiguration {
   int frontier_field_states = 8192; // weighted comps: budget, 0 = not counted by the table counters
   double frontier_cost_margin = 2;
   int grouped_sweep = 1;
+  int do_buddy = 0;
   int do_bce = 1;
   int backbone_lucky = 0;
   uint64_t bce_occ_lim = 10000;
   uint64_t bce_cand_lim = 20000000;
+  uint32_t buddy_max_cls = 16;
+  int buddy_max_nodes = 100000;
+  uint64_t buddy_max_work = 4000000;
+  int buddy_order = 3;
+  int buddy_backoff = 1;
+  int buddy_global = 0;
+  int buddy_quant = 1;
+  uint32_t buddy_max_cut = 64;
+  int buddy_cost_model = 1;
+  uint64_t buddy_ratio = 20;
+  uint64_t buddy_call_cost = 20;
+  uint64_t buddy_explore = 256;
+  uint64_t buddy_explore_cost = 30;
+  // 1: the cost model's costs are the work counters, weighted by cycles per unit
+  // (calibrated with perf on track1-4 instances); 0: decisions*buddy_ratio
+  int buddy_cost = 1;
+  // 2: the same with only the largest terms; 3: as 1, buckets also by long clauses
+  // Cycles per unit of each work counter, in DataAndStatistics::work_vec()
+  // order; the field-op ones (last two) are for the integers, the field ones
+  // replace them in any other field (e.g. weighted)
+  std::array<uint64_t, 13> wc_full {75, 123, 12, 40, 12, 60, 30, 25000, 65, 210, 200, 70, 70};
+  std::array<uint64_t, 13> wc_reduced {300, 0, 14, 45, 0, 0, 0, 0, 65, 210, 200, 80, 80};
+  uint64_t wc_fop_field = 600, wc_fop_field_reduced = 650;  uint32_t buddy_force_iters = 3;
+  uint32_t buddy_order_min_vars = 16;
+  int buddy_cache = 2000;
 #ifdef CHECK_COUNT
   int do_cube_check_count = 1;
 #else

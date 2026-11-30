@@ -86,8 +86,12 @@ def run(ganak, opts, fname, timeout):
     m = re.search(r"^c s exact .*$", out, re.M)
     return (m.group(0) if m else "NOCOUNT"), out
 
+def has_buddy(ganak):
+    out = subprocess.run([ganak, "--version"], capture_output=True, text=True).stdout
+    return "c o BuDDy: enabled" in out
+
 def one(args):
-    seed, ganak, tmpdir, timeout = args
+    seed, ganak, tmpdir, timeout, buddy = args
     rng = random.Random(seed)
     nv, cls = build(rng)
     rng.shuffle(cls)
@@ -117,6 +121,9 @@ def one(args):
         "--frontierfieldstates", str(rng.choice([0, 1, 64, 256, 1024, 8192])),
         "--frontiercostmargin", str(rng.choice([1, 3, 3, 100])),
         "--groupedsweep", str(rng.choice([0, 1]))]
+    if buddy and rng.random() < 0.5:
+        opts += ["--buddy", "1", "--buddymaxcls", str(rng.choice([3, 16, 64])),
+                 "--buddycostmodel", str(rng.choice([0, 1]))]
     got, out = run(ganak, opts, fname, timeout)
     ref, _ = run(ganak, common + ["--frontierstates", "0", "--groupedsweep", "0"], fname, timeout)
     msg = None
@@ -128,6 +135,7 @@ def one(args):
     if weighted: used.add(f"weighted-mode{mode}")
     elif mode: used.add(f"mode{mode}")
     if re.search(r"field recounts [1-9]", out): used.add("field-recount")
+    if re.search(r"\[buddy\] (?:\x1b\[[0-9;]*m)?tried [1-9]", out): used.add("buddy")
     if "grouped root selector" in out: used.add("root-selector")
     if "grouped root scopes" in out: used.add("root-grouped")
     m = re.search(r"residual attempts \d+ finished \d+ \(words (\d+) buckets (\d+) sparse (\d+)", out)
@@ -153,7 +161,7 @@ def main():
     fails = used = 0
     paths = {}
     with Pool(a.j) as pool:
-        for seed, err, u in pool.imap_unordered(one, [(a.seed+i, a.ganak, tmpdir, a.t) for i in range(a.num)]):
+        for seed, err, u in pool.imap_unordered(one, [(a.seed+i, a.ganak, tmpdir, a.t, has_buddy(a.ganak)) for i in range(a.num)]):
             used += bool(u)
             for k in u: paths[k] = paths.get(k, 0) + 1
             if err:

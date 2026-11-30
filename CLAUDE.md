@@ -106,7 +106,7 @@ selector blocks. Both are on by default (`--frontierstates 8192 --groupedsweep 1
 are recounted in the field, at 20-200x the cost per op, so a cost model
 (`--frontiercost`, as BuDDy's `--buddycostmodel`) measures per size bucket the
 table's and branching's deterministic work and sends a comp to the table only if
-that is `--frontiercostmargin` (3) times cheaper: without it, run 2963257 lost 4-14
+that is `--frontiercostmargin` (2) times cheaper: without it, run 2963257 lost 4-14
 solves on track2/4. `scripts/fuzz_sweep.py --num 1000`
 generates CNFs shaped for each method (small k-CNFs, binary-heavy residuals,
 banded clause groups, selector blocks, some projected, modes 0/1/2/4/5, some

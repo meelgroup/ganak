@@ -164,7 +164,7 @@ public:
   uint64_t work_bt = 0;        // trail entries walked in backtracking
   uint64_t work_branch = 0;    // vars scanned by find_best_branch
   uint64_t work_bdd_produced = 0; // BuDDy nodes made
-  uint64_t work_bdd_lits = 0;  // lits + vars collected for BuDDy (clause collection, FORCE)
+  uint64_t work_bdd_lits = 0;  // lits + vars collected for BuDDy (clause collection, gravity order)
   uint64_t work_bdd_fops = 0;  // field ops of BuDDy's field-valued count
   // field ops of branching: about one per cache lookup and two per decision
   uint64_t work_fops() const { return num_cache_look_ups + 2*decisions; }

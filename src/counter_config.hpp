@@ -130,7 +130,7 @@ struct CounterConfiguration {
   // replace them in any other field (e.g. weighted)
   std::array<uint64_t, 13> wc_full {75, 123, 12, 40, 12, 60, 30, 25000, 65, 210, 200, 70, 70};
   std::array<uint64_t, 13> wc_reduced {300, 0, 14, 45, 0, 0, 0, 0, 65, 210, 200, 80, 80};
-  uint64_t wc_fop_field = 600, wc_fop_field_reduced = 650;  uint32_t buddy_force_iters = 3;
+  uint64_t wc_fop_field = 600, wc_fop_field_reduced = 650;  uint32_t buddy_gravity_iters = 3;
   uint32_t buddy_order_min_vars = 16;
   int buddy_cache = 2000;
 #ifdef CHECK_COUNT

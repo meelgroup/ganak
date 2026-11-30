@@ -5210,7 +5210,7 @@ void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
     // one level per var for the whole run, so BDDs of different comps share
     // nodes and operator cache entries
     const uint32_t* vars = comp_manager->at(decisions.top().curr_remain_comp())->vars_begin();
-    if (conf.buddy_global == 2 && buddy_glevel.empty()) buddy_global_force();
+    if (conf.buddy_global == 2 && buddy_glevel.empty()) buddy_global_gravity();
     for (uint32_t i = 0; i < n; i++)
       buddy_level[i] = (conf.buddy_global == 2) ? buddy_glevel[vars[i]] : (int)vars[i];
     return;
@@ -5220,7 +5220,7 @@ void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
     return;
   }
   if (conf.buddy_order == 3) {
-    buddy_order_force(n, num_indep, conf.buddy_force_iters);
+    buddy_order_gravity(n, num_indep, conf.buddy_gravity_iters);
     return;
   }
   if (conf.buddy_order == 4) {
@@ -5252,9 +5252,9 @@ void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
   }
 }
 
-// FORCE over the whole formula, once: the global levels of --buddyglobal 2.
+// The gravity order over the whole formula, once: the global levels of --buddyglobal 2.
 // Indep vars stay above non-indep ones, as the projected satcount needs.
-void Counter::buddy_global_force() {
+void Counter::buddy_global_gravity() {
   const uint32_t nv = nVars()+1;
   vector<uint32_t> lits;
   vector<uint32_t> start{0};
@@ -5299,7 +5299,7 @@ void Counter::buddy_global_force() {
   const uint64_t span0 = best;
   uint32_t no_gain = 0;
   uint32_t iters = 0;
-  for (; iters < conf.buddy_force_iters && no_gain < 2; iters++) {
+  for (; iters < conf.buddy_gravity_iters && no_gain < 2; iters++) {
     std::fill(sum.begin(), sum.end(), 0.0);
     std::fill(nocc.begin(), nocc.end(), 0);
     for (uint32_t c = 0; c < num_cls; c++) {
@@ -5319,14 +5319,15 @@ void Counter::buddy_global_force() {
     if (s < best) { best = s; no_gain = 0; take(); }
     else no_gain++;
   }
-  verb_print(1, "[buddy] global FORCE order over " << nv-1 << " vars, " << num_cls
+  verb_print(1, "[buddy] global gravity order over " << nv-1 << " vars, " << num_cls
     << " cls: span " << span0 << " -> " << best << " in " << iters << " iters");
 }
 
-// FORCE (Aloul, Markov, Sakallah 2003): move every var to the mean position
-// of the clauses it is in, starting from the var id order; keep the order
-// with the smallest total clause span. Indep vars stay above non-indep ones.
-void Counter::buddy_order_force(const uint32_t n, const uint32_t num_indep, const uint32_t max_iters) {
+// The gravity order (FORCE, Aloul, Markov, Sakallah 2003): move every var to
+// the mean position (center of gravity) of the clauses it is in, starting from
+// the var id order; keep the order with the smallest total clause span. Indep
+// vars stay above non-indep ones.
+void Counter::buddy_order_gravity(const uint32_t n, const uint32_t num_indep, const uint32_t max_iters) {
   const uint32_t num_cls = buddy_cl_start.size()-1;
   std::array<double, 64> pos;
   std::array<double, 64> sum;
@@ -5423,14 +5424,14 @@ uint64_t Counter::buddy_order_span(const uint32_t) const {
   return span;
 }
 
-// --buddyorder 4: FORCE, and, unless long clauses dominate, a greedy
+// --buddyorder 4: the gravity order, and, unless long clauses dominate, a greedy
 // top-down order that keeps the frontier small: the vars above a level with a
 // binary clause reaching below, plus the long clauses crossing it (one bit
 // each); the BDD's width grows like 2 to that. The order with the smaller
-// buddy_order_score wins. FORCE's levels break the greedy's ties; indep vars
+// buddy_order_score wins. The gravity levels break the greedy's ties; indep vars
 // stay on top.
 void Counter::buddy_order_select(const uint32_t n, const uint32_t num_indep) {
-  buddy_order_force(n, num_indep, conf.buddy_force_iters);
+  buddy_order_gravity(n, num_indep, conf.buddy_gravity_iters);
   const uint32_t num_cls = buddy_cl_start.size()-1;
   uint32_t long_lits = 0, num_long = 0;
   for (uint32_t c = 0; c < num_cls; c++) {
@@ -5439,8 +5440,8 @@ void Counter::buddy_order_select(const uint32_t n, const uint32_t num_indep) {
   }
   if (n < conf.buddy_order_min_vars || long_lits > n || num_long > 64) return;
 
-  std::array<int, 64> force_lev, gh;
-  for (uint32_t v = 0; v < n; v++) force_lev[v] = buddy_level[v];
+  std::array<int, 64> gravity_lev, gh;
+  for (uint32_t v = 0; v < n; v++) gravity_lev[v] = buddy_level[v];
   std::array<uint64_t, 64> bnb{}, lmem{};
   std::array<int, 64> unb{}, lleft{}, lsize{};
   uint32_t li = 0;
@@ -5473,8 +5474,8 @@ void Counter::buddy_order_select(const uint32_t n, const uint32_t num_indep) {
         d += (lleft[l] == lsize[l]) - (lleft[l] == 1);
       }
       const int tie = -std::popcount(bnb[u] & placed);
-      if (d < bd || (d == bd && (tie < bt || (tie == bt && force_lev[u] < bl)))) {
-        bd = d; bt = tie; bl = force_lev[u]; best = u;
+      if (d < bd || (d == bd && (tie < bt || (tie == bt && gravity_lev[u] < bl)))) {
+        bd = d; bt = tie; bl = gravity_lev[u]; best = u;
       }
     }
     placed |= 1ULL << best;
@@ -5492,13 +5493,13 @@ void Counter::buddy_order_select(const uint32_t n, const uint32_t num_indep) {
   }
   stats.work_bdd_lits += n*n/8;
 
-  const double fs = buddy_order_score(n, force_lev);
+  const double fs = buddy_order_score(n, gravity_lev);
   const double gs = buddy_order_score(n, gh);
   if (gs > fs) return;
-  const uint64_t force_span = buddy_order_span(n);
+  const uint64_t gravity_span = buddy_order_span(n);
   for (uint32_t v = 0; v < n; v++) buddy_level[v] = gh[v];
-  if (gs == fs && buddy_order_span(n) >= force_span)
-    for (uint32_t v = 0; v < n; v++) buddy_level[v] = force_lev[v];
+  if (gs == fs && buddy_order_span(n) >= gravity_span)
+    for (uint32_t v = 0; v < n; v++) buddy_level[v] = gravity_lev[v];
 }
 
 // The comp's count in the field, for weighted counting or any field but the

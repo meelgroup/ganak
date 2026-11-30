@@ -71,7 +71,7 @@ public:
   // Counter::go_back_to(): removing this level's cache pollution removes them
   // too. 0 = none
   uint32_t kept_from = 0;
-  // --frontiercost: the bucket of a weighted comp sent to branching here (-1
+  // The cost model: the bucket of a weighted comp sent to branching here (-1
   // if none), and Counter::sweep_work_now() when the branching started
   int8_t sweep_bucket = -1;
   uint64_t sweep_work_start = 0;

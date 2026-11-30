@@ -1362,14 +1362,12 @@ void Counter::print_sweep_stats() const {
     verb_print(1, "[sweep] residual attempts " << s.attempts << " finished " << s.finished
       << " (words " << s.word << " buckets " << s.bucket << " sparse " << s.sparse << ")"
       << " peak states " << s.peak << " field recounts " << s.field << " T: " << s.cpu);
-  if (s.field)
-    verb_print(1, "[sweep] weighted: int units " << s.int_units << " T: " << s.cpu - s.field_cpu
-      << " | field units " << s.field_units << " ops " << s.field_ops << " T: " << s.field_cpu);
-  if (conf.frontier_cost && weighted()) {
+  if (weighted() && conf.frontier_field_states > 0) {
     uint64_t picks = 0, br = 0, tab = 0;
     for (const auto& r : sweep_cost) { picks += r.picks; br += r.br_n; tab += r.tab_n; }
     verb_print(1, "[sweep] cost picks " << picks << " to branching " << s.cost_to_branch
-      << " table samples " << tab << " branching samples " << br);
+      << " table samples " << tab << " branching samples " << br
+      << " | int units " << s.int_units << " field ops " << s.field_ops);
     for (int b = 0; b < sweep_nbuckets; b++) {
       const auto& r = sweep_cost[b];
       if (r.picks) verb_print(2, "[sweep] cost vars " << 4+4*(b/4) << "-" << 7+4*(b/4)
@@ -1382,20 +1380,12 @@ void Counter::print_sweep_stats() const {
       << " finished " << s.grouped_finished);
 }
 
-// Count the cache miss selected by the parent with a bounded table method
-// instead of branching on it. Returns true if the component was counted.
-// Only components over independent variables, of at most 62 variables,
-// qualify; each method gives up as soon as it exceeds its bound. The methods
-// count in uint64_t first: whether they finish and whether the comp is UNSAT
-// depend only on its clauses. A weighted comp is then recounted in the field
-// by the method that finished.
-// --frontiercost: the table counter's measured cost (plus branching after a
-// give-up) against branching's. Branching a comp also caches its sub-comps for
-// other comps to hit, which its own cost does not show: the table must be
-// --frontiercostmargin times cheaper. Every 32nd pick goes the other way to
-// keep both estimates fresh; after 4096 picks every 1024th at most, and only
-// as often as costs --frontiercostexplore per mille of the bucket's work. As
-// the BuDDy cost model on develop-buddy.
+// The cost model for weighted comps: per size bucket, the table counter's
+// measured cost (plus branching after a give-up) against branching's.
+// Branching a comp also caches its sub-comps for other comps to hit, which its
+// own cost does not show: the table must be --frontiercostmargin times cheaper.
+// Every 32nd pick goes the other way to keep both estimates fresh; after 4096
+// picks every 1024th at most, and only as often as costs 3% of the bucket's work.
 static void sweep_cost_update(double& avg, const uint64_t n, const double x) {
   avg += (x - avg) / (double)std::min<uint64_t>(n, 64);
 }
@@ -1410,7 +1400,7 @@ bool Counter::sweep_cost_pick(const int b) {
   uint64_t every = 32;
   if (r.picks >= 4096) {
     const double ratio = std::max(et, r.br) / std::max(std::min(et, r.br), 1.0);
-    every = std::max<uint64_t>(1024, (uint64_t)std::min(ratio * 1000.0 / std::max(conf.frontier_cost_explore, 1), (double)(1 << 20)));
+    every = std::max<uint64_t>(1024, (uint64_t)std::min(ratio * 1000.0 / 30.0, (double)(1 << 20)));
   }
   if (r.picks % every == 0) pick = !pick;
   return pick;
@@ -1429,6 +1419,13 @@ void Counter::sweep_cost_branch_sample(const StackLevel& lev) {
   sweep_cost_update(r.br, r.br_n, (double)(sweep_work_now() - lev.sweep_work_start));
 }
 
+// Count the cache miss selected by the parent with a bounded table method
+// instead of branching on it. Returns true if the component was counted.
+// Only components over independent variables, of at most 62 variables,
+// qualify; each method gives up as soon as it exceeds its bound. The methods
+// count in uint64_t first: whether they finish and whether the comp is UNSAT
+// depend only on its clauses. A weighted comp is then recounted in the field
+// by the method that finished.
 bool Counter::try_sweep() {
   sweep_pending_bucket = -1;
   auto& parent = decisions.top();
@@ -1451,7 +1448,7 @@ bool Counter::try_sweep() {
   const auto* vars = comp.vars_begin();
   if (vars[n-1] >= indep_support_end) return false;
   if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
-  const int cost_b = (weighted() && conf.frontier_cost) ? sweep_bucket_of(n, num_clauses) : -1;
+  const int cost_b = weighted() ? sweep_bucket_of(n, num_clauses) : -1;
   if (cost_b >= 0 && !sweep_cost_pick(cost_b)) {
     ++sweep_stats.cost_to_branch;
     sweep_pending_bucket = cost_b;
@@ -1543,11 +1540,8 @@ bool Counter::try_sweep() {
     else if (!weighted()) finish(to_field(value), false);
     else {
       ++sweep_stats.field;
-      const double t = cpu_time();
       auto c = recount();
       assert(c);
-      sweep_stats.field_cpu += cpu_time() - t;
-      sweep_stats.field_units += ring->units;
       sweep_stats.field_ops += ring->ops;
       finish(std::move(*c), false);
     }

@@ -376,13 +376,12 @@ public:
   struct SweepStats {
     uint64_t attempts = 0, finished = 0, peak = 0;
     uint64_t word = 0, bucket = 0, sparse = 0, field = 0;
-    uint64_t int_units = 0, field_units = 0, field_ops = 0, cost_to_branch = 0; // weighted comps only
-    double field_cpu = 0;
+    uint64_t int_units = 0, field_ops = 0, cost_to_branch = 0; // weighted comps only
     uint32_t grouped_attempts = 0, grouped_finished = 0;
     double cpu = 0;
   } sweep_stats;
   int sweep_int_field = -1; // the field is FMpz
-  // --frontiercost, in develop-buddy's calibrated cycle units (field op 600)
+  // The cost model for weighted comps, in calibrated cycle units per work counter (field op 600)
   static constexpr int sweep_nbuckets = 60;
   static int sweep_bucket_of(unsigned n, unsigned num_clauses) {
     return int((n-4)/4)*4 + (num_clauses <= 64 ? 0 : num_clauses <= 128 ? 1 : num_clauses <= 256 ? 2 : 3);

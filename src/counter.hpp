@@ -469,15 +469,11 @@ public:
   int buddy_pending_bucket = -1;
   void buddy_cm_dpll_sample(const StackLevel& lev);
   uint64_t buddy_work_now() const {
-    if (!conf.buddy_cost)
-      return stats.decisions*conf.buddy_ratio + stats.buddy_work + stats.buddy_called*conf.buddy_call_cost;
-    const bool reduced = conf.buddy_cost == 2;
-    const auto& w = reduced ? conf.wc_reduced : conf.wc_full;
+    const auto& w = conf.wc_full;
     const auto v = stats.work_vec();
     uint64_t s = 0;
     for (int i = 0; i < DataAndStatistics::nwork-2; i++) s += w[i]*v[i];
-    const uint64_t fw = buddy_field_path <= 0 ? w[DataAndStatistics::nwork-1]
-      : reduced ? conf.wc_fop_field_reduced : conf.wc_fop_field;
+    const uint64_t fw = buddy_field_path <= 0 ? w[DataAndStatistics::nwork-1] : conf.wc_fop_field;
     return s + (v[DataAndStatistics::nwork-2] + v[DataAndStatistics::nwork-1])*fw;
   }
   // per decision level: the work counters and the time when the branching of a comp the cost model sent there started

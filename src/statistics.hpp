@@ -183,16 +183,14 @@ public:
   uint64_t buddy_cm_dpll = 0;
   uint64_t buddy_backoff_skipped = 0;
 
-  // by size, and with --buddycost 3 also by long clauses (0-2, 3-6, 7+)
-  static constexpr int buddy_nbuckets = 24;
-  static int buddy_bucket(uint32_t n, uint32_t nlong, bool split) {
-    const int s = n < 6 ? 0 : n < 8 ? 1 : n < 12 ? 2 : n < 16 ? 3 : n < 24 ? 4 : n < 32 ? 5 : n < 48 ? 6 : 7;
-    return 3*s + (split ? (nlong <= 2 ? 0 : nlong <= 6 ? 1 : 2) : 0);
+  // by size
+  static constexpr int buddy_nbuckets = 8;
+  static int buddy_bucket(uint32_t n) {
+    return n < 6 ? 0 : n < 8 ? 1 : n < 12 ? 2 : n < 16 ? 3 : n < 24 ? 4 : n < 32 ? 5 : n < 48 ? 6 : 7;
   }
-  static std::string buddy_bucket_name(int b, bool split) {
+  static std::string buddy_bucket_name(int b) {
     static const char* names[8] = {"4-5", "6-7", "8-11", "12-15", "16-23", "24-31", "32-47", "48-61"};
-    static const char* lnames[3] = {"/L0-2", "/L3-6", "/L7+"};
-    return std::string(names[b/3]) + (split ? lnames[b%3] : "");
+    return names[b];
   }
   struct BuddyBucket {
     uint64_t seen = 0;            // comps of this size that reached the route choice

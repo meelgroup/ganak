@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Refit the --buddycost weights from the [buddy-raw] lines of ganak logs.
+# Refit the BuDDy cost model's weights (wc_full, wc_fop_field) from the [buddy-raw] lines of ganak logs.
 # Usage: buddy_calib.py [--min-n N] LOG...   (e.g. build/data/out-ganak-*-3/*.out_ganak)
 import argparse, math, re, sys
 from collections import defaultdict
@@ -44,7 +44,7 @@ def main():
             if n >= a.min_n and t > 0:
                 data.append((f, b, side, n, t, c, field))
     if not data:
-        sys.exit('no [buddy-raw] lines (needs a --buddycost >= 1 run)')
+        sys.exit('no [buddy-raw] lines (needs a --buddy 1 run)')
 
     for field in (False, True):
         sel = [d for d in data if d[6] == field]

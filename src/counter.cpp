@@ -5043,7 +5043,7 @@ bool Counter::try_buddy() {
     bdd_setvarnum((int)nVars()+1);
   }
   buddy_stats = &stats;
-  const int b = DataAndStatistics::buddy_bucket(n, comp.num_long_cls(), conf.buddy_cost == 3);
+  const int b = DataAndStatistics::buddy_bucket(n);
   auto& bs = stats.buddy_b[b];
   bs.seen++;
   // after a give-up, its children usually give up too: back off per size bucket
@@ -5093,7 +5093,7 @@ bool Counter::try_buddy() {
   const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   stats.buddy_time += t;
   bs.time += t;
-  const uint64_t cm_cost = conf.buddy_cost ? buddy_work_now() - work_before : work + conf.buddy_call_cost;
+  const uint64_t cm_cost = buddy_work_now() - work_before;
   const auto wv_after = stats.work_vec();
   for (int i = 0; i < DataAndStatistics::nwork; i++) bs.buddy_w[i] += wv_after[i] - wv_before[i];
   if (out != BuddyOutcome::cut && out != BuddyOutcome::declined) {
@@ -5146,9 +5146,10 @@ bool Counter::try_buddy() {
 #ifdef BUDDY_ENABLED
 // The cost model: per size bucket, the expected cost of trying BuDDy (its work,
 // plus branching after a give-up) against the measured cost of branching.
-// Both in BuDDy work units, a decision being --buddyratio of them, so the
-// choice is deterministic. Every 32nd pick goes the other way to keep both
-// estimates fresh, every --buddyexplore-th after a bucket's first 4096.
+// Both in the calibrated work units of buddy_work_now(), so the choice is
+// deterministic. Every 32nd pick goes the other way to keep both estimates
+// fresh; after a bucket's first 4096 every 256th, or rarer, to keep that
+// under --buddyexplorecost per mille of the bucket's work.
 static void cm_update(double& avg, const uint64_t n, const double x) {
   avg += (x - avg) / (double)std::min<uint64_t>(n, 16);
 }
@@ -5161,15 +5162,15 @@ bool Counter::buddy_cm_pick(const int b) {
   if (r.dpll_n < 8) return r.picks & 1;
   const double eb = bs.est_buddy + bs.est_giveup * bs.est_dpll;
   bool pick = eb < bs.est_dpll;
-  uint64_t every = (r.picks < 4096) ? 32 : conf.buddy_explore;
+  uint64_t every = (r.picks < 4096) ? 32 : 256;
   // exploring the loser costs (ratio-1)/every of the bucket's work: keep that
   // under --buddyexplorecost per mille
-  if (r.picks >= 4096 && every && conf.buddy_explore_cost) {
+  if (r.picks >= 4096 && conf.buddy_explore_cost) {
     const double lo = std::max(std::min(eb, bs.est_dpll), 1.0);
     const double ratio = std::max(eb, bs.est_dpll) / lo;
     every = std::max<uint64_t>(every, (uint64_t)std::min(ratio * 1000.0 / (double)conf.buddy_explore_cost, (double)(1 << 20)));
   }
-  if (every && r.picks % every == 0) pick = !pick;
+  if (r.picks % every == 0) pick = !pick;
   return pick;
 }
 

@@ -103,7 +103,7 @@ void DataAndStatistics::print_buddy() const {
     std::string use = "-";
     if (conf.buddy_cost_model && x.dpll_samples >= 8 && x.called >= 8)
       use = (x.est_buddy + x.est_giveup*x.est_dpll < x.est_dpll) ? "bdd" : "branch";
-    buddy_line(std::left << setw(10) << buddy_bucket_name(b, conf.buddy_cost == 3) << std::right
+    buddy_line(std::left << setw(10) << buddy_bucket_name(b) << std::right
       << setw(8) << H::human(x.seen) << setw(8) << H::human(x.cm_dpll)
       << setw(8) << H::human(x.called) << setw(8) << H::human(x.counted)
       << setw(8) << H::human(x.gave_up) << setw(8) << H::human(x.cut_skipped)
@@ -125,12 +125,11 @@ void DataAndStatistics::print_buddy() const {
   if (!cuts.str().empty()) buddy_line("by cut width:" << cuts.str());
 
   // Raw sums for calibrating the cost model offline from the logs
-  if (conf.buddy_cost) {
-    const auto& w = (conf.buddy_cost == 2) ? conf.wc_reduced : conf.wc_full;
+  {
     std::ostringstream ws;
-    ws << "cost " << conf.buddy_cost << ", cycles per unit:";
-    for (int i = 0; i < nwork; i++) ws << " " << work_name(i) << "=" << w[i];
-    ws << " field fops=" << (conf.buddy_cost == 2 ? conf.wc_fop_field_reduced : conf.wc_fop_field);
+    ws << "cycles per unit:";
+    for (int i = 0; i < nwork; i++) ws << " " << work_name(i) << "=" << conf.wc_full[i];
+    ws << " field fops=" << conf.wc_fop_field;
     verb_print(1, "[buddy-raw] " << ws.str());
   }
   for (int b = 0; b < buddy_nbuckets; b++) {
@@ -139,7 +138,7 @@ void DataAndStatistics::print_buddy() const {
       const uint64_t n = dpll ? x.dpll_samples : x.called;
       if (n == 0) continue;
       std::ostringstream l;
-      l << buddy_bucket_name(b, conf.buddy_cost == 3) << " " << (dpll ? "dpll" : "bdd")
+      l << buddy_bucket_name(b) << " " << (dpll ? "dpll" : "bdd")
         << " n=" << n << " t=" << std::scientific << setprecision(4) << (dpll ? x.dpll_time : x.time)
         << std::defaultfloat;
       const auto& v = dpll ? x.dpll_w : x.buddy_w;

@@ -346,7 +346,7 @@ then every minute, and the full statistics at 1, 2, 4, 8 minutes and then
 every 5 (wall time since counting started). For a timed-out run the DB holds
 the last full statistics, so they can be up to 5 minutes old.
 
-With `--buddy 1 --buddycost >= 1`, the stats end with `[buddy-raw]` lines: the
+With `--buddy 1`, the stats end with `[buddy-raw]` lines: the
 cost model's weights, and per size bucket and side (branching/BuDDy) the samples,
 their time and every work counter's sum. `scripts/data/buddy_calib.py LOGS`
 refits the weights from them (NNLS of time on the counters, integer and field

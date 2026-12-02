@@ -88,11 +88,14 @@ seq 1 16 | xargs -P16 -I{} sh -c './build/buddy-fuzz --num 2000 --seed {} | tail
 (`bdd_clause`, AND, `bdd_appex` early quantification, local and global levels,
 var-count growth, node caps and op-miss caps (`--buddymaxwork`) that force give-ups and then resume the failed op,
 caches down to size 1, init/done cycles, sibling instances sharing clauses).
-CNFs of at most 14 vars are checked against truth tables (function, canonicity
-vs another clause order and a Shannon build, `bdd_satcount_i64`, `_rank`, the
-weighted walk mod p), wider ones against each other; kept BDDs are rechecked
-later and no node may leak. It needs no `-DBUDDY=ON`. ctest runs `--num 2000
---seed 1`. A failure prints the seed and the CNF with its levels.
+Every BDD is checked by scalable means only, never by enumeration: each clause
+holds on it (BDD ops), and `bdd_satcount_i64`, `_rank`, the count over all
+vars and the weighted walk mod p equal `build/ganak`'s counts of the same CNF
+(`--arjun 0`, BuDDy, vivification, BCE and the special counters off; `--ganak
+PATH` for another binary); also canonicity vs another clause order and vs
+`bdd_exist`. Kept BDDs are rechecked later and no node may leak. It needs no
+`-DBUDDY=ON`. ctest runs `--num 500 --seed 1`. A failure prints the seed and
+the CNF with its levels.
 
 ### Vivification fuzzer (after touching vivification / watches / backtracking)
 

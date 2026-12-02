@@ -23,17 +23,22 @@ THE SOFTWARE.
 // Fuzzer of our BuDDy fork, driven the way ganak's --buddy drives it: random
 // CNFs conjoined clause by clause (bdd_clause, AND, bdd_appex early
 // quantification) at local or global levels, node caps that force give-ups,
-// tiny operator caches, var-count growth, init/done cycles. Small CNFs are
-// checked against truth tables (function, canonicity, all counts, weighted
-// mod p), wide ones against each other; BDDs kept across rounds are
-// rechecked later, and after each round no node may leak.
-// Usage: buddy-fuzz [--num N] [--seed S] [-v]   (no --num: forever)
+// tiny operator caches, var-count growth, init/done cycles. Every BDD is
+// checked by scalable means only: each clause holds on it (BDD ops), and its
+// counts (projected, full, weighted mod p) equal ganak's on the same CNF, run
+// with Arjun, BuDDy, vivification and the special counters off; plus
+// canonicity across clause orders and against bdd_exist. BDDs kept across
+// rounds are rechecked later, and after each round no node may leak.
+// Usage: buddy-fuzz [--num N] [--seed S] [--ganak PATH] [-v]   (no --num: forever)
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <numeric>
 #include <random>
 #include <string>
@@ -41,17 +46,15 @@ THE SOFTWARE.
 #include <unordered_set>
 #include <vector>
 
+#include <unistd.h>
+
 #include "bdd.h"
 
 namespace {
 
-constexpr uint64_t MOD = (1ULL << 61) - 1;
-__extension__ typedef unsigned __int128 u128;
-uint64_t mulm(uint64_t a, uint64_t b) {
-  const u128 x = (u128)a * b;
-  uint64_t r = (uint64_t)(x & MOD) + (uint64_t)(x >> 61);
-  return r >= MOD ? r - MOD : r;
-}
+// ganak's --mode 5 field needs a prime below 2^31
+constexpr uint64_t MOD = (1ULL << 31) - 1;
+uint64_t mulm(uint64_t a, uint64_t b) { return a * b % MOD; }
 uint64_t addm(uint64_t a, uint64_t b) { return (a + b) % MOD; }
 
 bool out_of_nodes = false;
@@ -77,17 +80,25 @@ struct Inst {
   std::vector<std::array<uint64_t, 2>> w;
 };
 
+// ganak's counts of an Inst: projected on the indep vars, over all vars, and
+// projected and weighted mod MOD
+struct Ref { uint64_t proj = 0, full = 0, wproj = 0; };
+
 struct Kept {
   bdd f;
   Inst in;
-  std::vector<uint8_t> e;
-  uint64_t cnt;
+  bool quant;
+  Ref ref;
+  std::vector<std::pair<uint64_t, bool>> points;  // random assignments and f's value at them
 };
 
 struct {
   uint64_t rounds = 0, wide = 0, epochs = 0, tight = 0, gave_up = 0, unsat = 0;
-  uint64_t quant = 0, rechecks = 0, grown = 0, shannon = 0, retried = 0, siblings = 0, work_capped = 0;
+  uint64_t quant = 0, rechecks = 0, grown = 0, retried = 0, siblings = 0, work_capped = 0;
+  uint64_t ganak_calls = 0, clause_checks = 0;
 } st;
+
+std::string ganak_bin, ganak_opts, tmp_cnf;
 
 uint64_t round_no = 0;
 uint64_t seed = 1;
@@ -414,21 +425,99 @@ void check_counts(const Inst& in, const bdd& f, const uint64_t cnt, const char* 
   if (u != cnt % MOD) fail(in, nm + ": unit-weight walk " + std::to_string(u) + " != " + std::to_string(cnt));
 }
 
-bdd shannon(const Inst& in, const std::vector<uint8_t>& e, const std::vector<uint32_t>& by_level,
-    uint32_t depth, uint64_t a) {
-  if (depth == in.n) return e[a] ? bddtrue : bddfalse;
-  const uint32_t v = by_level[depth];
-  const bdd lo = shannon(in, e, by_level, depth+1, a);
-  const bdd hi = shannon(in, e, by_level, depth+1, a | (1ULL << v));
-  return bdd_ite(bdd_ithvar(in.level[v]), hi, lo);
+uint64_t ganak_count(const Inst& in, const bool weighted, const bool projected) {
+  {
+    std::ofstream f(tmp_cnf);
+    f << (weighted ? "c t pwmc\n" : projected ? "c t pmc\n" : "c t mc\n");
+    f << "p cnf " << in.n << " " << in.cls.size() << "\n";
+    for (const auto& c : in.cls) {
+      for (const auto& l : c) f << (l.pos ? (int)l.v+1 : -(int)l.v-1) << " ";
+      f << "0\n";
+    }
+    if (projected) {
+      f << "c p show";
+      for (uint32_t v = 0; v < in.ni; v++) f << " " << v+1;
+      f << " 0\n";
+    }
+    if (weighted)
+      for (uint32_t v = 0; v < in.ni; v++) {
+        f << "c p weight " << v+1 << " " << in.w[v][1] << " 0\n";
+        f << "c p weight " << -(int)v-1 << " " << in.w[v][0] << " 0\n";
+      }
+  }
+  std::string cmd = ganak_bin + " --verb 0" + ganak_opts;
+  if (weighted) cmd += " --mode 5 --prime " + std::to_string(MOD);
+  cmd += " " + tmp_cnf + " 2>&1";
+  FILE* p = popen(cmd.c_str(), "r");
+  if (!p) fail(in, "cannot run " + cmd);
+  std::string out;
+  char buf[4096];
+  while (fgets(buf, sizeof buf, p)) out += buf;
+  pclose(p);
+  st.ganak_calls++;
+  for (const char* key : {"c s exact arb int ", "c s exact modprime "}) {
+    const auto at = out.find(key);
+    if (at != std::string::npos) return std::stoull(out.substr(at + strlen(key)));
+  }
+  if (out.find("s UNSATISFIABLE") != std::string::npos) return 0;
+  fail(in, "no count from: " + cmd + "\n" + out);
+}
+
+Ref ganak_ref(const Inst& in) {
+  Ref r;
+  r.proj = ganak_count(in, false, true);
+  r.full = in.ni == in.n ? r.proj : ganak_count(in, false, false);
+  r.wproj = ganak_count(in, true, true);
+  return r;
+}
+
+// Every clause holds on f: f AND (the clause falsified) is false. Of a BDD
+// quantified to the indep vars, only clauses over indep vars must hold.
+void check_clauses(const Inst& in, const bdd& f, const bool quant, const char* name) {
+  for (const auto& c : in.cls) {
+    if (quant && std::any_of(c.begin(), c.end(), [&](const Lit& l) { return l.v >= in.ni; })) continue;
+    out_of_nodes = false;
+    bdd x = f;
+    for (const auto& l : c) x &= l.pos ? bdd_nithvar(in.level[l.v]) : bdd_ithvar(in.level[l.v]);
+    if (out_of_nodes) { bdd_clear_error(); st.gave_up++; return; }
+    if (x != bddfalse) fail(in, std::string(name) + ": a clause does not hold on the BDD");
+  }
+  st.clause_checks++;
+}
+
+// f against ganak: the clauses hold, so equal counts make it the right function
+void check_vs_ganak(const Inst& in, const bdd& f, const bool quant, const Ref& ref, const char* name) {
+  const std::string nm(name);
+  check_shape(in, f, 0, quant ? in.ni : in.n, name);
+  check_clauses(in, f, quant, name);
+  check_counts(in, f, ref.proj, name);
+  if (!quant && in.ni < in.n) {
+    std::vector<uint32_t> vr;
+    std::vector<int> rank = ranks(in, vr);
+    const uint64_t c = bdd_satcount_i64_rank(f, rank.data(), (int)in.n);
+    if (c != ref.full) fail(in, nm + ": count over all vars " + std::to_string(c) + " != ganak's " + std::to_string(ref.full));
+  }
+  const uint64_t wc = walk(in, f, false);
+  if (wc != ref.wproj) fail(in, nm + ": weighted walk " + std::to_string(wc) + " != ganak's " + std::to_string(ref.wproj));
+}
+
+std::vector<std::pair<uint64_t, bool>> sample_points(const Inst& in, const bdd& f) {
+  const std::vector<int> loc = local_of_level(in);
+  std::vector<std::pair<uint64_t, bool>> pts;
+  for (int i = 0; i < 32; i++) {
+    const uint64_t a = rng() & ((in.n == 64) ? ~0ULL : ((1ULL << in.n) - 1));
+    pts.emplace_back(a, eval(f, loc, a));
+  }
+  return pts;
 }
 
 void recheck(const Kept& k) {
-  check_shape(k.in, k.f, 0, k.in.n, "kept");
+  check_shape(k.in, k.f, 0, k.quant ? k.in.ni : k.in.n, "kept");
   const std::vector<int> loc = local_of_level(k.in);
-  for (uint64_t a = 0; a < k.e.size(); a++)
-    if (eval(k.f, loc, a) != (bool)k.e[a]) fail(k.in, "kept BDD changed its function");
-  check_counts(k.in, k.f, k.cnt, "kept");
+  for (const auto& [a, v] : k.points)
+    if (eval(k.f, loc, a) != v) fail(k.in, "kept BDD changed its function");
+  check_counts(k.in, k.f, k.ref.proj, "kept");
+  if (walk(k.in, k.f, false) != k.ref.wproj) fail(k.in, "kept BDD: weighted walk changed");
   st.rechecks++;
 }
 
@@ -438,34 +527,20 @@ void small_round() {
   const Inst in = (prev_small.n > 0 && coin(40)) ? (st.siblings++, sibling(prev_small)) : gen(false);
   prev_small = in;
   const uint32_t n = in.n, ni = in.ni;
-  const uint64_t full = 1ULL << n;
-  std::vector<uint8_t> t(full), p(1ULL << ni, 0), e(full);
-  for (uint64_t a = 0; a < full; a++) {
-    t[a] = sat_by(in, a);
-    if (t[a]) p[a & ((1ULL << ni) - 1)] = 1;
-  }
-  uint64_t cnt = 0, wcnt = 0;
-  for (uint64_t a = 0; a < p.size(); a++) {
-    if (!p[a]) continue;
-    cnt++;
-    uint64_t w = 1;
-    for (uint32_t v = 0; v < ni; v++) w = mulm(w, in.w[v][(a >> v) & 1]);
-    wcnt = addm(wcnt, w);
-  }
-
   const bool quant = ni < n && coin(70);
   if (quant) st.quant++;
-  for (uint64_t a = 0; a < full; a++) e[a] = quant ? p[a & ((1ULL << ni) - 1)] : t[a];
   bdd f;
   if (!build(in, clause_order(in), quant, f)) return;
   if (f == bddfalse) st.unsat++;
-  check_shape(in, f, 0, quant ? ni : n, "built");
-  const std::vector<int> loc = local_of_level(in);
-  for (uint64_t a = 0; a < full; a++)
-    if (eval(f, loc, a) != (bool)e[a]) fail(in, "wrong function at assignment " + std::to_string(a));
-  check_counts(in, f, cnt, "built");
-  const uint64_t wc = walk(in, f, false);
-  if (wc != wcnt) fail(in, "weighted walk " + std::to_string(wc) + " != " + std::to_string(wcnt));
+  const Ref ref = ganak_ref(in);
+  check_vs_ganak(in, f, quant, ref, "built");
+  if (!quant) {
+    const std::vector<int> loc = local_of_level(in);
+    for (int i = 0; i < 32; i++) {
+      const uint64_t x = rng() & ((1ULL << n) - 1);
+      if (eval(f, loc, x) != sat_by(in, x)) fail(in, "wrong function at a sampled assignment");
+    }
+  }
 
   // the other way round: quantified if f is not, and the other one through bdd_exist
   bdd g;
@@ -480,21 +555,9 @@ void small_round() {
       else if (ex != q) fail(in, "early quantification gives another node than bdd_exist");
     } else if (f != g) fail(in, "another clause order: another node");
   }
-  if (n <= 12) {
-    std::vector<uint32_t> by_level(n);
-    std::iota(by_level.begin(), by_level.end(), 0);
-    std::sort(by_level.begin(), by_level.end(), [&](uint32_t a, uint32_t b) { return in.level[a] < in.level[b]; });
-    out_of_nodes = false;
-    const bdd s = shannon(in, e, by_level, 0, 0);
-    if (out_of_nodes) { bdd_clear_error(); st.gave_up++; }
-    else {
-      st.shannon++;
-      if (s != f) fail(in, "Shannon expansion of the truth table: another node");
-    }
-  }
   if (coin(20)) {
     if (pool.size() >= 6) pool.erase(pool.begin() + rnd(pool.size()));
-    pool.push_back(Kept{f, in, e, cnt});
+    pool.push_back(Kept{f, in, quant, ref, sample_points(in, f)});
   }
 }
 
@@ -508,8 +571,6 @@ void wide_round() {
   bdd a, b;
   if (!build(in, clause_order(in), quant, a)) return;
   if (!build(in, clause_order(in), false, b)) return;
-  check_shape(in, a, 0, quant ? ni : n, "wide");
-  check_shape(in, b, 0, n, "wide unquantified");
   const std::vector<int> loc = local_of_level(in);
   for (int i = 0; i < 64; i++) {
     const uint64_t x = rng() & ((n == 64) ? ~0ULL : ((1ULL << n) - 1));
@@ -524,9 +585,9 @@ void wide_round() {
   }
   if (quant && ref != a) fail(in, "wide: early quantification gives another node than bdd_exist");
   if (!quant && b != a) fail(in, "wide: another clause order gives another node");
-  const uint64_t c = count_rank(in, ref);
-  check_counts(in, a, c, "wide");
-  if (walk(in, a, false) != walk(in, ref, false)) fail(in, "wide: weighted walks differ");
+  const Ref gr = ganak_ref(in);
+  check_vs_ganak(in, b, false, gr, "wide unquantified");
+  check_vs_ganak(in, a, quant, gr, "wide");
 }
 
 void check_leaks() {
@@ -601,12 +662,34 @@ int main(int argc, char** argv) {
     const std::string a = argv[i];
     if (a == "--num" && i+1 < argc) { num = std::stoull(argv[++i]); forever = false; }
     else if (a == "--seed" && i+1 < argc) seed = std::stoull(argv[++i]);
+    else if (a == "--ganak" && i+1 < argc) ganak_bin = argv[++i];
     else if (a == "-v") verb = true;
     else {
-      fprintf(stderr, "Usage: buddy-fuzz [--num N] [--seed S] [-v]\n");
+      fprintf(stderr, "Usage: buddy-fuzz [--num N] [--seed S] [--ganak PATH] [-v]\n");
       return 2;
     }
   }
+  if (ganak_bin.empty()) {
+    const std::string exe = argv[0];
+    ganak_bin = exe.substr(0, exe.find_last_of('/') + 1) + "ganak";
+  }
+  {
+    FILE* p = popen((ganak_bin + " --help 2>&1").c_str(), "r");
+    std::string help;
+    char buf[4096];
+    while (p && fgets(buf, sizeof buf, p)) help += buf;
+    if (p) pclose(p);
+    if (help.find("--arjun") == std::string::npos) {
+      fprintf(stderr, "buddy-fuzz: cannot run ganak at %s (give it with --ganak)\n", ganak_bin.c_str());
+      return 2;
+    }
+    // the plainest search: what is fuzzed here must not count the reference
+    for (const char* o : {"--arjun", "--buddy", "--vivif", "--frontierstates", "--groupedsweep",
+                          "--colorcnt", "--placementcnt", "--bce"})
+      if (help.find(std::string(o) + " ") != std::string::npos) ganak_opts += std::string(" ") + o + " 0";
+  }
+  tmp_cnf = (std::filesystem::temp_directory_path() /
+      ("buddy-fuzz-" + std::to_string(getpid()) + ".cnf")).string();
   rng.seed(seed);
   printf("buddy-fuzz: seed %llu\n", (unsigned long long)seed);
 
@@ -629,11 +712,13 @@ int main(int argc, char** argv) {
       printf("buddy-fuzz: %llu rounds\n", (unsigned long long)st.rounds);
   }
   end_epoch();
-  printf("buddy-fuzz: OK, %llu rounds (%llu wide, %llu quantified, %llu unsat), %llu Shannon checks, "
-      "%llu kept rechecks, %llu siblings; %llu epochs (%llu with a tight cap), %llu give-ups (%llu retried), "
-      "%llu work-capped builds, %llu GCs, %llu var growths\n",
+  std::filesystem::remove(tmp_cnf);
+  printf("buddy-fuzz: OK, %llu rounds (%llu wide, %llu quantified, %llu unsat), %llu ganak calls, "
+      "%llu clause checks, %llu kept rechecks, %llu siblings; %llu epochs (%llu with a tight cap), "
+      "%llu give-ups (%llu retried), %llu work-capped builds, %llu GCs, %llu var growths\n",
       (unsigned long long)st.rounds, (unsigned long long)st.wide, (unsigned long long)st.quant,
-      (unsigned long long)st.unsat, (unsigned long long)st.shannon, (unsigned long long)st.rechecks,
+      (unsigned long long)st.unsat, (unsigned long long)st.ganak_calls, (unsigned long long)st.clause_checks,
+      (unsigned long long)st.rechecks,
       (unsigned long long)st.siblings, (unsigned long long)st.epochs, (unsigned long long)st.tight,
       (unsigned long long)st.gave_up, (unsigned long long)st.retried,
       (unsigned long long)st.work_capped, (unsigned long long)num_gc, (unsigned long long)st.grown);

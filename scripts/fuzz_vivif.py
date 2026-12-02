@@ -11,38 +11,21 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIERE = os.path.join(ROOT, "..", "count_fuzzer", "generators", "biere-fuzz")
+BLOCKS = os.path.join(ROOT, "..", "count_fuzzer", "cnf-fuzz-blocks.py")
 CHK = os.path.join(ROOT, "build-vivif", "ganak")
 REF = os.path.join(ROOT, "build", "ganak")
 OUT = os.path.join(ROOT, "fuzz-vivif-out")
 
 
 def gen_random_cnf(rnd, path, proj):
-    # Near-threshold mixed-width CNF with a few blocks, so the search hits conflicts
-    # deep in the tree and components split.
-    n = rnd.randint(25, 140)
-    blocks = rnd.choice([1, 1, 2, 3, 5])
-    cls = []
-    for b in range(blocks):
-        lo = 1 + b * n // blocks
-        hi = (b + 1) * n // blocks
-        width = hi - lo + 1
-        if width < 6:
-            continue
-        ratio = rnd.uniform(2.5, 4.6)
-        for _ in range(int(width * ratio)):
-            k = rnd.choice([2, 3, 3, 3, 4, 4, 5, 7])
-            vs = rnd.sample(range(lo, hi + 1), min(k, width))
-            cls.append([v if rnd.random() < 0.5 else -v for v in vs])
-    for _ in range(rnd.randint(0, n // 4)):
-        vs = rnd.sample(range(1, n + 1), 3)
-        cls.append([v if rnd.random() < 0.5 else -v for v in vs])
     with open(path, "w") as f:
-        f.write(f"p cnf {n} {len(cls)}\n")
-        if proj:
+        subprocess.run([BLOCKS, "-s", str(rnd.randint(0, 10**9))], stdout=f, check=True)
+    if proj:
+        with open(path) as f:
+            n = int(next(line for line in f if line.startswith("p cnf")).split()[2])
+        with open(path, "a") as f:
             show = sorted(rnd.sample(range(1, n + 1), rnd.randint(1, n)))
             f.write("c p show " + " ".join(map(str, show)) + " 0\n")
-        for c in cls:
-            f.write(" ".join(map(str, c)) + " 0\n")
 
 
 def stress_opts(rnd):

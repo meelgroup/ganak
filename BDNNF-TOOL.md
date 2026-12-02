@@ -40,7 +40,7 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `opt --obj FILE [-k K] [--min]` | the k best models under a sum of per-literal values (`literal value` lines) |
 | `twise [-t T] [--seed S] [-o out]` | samples covering every satisfiable t-tuple of literals |
 | `twise-check SAMPLES [-t T]` | check that samples (any tool's) cover every satisfiable t-tuple |
-| `stream` | a stream of the queries above from stdin, one per line (`count --assume 3`, ...), the circuit opened once; each answer ends with `c done` |
+| `stream` | a stream of the queries above from stdin, one per line, the circuit opened once |
 | `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims;  |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` |
@@ -76,19 +76,12 @@ operations to `bdnnf`.
 | input: c2d/d4 `.nnf`, CNF via d4 | input: BDNNF | |
 | Rust, Python, Kotlin APIs | — | |
 
+
 Differences in scope: Ganak's circuits can be weighted and projected, so
 `bdnnf` takes literal weights and a projection set, and completes models over
 the variables Ganak's preprocessing defined away (spec, section 1.1). ddnnife
 works on smooth circuits and smooths d4 input when loading it; `bdnnf` smooths
 while evaluating.
-
-As a cross-check, `bdnnf lits` on ddnnife's `example_input/auto1.cnf`
-(compiled by Ganak) gives, for all 2513 features, the counts in ddnnife's
-reference `tests/data/auto1_sb_fs.csv`. count_fuzzer's `ddnnife_diff.py`
-compares the two tools on random unweighted, unprojected CNFs, through
-`bdnnf to-d4`: counts, conditioned counts, query files, SAT queries, core
-literals, feature counts, atomic sets and enumeration must agree, and both
-tools' t-wise samples must cover every satisfiable pair.
 
 ## References
 

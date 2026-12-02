@@ -53,6 +53,7 @@ struct CounterConfiguration {
   std::vector<std::pair<uint32_t, uint64_t>> compile_defs;
   // d-DNNF: check every node as it is written, abort at the first wrong one.
   int compile_check = 0;
+  uint64_t compile_frame = 128 * 1024;  // bytes of node records per BDNNF frame
 
   int do_restart = 0;
   uint64_t rst_sat_confl = 20000; // budget of the SAT call that guards the kept cache at a restart

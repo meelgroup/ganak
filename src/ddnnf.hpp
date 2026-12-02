@@ -61,7 +61,7 @@ public:
   DDNNFCircuit(const std::string& fname, uint32_t _nvars, std::vector<std::vector<int>> _lit_map,
                std::vector<int> _root_units, std::vector<int> _root_free, bdnnf::Defs _defs,
                bool projected, std::vector<uint32_t> proj,
-               const std::vector<std::pair<std::string, std::string>>& meta)
+               const std::vector<std::pair<std::string, std::string>>& meta, size_t frame_target)
       : nvars(_nvars), lit_map(std::move(_lit_map)), root_units(std::move(_root_units)),
         root_free(std::move(_root_free)), defs(std::move(_defs)) {
     for (const auto& ls : lit_map)
@@ -74,6 +74,7 @@ public:
       // present even when empty: an absent key means all vars
       if (projected) kv.emplace_back("projection", bdnnf::var_list_str(proj));
       for (const auto& m : meta) kv.push_back(m);
+      w.frame_target = std::max<size_t>(1, frame_target);
       w.open(fname, nvars, kv);
     });
   }

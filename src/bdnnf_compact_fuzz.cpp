@@ -218,7 +218,12 @@ Gen generate(std::mt19937_64& rng) {
   if (clean && rnd(2)) g.props |= bdnnf::P_CLEAN;
 
   if (rnd(2)) g.hkv.emplace_back("producer", "bdnnf-compact-fuzz");
-  if (rnd(2)) g.hkv.emplace_back("projection", "");
+  if (rnd(2)) {
+    // all circuit vars: verify needs an OR's arcs to differ on a projection var
+    std::vector<uint32_t> pv;
+    for (uint32_t v = 1; v <= cv; v++) pv.push_back(v);
+    g.hkv.emplace_back("projection", bdnnf::var_list_str(pv));
+  }
   if (rnd(2)) g.fkv.emplace_back("note", std::to_string(rng()));
   if (ndef) {
     auto aref = [&]() -> uint64_t {

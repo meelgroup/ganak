@@ -16,7 +16,8 @@ below.
 
 `bdnnf <command> <in.bdnnf> [options]`. Common options:
 
-- `--cnf in.cnf`: literal weights (`c p weight`) for weighted queries. The
+- `--cnf in.cnf`: literal weights (`c p weight`) for weighted queries (for
+  `verify` it means something else, see below). The
   projection set is stored in the circuit; a CNF with a different one is refused.
   Commands that print models also check each one against the CNF's clauses.
 - `--assume L1,L2,...`: condition the query on literals of projection variables.
@@ -40,7 +41,7 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `twise [-t T] [--seed S] [-o out]` | samples covering every satisfiable t-tuple of literals |
 | `twise-check SAMPLES [-t T]` | check that samples (any tool's) cover every satisfiable t-tuple |
 | `stream` | the queries above, one per stdin line (`count --assume 3`, ...), circuit held in memory; each answer ends with `c done` |
-| `verify` | check the format and every property the file claims |
+| `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims; each `--cnf F`: every model satisfies every clause of F without a defined variable, checked exactly |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` |
 

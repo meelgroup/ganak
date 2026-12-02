@@ -35,6 +35,7 @@ int bdnnf_dump(int argc, char** argv);
 int bdnnf_to_d4(int argc, char** argv);
 int bdnnf_dot(int argc, char** argv);
 int bdnnf_compact(int argc, char** argv);
+int bdnnf_stats(int argc, char** argv);
 
 namespace {
 struct Cmd {
@@ -56,6 +57,7 @@ const Cmd cmds[] = {
   {"core", bdnnf_query, "literals true in every model (core; negated: dead)"},
   {"stream", bdnnf_stream, "answer queries from stdin, the circuit opened once"},
   {"compact", bdnnf_compact, "drop unreachable nodes and merge identical ones"},
+  {"stats", bdnnf_stats, "the circuit's shape (node kinds, arcs, depth, sharing, ...) as key value lines"},
   {"dump", bdnnf_dump, "print as text"},
   {"to-d4", bdnnf_to_d4, "convert to d4 .nnf"},
   {"dot", bdnnf_dot, "render as Graphviz DOT"},

@@ -119,7 +119,7 @@ add_executable(ganak-bin main.cpp)
 add_executable(example-bin example.cpp)
 add_executable(example-c-bin example.c)
 add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_query.cpp
-  bdnnf_dump.cpp bdnnf_to_d4.cpp bdnnf_dot.cpp bdnnf_compact.cpp)
+  bdnnf_dump.cpp bdnnf_to_d4.cpp bdnnf_dot.cpp bdnnf_compact.cpp bdnnf_stats.cpp)
 target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
 add_executable(ganak-model-bin gmodel_main.cpp gmodel_parse.cpp gmodel_encode.cpp)
 add_executable(bdnnf-compact-fuzz bdnnf_compact_fuzz.cpp)

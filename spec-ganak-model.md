@@ -33,7 +33,7 @@ require lost < 1e-9
 | Statement | Meaning |
 |---|---|
 | `event NAME [LABEL] PROB` | an independent Boolean random event, true with probability PROB |
-| `choice NAME [LABEL] { V1 P1, V2 P2, ... }` | an independent random variable with values V1, V2, ...; the Pi must sum to exactly 1; `NAME.Vi` is true iff the value is Vi |
+| `choice NAME [LABEL] { V1 P1, V2 P2, ... }` | an independent random variable with values V1, ...; the Pi must sum to exactly 1; `NAME.Vi` is true iff the value is Vi |
 | `NAME [LABEL] = EXPR` | a definition |
 | `rule BODY -> NAME [PROB]` | BODY causes NAME with probability PROB (default 1) |
 | `constraint EXPR` | a hard constraint: every probability is conditioned on it |

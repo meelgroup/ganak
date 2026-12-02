@@ -48,3 +48,4 @@ fuzz-placement-out/
 /Hydra
 /cudd
 .claude
+/scripts/__pycache__

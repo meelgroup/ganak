@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -44,7 +45,7 @@ namespace bdnnf {
 
 constexpr uint8_t MAGIC[8] = {0x89, 'B', 'D', 'N', 'N', 'F', '\r', '\n'};
 constexpr uint8_t END_MAGIC[8] = {'B', 'D', 'N', 'N', 'F', 'E', 'N', 'D'};
-constexpr uint32_t VERSION = 1;
+constexpr uint32_t VERSION = 2;
 constexpr size_t FRAME_HEAD = 20;
 constexpr size_t FRAME_TAIL = 4;
 constexpr size_t TRAILER = 16;
@@ -56,6 +57,8 @@ enum : uint8_t { TAG_KIND = 3, TAG_UNITS = 4, TAG_FREE = 8 };
 enum : uint64_t {
   P_DECOMPOSABLE = 1, P_DETERMINISTIC = 2, P_SMOOTH = 4, P_CLEAN = 8, P_ALL = 15
 };
+// Bit i of the P_* flags is PROP_NAMES[i]; the file stores the names (footer key "props").
+constexpr const char* PROP_NAMES[] = {"DECOMPOSABLE", "DETERMINISTIC", "SMOOTH", "CLEAN"};
 
 struct Error : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -69,6 +72,14 @@ inline bool same_file(const std::string& a, const std::string& b) {
 }
 
 using KV = std::vector<std::pair<std::string, std::string>>;
+
+inline std::string props_str(uint64_t props, const std::vector<std::string>& unknown = {}) {
+  std::string s;
+  for (size_t b = 0; b < std::size(PROP_NAMES); b++)
+    if (props >> b & 1) s += (s.empty() ? "" : " ") + std::string(PROP_NAMES[b]);
+  for (const auto& u : unknown) s += (s.empty() ? "" : " ") + u;
+  return s;
+}
 
 // The "projection" header key: the projection vars, decimal, space-separated.
 inline std::string var_list_str(const std::vector<uint32_t>& vs) {
@@ -400,9 +411,22 @@ public:
     return finish_node();
   }
 
-  void finish(uint64_t root, uint64_t props, const KV& kv = {}, const Defs* defs = nullptr) {
+  // extra_props: names this library does not know (only to test readers on them)
+  void finish(uint64_t root, uint64_t props, const KV& kv = {}, const Defs* defs = nullptr,
+              const std::vector<std::string>& extra_props = {}) {
     if (root >= next) throw Error("root id out of range");
     if (props & ~(uint64_t)P_ALL) throw Error("unknown property bits");
+    for (const auto& [k, v] : kv) if (k == "props") throw Error("the props footer key is the writer's");
+    for (const auto& e : extra_props) {
+      bool bad = e.empty();
+      for (char ch : e) bad |= ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+      for (const char* n : PROP_NAMES) bad |= e == n;
+      if (bad) throw Error("bad extra property name: " + e);
+    }
+    KV fkv;
+    const std::string ps = props_str(props, extra_props);
+    if (!ps.empty()) fkv.emplace_back("props", ps);
+    fkv.insert(fkv.end(), kv.begin(), kv.end());
     if (frame_nodes) flush_frame();
     uint64_t defs_size = 0;
     if (defs && !defs->empty()) {
@@ -416,14 +440,13 @@ public:
     put_varint(p, nedges);
     put_varint(p, nlits);
     put_varint(p, root);
-    put_varint(p, props);
     put_varint(p, index.size());
     for (const auto& [sz, nn] : index) {
       put_varint(p, sz);
       put_varint(p, nn);
     }
     put_varint(p, defs_size);
-    put_kv(p, kv);
+    put_kv(p, fkv);
     const uint64_t footer_off = offset;
     write_frame(FRAME_FOOTER, CODEC_RAW, 0, p.data(), p.size(), p.size(), crc32c(p.data(), p.size()));
     std::vector<uint8_t> t;
@@ -613,7 +636,8 @@ public:
   uint32_t nvars = 0;
   KV header_kv;
   uint64_t nnodes = 0, nedges = 0, nlits = 0, root = 0, props = 0;
-  KV footer_kv;
+  std::vector<std::string> unknown_props;  // names in "props" this reader does not know
+  KV footer_kv;  // without the "props" key
   std::vector<FrameInfo> frames;
   Defs defs;
 
@@ -813,8 +837,6 @@ private:
     nedges = c.varint();
     nlits = c.varint();
     root = c.varint();
-    props = c.varint();
-    if (props & ~(uint64_t)P_ALL) throw Error("unknown property bits");
     if (root >= nnodes + 2) throw Error("root out of range");
     const uint64_t nf = c.varint();
     frames.clear();
@@ -832,6 +854,23 @@ private:
     if (id != nnodes + 2) throw Error("frame index does not add up to node count");
     footer_kv = c.kv();
     if (!c.done()) throw Error("trailing bytes in footer");
+    props = 0;
+    unknown_props.clear();
+    bool seen = false;
+    for (auto it = footer_kv.begin(); it != footer_kv.end();) {
+      if (it->first != "props") { ++it; continue; }
+      if (seen) throw Error("two props keys in the footer");
+      seen = true;
+      std::istringstream ss(it->second);
+      for (std::string n; ss >> n;) {
+        size_t b = 0;
+        while (b < std::size(PROP_NAMES) && n != PROP_NAMES[b]) b++;
+        if (b < std::size(PROP_NAMES)) props |= 1ULL << b;
+        else if (std::find(unknown_props.begin(), unknown_props.end(), n) == unknown_props.end())
+          unknown_props.push_back(n);
+      }
+      it = footer_kv.erase(it);
+    }
     footer_off = off;
   }
 

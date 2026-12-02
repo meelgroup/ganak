@@ -62,6 +62,7 @@ struct Gen {
   std::map<uint64_t, std::vector<uint64_t>> members;
   uint64_t root = 0, props = 0;
   bdnnf::KV hkv, fkv;
+  std::vector<std::string> extra_props;  // names no reader knows: ignored, but verify rejects them
   bdnnf::Defs defs;
 };
 
@@ -225,6 +226,7 @@ Gen generate(std::mt19937_64& rng) {
     g.hkv.emplace_back("projection", bdnnf::var_list_str(pv));
   }
   if (rnd(2)) g.fkv.emplace_back("note", std::to_string(rng()));
+  if (rnd(8) == 0) g.extra_props.push_back("FUTURE" + std::to_string(rnd(3)));
   if (ndef) {
     auto aref = [&]() -> uint64_t {
       const uint64_t k = rnd(4) == 0 || g.defs.nodes.empty()
@@ -251,7 +253,7 @@ void write(const Gen& g, const std::string& path, std::mt19937_64& rng) {
       w.end_or();
     }
   }
-  w.finish(g.root, g.props, g.fkv, &g.defs);
+  w.finish(g.root, g.props, g.fkv, &g.defs, g.extra_props);
 }
 
 std::vector<bdnnf::Node> load(bdnnf::Reader& r) {
@@ -346,8 +348,18 @@ int main(int argc, char** argv) {
     };
     const Gen g = generate(rng);
     write(g, fin, rng);
-    if (std::system((bdnnf_bin + " verify -q " + fin + " > /dev/null 2>&1").c_str()) != 0)
-      fail("generator bug: bdnnf verify rejects the input");
+    if (g.extra_props.empty()) {
+      if (std::system((bdnnf_bin + " verify -q " + fin + " > /dev/null 2>&1").c_str()) != 0)
+        fail("generator bug: bdnnf verify rejects the input");
+    } else {
+      if (std::system((bdnnf_bin + " verify -q " + fin + " > /dev/null 2>&1").c_str()) == 0)
+        fail("bdnnf verify accepts a property it cannot check");
+      if (std::system((bdnnf_bin + " verify " + fin + " > /dev/null 2>&1").c_str()) != 0)
+        fail("the structural count does not ignore an unknown property");
+      bdnnf::Reader r;
+      r.open(fin);
+      if (r.props != g.props || r.unknown_props != g.extra_props) fail("properties read back differ");
+    }
 
     std::vector<uint64_t> map;
     bdnnf::CompactStats st;
@@ -370,6 +382,7 @@ int main(int argc, char** argv) {
     if (ro.nvars != ri.nvars || ro.header_kv != ri.header_kv || ro.footer_kv != ri.footer_kv)
       fail("header or footer changed");
     if (ro.props != (ri.props | bdnnf::P_CLEAN)) fail("props not the input's plus CLEAN");
+    if (!ro.unknown_props.empty()) fail("compact kept a property it does not know");
     if (ro.defs.nodes != ri.defs.nodes || ro.defs.defs != ri.defs.defs) fail("definitions changed");
     if (no.size() != st.out_nodes) fail("written node count differs from the stats");
 

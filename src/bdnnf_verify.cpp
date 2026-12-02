@@ -439,6 +439,7 @@ int bdnnf_verify(int argc, char** argv) {
       bdnnf::Reader pr;
       pr.open(path);
       props = pr.props;
+      if (!pr.unknown_props.empty()) fail("claims properties it cannot check: " + bdnnf::props_str(0, pr.unknown_props));
     }
     const Streamed st = streamed_check(path, props & bdnnf::P_DETERMINISTIC,
         true, props & bdnnf::P_SMOOTH);

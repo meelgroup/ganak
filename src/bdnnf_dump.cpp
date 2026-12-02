@@ -93,10 +93,8 @@ int bdnnf_dump(int argc, char** argv) {
       out << "defnode " << r.nvars + 1 + j << " " << r.defs.nodes[j].first << " " << r.defs.nodes[j].second << "\n";
     for (const auto& [v, rf] : r.defs.defs) out << "def " << v << " " << rf << "\n";
     out << "root " << ref(r.root) << "\n";
-    out << "props";
-    const char* names[] = {"DECOMPOSABLE", "DETERMINISTIC", "SMOOTH", "CLEAN"};
-    for (int b = 0; b < 4; b++) if (r.props & (1ULL << b)) out << " " << names[b];
-    out << "\n";
+    const std::string ps = bdnnf::props_str(r.props, r.unknown_props);
+    out << "props" << (ps.empty() ? "" : " ") << ps << "\n";
     for (const auto& [k, v] : r.footer_kv) out << "meta " << k << " " << v << "\n";
   } catch (const bdnnf::Error& e) {
     out.flush();

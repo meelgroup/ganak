@@ -1,11 +1,10 @@
-# BDNNF: Binary d-DNNF format, version 1
+# BDNNF: Binary d-DNNF format, version 2
 
 BDNNF (`.bdnnf`) stores a d-DNNF (or Decision-DNNF) circuit. It is designed so
 that:
 
-- a compiler can write it in **one pass, append-only, never seeking back**,
-  without knowing the number of nodes, edges or the root in advance (it can be
-  written to a pipe);
+- a top-down compiler can write it in **one pass, append-only, never seeking back**,
+  without knowing the number of nodes, edges or the root in advance
 - a consumer can use it **without loading it into memory**: bottom-up queries
   (counting, weighted counting, counting under assumptions) are one forward
   sequential scan, top-down queries are one backward sequential scan, and any
@@ -46,7 +45,7 @@ this shape.
 The **root** is given in the footer (section 4). It can be any node, including
 `0` or `1` (e.g. an unsatisfiable formula has root `0` and no stored nodes).
 Nodes not reachable from the root ("dead nodes") are allowed; a writer can
-avoid declaring them by flagging the file `CLEAN` (section 4.1).
+avoid declaring them by giving the file the `CLEAN` property (section 4.1).
 
 ### 1.1 Defined variables
 
@@ -68,7 +67,7 @@ model is completed by the definitions.
     count(OR)    = sum of count(child) over arcs
 
 Literals are ignored. This is the model count over `nvars` variables when the
-file is flagged `DECOMPOSABLE`, `DETERMINISTIC` and `SMOOTH` (section 4.1).
+file has the properties `DECOMPOSABLE`, `DETERMINISTIC` and `SMOOTH` (section 4.1).
 Weighted counting is the same with `count(AND)` additionally multiplied by
 the weight of each unit, `(w(v) + w(-v))` for each free variable, and the
 weights of the arc literals multiplied into each OR arc.
@@ -88,7 +87,7 @@ last byte), at most 10 bytes for 64 bits.
 | Bytes | Field |
 |---|---|
 | 8 | magic `89 42 44 4E 4E 46 0D 0A` (`\x89BDNNF\r\n`) |
-| 4 | `u32 version` = 1 |
+| 4 | `u32 version` = 2 |
 | 4 | `u32 hlen`: length of the header payload that follows |
 | hlen | header payload |
 
@@ -200,7 +199,6 @@ The footer frame's raw payload:
     varint nedges        AND children + OR arcs
     varint nlits         literals in units and arc litlists, plus free variables
     varint root          root node id (0, 1, or 2..nnodes+1)
-    varint props         property flags, section 4.1
     varint nframes       node frames
     nframes * (varint frame_size, varint frame_nnodes)
     varint defs_size     full size of the definitions frame, 0 if there is none
@@ -212,23 +210,30 @@ first node frame starts right after the header. Summing sizes gives the file
 offset of each frame, and summing `frame_nnodes` gives the first node id in
 each frame, so a reader can find the frame of any node by binary search.
 
-Defined footer keys: `count` (the model count the writer computed, decimal;
-lets a consumer check its own count). Readers ignore unknown keys.
+Defined footer keys: `props` (the properties, section 4.1) and `count` (the
+model count the writer computed, decimal; lets a consumer check its own
+count). Readers ignore unknown keys.
 
-### 4.1 Property flags
+### 4.1 Properties
 
-For nodes reachable from the root:
+The footer key `props` lists the properties the file promises, by name,
+space-separated, in any order; no `props` key means no promises. It occurs
+at most once. For nodes reachable from the root:
 
-| Bit | Name | Promise |
-|---|---|---|
-| 0 | `DECOMPOSABLE` | An AND's parts (children, units, free vars) share no variable; an OR arc's literals are on distinct variables, none in its child. |
-| 1 | `DETERMINISTIC` | An OR's arcs are pairwise inconsistent. |
-| 2 | `SMOOTH` | An OR's arcs mention the same variables; the root mentions all of `1..nvars`. |
-| 3 | `CLEAN` | No dead nodes; the root is the last node. |
+| Name | Promise |
+|---|---|
+| `DECOMPOSABLE` | An AND's parts (children, units, free vars) share no variable; an OR arc's literals are on distinct variables, none in its child. |
+| `DETERMINISTIC` | An OR's arcs are pairwise inconsistent. |
+| `SMOOTH` | An OR's arcs mention the same variables; the root mentions all of `1..nvars`. |
+| `CLEAN` | No dead nodes; the root is the last node. |
 
-Bits 0–2 together make the structural count the model count.
+The first three together make the structural count the model count.
 
-A writer sets only the bits it guarantees. Other bits are reserved and are 0.
+A writer lists only the properties it guarantees. A property is a promise, so
+a reader ignores names it does not know; a checker that vouches for every
+claim (`bdnnf verify`) rejects them. A tool that rewrites the circuit drops the
+names it does not know, since the rewrite may break them. A property that
+needs a value gets its own footer key.
 
 ## 5. Trailer
 
@@ -258,7 +263,10 @@ that references it), so the evaluator can drop values once they are dead.
 `bdnnf dump` prints a file as text, one node per line, with ids absolute and
 `F`/`T` for the constants:
 
-    bdnnf 1 nvars 3
+    bdnnf 2 nvars 3
+    meta producer ganak 2.9.0 7d41e3fbaf252bcee7eb6820bc0dbce67ad321c0
+    meta input or.cnf
+    meta arjun f714284bccd1a099b2e6d4a3a3a65797d7dce551
     2 and free 2
     3 or 1 -> 2 ; -1 2 -> T
     4 and 3 free 3
@@ -272,7 +280,8 @@ conjoins that with the free variable 3: (2 + 1) * 2 = 6 models.
 
 AND lines are `<id> and <kids...> [units <lits...>] [free <vars...>]`. OR
 lines are `<id> or <arc> ; <arc> ...`, where an arc is `<lits...> -> <child>`.
-Header and footer key/value pairs are printed as `meta <key> <value>` lines,
-before the nodes and after `props` respectively. Definitions are printed as
+The footer's `props` key is printed as the `props` line; the other header and
+footer key/value pairs as `meta <key> <value>` lines, before the nodes and
+after `props` respectively. Definitions are printed as
 `defnode <k> <aref> <aref>` (the AND node referred to as `k`) and
 `def <var> <aref>` lines, before `root`.

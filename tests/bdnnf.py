@@ -103,6 +103,7 @@ class Circuit:
         self.nodes = [None, None]
         self.root = 0
         self.props = 0
+        self.unknown_props = []
         self.nedges = 0
         self.nlits = 0
         self.frames = []        # (offset, size, first_id, nnodes, codec)
@@ -242,7 +243,7 @@ def read(path):
     if len(data) < 16 or data[:8] != MAGIC:
         raise FormatError("not a BDNNF file (bad magic)")
     ver, hlen = struct.unpack_from("<II", data, 8)
-    if ver != 1:
+    if ver != 2:
         raise FormatError("unsupported version %d" % ver)
     if 16 + hlen > len(data):
         raise FormatError("truncated header")
@@ -307,9 +308,6 @@ def read(path):
     c.nedges = b.varint()
     c.nlits = b.varint()
     c.root = b.varint()
-    c.props = b.varint()
-    if c.props & ~0xF:
-        raise FormatError("unknown property bits")
     nframes = b.varint()
     index = [(b.varint(), b.varint()) for _ in range(nframes)]
     defs_size = b.varint()
@@ -320,6 +318,15 @@ def read(path):
     c.footer_kv = b.kv()
     if not b.done():
         raise FormatError("trailing bytes in footer")
+    pv = [v for k, v in c.footer_kv if k == "props"]
+    if len(pv) > 1:
+        raise FormatError("two props keys in the footer")
+    c.footer_kv = [(k, v) for k, v in c.footer_kv if k != "props"]
+    for name in (pv[0].split() if pv else []):
+        if name in PROPS:
+            c.props |= 1 << PROPS.index(name)
+        elif name not in c.unknown_props:
+            c.unknown_props.append(name)
     if nnodes != nid - 2:
         raise FormatError("footer nnodes %d != %d stored nodes" % (nnodes, nid - 2))
     if [(s, n) for (_, s, _, n, _) in c.frames] != index:
@@ -389,8 +396,8 @@ def low_var(m):
 
 
 def check_props(c):
-    """Verifies the property flags the file claims. Returns a list of errors."""
-    errs = []
+    """Verifies the properties the file claims. Returns a list of errors."""
+    errs = ["claims property %s, which this checker does not know" % p for p in c.unknown_props]
     reach = reachable(c)
     vs = node_vars(c)
     if c.props & P_CLEAN:
@@ -488,7 +495,7 @@ def read_cnf_weights(path):
 
 def weighted_count(c, weights=None, proj=None):
     """Exact (weighted) model count over `proj` (default all vars), smoothing on
-    the fly from per-node var sets, so it does not rely on the SMOOTH flag. Needs
+    the fly from per-node var sets, so it does not rely on the SMOOTH property. Needs
     a decomposable, deterministic circuit. Literals of vars outside `proj` weigh 1."""
     P = set(range(1, c.nvars + 1)) if proj is None else set(proj)
     one = Fraction(1) if weights else 1
@@ -592,7 +599,7 @@ def to_d4_model(c):
 def dump(c, out):
     def ref(r):
         return 'F' if r == 0 else 'T' if r == 1 else str(r)
-    out.write("bdnnf 1 nvars %d\n" % c.nvars)
+    out.write("bdnnf 2 nvars %d\n" % c.nvars)
     for k, v in c.header_kv:
         out.write("meta %s %s\n" % (k, v))
     for nid in range(2, len(c.nodes)):
@@ -612,7 +619,8 @@ def dump(c, out):
     for v, r in c.defs:
         out.write("def %d %d\n" % (v, r))
     out.write("root %s\n" % ref(c.root))
-    out.write("props" + "".join(" " + p for i, p in enumerate(PROPS) if c.props >> i & 1) + "\n")
+    out.write("props" + "".join(" " + p for i, p in enumerate(PROPS) if c.props >> i & 1)
+              + "".join(" " + p for p in c.unknown_props) + "\n")
     for k, v in c.footer_kv:
         out.write("meta %s %s\n" % (k, v))
 

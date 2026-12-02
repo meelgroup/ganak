@@ -27,6 +27,8 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "counter_config.hpp"
+#include <array>
+#include <string>
 #include "comp_cache_if.hpp"
 #include "common.hpp"
 #include "lit.hpp"
@@ -124,6 +126,105 @@ public:
   uint64_t zero_sat_unsat = 0;
   uint64_t sat_rst = 0;
 
+  uint64_t buddy_called = 0;
+  uint64_t buddy_counted = 0;
+  uint64_t buddy_gave_up = 0;
+  uint64_t buddy_declined = 0;
+  uint64_t buddy_unsat = 0;
+  uint64_t buddy_num_vars = 0;
+  uint64_t buddy_num_bin_cls = 0;
+  uint64_t buddy_num_long_cls = 0;
+  uint64_t buddy_max_bin_cls = 0;
+  uint64_t buddy_max_long_cls = 0;
+  uint64_t buddy_max_num_vars = 0;
+  double buddy_time = 0;
+  double buddy_time_counted = 0;
+  double buddy_time_gave_up = 0;
+  uint64_t buddy_gc = 0;
+  uint64_t buddy_proj_comps = 0;
+  uint64_t buddy_quantified = 0;
+  uint64_t buddy_bce_skipped = 0;
+  uint64_t buddy_op_hit = 0;
+  uint64_t buddy_op_miss = 0;
+  uint64_t buddy_unique_hit = 0;
+  uint64_t buddy_unique_miss = 0;
+  double buddy_gc_time = 0;
+  uint64_t buddy_bdd_nodes = 0; // final BDD sizes, counted comps only
+  uint64_t buddy_max_bdd_nodes = 0;
+  uint64_t buddy_max_table_used = 0; // nodes in use (live + garbage) right after a build
+  uint64_t buddy_max_table_alloc = 0;
+  // BuDDy work: operator cache misses, i.e. apply recursion steps that did work
+  uint64_t buddy_work = 0;
+  // Deterministic work counters, the BuDDy cost model's units
+  uint64_t work_prop = 0;      // lits propagated
+  uint64_t work_prop_cl = 0;   // long clauses dereferenced in propagation
+  uint64_t work_ana = 0;       // vars, bin and long occurrences scanned by record_comp
+  uint64_t work_comp = 0;      // vars + long cls of the comps made (packing, hashing)
+  uint64_t work_setup = 0;     // vars + long cls of the super comps analysed
+  uint64_t work_bt = 0;        // trail entries walked in backtracking
+  uint64_t work_branch = 0;    // vars scanned by find_best_branch
+  uint64_t work_bdd_produced = 0; // BuDDy nodes made
+  uint64_t work_bdd_lits = 0;  // lits + vars collected for BuDDy (clause collection, gravity order)
+  uint64_t work_bdd_fops = 0;  // field ops of BuDDy's field-valued count
+  // field ops of branching: about one per cache lookup and two per decision
+  uint64_t work_fops() const { return num_cache_look_ups + 2*decisions; }
+  static constexpr int nwork = 13;
+  using WorkVec = std::array<uint64_t, nwork>;
+  static const char* work_name(int i) {
+    static const char* n[nwork] = {"prop", "propcl", "ana", "comp", "setup", "bt", "branch",
+      "confl", "bddop", "bddnode", "bddlits", "fops", "bddfops"};
+    return n[i];
+  }
+  WorkVec work_vec() const {
+    return {work_prop, work_prop_cl, work_ana, work_comp, work_setup, work_bt, work_branch,
+      conflicts, buddy_work, work_bdd_produced, work_bdd_lits, work_fops(), work_bdd_fops};
+  }
+  uint64_t buddy_cut_skipped = 0;
+  uint64_t buddy_cm_dpll = 0;
+  uint64_t buddy_backoff_skipped = 0;
+
+  // by size
+  static constexpr int buddy_nbuckets = 8;
+  static int buddy_bucket(uint32_t n) {
+    return n < 6 ? 0 : n < 8 ? 1 : n < 12 ? 2 : n < 16 ? 3 : n < 24 ? 4 : n < 32 ? 5 : n < 48 ? 6 : 7;
+  }
+  static std::string buddy_bucket_name(int b) {
+    static const char* names[8] = {"4-5", "6-7", "8-11", "12-15", "16-23", "24-31", "32-47", "48-61"};
+    return names[b];
+  }
+  struct BuddyBucket {
+    uint64_t seen = 0;            // comps of this size that reached the route choice
+    uint64_t backoff_skipped = 0;
+    uint64_t cm_dpll = 0;      // the cost model sent them to branching
+    uint64_t called = 0;          // BuDDy tried
+    uint64_t cut_skipped = 0;     // the order's cut width was too wide
+    uint64_t counted = 0;
+    uint64_t gave_up = 0;
+    uint64_t long_cls = 0;        // of the called ones
+    uint64_t cut_sum = 0;         // of the called ones
+    uint64_t work = 0;            // BuDDy work, all calls
+    uint64_t bdd_nodes = 0;
+    double time = 0;
+    uint64_t dpll_samples = 0;    // branched comps whose cost the cost model measured
+    double dpll_work = 0;         // their total cost, in BuDDy work units
+    double est_buddy = 0;        // the cost model's current estimates
+    double est_dpll = 0;
+    double est_giveup = 0;
+    // for calibrating the costs offline: the work counters' deltas and the
+    // time, summed over the branched comps sampled and over the BuDDy calls
+    WorkVec dpll_w{}, buddy_w{};
+    double dpll_time = 0;
+  };
+  std::array<BuddyBucket, buddy_nbuckets> buddy_b{};
+  // counted comps by the order's cut width: 0-3, 4-7, ... 28+
+  static constexpr int buddy_ncuts = 8;
+  std::array<uint64_t, buddy_ncuts> buddy_cut_calls{};
+  std::array<uint64_t, buddy_ncuts> buddy_cut_gave_up{};
+  std::array<uint64_t, buddy_ncuts> buddy_cut_work{};
+  void print_buddy() const;
+  // 3 significant digits with K/M/G/T
+  static std::string human(double x);
+  static std::string human_time(double secs);
 
   /* cache statistics */
   uint64_t max_cache_size_bytes = 0;
@@ -141,16 +242,6 @@ public:
   uint64_t comps_reset = 0;
   uint64_t comps_non_reset = 0;
   uint32_t comps_recorded = 0;
-  // Deterministic work counters
-  uint64_t work_prop = 0;      // lits propagated
-  uint64_t work_prop_cl = 0;   // long clauses dereferenced in propagation
-  uint64_t work_ana = 0;       // vars, bin and long occurrences scanned by record_comp
-  uint64_t work_comp = 0;      // vars + long cls of the comps made (packing, hashing)
-  uint64_t work_setup = 0;     // vars + long cls of the super comps analysed
-  uint64_t work_bt = 0;        // trail entries walked in backtracking
-  uint64_t work_branch = 0;    // vars scanned by find_best_branch
-  // field ops: about one per cache lookup and two per decision
-  uint64_t work_fops() const { return num_cache_look_ups + 2*decisions; }
   uint64_t bce_blocked = 0;
   uint64_t bce_pops = 0;
   uint64_t bce_reproc = 0;

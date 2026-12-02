@@ -164,10 +164,25 @@ def td_update(c, width, t):
 _COMP_SUM_KEYS = ["newnvars", "indepsz", "optindepsz", "irred_bin", "irred_long", "irred_tri",
                   "conflicts", "decisionsK", "compsK",
                   "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
-                  "count_time", "comps_recordK", "work_propK", "work_proplK", "work_anaK", "work_compK",
-                  "work_setupK", "work_btK", "work_branchK"]
+                  "count_time", "buddy_seen", "buddy_tried", "buddy_counted", "buddy_gaveup",
+                  "buddy_to_branch", "buddy_time", "comps_recordK", "work_propK", "work_proplK",
+                  "work_anaK", "work_compK", "work_setupK", "work_btK", "work_branchK"]
 WORK_COLS = ["work_propK", "work_proplK", "work_anaK", "work_compK", "work_setupK", "work_btK", "work_branchK"]
-STAT_COLS = [("comps_recordK", "FLOAT")] + [(c, "FLOAT") for c in WORK_COLS]
+BUDDY_COLS = [("buddy_seen", "INT"), ("buddy_tried", "INT"), ("buddy_counted", "INT"), ("buddy_gaveup", "INT"),
+              ("buddy_to_branch", "INT"), ("buddy_time", "FLOAT")]
+STAT_COLS = BUDDY_COLS + [("comps_recordK", "FLOAT")] + [(c, "FLOAT") for c in WORK_COLS]
+_BUDDY_BUCKET_RE = re.compile(r'^c o \[buddy\] \d+-\d+(?:/L\S+)?\s+(\S+)\s')
+
+
+def _human(x):
+    m = {"K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
+    return float(x[:-1]) * m[x[-1]] if x[-1] in m else float(x)
+
+
+def _human_time(x):
+    return sum(float(v) * {"h": 3600, "m": 60, "s": 1}[u] for v, u in re.findall(r'([0-9.]+)([hms])', x))
+
+
 FORMULA_KEYS = {
     False: [("f_binfrac", "binfrac"), ("f_avglong", "avglong"), ("f_clsvar", "cls/var"), ("f_occcv", "cv")],
     True: [("f_modallen", "modal-len-frac"), ("f_horn", "horn"), ("f_polarity", "polarity"), ("f_binonly", "bin-only-vars"), ("f_span", "span"), ("f_random", "randomness"), ("f_cluster", "clustering"), ("f_wbits", "bits")],
@@ -234,7 +249,8 @@ def parse_ganak_output(fname):
 
     with open(fname, "r") as f:
         for line in f:
-            line = line.replace("[0m", "").replace("\x1b", "")
+            # every colour, not just the reset: "[33m" left over broke startswith()
+            line = _ANSI_RE.sub("", line).replace("[0m", "").replace("\x1b", "")
             line = ''.join(filter(lambda x: x in string.printable, line))
             line = line.strip()
 
@@ -404,6 +420,18 @@ def parse_ganak_output(fname):
                 comp()["bce_skipped_lits"] = int(w[w.index("lits:") + 1])
             elif line.startswith("c o count time:"):
                 comp()["count_time"] = float(line.split()[4])
+            # BuDDy: per Counter, with every stats block; the size buckets follow the "tried" line
+            elif line.startswith("c o [buddy] tried "):
+                m = re.search(r'tried (\S+): counted (\S+), gave up (\S+),.*(?:race|cost model) sent to branching (\S+)', line)
+                if m:
+                    c = comp()
+                    c["buddy_tried"], c["buddy_counted"], c["buddy_gaveup"], c["buddy_to_branch"] = (
+                        int(_human(m.group(i))) for i in range(1, 5))
+                    c["buddy_seen"] = 0
+            elif line.startswith("c o [buddy] time "):
+                comp()["buddy_time"] = _human_time(line.split()[4])
+            elif line.startswith("c o [buddy] ") and _BUDDY_BUCKET_RE.match(line):
+                comp()["buddy_seen"] = comp().get("buddy_seen", 0) + int(_human(_BUDDY_BUCKET_RE.match(line).group(1)))
             elif line.startswith("c o comps recordK/non-reset ratio"):
                 comp()["comps_recordK"] = float(line.split()[5])
             elif line.startswith("c o work K prop/cl/ana/cmp/sup/bt/br"):
@@ -968,6 +996,12 @@ def main():
           f_random FLOAT,
           f_cluster FLOAT,
           f_wbits FLOAT,
+          buddy_seen INT,
+          buddy_tried INT,
+          buddy_counted INT,
+          buddy_gaveup INT,
+          buddy_to_branch INT,
+          buddy_time FLOAT,
           comps_recordK FLOAT,
           work_propK FLOAT,
           work_proplK FLOAT,
@@ -1136,6 +1170,9 @@ def main():
     # an older data.sqlite3 predates the td_* columns, add them rather than
     # forcing a full --reparse
     have = {r[1] for r in conn.execute("PRAGMA table_info(data)")}
+    if "buddy_raced" in have:  # the cost model's old name
+        conn.execute("ALTER TABLE data RENAME COLUMN buddy_raced TO buddy_to_branch")
+        have = {r[1] for r in conn.execute("PRAGMA table_info(data)")}
     for col, typ in (("td_nodes", "INT"), ("td_split", "FLOAT"), ("td_bags", "INT"),
                      ("td_src", "STRING"), ("td_band", "INT"), ("td_cands", "INT"),
                      ("td_accepts", "INT"),
@@ -1198,7 +1235,8 @@ def main():
                "cong_merged", "cong_units", "cong_time", "autarky_vars", "autarky_time",
                "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
                "count_time", "f_binfrac", "f_avglong", "f_clsvar", "f_occcv", "f_modallen", "f_horn", "f_polarity", "f_binonly", "f_span", "f_random", "f_cluster", "f_wbits"] + [col for col, _ in STAT_COLS]
-    assert sorted(ordered) == sorted(data_cols), (set(ordered) ^ set(data_cols))
+    # the DB may have columns another branch's parser added (e.g. from older parsers): they stay NULL
+    assert len(set(ordered)) == len(ordered) and set(ordered) <= set(data_cols), set(ordered) - set(data_cols)
     conn.executemany(
         "INSERT INTO data (" + ",".join(ordered) + ") VALUES ("
         + ",".join(["?"] * len(ordered)) + ")",

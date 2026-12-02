@@ -350,6 +350,8 @@ if(BUILD_PYTHON_EXTENSION AND UNIX AND NOT APPLE)
     set(CMAKE_FIND_LIBRARY_SUFFIXES "${_saved_find_suffixes}")
 endif()
 
+option(BUDDY "Build with BuDDy BDD counting of small components (--buddy)" OFF)
+
 option(NOZLIB "Don't use zlib" OFF)
 if(NOT NOZLIB AND NOT (NOT BUILD_SHARED_LIBS AND WIN32))
     find_package(ZLIB)
@@ -597,6 +599,14 @@ if(ENABLE_TESTING)
   enable_testing()
   add_subdirectory(tests/cnf-files)
   add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 2000 --seed 1)
+  add_executable(frontier-count-test tests/frontier_counts.cpp)
+  target_include_directories(frontier-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(frontier-count-test PRIVATE PkgConfig::GMP)
+  add_test(NAME frontier_counts COMMAND frontier-count-test)
+  add_executable(selector-count-test tests/selector_counts.cpp)
+  target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
+  add_test(NAME selector_counts COMMAND selector-count-test)
 
 endif()
 

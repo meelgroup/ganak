@@ -36,26 +36,6 @@ endif()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/GitSHA1.cpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/GitSHA1.cpp" @ONLY)
 
-set(SOURCES
-    bce.cpp
-    comp_analyzer.cpp
-    comp_types/comp_archetype.cpp
-    comp_management.cpp
-    compiler.cpp
-    counter.cpp
-    outer_counter.cpp
-    statistics.cpp
-    clauseallocator.cpp
-    MurmurHash3.cpp
-    ganak.cpp
-    ganak_c.cpp
-    comp_cache_if.cpp
-    ${CMAKE_CURRENT_BINARY_DIR}/GitSHA1.cpp
-)
-
-add_library(ganak ${SOURCES})
-
-# not linked into ganak: only buddy-fuzz uses the BuDDy fork
 set(BUDDY_SOURCES
     buddy-2.4/src/bddio.c
     buddy-2.4/src/bddop.c
@@ -71,6 +51,29 @@ set(BUDDY_SOURCES
     buddy-2.4/src/cppext.cxx
 )
 
+set(SOURCES
+    bce.cpp
+    comp_analyzer.cpp
+    comp_types/comp_archetype.cpp
+    comp_management.cpp
+    compiler.cpp
+    counter.cpp
+    outer_counter.cpp
+    statistics.cpp
+    clauseallocator.cpp
+    MurmurHash3.cpp
+    ${BUDDY_SOURCES}
+    ganak.cpp
+    ganak_c.cpp
+    comp_cache_if.cpp
+    ${CMAKE_CURRENT_BINARY_DIR}/GitSHA1.cpp
+)
+
+add_library(ganak ${SOURCES})
+if (BUDDY)
+  target_compile_definitions(ganak PRIVATE BUDDY_ENABLED CACHESTATS)
+endif()
+
 # MurmurHash3.cpp intentionally falls through in its switch; silence the warning.
 if (NOT MSVC)
   set_source_files_properties(MurmurHash3.cpp PROPERTIES COMPILE_OPTIONS "-Wno-implicit-fallthrough")
@@ -81,6 +84,8 @@ target_include_directories(ganak
     ${PROJECT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/
+    ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/src/
   PUBLIC
     $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>

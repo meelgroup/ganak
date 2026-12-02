@@ -22,6 +22,7 @@ THE SOFTWARE.
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -96,10 +97,36 @@ struct CounterConfiguration {
   uint32_t vivif_every = 60000;
   double vivif_mult = 1.0;
   uint32_t vivif_outer_every_n = 1;
+  int frontier_states = 8192; // 0 disables the bounded residual counters
+  int frontier_min_vars = 4;
+  int frontier_bucket = 1;
+  int frontier_field_states = 8192; // weighted comps: budget, 0 = not counted by the table counters
+  double frontier_cost_margin = 2;
+  int grouped_sweep = 1;
+  int do_buddy = 0;
   int do_bce = 1;
   int backbone_lucky = 0;
   uint64_t bce_occ_lim = 10000;
   uint64_t bce_cand_lim = 20000000;
+  uint32_t buddy_max_cls = 16;
+  int buddy_max_nodes = 100000;
+  uint64_t buddy_max_work = 4000000;
+  int buddy_order = 3;
+  int buddy_backoff = 1;
+  int buddy_global = 0;
+  int buddy_quant = 1;
+  uint32_t buddy_max_cut = 64;
+  int buddy_cost_model = 1;
+  uint64_t buddy_explore_cost = 30;
+  // The cost model's units: cycles per unit of each work counter (calibrated
+  // with perf on track1-4 instances), in DataAndStatistics::work_vec() order;
+  // the field-op ones (last two) are for the integers, wc_fop_field replaces
+  // them in any other field (e.g. weighted)
+  std::array<uint64_t, 13> wc_full {75, 123, 12, 40, 12, 60, 30, 25000, 65, 210, 200, 70, 70};
+  uint64_t wc_fop_field = 600;
+  uint32_t buddy_gravity_iters = 3;
+  uint32_t buddy_order_min_vars = 16;
+  int buddy_cache = 2000;
 #ifdef CHECK_COUNT
   int do_cube_check_count = 1;
 #else

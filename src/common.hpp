@@ -132,6 +132,12 @@ constexpr bool must_check_count = false;
       for(const auto& x: to_clear) seen[x] = 0;\
       to_clear.clear();} while (0)
 
+#ifdef BUDDY_ENABLED
+#define BUDDY_DO(x) do { x; } while (0)
+#else
+#define BUDDY_DO(x) do { } while (0)
+#endif
+
 
 
 

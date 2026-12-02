@@ -2637,8 +2637,11 @@ only_dirs = [
     # "out-ganak-mccomp2324-2893602-4",  # subsumption, chris-sweep
     # "out-ganak-mccomp2324-2898948-0",  # merging different branches, chris v2
     # "out-ganak-mccomp2324-2906509", # more
-    # "out-ganak-mccomp2324-2916601-", # FRONTIER
-    "out-ganak-mccomp2324-2939082-", # buddy
+    # "out-ganak-mccomp2324-2916601-4", # FRONTIER
+    # "out-ganak-mccomp2324-2939082-0", # buddy
+    # "out-ganak-mccomp2324-2963257-3", # weighted frontier
+    # "out-ganak-mccomp2324-2971543-1", # weighed frontier with better cost
+    "out-ganak-mccomp2324-2983429-",
 
 ]
 # only_dirs = [

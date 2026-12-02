@@ -70,6 +70,30 @@ cd ../count_fuzzer
 
 `fuzz_session_ganak.sh` runs a longer pre-canned session.
 
+If `build/ganak --version` says `BuDDy: enabled` (configure with `-DBUDDY=ON`),
+fuzz.py adds `--buddy 1` with random `--buddymaxcls`/`--buddymaxnodes` to half
+the runs.
+
+### BuDDy fuzzer (after EVERY significant change, like count_fuzzer)
+
+Run it for a short while after every significant change, next to count_fuzzer,
+and always after touching `src/buddy-2.4/` or ganak's `--buddy` code:
+
+```
+CCACHE_DISABLE=1 cmake --build build --target buddy-fuzz -j16
+seq 1 16 | xargs -P16 -I{} sh -c './build/buddy-fuzz --num 2000 --seed {} | tail -1'
+```
+
+`src/buddy_fuzz.cpp` drives our BuDDy fork exactly as `buddy_count` does
+(`bdd_clause`, AND, `bdd_appex` early quantification, local and global levels,
+var-count growth, node caps and op-miss caps (`--buddymaxwork`) that force give-ups and then resume the failed op,
+caches down to size 1, init/done cycles, sibling instances sharing clauses).
+CNFs of at most 14 vars are checked against truth tables (function, canonicity
+vs another clause order and a Shannon build, `bdd_satcount_i64`, `_rank`, the
+weighted walk mod p), wider ones against each other; kept BDDs are rechecked
+later and no node may leak. It needs no `-DBUDDY=ON`. ctest runs `--num 2000
+--seed 1`. A failure prints the seed and the CNF with its levels.
+
 ### Vivification fuzzer (after touching vivification / watches / backtracking)
 
 `scripts/fuzz_vivif.py --num 300` runs `build-vivif/ganak` (configured with
@@ -96,6 +120,22 @@ the pairwise and the capacity encoding, with clues, excluded values, renamed
 variables, mutations, and random `--placementbudget`/`--placementdomain`
 budgets, checked against `--placementcnt 0`. Failures land in
 `fuzz-placement-out/`.
+
+### Table-counter fuzzer (after touching `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp` or `Counter::try_sweep`)
+
+`--frontierstates N` counts residual components of at most 62 independent
+vars with bounded table methods, and `--groupedsweep 1` counts the whole
+input (and wide residuals) by a sweep over equal-scope clause groups or
+selector blocks. Both are on by default (`--frontierstates 8192 --groupedsweep 1`). Weighted comps
+are recounted in the field, at 20-200x the cost per op, so a cost model
+measures per size bucket the table's and branching's deterministic work and
+sends a comp to the table only if that is `--frontiercostmargin` (2) times cheaper: without it, run 2963257 lost 4-14
+solves on track2/4. `scripts/fuzz_sweep.py --num 1000`
+generates CNFs shaped for each method (small k-CNFs, binary-heavy residuals,
+banded clause groups, selector blocks, some projected, modes 0/1/2/4/5, some
+weighted), runs random budgets
+with and without Arjun, and checks against `--frontierstates 0 --groupedsweep 0`.
+It prints how often each method fired. Failures land in `fuzz-sweep-out/`.
 
 ### ganak-model fuzzer (after touching `src/gmodel_*` or the web page's model tab)
 
@@ -250,6 +290,7 @@ slow when enabled. Turn on the least expensive flag that catches your bug.
 | `CHECK_TRAIL_ENTAILMENT` | trail-entailment check | The slowest check that does *not* verify counts: re-verifies the whole trail is entailed at each step. Last resort for trail/entailment bugs. | extreme |
 | `CHECK_COUNT` | `CHECK_COUNT_DO` | **The flag for wrong-count bugs.** Cross-checks every (sub-)count against an independent recount (`check_count*`). Also disables count reuse so cross-checking is valid — additionally pass `--cache 0` on the command line (see the note next to the define). Only `CHECK_COUNT_DO`/`check_count_norestart*` code may call those checkers (see "Notes about the code"). | extreme |
 | `CHECK_VIVIF` | `CHECK_VIVIF_DO` | Around every `vivify_all`: clause lists, both watches, reasons, nothing unit/conflicting, watches still valid after popping any number of levels, trail unchanged, new clauses implied and the formula equivalent (CMS). Pass via `-DCMAKE_CXX_FLAGS=-DCHECK_VIVIF` in `build-vivif/` and fuzz with `scripts/fuzz_vivif.py`. | high |
+| `BUDDY_ENABLED` | BuDDy code | Not a debug check: compile-time enable of BuDDy BDD-based counting of small components (pairs with the `--buddy` option). Set by `cmake -DBUDDY=ON`. | n/a |
 
 ## Debugging a fuzzer-found bug
 
@@ -300,6 +341,16 @@ grep these for anything not in the DB (e.g. `[cover-drop]`/`[cover]` lines with
 `--arjunverb 2`). They are parsed into `build/data/data.sqlite3` by
 `./get_data_ganak.py` (run it in `build/data/` if a new run is missing from the
 DB). Note `fname` in the DB drops the `.gz`.
+While counting, ganak prints a one-line `[progress]` at 2, 4, ..., 64 s and
+then every minute, and the full statistics at 1, 2, 4, 8 minutes and then
+every 5 (wall time since counting started). For a timed-out run the DB holds
+the last full statistics, so they can be up to 5 minutes old.
+
+With `--buddy 1`, the stats end with `[buddy-raw]` lines: the
+cost model's weights, and per size bucket and side (branching/BuDDy) the samples,
+their time and every work counter's sum. `scripts/data/buddy_calib.py LOGS`
+refits the weights from them (NNLS of time on the counters, integer and field
+modes apart) and shows per bucket how well they predict the time.
 
 The exact binaries the cluster ran are in `build/oldbins/`, named as in each
 run's `ganak_call`: `ganak_<ganak>_<arjun>_<approxmc>_<cms>_<treedecomp>_<cadiback>` (short
@@ -371,8 +422,9 @@ SELECT dirname, count(*), avg(ganak_time), avg(cache_miss_rate) FROM data GROUP 
 | `f_binfrac` / `f_avglong` / `f_clsvar` / `f_occcv` | `[formula]` line at count start: binary share of the clauses, avg long-clause length, clauses per var, var-occurrence coefficient of variation |
 | `f_modallen` / `f_horn` / `f_polarity` / `f_binonly` | share of long clauses with the most common length (1 = uniform k-SAT), Horn clauses, avg per-var polarity imbalance, vars in no long clause (2-CNF part) |
 | `f_span` / `f_random` / `f_cluster` / `f_wbits` | avg var-id span of a clause / #vars, occ CV x sqrt(mean occ) (~1 Poisson-random, 0 regular), sampled primal clustering coefficient, avg bits of the weights (FMpq) |
-| `comps_recordK` | All comps recorded (thousands) |
 | `work_propK` / `work_proplK` / `work_anaK` / `work_compK` / `work_setupK` / `work_btK` / `work_branchK` | Deterministic work counters (thousands): lits propagated, long clauses visited in propagation, record_comp scans, vars+long cls of comps made, of super comps set up, trail entries undone, vars scanned by branching |
+| `buddy_seen` / `buddy_tried` / `buddy_counted` / `buddy_gaveup` / `buddy_to_branch` / `buddy_time` | `--buddy 1`: comps in BuDDy's size range, sent to BuDDy, counted by it, given up, sent to branching by the cost model; BuDDy's time |
+| `comps_recordK` | all comps recorded (thousands): with `buddy_seen`, the share BuDDy could take |
 
 ### Branching heuristic notes
 

@@ -1840,8 +1840,9 @@ int bdnnf_query(int argc, char** argv) {
 }
 
 // One query per stdin line, as on the command line without the file (and
-// with the stream's --cnf unless the line gives one), on the circuit held in
-// memory. Each answer ends with a "c done" line; errors give "c error <msg>".
+// with the stream's --cnf unless the line gives one), on the circuit opened
+// once (in memory under --cache). Each answer ends with a "c done" line;
+// errors give "c error <msg>".
 int bdnnf_stream(int argc, char** argv) {
   std::string path, cnf;
   double cache_gb = 5;

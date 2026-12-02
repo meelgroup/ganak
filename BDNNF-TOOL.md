@@ -40,8 +40,8 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `opt --obj FILE [-k K] [--min]` | the k best models under a sum of per-literal values (`literal value` lines) |
 | `twise [-t T] [--seed S] [-o out]` | samples covering every satisfiable t-tuple of literals |
 | `twise-check SAMPLES [-t T]` | check that samples (any tool's) cover every satisfiable t-tuple |
-| `stream` | the queries above, one per stdin line (`count --assume 3`, ...), circuit held in memory; each answer ends with `c done` |
-| `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims; each `--cnf F`: every model satisfies every clause of F without a defined variable, checked exactly |
+| `stream` | a stream of the queries above from stdin, one per line (`count --assume 3`, ...), the circuit opened once; each answer ends with `c done` |
+| `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims;  |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` |
 

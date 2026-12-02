@@ -54,7 +54,7 @@ const Cmd cmds[] = {
   {"twise-check", bdnnf_query, "check that samples cover every satisfiable t-tuple (-t)"},
   {"opt", bdnnf_query, "the k best models under a linear objective (--obj, --min)"},
   {"core", bdnnf_query, "literals true in every model (core; negated: dead)"},
-  {"stream", bdnnf_stream, "answer queries from stdin, the circuit held in memory"},
+  {"stream", bdnnf_stream, "answer queries from stdin, the circuit opened once"},
   {"compact", bdnnf_compact, "drop unreachable nodes and merge identical ones"},
   {"dump", bdnnf_dump, "print as text"},
   {"to-d4", bdnnf_to_d4, "convert to d4 .nnf"},

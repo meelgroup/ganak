@@ -27,7 +27,9 @@ THE SOFTWARE.
 // Usage: bdnnf-query-fuzz [--num N] [--seed S] [--bdnnf PATH]   (no --num: forever)
 
 #include <gmpxx.h>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 #include <unistd.h>
 
 #include <algorithm>
@@ -72,7 +74,11 @@ Res sh(const std::string& cmd) {
   size_t k;
   while ((k = fread(buf, 1, sizeof buf, p)) > 0) r.out.append(buf, k);
   const int st = pclose(p);
+#ifdef _WIN32
+  r.code = st;
+#else
   r.code = WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+#endif
   return r;
 }
 

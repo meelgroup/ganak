@@ -1,0 +1,66 @@
+c c Five colors, K4 plus one isolated vertex. Three fixed colors leave 2*5 models.
+c c RUN: %solver --colorprecolored 1 %s | %OutputCheck %s --check-prefix=DIRECT
+c c RUN: %solver --colorprecolored 1 --colordomnodes 1 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c RUN: %solver %s | %OutputCheck %s --check-prefix=DEFAULT
+p cnf 15 54
+-1 0
+-6 0
+-11 0
+2 0
+-7 0
+-12 0
+-3 0
+8 0
+-13 0
+-1 6 -11 0
+1 -6 -11 0
+-1 -6 -11 0
+-2 7 -12 0
+2 -7 -12 0
+-2 -7 -12 0
+-3 8 -13 0
+3 -8 -13 0
+-3 -8 -13 0
+-4 9 -14 0
+4 -9 -14 0
+-4 -9 -14 0
+-5 10 -15 0
+5 -10 -15 0
+-5 -10 -15 0
+1 6 11 2 7 12 0
+-1 6 11 -2 7 12 0
+1 -6 11 2 -7 12 0
+-1 -6 11 -2 -7 12 0
+1 6 -11 2 7 -12 0
+1 6 11 3 8 13 0
+-1 6 11 -3 8 13 0
+1 -6 11 3 -8 13 0
+-1 -6 11 -3 -8 13 0
+1 6 -11 3 8 -13 0
+1 6 11 4 9 14 0
+-1 6 11 -4 9 14 0
+1 -6 11 4 -9 14 0
+-1 -6 11 -4 -9 14 0
+1 6 -11 4 9 -14 0
+2 7 12 3 8 13 0
+-2 7 12 -3 8 13 0
+2 -7 12 3 -8 13 0
+-2 -7 12 -3 -8 13 0
+2 7 -12 3 8 -13 0
+2 7 12 4 9 14 0
+-2 7 12 -4 9 14 0
+2 -7 12 4 -9 14 0
+-2 -7 12 -4 -9 14 0
+2 7 -12 4 9 -14 0
+3 8 13 4 9 14 0
+-3 8 13 -4 9 14 0
+3 -8 13 4 -9 14 0
+-3 -8 13 -4 -9 14 0
+3 8 -13 4 9 -14 0
+c c DIRECT: recognized precolored triangle
+c c DIRECT: edges: counted
+c c DIRECT: ^c s exact arb int 10$
+c c FALLBACK: over budget, counting normally
+c c FALLBACK: ^c s exact arb int 10$
+c c DEFAULT-NOT: recognized precolored triangle
+c c DEFAULT: ^c s exact arb int 10$

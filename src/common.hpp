@@ -57,13 +57,13 @@ constexpr uint32_t td_at_or_above_indep = 10;
 /* #define CHECK_PROPAGATED */
 /* #define CHECK_IMPLIED */
 /* #define VERY_SLOW_DEBUG */
-/* #define BUDDY_ENABLED */
 /* #define ANALYZE_VERBOSE */
 // the slowest of all that's not verifying counts
 /* #define CHECK_TRAIL_ENTAILMENT */
 
 // I suggest disabling the cache separately with --cache 0
 /* #define CHECK_COUNT */
+/* #define CHECK_VIVIF */
 
 #ifdef CHECK_COUNT
 constexpr bool must_check_count = true;
@@ -96,6 +96,12 @@ constexpr bool must_check_count = false;
 #define analyze_verb(x) do { } while (0)
 #endif
 
+#ifdef CHECK_VIVIF
+#define CHECK_VIVIF_DO(x) do { x; } while (0)
+#else
+#define CHECK_VIVIF_DO(x) do { } while (0)
+#endif
+
 #ifdef CHECK_IMPLIED
 #define CHECK_IMPLIED_DO(x) do { x; } while (0)
 #else
@@ -126,12 +132,13 @@ constexpr bool must_check_count = false;
       for(const auto& x: to_clear) seen[x] = 0;\
       to_clear.clear();} while (0)
 
-
 #ifdef BUDDY_ENABLED
 #define BUDDY_DO(x) do { x; } while (0)
 #else
 #define BUDDY_DO(x) do { } while (0)
 #endif
+
+
 
 
 

@@ -21,8 +21,15 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "counter.hpp"
+#include "frontier_tables.hpp"
+#include "grouped_sweep.hpp"
+#include "GitSHA1.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <climits>
 #include <atomic>
 #include <cryptominisat5/cryptominisat.h>
 #include <cstdint>
@@ -30,7 +37,9 @@ THE SOFTWARE.
 #include <iomanip>
 #include <limits>
 #include <numeric>
+#include <map>
 #include <set>
+#include <tuple>
 #include <unordered_set>
 #include <memory>
 #include <utility>
@@ -89,7 +98,8 @@ void Counter::set_optional_indep_support(const set<uint32_t> &indeps) {
     cerr << "ERROR: The optional indeps MUST contain ALL indeps, plus the optional ones" << endl;
     release_assert(false);
   }
-  if (tmp.empty()) { opt_indep_support_end = 0; return; }
+  // Vars start at 1, so 1 is empty; 0 would wrap end-1 (--compile counts 0-var CNFs)
+  if (tmp.empty()) { opt_indep_support_end = 1; return; }
   opt_indep_support_end = tmp.back()+1;
 
   verb_print(1, "opt ind size: " << std::max<int>((int)opt_indep_support_end-1, 0) << " ind size: " << std::max<int>((int)indep_support_end-1, 0)
@@ -100,8 +110,8 @@ void Counter::set_indep_support(const set<uint32_t> &indeps) {
   opt_indep_support_end = nVars()+1;
   auto tmp = common_indep_code(indeps);
   if (tmp.empty()) {
-    indep_support_end = 0;
-    opt_indep_support_end = 0;
+    indep_support_end = 1;
+    opt_indep_support_end = 1;
     return;
   }
   indep_support_end = tmp.back()+1;
@@ -484,6 +494,7 @@ uint32_t Counter::td_decompose_component(bool update_score) {
         if (i2 < (int)nodes) primal_alt->addEdge(i, i2);
   }
   const TWD::Graph& g = conf.do_td_contract ? *primal_alt : primal;
+  if (g.numNodes() == 0) return 0;
 
   // run FlowCutter
   verb_print(2, "[td-cmp] FlowCutter is running...");
@@ -1161,6 +1172,7 @@ FF Counter::outer_count() {
   auto ret = sat_solver->solve();
 
   start_time = cpu_time();
+  count_wall_start = std::chrono::steady_clock::now();
   bool done = false;
   while(ret == CMSat::l_True) {
     init_and_preproc();
@@ -1224,6 +1236,7 @@ FF Counter::outer_count() {
   compiler->finalize_and_write(/*unsat=*/false);
   collect_bce_stats();
   bce = nullptr;
+  print_sweep_stats();
   if (conf.verb && comp_manager) stats.print_short(this, comp_manager->get_cache());
   return cnt;
 }
@@ -1294,13 +1307,44 @@ void Counter::print_all_levels() const {
   cout << COLORG "--- Went through all levels now --" << COLDEF << endl;
 }
 
+// Paced by wall time, not by conflicts or cache lookups: inputs differ by
+// orders of magnitude in both, so those either flooded the log or never printed.
+// One progress line at 2, 4, ..., 64s, then every minute; the full statistics
+// (which get_data_ganak.py reads for timed-out runs) at 1, 2, 4, 8 minutes,
+// then every 5.
 void Counter::print_stat_line() {
-  // Either will do: low-conflict instances would otherwise never print
-  if (next_print_stat_cache > stats.num_cache_look_ups &&
-      next_print_stat_confl > stats.conflicts) return;
-  if (conf.verb) stats.print_short(this, comp_manager->get_cache());
-  next_print_stat_cache = stats.num_cache_look_ups + (20LL*1000LL*1000LL);
-  next_print_stat_confl = stats.conflicts + 150LL*1000LL;
+  if (!conf.verb || (++stat_line_calls & 15) != 0) return;
+  const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - count_wall_start).count();
+  if (t >= next_progress_t) {
+    print_progress(t);
+    while (next_progress_t <= t && next_progress_t < 64) next_progress_t *= 2;
+    if (next_progress_t <= t) next_progress_t = t + 60;
+  }
+  if (t >= next_full_t) {
+    stats.print_short(this, comp_manager->get_cache());
+    while (next_full_t <= t && next_full_t < 480) next_full_t *= 2;
+    if (next_full_t <= t) next_full_t = t + 300;
+  }
+}
+
+void Counter::print_progress(const double t) const {
+  using H = DataAndStatistics;
+  const double ct = std::max(t, 1e-9);
+  std::ostringstream ss;
+  ss << COLCYN "[progress] " COLDEF << COLWHT << std::left << std::setw(7) << H::human_time(t) << COLDEF
+    << " dec " COLWHT << H::human(stats.decisions) << COLDEF << " (" << H::human(stats.decisions/ct) << "/s)"
+    << "  confl " COLWHT << H::human(stats.conflicts) << COLDEF << " (" << H::human(stats.conflicts/ct) << "/s)"
+    << "  cache " COLWHT << std::fixed << std::setprecision(1)
+    << 100.0*safe_div(stats.num_cache_hits, stats.num_cache_look_ups) << "%" COLDEF " hit, "
+    << H::human(comp_manager->get_cache()->get_num_entries_used()) << " ent, "
+    << H::human(stats.cache_bytes_memory_usage()/(1024.0*1024.0)) << "MB"
+    << "  lev " << dec_level()
+    << "  rst " << stats.num_restarts;
+  if (conf.do_buddy && stats.buddy_called + stats.buddy_cm_dpll > 0)
+    ss << "  " COLYEL2 "buddy" COLDEF " " << H::human(stats.buddy_counted) << " cnt, "
+      << H::human(stats.buddy_gave_up) << " up, " << H::human(stats.buddy_cm_dpll) << " ->br, "
+      << std::setprecision(0) << 100.0*safe_div(stats.buddy_time, t) << "% T";
+  verb_print(1, ss.str());
 }
 
 bool Counter::chrono_check() {
@@ -1310,11 +1354,302 @@ bool Counter::chrono_check() {
   if (data.bOnlyOneLitFromHighest) {
     debug_print(COLYEL2  << __func__ << " -- going back to " << data.nHighestLevel-1
         << " curlev: " << dec_level());
-    go_back_to(data.nHighestLevel-1);
+    go_back_to(data.nHighestLevel-1, true);
     VERBOSE_DEBUG_DO(print_trail());
     debug_print(COLYEL2  << __func__ << " went back -- now Declev: " << dec_level());
     return true;
   }
+  return false;
+}
+
+namespace {
+// frontier:: ring over ganak's field; w[2*v + value] is the weight of local var v
+struct FieldRing {
+  using V = FF;
+  static constexpr bool weighted = true;
+  const CMSat::FieldGen* fg;
+  std::vector<const FF*> w;
+  mutable FF scratch;
+  explicit FieldRing(const CMSat::FieldGen* g) : fg(g), scratch(g->zero()) {}
+  mutable uint64_t units = 0, ops = 0; // ops: field ops done, allocations included
+  void work(uint64_t k) const { units += k; }
+  V zero() const { ops++; return fg->zero(); }
+  V one() const { ops++; return fg->one(); }
+  V copy(const V& a) const { ops++; return a->dup(); }
+  void set(V& a, const V& b) const { ops++; *a = *b; }
+  void set_zero(V& a) const { a->set_zero(); }
+  void add(V& a, const V& b) const { ops++; *a += *b; }
+  // mpq pays a gcd even for zeros and ones, and most weights are one
+  void mul(V& a, const V& b) const {
+    if (b->is_zero()) a->set_zero();
+    else if (!a->is_zero() && !b->is_one()) { ops++; *a *= *b; }
+  }
+  void muladd(V& a, const V& b, const V& c) const {
+    if (b->is_zero() || c->is_zero()) return;
+    ops++;
+    if (c->is_one()) { *a += *b; return; }
+    ops++;
+    *scratch = *b; *scratch *= *c; *a += *scratch;
+  }
+  bool is_zero(const V& a) const { return a->is_zero(); }
+  const V& lit(unsigned v, bool value) const { return *w[2*v + value]; }
+};
+}
+
+void Counter::print_sweep_stats() const {
+  const auto& s = sweep_stats;
+  if (conf.frontier_states > 0)
+    verb_print(1, "[sweep] residual attempts " << s.attempts << " finished " << s.finished
+      << " (words " << s.word << " buckets " << s.bucket << " sparse " << s.sparse << ")"
+      << " peak states " << s.peak << " field recounts " << s.field << " T: " << s.cpu);
+  if (weighted() && conf.frontier_field_states > 0) {
+    uint64_t picks = 0, br = 0, tab = 0;
+    for (const auto& r : sweep_cost) { picks += r.picks; br += r.br_n; tab += r.tab_n; }
+    verb_print(1, "[sweep] cost picks " << picks << " to branching " << s.cost_to_branch
+      << " table samples " << tab << " branching samples " << br
+      << " | int units " << s.int_units << " field ops " << s.field_ops);
+    for (int b = 0; b < sweep_nbuckets; b++) {
+      const auto& r = sweep_cost[b];
+      if (r.picks) verb_print(2, "[sweep] cost vars " << 4+4*(b/4) << "-" << 7+4*(b/4)
+        << " cls-class " << b%4 << " picks " << r.picks << " table " << r.tab << " giveup " << r.giveup
+        << " branch " << r.br << " (" << r.tab_n << "/" << r.br_n << " samples)");
+    }
+  }
+  if (conf.grouped_sweep)
+    verb_print(1, "[sweep] grouped residual attempts " << s.grouped_attempts
+      << " finished " << s.grouped_finished);
+}
+
+// The cost model for weighted comps: per size bucket, the table counter's
+// measured cost (plus branching after a give-up) against branching's.
+// Branching a comp also caches its sub-comps for other comps to hit, which its
+// own cost does not show: the table must be --frontiercostmargin times cheaper.
+// Every 32nd pick goes the other way to keep both estimates fresh; after 4096
+// picks every 1024th at most, and only as often as costs 3% of the bucket's work.
+static void sweep_cost_update(double& avg, const uint64_t n, const double x) {
+  avg += (x - avg) / (double)std::min<uint64_t>(n, 64);
+}
+
+bool Counter::sweep_cost_pick(const int b) {
+  auto& r = sweep_cost[b];
+  r.picks++;
+  if (r.tab_n < 8) return true;
+  if (r.br_n < 8) return r.picks & 1;
+  const double et = r.tab + r.giveup * r.br;
+  bool pick = et * conf.frontier_cost_margin < r.br;
+  uint64_t every = 32;
+  if (r.picks >= 4096) {
+    const double ratio = std::max(et, r.br) / std::max(std::min(et, r.br), 1.0);
+    every = std::max<uint64_t>(1024, (uint64_t)std::min(ratio * 1000.0 / 30.0, (double)(1 << 20)));
+  }
+  if (r.picks % every == 0) pick = !pick;
+  return pick;
+}
+
+void Counter::sweep_cost_sample(const int b, const uint64_t work, const bool gave_up) {
+  auto& r = sweep_cost[b];
+  r.tab_n++;
+  sweep_cost_update(r.tab, r.tab_n, (double)work);
+  sweep_cost_update(r.giveup, r.tab_n, gave_up ? 1.0 : 0.0);
+}
+
+void Counter::sweep_cost_branch_sample(const StackLevel& lev) {
+  auto& r = sweep_cost[lev.sweep_bucket];
+  r.br_n++;
+  sweep_cost_update(r.br, r.br_n, (double)(sweep_work_now() - lev.sweep_work_start));
+}
+
+// Count the cache miss selected by the parent with a bounded table method
+// instead of branching on it. Returns true if the component was counted.
+// Only components over independent variables, of at most 62 variables,
+// qualify; each method gives up as soon as it exceeds its bound. The methods
+// count in uint64_t first: whether they finish and whether the comp is UNSAT
+// depend only on its clauses. A weighted comp is then recounted in the field
+// by the method that finished.
+bool Counter::try_sweep() {
+  sweep_pending_bucket = -1;
+  auto& parent = decisions.top();
+  const auto index = parent.curr_remain_comp();
+  const auto& comp = *comp_manager->at(index);
+  const unsigned n = comp.nVars();
+  // run 2963257: the field recounts lost 4-14 solves on track2/4, off by default
+  if (compiler->active() || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
+  const unsigned num_clauses = comp.num_long_cls() + comp.num_bin_cls()/2;
+  const bool sweep_enabled = conf.frontier_states > 0 && int(n) >= conf.frontier_min_vars;
+  bool wide_candidate = sweep_enabled && num_clauses > 64 && num_clauses <= 256;
+  if (wide_candidate && wide_skip) {
+    --wide_skip;
+    wide_candidate = false;
+  }
+  const bool sweep_candidate = (sweep_enabled && num_clauses <= 64) || wide_candidate;
+  const bool grouped_candidate = conf.grouped_sweep && sweep_stats.grouped_attempts < 32 && num_clauses > 64;
+  if (!sweep_candidate && !grouped_candidate) return false;
+  const unsigned limit = weighted() ? std::min(conf.frontier_states, conf.frontier_field_states) : conf.frontier_states;
+  const auto* vars = comp.vars_begin();
+  if (vars[n-1] >= indep_support_end) return false;
+  if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
+  const int cost_b = weighted() ? sweep_bucket_of(n, num_clauses) : -1;
+  if (cost_b >= 0 && !sweep_cost_pick(cost_b)) {
+    ++sweep_stats.cost_to_branch;
+    sweep_pending_bucket = cost_b;
+    return false;
+  }
+  // a table attempt is sampled when it ends; a give-up's branching too
+  struct CostSample {
+    Counter& c; int b; uint64_t start; bool counted = false;
+    ~CostSample() {
+      if (b < 0) return;
+      c.sweep_cost_sample(b, c.sweep_work_now() - start, !counted);
+      if (!counted) c.sweep_pending_bucket = b;
+    }
+  } cost_sample{*this, cost_b, cost_b >= 0 ? sweep_work_now() : 0};
+
+  struct SweepTimer {
+    double& total;
+    double start;
+    ~SweepTimer() { total += cpu_time() - start; }
+  } timer{sweep_stats.cpu, cpu_time()};
+  // Wide components rarely finish: back off exponentially after each failure
+  if (wide_candidate) {
+    wide_misses = std::min(7u, wide_misses + 1);
+    wide_skip = (1u << (wide_misses - 1)) - 1;
+  }
+  if (num_clauses > 65536) return false; // bound the snapshot's memory
+  std::vector<frontier::Clause> clauses;
+  clauses.reserve(num_clauses);
+  auto add_lit = [&](frontier::Clause& clause, Lit l) {
+    auto* p = std::lower_bound(vars, vars+n, l.var());
+    if (p == vars+n || *p != l.var()) return false;
+    (l.sign() ? clause.pos : clause.neg) |= frontier::bit(p-vars);
+    return true;
+  };
+  const auto& analyzer = comp_manager->get_ana();
+  for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
+    frontier::Clause clause;
+    for (Lit l : analyzer.frontier_clause(*it)) {
+      if (val(l) == T_TRI) return false;
+      if (val(l) == X_TRI && !add_lit(clause, l)) return false;
+    }
+    clauses.push_back(clause);
+  }
+  for (unsigned i=0; i<n; ++i) {
+    if (val(vars[i]) != X_TRI) return false;
+    for (bool sign : {false,true}) {
+      Lit l(vars[i],sign);
+      for (const auto& w : watches[l].binaries) {
+        if (!w.irred() || val(w.lit()) == T_TRI) continue;
+        if (val(w.lit()) != X_TRI) return false;
+        if (w.lit() < l) continue;
+        frontier::Clause clause;
+        if (!add_lit(clause,l) || !add_lit(clause,w.lit())) return false;
+        clauses.push_back(clause);
+      }
+    }
+  }
+  // The analyzer counts binary incidences at both endpoints. Decline if
+  // its active component and our watch-based view disagree (e.g. BCE).
+  if (clauses.size() != num_clauses) return false;
+  auto finish = [&](FF count, const bool unsat) {
+    cost_sample.counted = true;
+    if (conf.do_use_cache) comp_manager->save_count(index, count);
+    // weighted, a zero count need not be UNSAT: count_loop's zero-branch SAT check sorts it out
+    if (!unsat) parent.include_solution(count);
+    else parent.mark_branch_unsat();
+    parent.next_unproc_comp();
+  };
+  auto to_field = [&](const mpz_class& value) -> FF {
+    if (sweep_int_field) return std::make_unique<ArjunNS::FMpz>(value);
+    FF one = fg->one(), ret = fg->zero();
+    for (size_t b = mpz_sizeinbase(value.get_mpz_t(), 2); b-- > 0;) {
+      *ret += *ret;
+      if (mpz_tstbit(value.get_mpz_t(), b)) *ret += *one;
+    }
+    return ret;
+  };
+  std::optional<FieldRing> ring;
+  if (weighted()) {
+    ring.emplace(fg.get());
+    ring->w.resize(2*n);
+    for (unsigned i = 0; i < n; ++i)
+      for (const bool value : {false, true}) ring->w[2*i + value] = &get_weight(Lit(vars[i], value));
+  }
+  frontier::IntRing iring;
+  auto done = [&](const mpz_class& value, auto&& recount) {
+    if (weighted()) sweep_stats.int_units += iring.units;
+    if (value == 0) finish(fg->zero(), true);
+    else if (!weighted()) finish(to_field(value), false);
+    else {
+      ++sweep_stats.field;
+      auto c = recount();
+      assert(c);
+      sweep_stats.field_ops += ring->ops;
+      finish(std::move(*c), false);
+    }
+  };
+  if (grouped_candidate) {
+    ++sweep_stats.grouped_attempts;
+    grouped::Factors groups;
+    bool eligible = true;
+    for (auto clause : clauses) {
+      std::vector<int> lits;
+      for (unsigned v = 0; v < n; ++v) {
+        if (clause.pos & frontier::bit(v)) lits.push_back(int(v + 1));
+        if (clause.neg & frontier::bit(v)) lits.push_back(-int(v + 1));
+      }
+      if (!groups.add(lits)) {
+        eligible = false;
+        break;
+      }
+    }
+    if (eligible) {
+      // the bucket's budget
+      const uint64_t max_work = weighted() ? 16*uint64_t(std::max(limit, 1u)) : grouped::max_plan_work;
+      if (auto order = grouped::plan(groups.factors, n, max_work)) {
+        ++sweep_stats.grouped_finished;
+        iring.work(order->work);
+        done(grouped::execute<uint64_t>(groups.factors, *order, n), [&] {
+          return std::optional<FF>(grouped::execute_ring(groups.factors, *order, n, *ring)); });
+        return true;
+      }
+    }
+  }
+  if (!sweep_candidate) return false;
+  ++sweep_stats.attempts;
+  auto finish_int = [&](uint64_t value, auto&& recount) {
+    ++sweep_stats.finished;
+    if (wide_candidate) wide_misses = wide_skip = 0;
+    mpz_class exact;
+    mpz_import(exact.get_mpz_t(), 1, 1, sizeof(value), 0, 0, &value);
+    done(exact, recount);
+    return true;
+  };
+  if (auto r = frontier::word_count(n, clauses, limit, iring)) {
+    ++sweep_stats.word;
+    return finish_int(*r, [&] { return frontier::word_count(n, clauses, limit, *ring); });
+  }
+  if (conf.frontier_bucket && (wide_candidate || n >= 20)) {
+    if (auto r = frontier::bucket_count(n, clauses, limit, iring)) {
+      ++sweep_stats.bucket;
+      return finish_int(*r, [&] { return frontier::bucket_count(n, clauses, limit, *ring); });
+    }
+  }
+  if (num_clauses <= frontier::max_sweep_clauses) {
+    // On binary-heavy residuals many open clauses can share one boundary
+    // variable. The assignment bound makes that visible to the orderer.
+    const bool variable_bound = n >= 20 && 2*std::count_if(clauses.begin(), clauses.end(),
+        [](auto c) { return std::popcount(c.vars()) == 2; }) >= num_clauses;
+    // Components with more than 64 clauses mostly either need a few dozen
+    // states or blow up; a small cap keeps the failed attempts cheap.
+    const unsigned wide_limit = std::min(limit, frontier::wide_sweep_states);
+    const unsigned lim = num_clauses > 64 ? wide_limit : limit;
+    if (auto r = frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring)) {
+      ++sweep_stats.sparse;
+      return finish_int(*r, [&] {
+        uint64_t peak = 0;
+        return frontier::sweep(n, clauses, lim, peak, variable_bound, *ring); });
+    }
+  }
+  if (weighted()) sweep_stats.int_units += iring.units;
   return false;
 }
 
@@ -1332,21 +1667,27 @@ void Counter::count_loop() {
     // NOTE: find_next_remain_comp_of finds disjoint comps
     // we then solve them all with the decide_lit & calling findNext.. again
     while (comp_manager->find_next_remain_comp_of(decisions.top())) {
-      // weighted zero != UNSAT, but an UNSAT comp here would pollute the cache
-      if (decisions.top().branch_is_zero()) {
+      // weighted zero != UNSAT, but an UNSAT comp here would pollute the cache.
+      // --compile must still compile these comps: the circuit can't depend on weights.
+      if (decisions.top().branch_is_zero() && !compiler->active()) {
         is_indep = false;
         if (run_sat_solver(state, true)) continue;
         goto start11;
+      }
+      if ((conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
+          && try_sweep()) {
+        if (decisions.top().branch_found_unsat()) goto backtrack;
+        continue;
+      }
+      if (conf.do_buddy && try_buddy()) {
+        sweep_pending_bucket = -1; // counted by BuDDy, so not branched on
+        if (decisions.top().branch_found_unsat()) goto backtrack;
+        continue;
       }
       decide_lit();
       if (!is_indep) {
         if (run_sat_solver(state, false)) goto backtrack;
         else goto start11;
-      }
-
-      if (conf.do_buddy && should_do_buddy_count()) {
-        if (do_buddy_count()) break;
-        goto start11;
       }
 
       while (!propagate()) {
@@ -1361,7 +1702,11 @@ void Counter::count_loop() {
       // (chrono_check may have resolved without updating state)
       if (state != BACKTRACK && state != PROCESS_COMPONENT) state = RESOLVED;
       if (state == BACKTRACK) goto backtrack;
-      if (state == RESOLVED && restart_if_needed()) goto end;
+      if (state == RESOLVED) {
+        const RstRet r = restart_if_needed();
+        if (r == RstRet::end) goto end;
+        if (r == RstRet::backtrack) goto backtrack;
+      }
 
       if (state != PROCESS_COMPONENT && state != RESOLVED) {
         cerr << "ERROR: state: " << state << endl;
@@ -1479,12 +1824,26 @@ void Counter::decide_lit() {
 
   if (v == 0) {
     decisions.pop_back();
+    sweep_pending_bucket = -1;
+    buddy_pending_bucket = -1;
     return;
   }
   assert(val(v) == X_TRI);
 
   decisions.top().var = v;
   decisions.top().is_indep = is_indep;
+  if (sweep_pending_bucket >= 0) {
+    decisions.top().sweep_bucket = (int8_t)sweep_pending_bucket;
+    decisions.top().sweep_work_start = sweep_work_now();
+    sweep_pending_bucket = -1;
+  }
+  if (buddy_pending_bucket >= 0) {
+    decisions.top().buddy_bucket = (int8_t)buddy_pending_bucket;
+    decisions.top().buddy_work_start = buddy_work_now();
+    if (buddy_snap.size() < decisions.size()) buddy_snap.resize(decisions.size());
+    buddy_snap[decisions.size()-1] = {stats.work_vec(), std::chrono::steady_clock::now()};
+    buddy_pending_bucket = -1;
+  }
 
   Lit const lit = Lit(v, get_polarity(v));
   /* cout << "decided on: " << setw(4) << lit.var() << " sign:" << lit.sign() <<  endl; */
@@ -1544,7 +1903,7 @@ double Counter::td_lookahead_score(const uint32_t v, const uint32_t base_comp_tw
     if (!ret) {
       score = 1e5;
       reactivate_comps_and_backtrack_trail();
-      decisions.top().zero_out_branch_sol();
+      decisions.top().reset_act_branch();
       decisions.top().var = orig_var;
       return score;
     }
@@ -1554,8 +1913,9 @@ double Counter::td_lookahead_score(const uint32_t v, const uint32_t base_comp_tw
     reactivate_comps_and_backtrack_trail();
     // When weighted, unset_lit() multiplies the weight of every lit it unsets
     // into this level's count. Right for a real backtrack, but this was only
-    // a probe and the level has counted nothing yet: wipe it.
-    decisions.top().zero_out_branch_sol();
+    // a probe and the level has counted nothing yet: wipe it. With --compile a
+    // zero weight is multiplied in too, marking the branch zero: reset that too.
+    decisions.top().reset_act_branch();
   }
   decisions.top().var = orig_var;
   verb_print(1, "var: " << setw(4) << v << " w[0]: " << setw(4) << w[0]
@@ -1596,6 +1956,7 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
   double br_min_td = 1e9;
   uint32_t br_td_ties = 0;
 
+  stats.work_branch += comp_manager->get_super_comp(decisions.top()).nVars();
   all_vars_in_comp(comp_manager->get_super_comp(decisions.top()), it) {
     const uint32_t v = *it;
     // Update at[v] for ALL vars in the component (including already-set ones) so that
@@ -1682,16 +2043,21 @@ static double luby(double y, int x){
   return pow(y, seq);
 }
 
-bool Counter::restart_if_needed() {
-  if (!appmc_timeout_fired && conf.max_num_rst > 0 && (int32_t)stats.num_restarts > conf.max_num_rst)
-    return false;
-  if (!appmc_timeout_fired && (!conf.do_restart || td_width < 20)) return false;
-
-  bool restart = false;
+Counter::RstRet Counter::restart_if_needed() {
   if (appmc_timeout_fired) {
     verb_print(1, "[rst] AppMC timeout fired. Restarting.");
-    restart = true;
+    restart_with_cubes();
+    return RstRet::end;
   }
+  if (!restart_due()) return RstRet::none;
+  return restart_in_search();
+}
+
+bool Counter::restart_due() const {
+  if (conf.max_num_rst > 0 && (int32_t)stats.num_restarts > conf.max_num_rst) return false;
+  if (!conf.do_restart || td_width < conf.rst_min_tw) return false;
+
+  bool restart = false;
 
   // Conflicts, luby
   if (conf.restart_type == 7) {
@@ -1730,7 +2096,12 @@ bool Counter::restart_if_needed() {
     }
   }
 
-  if (!restart) return false;
+  return restart;
+}
+
+// The AppMC fallback: what was counted becomes cubes, they are blocked, and
+// the counter (and its cache) is rebuilt
+void Counter::restart_with_cubes() {
   verb_print(2, "************* Restarting.  **************");
   verb_print(2, "Num decisions since last restart: "
     << stats.decisions-stats.last_restart_num_decisions << endl
@@ -1788,7 +2159,66 @@ bool Counter::restart_if_needed() {
   assert(ret && "never UNSAT");
   CHECK_PROPAGATED_DO(check_all_propagated_conflicted());
   stats.num_restarts++;
+  readjust_for_restart();
+}
 
+// Backtracks to level 0 inside the search, keeping every finished comp's
+// cached count. Abandoning a branch normally drops all that was counted in
+// it: if a comp not yet counted there is UNSAT, learnt clauses over lits
+// outside a finished comp may have pruned some of its models. With a model of
+// the trail's decisions, every comp not yet counted is SAT, so no cached count
+// is too low. If CMS says UNSAT, the failed assumptions show the branch of
+// their highest level is UNSAT: we go there, and the caller backtracks out of
+// it as if a conflict had shown it.
+Counter::RstRet Counter::restart_in_search() {
+  const double my_time = cpu_time();
+  stats.last_restart_num_conflicts = stats.conflicts;
+  stats.last_restart_num_decisions = stats.decisions;
+  stats.last_restart_num_cache_look_ups = stats.num_cache_look_ups;
+
+  vector<CMSat::Lit> ass;
+  for (const auto& l: trail)
+    if (var(l).decision_level > 0 && var(l).ante.isNull()) ass.push_back(ganak_to_cms_lit(l));
+  sat_solver->set_max_confl(conf.rst_sat_confl);
+  const auto sat = sat_solver->solve(&ass);
+  if (sat == CMSat::l_False) {
+    int32_t lev = 0;
+    for (const auto& l: sat_solver->get_conflict())
+      lev = std::max(lev, var(l.var()+1).decision_level);
+    release_assert(lev > 0 && "the formula is SAT");
+    verb_print(2, "[rst] trail UNSAT, highest lev in core: " << lev
+        << " dec lev: " << dec_level() << " core sz: " << sat_solver->get_conflict().size());
+    stats.rst_unsat++;
+    go_back_to(lev);
+    decisions.top().mark_branch_unsat();
+    stats.rst_time += cpu_time() - my_time;
+    return RstRet::backtrack;
+  }
+  if (sat == CMSat::l_Undef) {
+    stats.rst_skip_sat++;
+    stats.rst_time += cpu_time() - my_time;
+    return RstRet::none;
+  }
+
+  stats.num_restarts++;
+  readjust_for_restart();
+  verb_print(2, "[rst] restarting from lev " << dec_level() << " confl: " << stats.conflicts);
+  stats.rst_levels_undone += dec_level();
+  while (dec_level() > 0) {
+    reactivate_comps_and_backtrack_trail(false);
+    decisions.pop_back();
+  }
+  decisions.top().reset_act_branch();
+  comp_manager->clean_remain_comps_of(decisions.top());
+  decisions.top().reset_remain_comps();
+  bool const ret = propagate();
+  assert(ret && "the trail is a subset of a propagated one");
+  CHECK_PROPAGATED_DO(check_all_propagated_conflicted());
+  stats.rst_time += cpu_time() - my_time;
+  return RstRet::none;
+}
+
+void Counter::readjust_for_restart() {
   // Decay TD weight so stale scores have less influence after each restart
   if (conf.td_weight_restart_decay < 1.0) {
     // The floor must never RAISE the weight: it may have been set below the
@@ -1806,7 +2236,6 @@ bool Counter::restart_if_needed() {
   }
   verb_print(2, "[rst] new config. decide: " << conf.decide
     << " polar_type: " << conf.polar_type);
-  return true;
 }
 
 // returns cube in `c`. Uses LEFT/RIGHT branch
@@ -2223,6 +2652,7 @@ RetState Counter::backtrack() {
     compiler->build_level_node();
     reactivate_comps_and_backtrack_trail(false);
     assert(dec_level() >= 1);
+    const FF tot = decisions.top().total_model_count();
     if (conf.do_use_cache) {
 #ifdef VERBOSE_DEBUG
       cout << "comp vars: ";
@@ -2230,7 +2660,7 @@ RetState Counter::backtrack() {
       cout << endl;
 #endif
       if (weighted()) {
-        FF cnt = decisions.top().total_model_count()->dup();
+        FF cnt = tot->dup();
         all_vars_in_comp(comp_manager->get_super_comp(decisions.top()), it) {
           if (val(*it) != X_TRI && var(*it).decision_level < dec_level()) {
             Lit const l(*it, val(*it) == T_TRI);
@@ -2244,7 +2674,7 @@ RetState Counter::backtrack() {
         }
         comp_manager->save_count(decisions.top().super_comp(), cnt);
       } else {
-        comp_manager->save_count(decisions.top().super_comp(), decisions.top().total_model_count());
+        comp_manager->save_count(decisions.top().super_comp(), tot);
       }
       compiler->record_comp_node();
     }
@@ -2254,9 +2684,11 @@ RetState Counter::backtrack() {
     const auto parent_count_before_left = (decisions.end() - 2)->left_model_count()->dup();
     const auto parent_count_before_right = (decisions.end() - 2)->right_model_count()->dup();
 #endif
+    if (decisions.top().sweep_bucket >= 0) sweep_cost_branch_sample(decisions.top());
+    if (decisions.top().buddy_bucket >= 0) buddy_cm_dpll_sample(decisions.top());
     // so the parent's cache cleanup runs
     if (decisions.top().comp_unsat()) (decisions.end() - 2)->mark_branch_unsat();
-    else (decisions.end() - 2)->include_solution(decisions.top().total_model_count());
+    else (decisions.end() - 2)->include_solution(tot);
     compiler->attach_to_parent();
     decisions.pop_back();
 
@@ -2330,7 +2762,7 @@ int32_t Counter::find_backtrack_level_of_learnt() {
   return var(uip_clause[0]).decision_level;
 }
 
-int32_t Counter::find_lev_to_set(const int32_t backj) {
+int32_t Counter::find_lev_to_set([[maybe_unused]] const int32_t backj) {
   assert(!uip_clause.empty());
   if (uip_clause.size() == 1) return 0;
   // uip_clause[0] is the UIP at level backj; find the second-highest level among the rest
@@ -2361,7 +2793,7 @@ void Counter::print_trail(bool check_entail, bool check_anything) const {
   if (check_anything) check_trail(check_entail);
 }
 
-void Counter::go_back_to(int32_t backj) {
+void Counter::go_back_to(int32_t backj, bool may_keep) {
   debug_print("going back to lev: " << backj << " dec level now: " << dec_level());
   while(dec_level() > backj) {
     debug_print("at dec lit: " << top_dec_lit() << " lev: " << dec_level()
@@ -2376,7 +2808,14 @@ void Counter::go_back_to(int32_t backj) {
     decisions.top().zero_out_branch_sol();
     compiler->branch_reset();
     if (!sat_mode()) {
-      comp_manager->remove_cache_pollutions_of(decisions.top());
+      if (may_keep && dec_level() == backj && conf.bj_defer) {
+        // Its finished comps stay valid unless this branch turns out UNSAT,
+        // and then removing its pollution removes them too
+        const CacheEntryID from = comp_manager->pollution_start_of(decisions.top());
+        auto& kf = decisions.top().kept_from;
+        if (from != 0 && (kf == 0 || from < kf)) kf = from;
+        stats.bj_deferred++;
+      } else comp_manager->remove_cache_pollutions_of(decisions.top());
       comp_manager->clean_remain_comps_of(decisions.top());
       decisions.top().reset_remain_comps();
     }
@@ -2529,13 +2968,22 @@ RetState Counter::resolve_conflict() {
   bool const flipped_declit = (
       uip_clause[0].var() == decisions.at(backj).var
            && lev_to_set == backj-1);
-  if (!flipped_declit || (sat_mode() && backj-1 >= sat_start_dec_level)) {
+  // --compile: a flip sets the lit at backj-1 without resetting that level, so
+  // what it implies in a sibling comp not yet searched is on no arc (issue #132)
+  if (!flipped_declit || (sat_mode() && backj-1 >= sat_start_dec_level)
+      || (compiler->active() && !sat_mode())) {
     debug_print("---- NOT FLIPPED DECLIT ----------");
     VERBOSE_DEBUG_DO(print_trail(true, false));
     VERBOSE_DEBUG_DO(print_conflict_info());
     debug_print("Not flipped. backj: " << backj << " lev_to_set: " << lev_to_set
       << " current lev: " << dec_level());
-    go_back_to(backj-1);
+    // --compile: no chronological backtracking. A lit asserted below the
+    // current level would be recorded both by the children already compiled
+    // (which derived it themselves) and by its own level: not decomposable.
+    // Backjumping to its level resets that branch, so it is compiled once.
+    // (Also in SAT mode: a lit it asserts below its start would be lost too.)
+    if (compiler->active()) go_back_to(lev_to_set);
+    else go_back_to(backj-1, !sat_mode());
     auto ant = add_uip_confl_cl(uip_clause);
     set_lit(uip_clause[0], lev_to_set, ant);
     VERBOSE_DEBUG_DO(print_trail());
@@ -2620,6 +3068,8 @@ bool Counter::propagate(bool out_of_order) {
   confl = Antecedent();
   debug_print("qhead in propagate(): " << qhead << " trail sz: " << trail.size() << " dec lev: " << dec_level() << " trail follows.");
   VERBOSE_DEBUG_DO(print_trail());
+  uint64_t prop_cl = 0;
+  const uint32_t qhead_start = qhead;
   for (; qhead < trail.size(); qhead++) {
     const Lit plit = trail[qhead].neg();
     const int32_t lev = var(plit).decision_level;
@@ -2664,6 +3114,7 @@ bool Counter::propagate(bool out_of_order) {
 
       const auto ofs = it->ofs;
       Clause& c = *alloc->ptr(ofs);
+      prop_cl++;
       if (c[0] == plit) { std::swap(c[0], c[1]); }
 
 #ifdef VERBOSE_DEBUG
@@ -2738,6 +3189,8 @@ bool Counter::propagate(bool out_of_order) {
     });
   CHECK_PROPAGATED_DO(if (confl.isNull()) check_all_propagated_conflicted());
   debug_print("After propagate, qhead is: " << qhead << " conflict: " << std::boolalpha << !confl.isNull());
+  stats.work_prop_cl += prop_cl;
+  stats.work_prop += qhead - qhead_start;
   return confl.isNull();
 }
 
@@ -2856,9 +3309,9 @@ void Counter::vivify_cls(vector<ClauseOfs>& cls) {
     if (!rem) cls[j++] = off;
   }
 
+  cls.resize(j);
   // We didn't timeout, reset vivified flag.
   if (v_tout > 0) for(const auto& off: cls) alloc->ptr(off)->vivified = 0;
-  cls.resize(j);
 }
 
 void Counter::vivif_setup() {
@@ -2868,12 +3321,18 @@ void Counter::vivif_setup() {
   v_levs.resize(nVars()+1, -1);
   v_values.clear();
   v_values.resize(nVars()+1, X_TRI);
+  v_reasons.assign(nVars()+1, Antecedent());
+  v_reason_red.assign(nVars()+1, 0);
+  v_l0_red.assign(nVars()+1, 0);
+  v_seen.assign(nVars()+1, 0);
   v_qhead = 0;
 
   // Set up units
   v_trail.clear();
-  for(const auto& l: trail) if (var(l).decision_level == 0) v_enqueue(l);
+  for(const auto& l: unit_cls) seen[l.raw()] = 1;
+  for(const auto& l: trail) if (var(l).decision_level == 0) v_enqueue(l, Antecedent(), !seen[l.raw()]);
   for(const auto& l: unit_cls) if (v_val(l) == X_TRI) v_enqueue(l);
+  for(const auto& l: unit_cls) seen[l.raw()] = 0;
   bool const ret = v_propagate();
   assert(ret);
 }
@@ -2881,6 +3340,10 @@ void Counter::vivif_setup() {
 bool Counter::vivify_all(bool force, bool only_irred) {
   VERY_SLOW_DEBUG_DO(check_trail(true, true));
   if (!force && last_confl_vivif + conf.vivif_every > stats.conflicts) return false;
+#ifdef CHECK_VIVIF
+  check_vivif_state("before");
+  VivifSnap const vsnap = vivif_snap();
+#endif
 
   CHECK_PROPAGATED_DO(check_all_propagated_conflicted());
   double const my_time = cpu_time();
@@ -2923,6 +3386,11 @@ bool Counter::vivify_all(bool force, bool only_irred) {
   if (force) v_tout *= vivif_irred_budget_force_mult;
   vivify_cls(long_irred_cls);
   bool const tout_irred = (v_tout <= 0);
+  if (!v_promoted.empty()) {
+    long_irred_cls.insert(long_irred_cls.end(), v_promoted.begin(), v_promoted.end());
+    std::erase_if(long_red_cls, [this](ClauseOfs o) { return !alloc->ptr(o)->red; });
+    v_promoted.clear();
+  }
   verb_print(2, "[vivif] irred vivif remain: " << v_tout/1000 << "K T: " << (cpu_time()-my_time));
 
   bool tout_red = false;
@@ -2964,6 +3432,7 @@ bool Counter::vivify_all(bool force, bool only_irred) {
       << " T: " << (cpu_time()-my_time));
   CHECK_PROPAGATED_DO(check_all_propagated_conflicted());
   VERY_SLOW_DEBUG_DO(check_trail(true, true));
+  CHECK_VIVIF_DO(check_vivif_state("after"); check_vivif_vs_snap(vsnap));
   return (stats.vivif_cl_minim > last_vivif_cl_minim);
 }
 
@@ -3108,6 +3577,220 @@ bool Counter::propagation_correctness_of_vivified(const T2& cl) const {
   });
 }
 
+#ifdef CHECK_VIVIF
+Counter::VivifSnap Counter::vivif_snap() const {
+  VivifSnap s;
+  s.trail = trail;
+  for(const auto& l: trail) {
+    s.levs.push_back(var(l).decision_level);
+    s.antes.push_back(var(l).ante);
+  }
+  for(const auto& off: long_irred_cls) {
+    const Clause& cl = *alloc->ptr(off);
+    s.irred.emplace_back(cl.begin(), cl.end());
+  }
+  all_lits(i) {
+    Lit const lit(i/2, i%2);
+    for(const auto& b: watches[lit].binaries)
+      if (b.irred() && lit < b.lit()) s.irred.push_back({lit, b.lit()});
+  }
+  for(const auto& l: unit_cls) s.irred.push_back({l});
+  for(const auto& off: long_red_cls) {
+    const Clause& cl = *alloc->ptr(off);
+    s.red.emplace_back(cl.begin(), cl.end());
+  }
+  for(auto* v: {&s.irred, &s.red}) {
+    for(auto& c: *v) std::sort(c.begin(), c.end());
+    std::sort(v->begin(), v->end());
+  }
+  return s;
+}
+
+// Static check of the search state: lists, watches, reasons, and that the
+// watches stay valid after popping any number of levels, given that a pop
+// re-propagates only the kept lits from the popped decision's trail position on.
+void Counter::check_vivif_state(const char* where) const {
+  auto lit_to_str = [](Lit l) { std::ostringstream o; o << l; return o.str(); };
+  auto fail = [&](const string& msg, const Clause* cl = nullptr) {
+    cerr << "ERROR [check-vivif " << where << "] " << msg
+      << " dec_level: " << dec_level() << " conflicts: " << stats.conflicts << endl;
+    if (cl) for(const auto& l: *cl)
+      cerr << "  lit " << l << " val: " << lit_val_str(l)
+        << " lev: " << var(l).decision_level << " sublev: " << var(l).sublevel << endl;
+    release_assert(false);
+  };
+  if (decisions.empty()) return;
+
+  std::unordered_map<ClauseOfs, uint32_t> watched; // bit0: cl[0] watched, bit1: cl[1]
+  auto chk_list = [&](const vector<ClauseOfs>& cls, bool red) {
+    for(const auto& off: cls) {
+      const Clause& cl = *alloc->ptr(off);
+      if (cl.freed) fail("freed clause in list, off: " + std::to_string(off));
+      if (cl.sz < 3) fail("short clause in long list", &cl);
+      if (cl.red != red) fail("red flag mismatch", &cl);
+      if (!watched.emplace(off, 0).second) fail("clause twice in lists", &cl);
+      for(uint32_t i = 0; i < cl.sz; i++) {
+        if (cl[i].var() == 0 || cl[i].var() > nVars()) fail("bad var in clause", &cl);
+        for(uint32_t j = i+1; j < cl.sz; j++)
+          if (cl[i].var() == cl[j].var()) fail("var twice in clause", &cl);
+      }
+    }
+  };
+  chk_list(long_irred_cls, false);
+  chk_list(long_red_cls, true);
+
+  all_lits(i) {
+    Lit const lit(i/2, i%2);
+    for(const auto& w: watches[lit].watch_list_) {
+      auto it = watched.find(w.ofs);
+      if (it == watched.end()) fail("watched clause not in lists, off: " + std::to_string(w.ofs));
+      const Clause& cl = *alloc->ptr(w.ofs);
+      uint32_t const bit = (cl[0] == lit) ? 1 : ((cl[1] == lit) ? 2 : 0);
+      if (bit == 0) fail("clause watched by lit " + lit_to_str(lit) + " not at pos 0/1", &cl);
+      if (it->second & bit) fail("clause watched twice by " + lit_to_str(lit), &cl);
+      it->second |= bit;
+      if (std::find(cl.begin(), cl.end(), w.blckLit) == cl.end())
+        fail("blocker " + lit_to_str(w.blckLit) + " not in clause", &cl);
+    }
+  }
+  for(const auto& [off, bits]: watched)
+    if (bits != 3) fail("clause not watched by both cl[0] and cl[1]", alloc->ptr(off));
+
+  std::map<std::tuple<uint32_t, uint32_t, bool>, int64_t> bin_bal;
+  all_lits(i) {
+    Lit const lit(i/2, i%2);
+    for(const auto& b: watches[lit].binaries) {
+      if (b.lit().var() == lit.var()) fail("binary on one var: " + lit_to_str(lit));
+      auto const lo = std::min(lit.raw(), b.lit().raw()), hi = std::max(lit.raw(), b.lit().raw());
+      bin_bal[{lo, hi, b.red()}] += (lit.raw() == lo) ? 1 : -1;
+    }
+  }
+  for(const auto& [k, bal]: bin_bal) if (bal != 0)
+    fail("binary watched asymmetrically (or red flags differ): "
+        + lit_to_str(Lit::toLit(std::get<0>(k))) + " " + lit_to_str(Lit::toLit(std::get<1>(k))));
+
+  if (qhead != trail.size()) fail("qhead not at end of trail");
+  for(uint32_t pos = 0; pos < trail.size(); pos++) {
+    Lit const l = trail[pos];
+    const auto& vd = var(l);
+    if (val(l) != T_TRI) fail("trail lit not true: " + lit_to_str(l));
+    if (vd.sublevel != pos) fail("sublevel != trail pos for " + lit_to_str(l));
+    if (vd.decision_level > dec_level()) fail("too high level: " + lit_to_str(l));
+    if (vd.decision_level == 0) continue;
+    if (vd.ante.isAClause()) {
+      if (!watched.count(vd.ante.as_cl())) fail("reason clause not in lists for " + lit_to_str(l));
+      const Clause& cl = *alloc->ptr(vd.ante.as_cl());
+      bool found = false;
+      for(const auto& l2: cl) {
+        if (l2 == l) {found = true; continue;}
+        if (val(l2) != F_TRI || var(l2).decision_level > vd.decision_level)
+          fail("bad reason clause for " + lit_to_str(l), &cl);
+      }
+      if (!found) fail("reason clause lacks " + lit_to_str(l), &cl);
+    } else if (vd.ante.isALit()) {
+      Lit const o = vd.ante.as_lit();
+      if (val(o) != F_TRI || var(o).decision_level > vd.decision_level)
+        fail("bad binary reason for " + lit_to_str(l));
+    }
+  }
+
+  // Full state: nothing unit, nothing conflicting.
+  all_lits(i) {
+    Lit const lit(i/2, i%2);
+    if (val(lit) != F_TRI) continue;
+    for(const auto& b: watches[lit].binaries)
+      if (val(b.lit()) != T_TRI) fail("binary unit/conflict: " + lit_to_str(lit) + " " + lit_to_str(b.lit()));
+  }
+  auto chk_prop = [&](const vector<ClauseOfs>& cls) {
+    for(const auto& off: cls) {
+      const Clause& cl = *alloc->ptr(off);
+      uint32_t undef = 0;
+      bool sat = false;
+      for(const auto& l: cl) { if (val(l) == T_TRI) sat = true; else if (val(l) == X_TRI) undef++; }
+      if (!sat && undef <= 1) fail("long clause unit/conflict", &cl);
+    }
+  };
+  chk_prop(long_irred_cls);
+  chk_prop(long_red_cls);
+
+  // After popping levels >= k, the lits before decision k's trail pos stay
+  // propagated. A false watch among them needs a true lit at level < k.
+  vector<uint32_t> pos_of_dec(dec_level()+2, trail.size());
+  for(int32_t k = 1; k <= dec_level(); k++) {
+    uint32_t const dv = decisions[k].var;
+    // The flipped decision may since have been implied at a lower level.
+    // Backtracking still starts the pop at its trail pos.
+    if (dv == 0 || values[Lit(dv, true)] == X_TRI) fail("decision var unassigned at level " + std::to_string(k));
+    pos_of_dec[k] = var_data[dv].sublevel;
+  }
+  for(int32_t k = 1; k <= dec_level()+1; k++) {
+    uint32_t const p = pos_of_dec[k];
+    for(uint32_t pos = 0; pos < p; pos++) if (var(trail[pos]).decision_level >= k)
+      fail("lit before decision " + std::to_string(k) + " has level >= k: " + lit_to_str(trail[pos]));
+    auto chk_cls = [&](const vector<ClauseOfs>& cls) {
+      for(const auto& off: cls) {
+        const Clause& cl = *alloc->ptr(off);
+        bool bad_watch = false;
+        for(uint32_t w = 0; w < 2; w++)
+          if (val(cl[w]) == F_TRI && var(cl[w]).sublevel < p) bad_watch = true;
+        if (!bad_watch) continue;
+        bool sat = std::any_of(cl.begin(), cl.end(), [&](Lit l) {
+            return val(l) == T_TRI && var(l).decision_level < k; });
+        if (!sat) fail("propagated false watch without true lit below level "
+            + std::to_string(k) + " (popping would miss a propagation)", &cl);
+      }
+    };
+    chk_cls(long_irred_cls);
+    chk_cls(long_red_cls);
+  }
+}
+
+// Same trail and reasons as before, and the irred formula is equivalent.
+void Counter::check_vivif_vs_snap(const VivifSnap& s) {
+  auto lit_to_str = [](Lit l) { std::ostringstream o; o << l; return o.str(); };
+  auto lits_to_str = [](const vector<Lit>& c) { std::ostringstream o; for(const auto& l: c) o << l << " "; return o.str(); };
+  auto same_ante = [](const Antecedent& a, const Antecedent& b) {
+    if (a.isNull() || b.isNull()) return a.isNull() && b.isNull();
+    if (a.isAClause() != b.isAClause()) return false;
+    return a.isAClause() ? a.as_cl() == b.as_cl() : a.as_lit() == b.as_lit();
+  };
+  auto fail = [&](const string& msg) {
+    cerr << "ERROR [check-vivif snap] " << msg << endl;
+    release_assert(false);
+  };
+  if (s.trail != trail) fail("trail changed");
+  for(uint32_t i = 0; i < trail.size(); i++) {
+    if (var(trail[i]).decision_level != s.levs[i]) fail("level changed: " + lit_to_str(trail[i]));
+    if (!same_ante(var(trail[i]).ante, s.antes[i])) fail("reason changed: " + lit_to_str(trail[i]));
+  }
+  VivifSnap const now = vivif_snap();
+  vector<vector<Lit>> added, removed;
+  std::set_difference(now.irred.begin(), now.irred.end(), s.irred.begin(), s.irred.end(),
+      std::back_inserter(added));
+  std::set_difference(s.irred.begin(), s.irred.end(), now.irred.begin(), now.irred.end(),
+      std::back_inserter(removed));
+  for(const auto& c: added) if (!is_implied(c)) fail("new irred clause not implied: " + lits_to_str(c));
+  vector<vector<Lit>> added_red;
+  std::set_difference(now.red.begin(), now.red.end(), s.red.begin(), s.red.end(),
+      std::back_inserter(added_red));
+  for(const auto& c: added_red) if (!is_implied(c)) fail("new red clause not implied: " + lits_to_str(c));
+  if (removed.empty()) return;
+  CMSat::SATSolver s2;
+  s2.new_vars(nVars()+1);
+  vector<CMSat::Lit> tmp;
+  for(const auto& c: now.irred) {
+    tmp.clear();
+    for(const auto& l: c) tmp.push_back(ganak_to_cms_lit(l));
+    s2.add_clause(tmp);
+  }
+  for(const auto& c: removed) {
+    tmp.clear();
+    for(const auto& l: c) tmp.push_back(~ganak_to_cms_lit(l));
+    if (s2.solve(&tmp) != CMSat::l_False) fail("removed irred clause not implied by the new formula: " + lits_to_str(c));
+  }
+}
+#endif
+
 // Returns TRUE if we can remove the clause
 bool Counter::vivify_cl(const ClauseOfs off) {
   SLOW_DEBUG_DO(for(auto& l: seen) assert(l == 0));
@@ -3138,18 +3821,20 @@ bool Counter::vivify_cl(const ClauseOfs off) {
   debug_print("vivifying cl offs: " << off);
   VERBOSE_DEBUG_DO(print_cl(cl));
 
-  v_tmp.push_back(v_tmp2[0]);
-  v_tmp.push_back(v_tmp2[1]);
+  // The clause itself is ignored, otherwise it would just propagate its own
+  // last literal. If nothing conflicts, every literal ends up false, so the
+  // clause itself is the conflict.
+  v_ignore = off;
   v_enqueue(v_tmp2[0].neg());
   v_enqueue(v_tmp2[1].neg());
   bool ret = v_propagate();
+  Lit true_lit = NOT_A_LIT;
   if (ret) {
     for(uint32_t i = 2; i < v_tmp2.size(); i++) {
       const auto& l = v_tmp2[i];
       debug_print("Vivif lit l: " << l << " val: " << val_to_str(v_val(l)));
-      if (v_val(l) == T_TRI) {v_tmp.push_back(l);break;}
+      if (v_val(l) == T_TRI) {true_lit = l; break;}
       if (v_val(l) == F_TRI) continue;
-      v_tmp.push_back(l);
       v_enqueue(l.neg());
       ret = v_propagate();
       if (!ret) {
@@ -3157,7 +3842,31 @@ bool Counter::vivify_cl(const ClauseOfs off) {
         break;
       }
     }
+    if (ret && true_lit == NOT_A_LIT) {
+      v_confl = Antecedent(off);
+      v_confl_lit = NOT_A_LIT;
+      v_confl_red = cl.red;
+    }
   }
+  for(const auto& l: v_tmp2) seen[l.raw()] = 1;
+  // The earliest true lit depends on the fewest decisions
+  if (true_lit != NOT_A_LIT && v_levs[true_lit.var()] == 1) {
+    for(uint32_t i = v_backtrack_to; i < v_trail.size(); i++)
+      if (seen[v_trail[i].raw()]) {true_lit = v_trail[i]; break;}
+  }
+  v_analyze_into_tmp(true_lit);
+  for(const auto& l: v_tmp2) seen[l.raw()] = 0;
+  if (v_sub.found && (cl.red || !v_sub.l0_red)) {
+    v_ignore = std::numeric_limits<ClauseOfs>::max();
+    v_backtrack();
+    v_del_subsumed(off);
+    return true;
+  }
+  v_ignore = std::numeric_limits<ClauseOfs>::max();
+  // A unit can't be added mid-search; keep it 2-long.
+  if (v_tmp.size() == 1) stats.vivif_unit_dropped++;
+  for(uint32_t i = 0; i < 2 && v_tmp.size() < 2; i++)
+    if (std::find(v_tmp.begin(), v_tmp.end(), v_tmp2[i]) == v_tmp.end()) v_tmp.push_back(v_tmp2[i]);
   v_backtrack();
   VERBOSE_DEBUG_DO(cout << "new vivified CL offs: " << off << endl; print_cl(v_tmp));
   uip_clause.clear();
@@ -3203,14 +3912,9 @@ bool Counter::vivify_cl(const ClauseOfs off) {
         // cannot propagate!
         assert(false);
       }
-      for(uint32_t v = 1; v < var_data.size(); v++) {
-        auto& vdat = var_data[v];
-        if (vdat.ante.isAClause() && vdat.ante.as_cl() == off) {
-          assert(v == cl[0].var() || v == cl[1].var());
-          Lit const other_lit = (v == cl[0].var()) ? cl[1] : cl[0];
-          vdat.ante = Antecedent(other_lit);
-        }
-      }
+      // Reasons are never vivified (they are currently_propagating).
+      SLOW_DEBUG_DO(for(const auto& l: trail)
+          assert(!(var(l).ante.isAClause() && var(l).ante.as_cl() == off)));
       alloc->clause_free(off);
       fun_ret = true;
     } else {
@@ -3226,6 +3930,7 @@ bool Counter::vivify_cl(const ClauseOfs off) {
     ret = v_propagate();
     assert(ret);
   } else {
+    if (removable != 0) stats.vivif_cl_rejected++;
     VERBOSE_DEBUG_DO(cout << "Can't vivify." << endl);
   }
 
@@ -3234,10 +3939,122 @@ bool Counter::vivify_cl(const ClauseOfs off) {
   return fun_ret;
 }
 
-void Counter::v_enqueue(const Lit l) {
+// Fills v_tmp with the clause lits whose (negated) decisions the conflict, or
+// the implication of true_lit, depends on. The candidate's lits must be marked
+// in seen; sets v_sub.
+void Counter::v_analyze_into_tmp(const Lit true_lit) {
+  v_tmp.clear();
+  v_sub = VSub();
+  bool in_cand = true;
+  bool l0_red = false;
+  auto visit = [&](const Lit l, bool mark) {
+    if (v_levs[l.var()] == 0) {
+      // Reason and conflict lits at level 0 are false
+      assert(v_val(l) == F_TRI);
+      l0_red |= v_l0_red[l.var()];
+      return;
+    }
+    if (!seen[l.raw()]) in_cand = false;
+    if (mark) v_seen[l.var()] = 1;
+  };
+  auto done_cl = [&](bool red, bool bin, ClauseOfs off, Lit a, Lit b) {
+    if (!v_sub.found && in_cand && conf.vivif_subs) {
+      v_sub.found = true;
+      v_sub.bin = bin;
+      v_sub.red = red;
+      v_sub.l0_red = l0_red;
+      v_sub.off = off;
+      v_sub.a = a;
+      v_sub.b = b;
+    }
+    in_cand = true;
+    l0_red = false;
+  };
+
+  if (true_lit != NOT_A_LIT) {
+    v_tmp.push_back(true_lit);
+    if (v_levs[true_lit.var()] == 1) v_seen[true_lit.var()] = 1;
+  } else if (v_confl.isAClause()) {
+    if (v_confl.as_cl() == v_ignore) {
+      for(const auto& l: *alloc->ptr(v_confl.as_cl()))
+        if (v_levs[l.var()] == 1) v_seen[l.var()] = 1;
+    } else {
+      for(const auto& l: *alloc->ptr(v_confl.as_cl())) visit(l, true);
+      done_cl(v_confl_red, false, v_confl.as_cl(), NOT_A_LIT, NOT_A_LIT);
+    }
+  } else {
+    visit(v_confl.as_lit(), true);
+    visit(v_confl_lit, true);
+    done_cl(v_confl_red, true, 0, v_confl.as_lit(), v_confl_lit);
+  }
+  for(uint32_t i = v_trail.size(); i-- > v_backtrack_to;) {
+    const Lit t = v_trail[i];
+    if (!v_seen[t.var()]) continue;
+    v_seen[t.var()] = 0;
+    const Antecedent& r = v_reasons[t.var()];
+    if (r.isNull()) {v_tmp.push_back(t.neg()); continue;}
+    visit(t, false);
+    if (r.isALit()) {
+      visit(r.as_lit(), true);
+      done_cl(v_reason_red[t.var()], true, 0, t, r.as_lit());
+    } else {
+      for(const auto& l: *alloc->ptr(r.as_cl())) if (l != t) visit(l, true);
+      done_cl(v_reason_red[t.var()], false, r.as_cl(), NOT_A_LIT, NOT_A_LIT);
+    }
+  }
+}
+
+// The candidate at off is subsumed by v_sub: delete it, and make v_sub irred if
+// the candidate was.
+void Counter::v_del_subsumed(const ClauseOfs off) {
+  Clause& cl = *alloc->ptr(off);
+  if (cl.red) stats.vivif_subs_red++;
+  else stats.vivif_subs_irred++;
+  if (v_sub.bin) {
+    if (!cl.red && v_sub.red) {
+      stats.vivif_subs_promoted++;
+      auto promote = [&](Lit x, Lit y) {
+        auto& bins = watches[x].binaries;
+        auto* it = std::find_if(bins.begin(), bins.end(),
+            [y](const BinCl& b) { return b.lit() == y && b.red(); });
+        assert(it != bins.end());
+        *it = BinCl(y, false);
+      };
+      promote(v_sub.a, v_sub.b);
+      promote(v_sub.b, v_sub.a);
+    }
+  } else {
+    Clause& d = *alloc->ptr(v_sub.off);
+    if (d.red) {
+      if (!cl.red) {
+        stats.vivif_subs_promoted++;
+        d.red = false;
+        v_promoted.push_back(v_sub.off);
+      } else {
+        d.update_lbd(cl.lbd);
+        d.used |= cl.used;
+        d.total_used += cl.total_used;
+      }
+    }
+  }
+  watches[cl[0]].del_c(off);
+  watches[cl[1]].del_c(off);
+  SLOW_DEBUG_DO(for(const auto& l: trail)
+      assert(!(var(l).ante.isAClause() && var(l).ante.as_cl() == off)));
+  alloc->clause_free(off);
+}
+
+void Counter::v_enqueue(const Lit l, Antecedent ante, bool red) {
   debug_print("v-enq: " << l << " lev: " << v_lev);
   assert(v_val(l) == X_TRI);
   v_levs[l.var()] = v_lev;
+  v_reasons[l.var()] = ante;
+  v_reason_red[l.var()] = red;
+  if (v_lev == 0) {
+    if (ante.isALit()) red |= v_l0_red[ante.as_lit().var()];
+    else if (ante.isAClause()) for(const auto& l2: *alloc->ptr(ante.as_cl())) if (l2 != l) red |= v_l0_red[l2.var()];
+    v_l0_red[l.var()] = red;
+  }
   v_trail.push_back(l);
   v_values[l] = T_TRI;
   v_values[l.neg()] = F_TRI;
@@ -3255,10 +4072,13 @@ bool Counter::v_propagate() {
       const auto& l = bincl.lit();
       if (v_val(l) == F_TRI) {
         debug_print("v Conflict from bin.");
+        v_confl = Antecedent(l);
+        v_confl_lit = plit;
+        v_confl_red = bincl.red();
         return false;
       }
       if (v_val(l) == X_TRI) {
-        v_enqueue(l);
+        v_enqueue(l, Antecedent(plit), bincl.red());
         debug_print("v Bin prop: " << l);
       }
     }
@@ -3284,6 +4104,7 @@ bool Counter::v_propagate() {
       if (v_val(it->blckLit) == T_TRI) { *it2++ = *it; continue; }
 
       const auto ofs = it->ofs;
+      if (ofs == v_ignore) { *it2++ = *it; continue; }
       Clause& c = *alloc->ptr(ofs);
       if (c[0] == plit) { std::swap(c[0], c[1]); }
       v_tout--;
@@ -3316,13 +4137,16 @@ bool Counter::v_propagate() {
         *it2++ = *it;
         if (v_val(c[0]) == F_TRI) {
           debug_print("v Conflicting state from norm cl offs: " << ofs);
+          v_confl = Antecedent(ofs);
+          v_confl_lit = NOT_A_LIT;
+          v_confl_red = c.red;
           ret = false;
           it++;
           break;
         }
         assert(v_val(c[0]) == X_TRI);
         debug_print("v prop long");
-        v_enqueue(c[0]);
+        v_enqueue(c[0], Antecedent(ofs), c.red);
       }
     }
     while(it != ws.end()) *it2++ = *it++;
@@ -4166,183 +4990,828 @@ void Counter::check_sat_solution() const {
   assert(good);
 }
 
+bool GANAK::buddy_enabled() {
 #ifdef BUDDY_ENABLED
-#define mybdd_or(a,l) \
-  do { \
-  if (!(l).sign()) tmp |= bdd_ithvar(vmap_rev[(l).var()]); \
-  else tmp |= bdd_nithvar(vmap_rev[(l).var()]); \
-  } while(0)
-
-bdd Counter::mybdd_two_or(Lit l, Lit r) {
-  auto to_bdd = [this](Lit lit) {
-    return !lit.sign() ? bdd_ithvar(vmap_rev[lit.var()]) : bdd_nithvar(vmap_rev[lit.var()]);
-  };
-  return bdd_or(to_bdd(l), to_bdd(r));
-}
-
-bool Counter::should_do_buddy_count() const {
-  const auto& d = decisions.at(dec_level()-1);
-  const Comp& c = comp_manager->get_super_comp(d);
-  if (c.nVars() >= 62 || c.nVars() <= 3 || c.num_long_cls() > conf.buddy_max_cls) {
-    /* cout << "vars: " << c->nVars() << " cls: " << c->numBinCls() + c->num_long_cls() << endl; */
-    return false;
-  }
   return true;
+#else
+  return false;
+#endif
 }
 
-bool Counter::do_buddy_count() {
-  stats.buddy_called++;
-  uint64_t cnt = buddy_count();
+#ifdef BUDDY_ENABLED
+namespace {
+int buddy_users = 0;
+bool buddy_out_of_nodes = false;
+DataAndStatistics* buddy_stats = nullptr;
 
-  debug_print("Buddy count: " << cnt);
-  if (cnt > 0) {
-    FF ff_cnt = std::make_unique<ArjunNS::FMpz>(mpz_class(cnt));
-    decisions.top().reset();
-    decisions.top().change_to_right_branch();
-    decisions.top().include_solution(ff_cnt);
-  } else {
-    decisions.top().mark_branch_unsat();
-    decisions.top().change_to_right_branch();
-    decisions.top().mark_branch_unsat();
-  }
-  return cnt > 0;
+void buddy_gbc_handler(int pre, bddGbcStat* s) {
+  if (pre || !buddy_stats) return;
+  buddy_stats->buddy_gc++;
+  buddy_stats->buddy_gc_time = (double)s->sumtime / CLOCKS_PER_SEC;
 }
 
-// TODO Yash's ideas:
-// * merge the BDDs in a tree-like manner
-// * Mate: tune bdd_setcacheratio
-// * need to use double bdd_satcountlnset(BDD r, BDD varset) to do projected counting
-//   --> NOTE: double needs to be changed to int64_t
-uint64_t Counter::buddy_count() {
-  const Lit top_lit = trail.back();
-  const uint32_t top_var = top_lit.var();
-  const auto& s = decisions.top();
-  auto const& sup_at = s.super_comp(); //TODO bad -- it doesn't take into account
-                                       //that it could have already fallen into pieces
-                                       //at current level
-  const auto& c = comp_manager->at(sup_at);
-  vmap.clear();
-  vmap_rev.resize(nVars()+1);
-
-  // variable mapping
-  uint32_t proj_end = 63;
-  bool proj = false;
-  for(uint32_t i = 0; i < c->nVars(); i++) {
-    const uint32_t var = c->vars_begin()[i];
-    assert(var == top_var || val(var) == X_TRI);
-    if (var >= indep_support_end && !proj) {
-      proj_end = i;
-      proj = true;
-    }
-    vmap.push_back(var);
-    vmap_rev[vmap[i]] = i;
+void buddy_err_handler(int e) {
+  if (e == BDD_NODENUM) {
+    buddy_out_of_nodes = true;
+    return;
   }
-  VERBOSE_DEBUG_DO(cout << "Vars in BDD: "; for(const auto& v: vmap) cout << v << " "; cout << endl);
-  debug_print("proj_end: " << proj_end << " indep_support_end: " << indep_support_end);
+  cerr << "ERROR: BuDDy: " << bdd_errstring(e) << endl;
+  exit(EXIT_FAILURE);
+}
 
-  // The final built bdd
-  uint32_t num_total = 0;
-  bdd fin;
-  bdd backup;
-
-  // Long clauses
-  uint32_t actual_long = 0;
-  const auto& ana = comp_manager->get_ana();
-  for (auto it_cl = c->cls_begin(); *it_cl != sentinel; it_cl++) {
-    auto idx = *it_cl;
-    debug_print("IDX: " << idx);
-    Lit const* cl = ana.get_idx_to_cl(idx);
-    VERBOSE_DEBUG_DO(cout << "Long cl." << endl;
-      for(Lit const* l = cl; *l != SENTINEL_LIT; l++) cout << *l << " ";
-      cout << endl);
-
-    auto tmp = bdd_false();
-    for(Lit const* l = cl; *l != SENTINEL_LIT; l++) {
-      assert(l->var() == top_var || val(*l) != T_TRI);
-      if (l->var() != top_var && val(*l) != X_TRI) continue;
-      mybdd_or(tmp, *l);
-    }
-    if (num_total % 2 == 0) backup = tmp;
-    else if (num_total == 1) fin = bdd_and(backup, tmp);
-    else fin &= bdd_and(backup, tmp);
-    num_total++;
-    actual_long++;
-  }
-
-  // Binary clauses
-  uint32_t actual_bin = 0;
-  for(const auto& v: vmap) for(bool sign : {false, true}) {
-    Lit l(v, sign);
-    if (v != top_var && val(l) != X_TRI) continue;
-    for(const auto& ws: watches[l].binaries) {
-      if (!ws.irred() || ws.lit() < l) continue;
-      if (ws.lit().var() != top_var && val(ws.lit()) == T_TRI) continue;
-      SLOW_DEBUG_DO(assert(
-            ws.lit().var() == top_var ||
-            val(ws.lit()) == X_TRI)); // otherwise would have propagated/conflicted
-
-      const auto tmp = mybdd_two_or(l, ws.lit());
-      if (num_total % 2 == 0) backup = tmp;
-      else if (num_total == 1) fin = bdd_and(backup, tmp);
-      else fin &= bdd_and(backup, tmp);
-      num_total++;
-      actual_bin++;
-
-      debug_print("bin cl: " << l << " " << ws.lit() << " 0");
-    }
-  }
-  if (num_total == 0) fin = bdd_true();
-  else if (num_total == 1) fin = backup;
-  else if (num_total % 2 == 1) fin = bdd_and(backup, fin);
-
-  stats.buddy_num_bin_cls += actual_bin;
-  stats.buddy_num_long_cls += actual_long;
-  stats.buddy_num_vars += vmap.size();
-  stats.buddy_max_bin_cls = std::max<uint64_t>(actual_bin, stats.buddy_max_bin_cls);
-  stats.buddy_max_long_cls = std::max<uint64_t>(actual_long, stats.buddy_max_long_cls);
-  stats.buddy_max_num_vars = std::max<uint64_t>(vmap.size(), stats.buddy_max_num_vars);
-
-  VERBOSE_DEBUG_DO(
-  if (actual_long != c->num_long_cls()) {
-    cout << "WARN: numlong: " << c->num_long_cls() << " actual long: " << actual_long << endl;
-  });
-  /* cout << "bin cls: " << actual_bin << " long cls: " << actual_long << " vars: " << vmap.size() << endl; */
-
-  assert(c->num_long_cls() == actual_long);
-
-#ifdef VERBOSE_DEBUG
-  std::stringstream fname;
-  fname << "bdd-" << stats.buddy_called << ".dot";
-  bdd_fnprintdot(fname.str().c_str(), fin, proj_end);
-  debug_print("BDD written to: " << fname.str());
+}
 #endif
 
-  // Trick: when all is projected, we can set 64, and then subtract. This is
-  // more generic. Otherwise, bdd cache will not match if we set the correct value
-  // This way, we are more generic on non-projected, and can still use it on projected
-  uint64_t cnt;
-  if (proj_end == 63)
-    cnt = bdd_satcount_i64(fin, proj_end)>>(63-vmap.size());
-  else
-    cnt = bdd_satcount_i64(fin, proj_end);
-  VERBOSE_DEBUG_DO(
-  cout << "cnt: " << cnt << endl;
-  cout << "num bin cls: " << actual_bin << endl;
-  cout << "num long cls: " << actual_long << endl;
-  cout << "----------------------------------------------" << endl);
-  stats.buddy_unsat += cnt == 0;
+// Count the cache miss selected by the parent with a BDD instead of branching
+// on it. Returns true if the component was counted.
+bool Counter::try_buddy() {
+  buddy_pending_bucket = -1;
+  auto& parent = decisions.top();
+  const auto index = parent.curr_remain_comp();
+  const Comp& comp = *comp_manager->at(index);
+  const uint32_t n = comp.nVars();
+  if (n <= 3 || n >= 62 || comp.num_long_cls() > conf.buddy_max_cls) return false;
+  if (compiler->active()) return false;
+  // no var to count: the SAT oracle path handles it
+  if (comp.vars_begin()[0] >= indep_support_end) return false;
+#ifdef BUDDY_ENABLED
+  if (buddy_field_path < 0)
+    buddy_field_path = weighted() || !dynamic_cast<const ArjunNS::FMpz*>(two.get());
+  if (conf.buddy_global && bdd_varnum() < (int)nVars()+1) {
+    // the var nodes are permanent: keep the budget for the BDDs themselves
+    bdd_setmaxnodenum(std::max(conf.buddy_max_nodes, 1000) + 2*((int)nVars()+1) + 2);
+    bdd_setvarnum((int)nVars()+1);
+  }
+  buddy_stats = &stats;
+  const int b = DataAndStatistics::buddy_bucket(n);
+  auto& bs = stats.buddy_b[b];
+  bs.seen++;
+  // after a give-up, its children usually give up too: back off per size bucket
+  if (buddy_skip[b] > 0) {
+    buddy_skip[b]--;
+    bs.backoff_skipped++;
+    stats.buddy_backoff_skipped++;
+    return false;
+  }
+  if (conf.buddy_cost_model && !buddy_cm_pick(b)) {
+    bs.cm_dpll++;
+    stats.buddy_cm_dpll++;
+    buddy_pending_bucket = b; // decide_lit records where this comp's branching starts
+    return false;
+  }
 
-  return cnt;
+  // getrusage() per call was 8% of a BuDDy-heavy run
+  const auto start = std::chrono::steady_clock::now();
+  bddCacheStat cs;
+  bdd_cachestats(&cs);
+  const uint64_t op_miss_before = cs.opMiss;
+  bddStat ks;
+  bdd_stats(&ks);
+  const long produced_before = ks.produced;
+  const uint64_t work_before = buddy_work_now();
+  const auto wv_before = stats.work_vec();
+  stats.buddy_called++;
+  bs.called++;
+  bs.long_cls += comp.num_long_cls();
+  FF count;
+  bool unsat = false;
+  uint32_t nodes = 0;
+  uint32_t cut = 0;
+  const BuddyOutcome out = buddy_count(comp, count, unsat, nodes, cut);
+  bdd_stats(&ks);
+  stats.work_bdd_produced += ks.produced - produced_before;
+  stats.work_bdd_lits += buddy_lits.size() + n;
+  bdd_cachestats(&cs);
+  const uint64_t work = cs.opMiss - op_miss_before;
+  stats.buddy_op_hit = cs.opHit;
+  stats.buddy_op_miss = cs.opMiss;
+  stats.buddy_unique_hit = cs.uniqueHit;
+  stats.buddy_unique_miss = cs.uniqueMiss;
+  stats.buddy_work += work;
+  bs.work += work;
+  bs.cut_sum += cut;
+  const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  stats.buddy_time += t;
+  bs.time += t;
+  const uint64_t cm_cost = buddy_work_now() - work_before;
+  const auto wv_after = stats.work_vec();
+  for (int i = 0; i < DataAndStatistics::nwork; i++) bs.buddy_w[i] += wv_after[i] - wv_before[i];
+  if (out != BuddyOutcome::cut && out != BuddyOutcome::declined) {
+    const int cb = std::min<int>(cut/4, DataAndStatistics::buddy_ncuts-1);
+    stats.buddy_cut_calls[cb]++;
+    stats.buddy_cut_work[cb] += work;
+    if (out == BuddyOutcome::gave_up) stats.buddy_cut_gave_up[cb]++;
+  }
+  switch (out) {
+    case BuddyOutcome::counted:
+      stats.buddy_time_counted += t;
+      if (buddy_misses[b] > 0) buddy_misses[b]--;
+      if (conf.buddy_cost_model) buddy_cm_buddy_sample(b, cm_cost, false);
+      break;
+    case BuddyOutcome::gave_up:
+      stats.buddy_time_gave_up += t;
+      stats.buddy_gave_up++;
+      bs.gave_up++;
+      if (conf.buddy_cost_model) buddy_cm_buddy_sample(b, cm_cost, true);
+      if (conf.buddy_backoff) {
+        buddy_misses[b] = std::min(12u, buddy_misses[b]+1);
+        buddy_skip[b] = (1u << buddy_misses[b]) - 1;
+      }
+      return false;
+    case BuddyOutcome::cut:
+      stats.buddy_cut_skipped++;
+      bs.cut_skipped++;
+      return false;
+    case BuddyOutcome::declined:
+      stats.buddy_declined++;
+      return false;
+  }
+  stats.buddy_counted++;
+  bs.counted++;
+  bs.bdd_nodes += nodes;
+  stats.buddy_unsat += unsat;
+  // the integer path fills buddy_int_count, which the cache copies
+  const FF& cnt = buddy_field_path ? count : buddy_int_count;
+  if (conf.do_use_cache) comp_manager->save_count(index, cnt);
+  // weighted, a zero count need not be UNSAT: count_loop's zero-branch SAT check sorts it out
+  if (!unsat) parent.include_solution(cnt);
+  else parent.mark_branch_unsat();
+  parent.next_unproc_comp();
+  return true;
+#else
+  return false;
+#endif
+}
+
+#ifdef BUDDY_ENABLED
+// The cost model: per size bucket, the expected cost of trying BuDDy (its work,
+// plus branching after a give-up) against the measured cost of branching.
+// Both in the calibrated work units of buddy_work_now(), so the choice is
+// deterministic. Every 32nd pick goes the other way to keep both estimates
+// fresh; after a bucket's first 4096 every 256th, or rarer, to keep that
+// under --buddyexplorecost per mille of the bucket's work.
+static void cm_update(double& avg, const uint64_t n, const double x) {
+  avg += (x - avg) / (double)std::min<uint64_t>(n, 16);
+}
+
+bool Counter::buddy_cm_pick(const int b) {
+  auto& r = buddy_cm[b];
+  auto& bs = stats.buddy_b[b];
+  r.picks++;
+  if (r.buddy_n < 8) return true;
+  if (r.dpll_n < 8) return r.picks & 1;
+  const double eb = bs.est_buddy + bs.est_giveup * bs.est_dpll;
+  bool pick = eb < bs.est_dpll;
+  uint64_t every = (r.picks < 4096) ? 32 : 256;
+  // exploring the loser costs (ratio-1)/every of the bucket's work: keep that
+  // under --buddyexplorecost per mille
+  if (r.picks >= 4096 && conf.buddy_explore_cost) {
+    const double lo = std::max(std::min(eb, bs.est_dpll), 1.0);
+    const double ratio = std::max(eb, bs.est_dpll) / lo;
+    every = std::max<uint64_t>(every, (uint64_t)std::min(ratio * 1000.0 / (double)conf.buddy_explore_cost, (double)(1 << 20)));
+  }
+  if (r.picks % every == 0) pick = !pick;
+  return pick;
+}
+
+void Counter::buddy_cm_buddy_sample(const int b, const uint64_t work, const bool gave_up) {
+  auto& r = buddy_cm[b];
+  auto& bs = stats.buddy_b[b];
+  r.buddy_n++;
+  cm_update(bs.est_buddy, r.buddy_n, (double)work);
+  cm_update(bs.est_giveup, r.buddy_n, gave_up ? 1.0 : 0.0);
+}
+
+void Counter::buddy_cm_dpll_sample(const StackLevel& lev) {
+  const int b = lev.buddy_bucket;
+  auto& r = buddy_cm[b];
+  auto& bs = stats.buddy_b[b];
+  const double cost = (double)(buddy_work_now() - lev.buddy_work_start);
+  r.dpll_n++;
+  bs.dpll_samples++;
+  bs.dpll_work += cost;
+  const auto& snap = buddy_snap[decisions.size()-1];
+  const auto now = stats.work_vec();
+  for (int i = 0; i < DataAndStatistics::nwork; i++) bs.dpll_w[i] += now[i] - snap.w[i];
+  bs.dpll_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - snap.t).count();
+  cm_update(bs.est_dpll, r.dpll_n, cost);
 }
 #else
-bool Counter::should_do_buddy_count() const { // NOLINT(readability-convert-member-functions-to-static)
-  cerr << "ERROR: you must recompile with buddy enabled for BDD counting to work" << endl;
-  exit(EXIT_FAILURE);
-  return false;
+void Counter::buddy_cm_dpll_sample(const StackLevel&) {}
+#endif
+
+#ifdef BUDDY_ENABLED
+// Levels for the comp's local vars 0..n-1 (the comp's order: indep vars first).
+// --buddyorder 2: min-degree elimination order on the primal graph, the first
+// eliminated var at the bottom. Non-indep vars are eliminated first, so they
+// stay below every indep var, as the projected satcount needs.
+void Counter::buddy_order(const uint32_t n, const uint32_t num_indep) {
+  buddy_level.resize(n);
+  if (conf.buddy_global) {
+    // one level per var for the whole run, so BDDs of different comps share
+    // nodes and operator cache entries
+    const uint32_t* vars = comp_manager->at(decisions.top().curr_remain_comp())->vars_begin();
+    if (conf.buddy_global == 2 && buddy_glevel.empty()) buddy_global_gravity();
+    for (uint32_t i = 0; i < n; i++)
+      buddy_level[i] = (conf.buddy_global == 2) ? buddy_glevel[vars[i]] : (int)vars[i];
+    return;
+  }
+  if (conf.buddy_order < 2) {
+    for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)i;
+    return;
+  }
+  if (conf.buddy_order == 3) {
+    buddy_order_gravity(n, num_indep, conf.buddy_gravity_iters);
+    return;
+  }
+  if (conf.buddy_order == 4) {
+    buddy_order_select(n, num_indep);
+    return;
+  }
+  std::array<uint64_t, 64> adj{};
+  for (size_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    uint64_t mask = 0;
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) mask |= 1ULL << buddy_lits[k].var();
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) adj[buddy_lits[k].var()] |= mask;
+  }
+  const uint64_t all = (n == 64) ? ~0ULL : ((1ULL << n) - 1);
+  const uint64_t indep_mask = (num_indep == 64) ? ~0ULL : ((1ULL << num_indep) - 1);
+  uint64_t alive = all;
+  for (uint32_t pos = 0; pos < n; pos++) {
+    const uint64_t cands = (alive & ~indep_mask) ? (alive & ~indep_mask) : alive;
+    uint32_t best = 64;
+    int best_deg = INT_MAX;
+    for (uint64_t m = cands; m; m &= m-1) {
+      const uint32_t v = std::countr_zero(m);
+      const int deg = std::popcount(adj[v] & alive);
+      if (deg < best_deg) { best_deg = deg; best = v; }
+    }
+    const uint64_t nb = adj[best] & alive & ~(1ULL << best);
+    for (uint64_t m = nb; m; m &= m-1) adj[std::countr_zero(m)] |= nb;
+    alive &= ~(1ULL << best);
+    buddy_level[best] = (int)(n-1-pos);
+  }
 }
-bool Counter::do_buddy_count() { // NOLINT(readability-convert-member-functions-to-static)
-  cerr << "ERROR: you must recompile with buddy enabled for BDD counting to work" << endl;
-  exit(EXIT_FAILURE);
+
+// The gravity order over the whole formula, once: the global levels of --buddyglobal 2.
+// Indep vars stay above non-indep ones, as the projected satcount needs.
+void Counter::buddy_global_gravity() {
+  const uint32_t nv = nVars()+1;
+  vector<uint32_t> lits;
+  vector<uint32_t> start{0};
+  const auto& ana = comp_manager->get_ana();
+  for (uint32_t id = 1; id < ana.get_max_clid(); id++) {
+    for (const Lit l : ana.long_cl_lits(id)) lits.push_back(l.var());
+    start.push_back(lits.size());
+  }
+  for (uint32_t v = 1; v < nv; v++) {
+    const Lit l(v, false);
+    for (const Lit lit : {l, l.neg()})
+      for (const auto& w : watches[lit].binaries) {
+        if (!w.irred() || w.lit() < lit) continue;
+        lits.push_back(v);
+        lits.push_back(w.lit().var());
+        start.push_back(lits.size());
+      }
+  }
+  const uint32_t num_cls = start.size()-1;
+  vector<double> pos(nv), sum(nv);
+  vector<uint32_t> nocc(nv), ord(nv-1);
+  vector<int> rank(nv);
+  for (uint32_t v = 0; v < nv; v++) { pos[v] = v; rank[v] = (int)v; }
+  auto span = [&]() {
+    uint64_t tot = 0;
+    for (uint32_t c = 0; c < num_cls; c++) {
+      int lo = INT_MAX, hi = 0;
+      for (uint32_t k = start[c]; k < start[c+1]; k++) {
+        lo = std::min(lo, rank[lits[k]]);
+        hi = std::max(hi, rank[lits[k]]);
+      }
+      tot += hi-lo;
+    }
+    return tot;
+  };
+  buddy_glevel.assign(nv, 0);
+  auto take = [&]() { for (uint32_t v = 1; v < nv; v++) buddy_glevel[v] = rank[v]-1; };
+  std::iota(ord.begin(), ord.end(), 1);
+  // var ids already put the indep vars first
+  take();
+  uint64_t best = span();
+  const uint64_t span0 = best;
+  uint32_t no_gain = 0;
+  uint32_t iters = 0;
+  for (; iters < conf.buddy_gravity_iters && no_gain < 2; iters++) {
+    std::fill(sum.begin(), sum.end(), 0.0);
+    std::fill(nocc.begin(), nocc.end(), 0);
+    for (uint32_t c = 0; c < num_cls; c++) {
+      double cog = 0;
+      for (uint32_t k = start[c]; k < start[c+1]; k++) cog += pos[lits[k]];
+      cog /= (start[c+1]-start[c]);
+      for (uint32_t k = start[c]; k < start[c+1]; k++) { sum[lits[k]] += cog; nocc[lits[k]]++; }
+    }
+    for (uint32_t v = 1; v < nv; v++) if (nocc[v]) pos[v] = sum[v]/nocc[v];
+    std::stable_sort(ord.begin(), ord.end(), [&](uint32_t a, uint32_t b) {
+      const bool pa = a >= opt_indep_support_end, pb = b >= opt_indep_support_end;
+      if (pa != pb) return pb;
+      return pos[a] < pos[b];
+    });
+    for (uint32_t r = 0; r < nv-1; r++) { rank[ord[r]] = (int)r+1; pos[ord[r]] = r+1; }
+    const uint64_t s = span();
+    if (s < best) { best = s; no_gain = 0; take(); }
+    else no_gain++;
+  }
+  verb_print(1, "[buddy] global gravity order over " << nv-1 << " vars, " << num_cls
+    << " cls: span " << span0 << " -> " << best << " in " << iters << " iters");
+}
+
+// The gravity order (FORCE, Aloul, Markov, Sakallah 2003): move every var to
+// the mean position (center of gravity) of the clauses it is in, starting from
+// the var id order; keep the order with the smallest total clause span. Indep
+// vars stay above non-indep ones.
+void Counter::buddy_order_gravity(const uint32_t n, const uint32_t num_indep, const uint32_t max_iters) {
+  const uint32_t num_cls = buddy_cl_start.size()-1;
+  std::array<double, 64> pos;
+  std::array<double, 64> sum;
+  std::array<uint32_t, 64> nocc;
+  std::array<uint32_t, 64> ord;
+  std::array<int, 64> rank;
+  for (uint32_t i = 0; i < n; i++) { pos[i] = i; rank[i] = (int)i; }
+  for (uint32_t i = 0; i < n; i++) buddy_level[i] = (int)i;
+  uint64_t best = std::numeric_limits<uint64_t>::max();
+  uint32_t no_gain = 0;
+  // Each pass measures the span of the current order (pos is its rank) and
+  // gathers the clauses' centres of gravity for the next one
+  for (uint32_t iter = 0; ; iter++) {
+    uint64_t span = 0;
+    for (uint32_t i = 0; i < n; i++) { sum[i] = 0; nocc[i] = 0; }
+    for (uint32_t c = 0; c < num_cls; c++) {
+      double cog = 0;
+      int lo = INT_MAX, hi = 0;
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+        const uint32_t v = buddy_lits[k].var();
+        cog += pos[v];
+        lo = std::min(lo, rank[v]);
+        hi = std::max(hi, rank[v]);
+      }
+      span += hi-lo;
+      cog /= (buddy_cl_start[c+1]-buddy_cl_start[c]);
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+        sum[buddy_lits[k].var()] += cog;
+        nocc[buddy_lits[k].var()]++;
+      }
+    }
+    if (span < best) {
+      best = span;
+      no_gain = 0;
+      for (uint32_t i = 0; i < n; i++) buddy_level[i] = rank[i];
+    } else no_gain++;
+    if (iter == max_iters || no_gain >= 2) break;
+    for (uint32_t i = 0; i < n; i++) {
+      if (nocc[i]) pos[i] = sum[i]/nocc[i];
+      ord[i] = i;
+    }
+    // stable_sort's merge allocated a buffer every call: the index tie-break
+    // gives the same order
+    std::sort(ord.begin(), ord.begin()+n, [&](uint32_t a, uint32_t b) {
+      const bool pa = a >= num_indep, pb = b >= num_indep;
+      if (pa != pb) return pb;
+      if (pos[a] != pos[b]) return pos[a] < pos[b];
+      return a < b;
+    });
+    for (uint32_t r = 0; r < n; r++) { rank[ord[r]] = (int)r; pos[ord[r]] = r; }
+  }
+}
+
+double Counter::buddy_order_score(const uint32_t n, const std::array<int, 64>& lev) const {
+  // BDD width at a level is at most 2^(vars above with a binary clause
+  // reaching below + long clauses crossing it): a long clause needs one bit
+  std::array<int, 66> diff{};
+  std::array<int, 64> lastb;
+  for (uint32_t v = 0; v < n; v++) lastb[v] = lev[v];
+  for (uint32_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    const uint32_t b = buddy_cl_start[c], e = buddy_cl_start[c+1];
+    if (e-b == 2) {
+      const uint32_t x = buddy_lits[b].var(), y = buddy_lits[b+1].var();
+      lastb[x] = std::max(lastb[x], lev[y]);
+      lastb[y] = std::max(lastb[y], lev[x]);
+      continue;
+    }
+    int lo = INT_MAX, hi = 0;
+    for (uint32_t k = b; k < e; k++) {
+      lo = std::min(lo, lev[buddy_lits[k].var()]);
+      hi = std::max(hi, lev[buddy_lits[k].var()]);
+    }
+    diff[lo+1]++;
+    diff[hi+1]--;
+  }
+  for (uint32_t v = 0; v < n; v++)
+    if (lastb[v] > lev[v]) { diff[lev[v]+1]++; diff[lastb[v]+1]--; }
+  double score = 0;
+  int h = diff[0];
+  for (uint32_t i = 1; i < n; i++) { h += diff[i]; score += std::ldexp(1.0, h); }
+  return score;
+}
+
+uint64_t Counter::buddy_order_span(const uint32_t) const {
+  uint64_t span = 0;
+  for (uint32_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    int lo = INT_MAX, hi = 0;
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+      lo = std::min(lo, buddy_level[buddy_lits[k].var()]);
+      hi = std::max(hi, buddy_level[buddy_lits[k].var()]);
+    }
+    span += hi-lo;
+  }
+  return span;
+}
+
+// --buddyorder 4: the gravity order, and, unless long clauses dominate, a greedy
+// top-down order that keeps the frontier small: the vars above a level with a
+// binary clause reaching below, plus the long clauses crossing it (one bit
+// each); the BDD's width grows like 2 to that. The order with the smaller
+// buddy_order_score wins. The gravity levels break the greedy's ties; indep vars
+// stay on top.
+void Counter::buddy_order_select(const uint32_t n, const uint32_t num_indep) {
+  buddy_order_gravity(n, num_indep, conf.buddy_gravity_iters);
+  const uint32_t num_cls = buddy_cl_start.size()-1;
+  uint32_t long_lits = 0, num_long = 0;
+  for (uint32_t c = 0; c < num_cls; c++) {
+    const uint32_t len = buddy_cl_start[c+1]-buddy_cl_start[c];
+    if (len > 2) { long_lits += len; num_long++; }
+  }
+  if (n < conf.buddy_order_min_vars || long_lits > n || num_long > 64) return;
+
+  std::array<int, 64> gravity_lev, gh;
+  for (uint32_t v = 0; v < n; v++) gravity_lev[v] = buddy_level[v];
+  std::array<uint64_t, 64> bnb{}, lmem{};
+  std::array<int, 64> unb{}, lleft{}, lsize{};
+  uint32_t li = 0;
+  for (uint32_t c = 0; c < num_cls; c++) {
+    const uint32_t b = buddy_cl_start[c], e = buddy_cl_start[c+1];
+    if (e-b == 2) {
+      const uint32_t x = buddy_lits[b].var(), y = buddy_lits[b+1].var();
+      bnb[x] |= 1ULL << y;
+      bnb[y] |= 1ULL << x;
+      continue;
+    }
+    for (uint32_t k = b; k < e; k++) lmem[buddy_lits[k].var()] |= 1ULL << li;
+    lsize[li] = lleft[li] = (int)(e-b);
+    li++;
+  }
+  for (uint32_t v = 0; v < n; v++) unb[v] = std::popcount(bnb[v]);
+  const uint64_t all = (1ULL << n) - 1;
+  const uint64_t indep = (num_indep >= 64) ? ~0ULL : ((1ULL << num_indep) - 1);
+  uint64_t placed = 0, one_left = 0;
+  for (uint32_t step = 0; step < n; step++) {
+    const uint64_t unpl = all & ~placed;
+    const uint64_t cands = (unpl & indep) ? (unpl & indep) : unpl;
+    uint32_t best = 64;
+    int bd = INT_MAX, bt = INT_MAX, bl = INT_MAX;
+    for (uint64_t x = cands; x; x &= x-1) {
+      const uint32_t u = std::countr_zero(x);
+      int d = (unb[u] > 0) - std::popcount(bnb[u] & one_left);
+      for (uint64_t m = lmem[u]; m; m &= m-1) {
+        const int l = std::countr_zero(m);
+        d += (lleft[l] == lsize[l]) - (lleft[l] == 1);
+      }
+      const int tie = -std::popcount(bnb[u] & placed);
+      if (d < bd || (d == bd && (tie < bt || (tie == bt && gravity_lev[u] < bl)))) {
+        bd = d; bt = tie; bl = gravity_lev[u]; best = u;
+      }
+    }
+    placed |= 1ULL << best;
+    gh[best] = (int)step;
+    if (unb[best] == 1) one_left |= 1ULL << best;
+    for (uint64_t m = bnb[best]; m; m &= m-1) {
+      const uint32_t w = std::countr_zero(m);
+      unb[w]--;
+      if ((placed >> w) & 1) {
+        if (unb[w] == 1) one_left |= 1ULL << w;
+        else one_left &= ~(1ULL << w);
+      }
+    }
+    for (uint64_t m = lmem[best]; m; m &= m-1) lleft[std::countr_zero(m)]--;
+  }
+  stats.work_bdd_lits += n*n/8;
+
+  const double fs = buddy_order_score(n, gravity_lev);
+  const double gs = buddy_order_score(n, gh);
+  if (gs > fs) return;
+  const uint64_t gravity_span = buddy_order_span(n);
+  for (uint32_t v = 0; v < n; v++) buddy_level[v] = gh[v];
+  if (gs == fs && buddy_order_span(n) >= gravity_span)
+    for (uint32_t v = 0; v < n; v++) buddy_level[v] = gravity_lev[v];
+}
+
+// The comp's count in the field, for weighted counting or any field but the
+// integers. Over the vars of the first `counted` ranks, each with its literal
+// weights (1 if unweighted); a var a path skips counts w(v)+w(-v). The vars
+// below are projected away: every node of a reduced BDD but bddfalse is
+// satisfiable, so they count 1. Ranks: buddy_rank (by level, the terminals'
+// level ranked n) and buddy_var_of_rank, as buddy_count sets them.
+FF Counter::buddy_field_count(const int root, const uint32_t counted) {
+  buddy_fcounted = counted;
+  if (buddy_fone == nullptr) { buddy_fone = fg->one(); buddy_fzero = fg->zero(); }
+  const size_t table = bdd_getallocnum();
+  if (buddy_fmemo.size() < table) {
+    buddy_fmemo.resize(table);
+    buddy_fstamp.resize(table, 0);
+  }
+  if (++buddy_fcur == 0) {
+    std::fill(buddy_fstamp.begin(), buddy_fstamp.end(), 0);
+    std::fill(buddy_skipw_stamp.begin(), buddy_skipw_stamp.end(), 0);
+    buddy_fcur = 1;
+  }
+  for (uint32_t r = 0; r < counted; r++) {
+    FF& sw = buddy_sw[r];
+    if (weighted()) {
+      const uint32_t v = buddy_var_of_rank[r];
+      if (sw == nullptr) sw = get_weight(Lit(v, false))->dup();
+      else *sw = *get_weight(Lit(v, false));
+      *sw += *get_weight(Lit(v, true));
+    } else if (sw == nullptr) sw = two->dup();
+  }
+  FF ret = buddy_skip_prod(0, std::min<uint32_t>(buddy_frank(root), counted))->dup();
+  if (root == 0) ret->set_zero();
+  else *ret *= *buddy_frec(root, 0);
+  return ret;
+}
+
+int Counter::buddy_frank(const int node) const {
+  if (node < 2) return (int)buddy_var_of_rank.size();
+  return buddy_rank[bdd_var(node)];
+}
+
+// The product of w(v)+w(-v) over the vars of ranks [a, b)
+const CMSat::Field* Counter::buddy_skip_prod(const uint32_t a, const uint32_t b) {
+  if (a >= b) return buddy_fone.get();
+  const size_t at = a*65 + b;
+  if (buddy_skipw_stamp[at] == buddy_fcur) return buddy_skipw[at].get();
+  const CMSat::Field* prev = buddy_skip_prod(a, b-1);
+  FF& slot = buddy_skipw[at];
+  if (slot == nullptr) slot = prev->dup();
+  else *slot = *prev;
+  *slot *= *buddy_sw[b-1];
+  stats.work_bdd_fops += 2;
+  buddy_skipw_stamp[at] = buddy_fcur;
+  return slot.get();
+}
+
+const CMSat::Field* Counter::buddy_frec(const int node, const uint32_t depth) {
+  if (node == 0) return buddy_fzero.get();
+  if (node == 1) return buddy_fone.get();
+  const int r = buddy_rank[bdd_var(node)];
+  if (r >= (int)buddy_fcounted) return buddy_fone.get();
+  if (buddy_fstamp[node] == buddy_fcur) return buddy_fmemo[node].get();
+  FF& scratch = buddy_fscratch[depth];
+  if (scratch == nullptr) scratch = fg->zero();
+  FF& slot = buddy_fmemo[node];
+  if (slot == nullptr) slot = fg->zero();
+  else slot->set_zero();
+  const uint32_t v = buddy_var_of_rank[r];
+  for (const bool sign : {false, true}) {
+    const int child = sign ? bdd_high(node) : bdd_low(node);
+    if (child == 0) continue;
+    const CMSat::Field* c = buddy_frec(child, depth+1);
+    *scratch = *c;
+    *scratch *= *buddy_skip_prod(r+1, std::min<uint32_t>(buddy_frank(child), buddy_fcounted));
+    if (weighted()) *scratch *= *get_weight(Lit(v, sign));
+    *slot += *scratch;
+    stats.work_bdd_fops += 4;
+  }
+  buddy_fstamp[node] = buddy_fcur;
+  return slot.get();
+}
+
+// The order's cut width: the most vars above a cut that share a clause with a
+// var below it. A BDD level has at most 2^cut nodes, so it predicts blow-ups
+// before anything is built.
+uint32_t Counter::buddy_cut_width(const uint32_t n) {
+  std::array<int, 64> rank;
+  if (conf.buddy_global) {
+    buddy_by_level.resize(n);
+    std::iota(buddy_by_level.begin(), buddy_by_level.end(), 0);
+    std::sort(buddy_by_level.begin(), buddy_by_level.end(),
+        [&](uint32_t a, uint32_t b) { return buddy_level[a] < buddy_level[b]; });
+    for (uint32_t r = 0; r < n; r++) rank[buddy_by_level[r]] = (int)r;
+  } else for (uint32_t i = 0; i < n; i++) rank[i] = buddy_level[i];
+  std::array<int, 64> reach;
+  for (uint32_t i = 0; i < n; i++) reach[i] = rank[i];
+  for (size_t c = 0; c+1 < buddy_cl_start.size(); c++) {
+    int hi = 0;
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) hi = std::max(hi, rank[buddy_lits[k].var()]);
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+      int& r = reach[buddy_lits[k].var()];
+      r = std::max(r, hi);
+    }
+  }
+  std::array<int, 65> diff{};
+  for (uint32_t i = 0; i < n; i++) if (reach[i] > rank[i]) { diff[rank[i]]++; diff[reach[i]]--; }
+  int run = 0, best = 0;
+  for (uint32_t r = 0; r < n; r++) { run += diff[r]; best = std::max(best, run); }
+  return (uint32_t)best;
+}
+
+Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& unsat, uint32_t& nodes, uint32_t& cut) {
+  const uint32_t n = comp.nVars();
+  const uint32_t* vars = comp.vars_begin();
+  vmap_rev.resize(nVars()+1);
+  uint32_t num_indep = n;
+  for (uint32_t i = 0; i < n; i++) {
+    if (val(vars[i]) != X_TRI) {
+      return BuddyOutcome::declined;
+    }
+    if (vars[i] >= opt_indep_support_end && num_indep == n) num_indep = i;
+    vmap_rev[vars[i]] = i;
+  }
+  auto local = [&](const uint32_t v) {
+    const uint32_t i = vmap_rev[v];
+    return (i < n && vars[i] == v) ? (int)i : -1;
+  };
+
+  // The comp's clauses over local vars. Unassigned lits only.
+  buddy_lits.clear();
+  buddy_cl_start.clear();
+  buddy_cl_start.push_back(0);
+  uint32_t num_long = 0;
+  uint32_t num_bin = 0;
+  const auto& ana = comp_manager->get_ana();
+  for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
+    for (const Lit l : ana.long_cl_lits(*it)) {
+      if (val(l) == F_TRI) continue;
+      const int i = local(l.var());
+      if (val(l) == T_TRI || i < 0) {
+        return BuddyOutcome::declined;
+      }
+      buddy_lits.emplace_back((uint32_t)i, l.sign());
+    }
+    buddy_cl_start.push_back(buddy_lits.size());
+    num_long++;
+  }
+  for (uint32_t i = 0; i < n; i++) {
+    for (const bool sign : {false, true}) {
+      const Lit l(vars[i], sign);
+      for (const auto& w : watches[l].binaries) {
+        if (!w.irred() || w.lit() < l || val(w.lit()) == T_TRI) continue;
+        if (val(w.lit()) == F_TRI) {
+          return BuddyOutcome::declined;
+        }
+        // An unassigned partner outside the comp: BCE removed the clause, and
+        // the analyzer left it out of the comp, so skip it too. A blocked
+        // binary inside the comp does not change its projected count.
+        const int j = local(w.lit().var());
+        if (j < 0) {
+          stats.buddy_bce_skipped++;
+          continue;
+        }
+        buddy_lits.emplace_back(i, sign);
+        buddy_lits.emplace_back((uint32_t)j, w.lit().sign());
+        buddy_cl_start.push_back(buddy_lits.size());
+        num_bin++;
+      }
+    }
+  }
+  // num_bin_cls() counts var pairs, not clauses, so only the long ones can be checked
+  if (num_long != comp.num_long_cls()) {
+    return BuddyOutcome::declined;
+  }
+
+  buddy_order(n, num_indep);
+  // only for --buddymaxcut and the verb 2 histogram
+  if (conf.buddy_max_cut < 64 || conf.verb >= 2) {
+    cut = buddy_cut_width(n);
+    if (cut > conf.buddy_max_cut) return BuddyOutcome::cut;
+  }
+  const uint32_t num_cls = buddy_cl_start.size()-1;
+  buddy_cl_order.resize(num_cls);
+  std::iota(buddy_cl_order.begin(), buddy_cl_order.end(), 0);
+  if (conf.buddy_order >= 1 || conf.buddy_global) {
+    // bottom-up: clauses whose topmost var is deepest first
+    buddy_cl_top.resize(num_cls);
+    for (uint32_t c = 0; c < num_cls; c++) {
+      int top = INT_MAX;
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++)
+        top = std::min(top, buddy_level[buddy_lits[k].var()]);
+      buddy_cl_top[c] = top;
+    }
+    std::sort(buddy_cl_order.begin(), buddy_cl_order.end(), [&](uint32_t a, uint32_t b) {
+      if (buddy_cl_top[a] != buddy_cl_top[b]) return buddy_cl_top[a] > buddy_cl_top[b];
+      return a < b;
+    });
+  }
+
+  // Early quantification: a non-indep var is existentially quantified (in
+  // the same pass as the AND, bdd_appex) by the last clause that has it.
+  const bool quant = conf.buddy_quant && num_indep < n;
+  if (quant) {
+    buddy_last.assign(n, -1);
+    for (uint32_t p = 0; p < num_cls; p++) {
+      const uint32_t c = buddy_cl_order[p];
+      for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++)
+        buddy_last[buddy_lits[k].var()] = (int)p;
+    }
+    stats.buddy_proj_comps++;
+  }
+  // The C API, with a reference only on what must survive the next
+  // operation: the C++ wrapper's temporaries were 4% of a BuDDy-heavy run
+  buddy_out_of_nodes = false;
+  // the node cap bounds memory, not work: near it, a small op cache recomputes
+  if (conf.buddy_max_work) {
+    bddCacheStat cs;
+    bdd_cachestats(&cs);
+    bdd_setopmisslimit(cs.opMiss + conf.buddy_max_work);
+  }
+  BDD fin_root = 1; // bddtrue: terminals need no reference
+  for (uint32_t p = 0; p < num_cls; p++) {
+    const uint32_t c = buddy_cl_order[p];
+    buddy_qlevels.clear();
+    buddy_cl_lv.clear();
+    for (uint32_t k = buddy_cl_start[c]; k < buddy_cl_start[c+1]; k++) {
+      const uint32_t v = buddy_lits[k].var();
+      buddy_cl_lv.emplace_back(buddy_level[v], buddy_lits[k].sign());
+      if (quant && v >= num_indep && buddy_last[v] == (int)p) {
+        buddy_qlevels.push_back(buddy_level[v]);
+        buddy_last[v] = -1;
+      }
+    }
+    std::sort(buddy_cl_lv.begin(), buddy_cl_lv.end());
+    buddy_cl_levels.clear();
+    buddy_cl_pos.clear();
+    for (const auto& [lev, sign] : buddy_cl_lv) {
+      buddy_cl_levels.push_back(lev);
+      buddy_cl_pos.push_back(sign);
+    }
+    const BDD cl = bdd_addref(bdd_clause(buddy_cl_levels.data(), buddy_cl_pos.data(), (int)buddy_cl_lv.size()));
+    BDD next;
+    if (buddy_qlevels.empty()) next = bdd_apply(fin_root, cl, bddop_and);
+    else {
+      const bdd vs = bdd_makeset(buddy_qlevels.data(), (int)buddy_qlevels.size());
+      next = bdd_appex(fin_root, cl, bddop_and, vs.id());
+      stats.buddy_quantified += buddy_qlevels.size();
+    }
+    bdd_addref(next);
+    bdd_delref(cl);
+    bdd_delref(fin_root);
+    fin_root = next;
+    if (buddy_out_of_nodes) break;
+  }
+  bdd_setopmisslimit(0);
+  bdd fin = bdd_true();
+  if (!buddy_out_of_nodes) fin = bdd_fromroot(fin_root);
+  bdd_delref(fin_root);
+  stats.buddy_max_table_used = std::max<uint64_t>(stats.buddy_max_table_used, bdd_getnodenum());
+  stats.buddy_max_table_alloc = std::max<uint64_t>(stats.buddy_max_table_alloc, bdd_getallocnum());
+  if (buddy_out_of_nodes) {
+    fin = bddfalse;
+    // also resets the operator caches, which may hold results computed without nodes
+    bdd_clear_error();
+    return BuddyOutcome::gave_up;
+  }
+
+  // Non-projected: count over all 63 levels and shift, so the satcount cache
+  // is shared between comps of different sizes
+  // bdd_nodecount was 7% of a BuDDy-heavy run
+  nodes = (conf.verb >= 2) ? bdd_nodecount(fin) : 0;
+  stats.buddy_bdd_nodes += nodes;
+  stats.buddy_max_bdd_nodes = std::max<uint64_t>(stats.buddy_max_bdd_nodes, nodes);
+  unsat = (fin == bddfalse);
+  if (buddy_field_path || conf.buddy_global) {
+    const int varnum = bdd_varnum();
+    buddy_rank.resize(varnum+1);
+    // ranks by level; the order keeps the vars below opt_indep_support_end
+    // above the others, so they are the first num_indep ranks
+    buddy_by_level.resize(n);
+    std::iota(buddy_by_level.begin(), buddy_by_level.end(), 0);
+    std::sort(buddy_by_level.begin(), buddy_by_level.end(),
+        [&](uint32_t a, uint32_t b) { return buddy_level[a] < buddy_level[b]; });
+    buddy_var_of_rank.resize(n);
+    for (uint32_t r = 0; r < n; r++) {
+      buddy_rank[buddy_level[buddy_by_level[r]]] = (int)r;
+      buddy_var_of_rank[r] = vars[buddy_by_level[r]];
+    }
+    buddy_rank[varnum] = (int)n;
+  }
+  if (buddy_field_path) {
+    count = unsat ? fg->zero() : buddy_field_count(fin.id(), num_indep);
+  } else {
+    uint64_t cnt;
+    if (conf.buddy_global) cnt = bdd_satcount_i64_rank(fin, buddy_rank.data(), (int)num_indep);
+    else {
+      const uint32_t proj_end = (num_indep == n) ? 63 : num_indep;
+      const uint64_t c = bdd_satcount_i64(fin, proj_end);
+      cnt = (proj_end == 63) ? c >> (63-n) : c;
+    }
+    if (buddy_int_count == nullptr) buddy_int_count = std::make_unique<ArjunNS::FMpz>(0);
+    mpz_import(static_cast<ArjunNS::FMpz&>(*buddy_int_count).val.get_mpz_t(), 1, 1, sizeof(cnt), 0, 0, &cnt);
+  }
+
+  stats.buddy_num_bin_cls += num_bin;
+  stats.buddy_num_long_cls += num_long;
+  stats.buddy_num_vars += n;
+  stats.buddy_max_bin_cls = std::max<uint64_t>(num_bin, stats.buddy_max_bin_cls);
+  stats.buddy_max_long_cls = std::max<uint64_t>(num_long, stats.buddy_max_long_cls);
+  stats.buddy_max_num_vars = std::max<uint64_t>(n, stats.buddy_max_num_vars);
+  return BuddyOutcome::counted;
 }
 #endif
 
@@ -4714,6 +6183,9 @@ void Counter::init_and_preproc() {
 
   // This below will initialize the disjoint component analyzer (ana)
   comp_manager->initialize(watches, alloc.get(), long_irred_cls);
+  comp_manager->get_cache_if().set_anchor_source([this](vector<CacheEntryID*>& a) {
+    for (auto& lev : decisions) if (lev.kept_from != 0) a.push_back(&lev.kept_from);
+  });
   bce = comp_manager->get_ana().get_bce();
   for(const auto& l: unit_cls) {
     if (val(l) == X_TRI) set_lit(l, 0);
@@ -4724,19 +6196,9 @@ void Counter::init_and_preproc() {
   CHECK_PROPAGATED_DO(check_trail(true));
 }
 
-#ifdef BUDDY_ENABLED
-void my_gbchandler(int pre, bddGbcStat *) {
-   if (!pre) {
-      /* printf("Garbage collection #%d: %d nodes / %d free", s->num, s->nodes, s->freenodes); */
-      /* printf(" / %.1fs / %.1fs total\n", */
-      /* (double)s->time/(double)(CLOCKS_PER_SEC), */
-      /* (double)s->sumtime/(double)CLOCKS_PER_SEC); */
-   }
-}
-#endif
-
 Counter::Counter(const CounterConfiguration& _conf, const FG& _fg) :
     fg(_fg->dup())
+    , is_weighted(fg->weighted())
     , conf(_conf)
     , stats(_conf, _fg)
     , mtrand(_conf.seed)
@@ -4749,16 +6211,20 @@ Counter::Counter(const CounterConfiguration& _conf, const FG& _fg) :
   two = fg->one();
   *two += *fg->one();
 
-  BUDDY_DO(if (conf.do_buddy) {
-    bdd_init(10000, 100000);
-    bdd_gbc_hook(my_gbchandler);
+  // BuDDy is one global table, shared by Counters that live at the same time
+  BUDDY_DO(if (conf.do_buddy && buddy_users++ == 0) {
+    const int nodes = std::max(conf.buddy_max_nodes, 1000);
+    bdd_init(std::min(10000, nodes/2), conf.buddy_cache);
+    bdd_error_hook(buddy_err_handler);
+    bdd_gbc_hook(buddy_gbc_handler);
     bdd_setvarnum(63);
     bdd_autoreorder(BDD_REORDER_NONE);
+    bdd_setmaxnodenum(nodes);
   });
 }
 
 Counter::~Counter() {
-  BUDDY_DO(if (conf.do_buddy) bdd_done());
+  BUDDY_DO(if (conf.do_buddy && --buddy_users == 0) bdd_done());
 }
 
 void Counter::simple_preprocess() {
@@ -4988,7 +6454,9 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 
   vector<Lit> lits;
   if (filter_lits(lits_orig, lits)) return ok;
-  for(const auto& l: lits) assert(l.var() <= nVars() && l.var() > 0);
+  assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {
+    return l.var() <= nVars() && l.var() > 0;
+  }));
   if (!remove_duplicates(lits)) return ok;
 
   stats.incorporateIrredClauseData(lits);
@@ -5004,7 +6472,9 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 bool Counter::add_red_cl(const vector<Lit>& lits_orig, int lbd) {
   vector<Lit> lits;
   if (filter_lits(lits_orig, lits)) return ok;
-  for(const auto& l: lits) assert(l.var() <= nVars());
+  assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {
+    return l.var() <= nVars();
+  }));
   if (!remove_duplicates(lits)) return ok;
   Clause* cl = add_cl(lits, true);
   if (cl) {
@@ -5046,6 +6516,7 @@ void Counter::reactivate_comps_and_backtrack_trail([[maybe_unused]] bool check_w
   VERY_SLOW_DEBUG_DO(if (check_ws && !check_watchlists()) {
       print_trail(false, false);assert(false);});
   if (!sat_mode()) comp_manager->clean_remain_comps_of(decisions.top());
+  stats.work_bt += trail.size() - keep_from;
   trail.resize(jt - trail.begin());
   if (bce) bce->backtrack(keep_from);
   if (dec_level() == 0) qhead = 0;
@@ -5064,7 +6535,9 @@ void Counter::set_lit_weight(Lit l, const FF& w) {
   }
   verb_print(2, "Setting weight of " << l << " to " << *w);
   weights[l.raw()] = w->dup();
-  if (w->is_zero()) {
+  // --compile: the circuit must not depend on the weights, so a zero weight
+  // must not strengthen the formula; unset_lit() multiplies the zero in instead.
+  if (w->is_zero() && conf.compile_fname.empty()) {
     add_irred_cl({l.neg()});
     verb_print(3, "Weight is zero, adding clause: " << l.neg());
   }
@@ -5117,6 +6590,129 @@ void Counter::print_cls_stats() const {
   verb_print(1, "Bin irred/red      " << setw(10) << num_bin_rred_cls/2 << " " << setw(10) << num_bin_red_cls/2);
   verb_print(1, "Long irred cls/tri " << setw(10) << long_irred_cls.size()-num_tri_irred_cls << " " << setw(10) << num_tri_irred_cls);
   verb_print(1, "Long red cls/tri   " << setw(10) << long_red_cls.size()-num_tri_red_cls << " " << setw(10) << num_tri_red_cls);
+
+  // Cheap structure metrics of the formula the counter starts from, for
+  // telling instance families apart
+  vector<uint32_t> vocc(nVars()+1, 0);
+  uint64_t long_lits = 0;
+  uint32_t max_len = 0;
+  for (const auto& off: long_irred_cls) {
+    const Clause& cl = *alloc->ptr(off);
+    long_lits += cl.sz;
+    max_len = std::max(max_len, cl.sz);
+    for (const Lit l : cl) vocc[l.var()]++;
+  }
+  for (uint32_t v = 1; v <= nVars(); v++) for (const bool sign : {false, true}) {
+    const Lit l(v, sign);
+    for (const auto& w : watches[l].binaries) if (!w.red() && l < w.lit()) { vocc[v]++; vocc[w.lit().var()]++; }
+  }
+  double sum = 0, sq = 0;
+  uint32_t max_occ = 0, used = 0;
+  for (uint32_t v = 1; v <= nVars(); v++) {
+    if (vocc[v] == 0) continue;
+    used++;
+    sum += vocc[v];
+    sq += (double)vocc[v]*vocc[v];
+    max_occ = std::max(max_occ, vocc[v]);
+  }
+  const double mean = used ? sum/used : 0;
+  const double cv = (used && mean > 0) ? std::sqrt(std::max(0.0, sq/used - mean*mean))/mean : 0;
+  uint32_t nonunit_w = 0;
+  if (weighted()) for (uint32_t v = 1; v < opt_indep_support_end; v++)
+    if (!get_weight(Lit(v, false))->is_one() || !get_weight(Lit(v, true))->is_one()) nonunit_w++;
+  const uint64_t nbin = num_bin_rred_cls/2;
+  verb_print(1, "[formula] vars " << nVars() << " used " << used
+    << " indep " << ((indep_support_end > 0) ? indep_support_end-1 : 0)
+    << " optindep " << ((opt_indep_support_end > 0) ? opt_indep_support_end-1 : 0)
+    << " | bin " << nbin << " long " << long_irred_cls.size() << " tri " << num_tri_irred_cls
+    << " | avglong " << std::fixed << setprecision(2) << safe_div(long_lits, long_irred_cls.size())
+    << " maxlong " << max_len
+    << " | cls/var " << safe_div(nbin + long_irred_cls.size(), used)
+    << " long/var " << safe_div(long_irred_cls.size(), used)
+    << " binfrac " << safe_div(nbin, nbin + long_irred_cls.size())
+    << " | occ avg " << mean << " max " << max_occ << " cv " << cv
+    << " | weighted " << weighted() << " nonunitw " << nonunit_w);
+
+  // Shape: lengths, Horn, polarity, binary-only vars, id locality, sampled
+  // clustering of the primal graph, weight sizes
+  std::map<uint32_t, uint64_t> len_hist;
+  vector<uint32_t> npos(nVars()+1, 0), nneg(nVars()+1, 0);
+  vector<uint8_t> in_long(nVars()+1, 0);
+  vector<vector<uint32_t>> adj(nVars()+1);
+  uint64_t horn = 0, ncls = 0, pairs = 0;
+  double span = 0;
+  constexpr uint64_t max_pairs = 2000000;
+  auto add_cl = [&](const auto& lits) {
+    ncls++;
+    uint32_t p = 0, lo = UINT32_MAX, hi = 0;
+    for (const Lit l : lits) {
+      p += l.sign();
+      (l.sign() ? npos : nneg)[l.var()]++;
+      lo = std::min(lo, l.var());
+      hi = std::max(hi, l.var());
+    }
+    horn += p <= 1;
+    span += safe_div(hi - lo, used);
+    if (lits.size() <= 32 && pairs < max_pairs)
+      for (uint32_t i = 0; i < lits.size(); i++) for (uint32_t j = i+1; j < lits.size(); j++) {
+        adj[lits[i].var()].push_back(lits[j].var());
+        adj[lits[j].var()].push_back(lits[i].var());
+        pairs++;
+      }
+  };
+  for (const auto& off: long_irred_cls) {
+    const Clause& cl = *alloc->ptr(off);
+    len_hist[cl.sz]++;
+    for (const Lit l : cl) in_long[l.var()] = 1;
+    add_cl(vector<Lit>(cl.begin(), cl.end()));
+  }
+  for (uint32_t v = 1; v <= nVars(); v++) for (const bool sign : {false, true}) {
+    const Lit l(v, sign);
+    for (const auto& w : watches[l].binaries) if (!w.red() && l < w.lit()) add_cl(std::array<Lit, 2>{l, w.lit()});
+  }
+  uint64_t modal = 0;
+  for (const auto& [len, cnt] : len_hist) modal = std::max(modal, cnt);
+  double pol = 0;
+  uint32_t bin_only = 0;
+  for (uint32_t v = 1; v <= nVars(); v++) {
+    if (vocc[v] == 0) continue;
+    pol += safe_div(std::abs((int)npos[v] - (int)nneg[v]), npos[v] + nneg[v]);
+    bin_only += !in_long[v];
+  }
+  uint64_t tri_tried = 0, tri_found = 0;
+  if (pairs < max_pairs) {
+    for (auto& a2 : adj) { std::sort(a2.begin(), a2.end()); a2.erase(std::unique(a2.begin(), a2.end()), a2.end()); }
+    const uint32_t step = std::max<uint32_t>(1, nVars()/2000);
+    for (uint32_t v = 1; v <= nVars(); v += step) {
+      const auto& nb = adj[v];
+      const uint32_t k = std::min<uint32_t>(nb.size(), 8);
+      for (uint32_t i = 0; i < k; i++) for (uint32_t j = i+1; j < k; j++) {
+        tri_tried++;
+        tri_found += std::binary_search(adj[nb[i]].begin(), adj[nb[i]].end(), nb[j]);
+      }
+    }
+  }
+  double wbits = 0;
+  uint32_t wn = 0, wnorm = 0;
+  if (weighted()) for (uint32_t v = 1; v < opt_indep_support_end; v++) {
+    const auto* a0 = dynamic_cast<const ArjunNS::FMpq*>(get_weight(Lit(v, false)).get());
+    const auto* a1 = dynamic_cast<const ArjunNS::FMpq*>(get_weight(Lit(v, true)).get());
+    if (!a0 || !a1) break;
+    for (const auto* x : {a0, a1}) {
+      wbits += (double)mpz_sizeinbase(x->val.get_num_mpz_t(), 2) + (double)mpz_sizeinbase(x->val.get_den_mpz_t(), 2);
+      wn++;
+    }
+    wnorm += (a0->val + a1->val == 1);
+  }
+  verb_print(1, "[formula] shape modal-len-frac " << std::fixed << setprecision(2) << safe_div(modal, long_irred_cls.size())
+    << " horn " << safe_div(horn, ncls)
+    << " polarity " << safe_div(pol, used)
+    << " bin-only-vars " << safe_div(bin_only, used)
+    << " span " << safe_div(span, ncls)
+    << " randomness " << cv*std::sqrt(mean)
+    << " clustering " << (tri_tried ? std::to_string(safe_div(tri_found, tri_tried)).substr(0, 4) : std::string("-"))
+    << " | weight bits " << (wn ? safe_div(wbits, wn) : 0.0)
+    << " normalized " << (weighted() ? safe_div(wnorm, wn/2) : 0.0));
 }
 
 

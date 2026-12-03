@@ -30,9 +30,14 @@ THE SOFTWARE.
 #include "common.hpp"
 #include "time_mem.hpp"
 
+#include <cstdio>
+#include <new>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <vector>
+#include <map>
+#include <set>
 #include <string>
 #include <iomanip>
 #include <gmpxx.h>
@@ -48,6 +53,10 @@ THE SOFTWARE.
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
+#include "color_count.hpp"
+#include "placement_count.hpp"
+#include "grouped_sweep.hpp"
+#include "selector_sweep.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
 
@@ -126,6 +135,7 @@ int arjun_backw_maxc = 20000;
 ArjunNS::Arjun::ElimToFileConf etof_conf;
 ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
+int compile_check_thorough = 0;
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
@@ -137,6 +147,13 @@ int arjun_extend_ccnr = 0;
 int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
+int color_cnt = 1;
+int color_precolored = 0;
+uint64_t color_nodes = 250000;
+uint64_t color_dom_nodes = 180000000;
+int placement_cnt = 1;
+uint64_t placement_budget = 30000000000;
+uint64_t placement_max_domain = 200000;
 uint32_t shuffle_vars_seed = 0;
 FG fg = nullptr;
 
@@ -160,11 +177,14 @@ string print_version()
     ss << "c o CadiBack SHA1: " << CMSat::SATSolver::get_cadiback_version_sha1() << endl;
     ss << "c o ApproxMC SHA1: " << ApproxMC::AppMC::get_version_sha1() << endl;
     ss << "c o TreeDecomp SHA1: " << TWD::get_version_sha1() << endl;
+    ss << "c o BuDDy: " << (GANAK::buddy_enabled() ? "enabled" : "not compiled in") << endl;
     /* ss << "c o BreakID SHA1: " << BID::BreakID::get_version_sha1() << endl; */
     ss << ArjunNS::Arjun::get_thanks_info("c o ") << endl;
     ss << CMSat::SATSolver::get_thanks_info("c o ") << endl;
     ss << "c o Using Graph library by Tuukka Korhonen and Matti Jarvisalo" << endl;
     ss << "c o Using Flowcutter by Ben Strasser" << endl;
+    ss << "c o Using dynamic blocked clause elimination by Lagniez, Marquis and Biere, SAT'24" << endl;
+    ss << "c o Using vivification by Piette, Hamadi and Sais, ECAI'08" << endl;
     ss << "c o Ganak compilation env " << GANAK::get_compilation_env() << endl;
     return ss.str();
 }
@@ -209,7 +229,10 @@ void add_ganak_options()
         .help("Optimize for quick/easy instances (<5 mins)");
 
     // d-DNNF compilation
-    add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (d4 .nnf format). Forces a clean single-threaded search (no restarts, exact cache, no BuDDy/vivify, no Arjun/Puura). SAT oracle stays on (witnesses synthesized vars on projected inputs).");
+    add_arg("--compilecheck", conf.compile_check, "With --compile, check every node of the circuit as it is written (decomposable, deterministic, smooth if unprojected, and counting what was counted for its level), and abort at the first wrong one");
+    add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
+    add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
+    add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
     add_arg("--arjun", do_arjun, "Use arjun");
@@ -228,6 +251,7 @@ void add_ganak_options()
     add_arg("--puura", do_puura, "Run Puura");
     add_arg("--puurabackbone", simp_conf.do_backbone_puura, "Perform backbone in Puura");
     add_arg("--puurabackbonemaxconfl", simp_conf.backbone_max_confl, "Max conflicts for backbone in Puura (-1 = unlimited)");
+    add_arg("--puurabackbonelucky", conf.backbone_lucky, "CaDiCaL's lucky phases in cadiback's backbone in Puura");
     add_arg("--puuraautarky", etof_conf.do_autarky, "Do autarky in Puura");
     add_arg("--arjuniter1", simp_conf.iter1, "Arjun's iter1");
     add_arg("--arjuniter2", simp_conf.iter2, "Arjun's iter2");
@@ -236,6 +260,7 @@ void add_ganak_options()
     add_arg("--arjunbackwmaxc", arjun_backw_maxc, "Arjun backw max confl");
     add_arg("--arjunoraclefindbins", arjun_oracle_find_bins, "Arjun's oracle should find bins or not");
     add_arg("--arjunoraclemult", simp_conf.oracle_mult, "Multiplier for Arjun's oracle timeout when it is called from Puura");
+    add_arg("--arjunoraclemult2", simp_conf.oracle_mult_pass2, "Extra multiplier for Arjun's oracle timeout in Puura's second pass (after cover-drop)");
     add_arg("--puuraoraclevivif", simp_conf.oracle_vivify, "Run Puura's main oracle vivification pass");
     add_arg("--puuraoraclesparsify", simp_conf.oracle_sparsify, "Run Puura's main oracle sparsification pass");
     add_arg("--puurabve", simp_conf.do_bve, "Run BVE in Puura");
@@ -253,7 +278,7 @@ void add_ganak_options()
     add_arg("--extraoracle", simp_conf.oracle_extra, "Extra oracle at the end of puura");
     add_arg("--resolvsub", simp_conf.do_subs_with_resolvent_clauses, "Sets relevant CMS option: subsume other clauses with resolvent clauses");
     add_arg("--arjunoraclegetlearnt", simp_conf.oracle_vivify_get_learnts, "Arjun's oracle should get learnts");
-    add_arg("--arjundebugcnf", debug_arjun_cnf, "Write debug arjun CNF into this file");
+    add_arg("--arjundebugcnf", debug_arjun_cnf, "Write debug arjun CNF into this file. With --compile: the CNF the circuit is compiled from, over the input's vars");
     add_arg("--arjuncmsmult", arjun_cms_glob_mult,  "Pass this multiplier to CMSat through Arjun");
     add_arg("--arjuncmsabsbudget", arjun_cms_abs_budget, "CMSat inside Arjun: absolute intree/distill budgets instead of search-relative ones");
     add_arg("--arjuncmssweep", arjun_cms_sweep, "CMSat inside Arjun: SAT sweeping (occ-sweep)");
@@ -309,12 +334,32 @@ void add_ganak_options()
     add_arg("--cachetime", conf.cache_time_update, "2 = set to mid-point");
     add_arg("--lru", conf.lru_eviction, "Cache eviction: 1 = LRU (evict oldest), 0 = reverse-LRU/default (evict newest)");
 
-    // BuDDy options
-    add_arg("--buddy", conf.do_buddy, "Run BuDDy");
+    // Bounded table counters
+    add_arg("--frontierstates", conf.frontier_states, "Count residual components of at most 62 independent vars with bounded table methods (word table, bucket elimination, clause-frontier sweep); the max states or table entries per step. 0 = off");
+    add_arg("--frontierminvars", conf.frontier_min_vars, "Smallest residual component (in vars) that --frontierstates tries to count");
+    add_arg("--frontierbucket", conf.frontier_bucket, "Try bucket elimination on residual components of at least 20 vars, or more than 64 clauses");
+    add_arg("--frontierfieldstates", conf.frontier_field_states, "Weighted counting: the --frontierstates budget of the table counters, which then recount in the field. 0 = weighted comps are never counted by them");
+    add_arg("--frontiercostmargin", conf.frontier_cost_margin, "Weighted counting: a cost model sends a comp to the table counters only if they measured this many times cheaper than branching for its size");
+    add_arg("--groupedsweep", conf.grouped_sweep, "Count the whole input, and residuals with more than 64 clauses, by a table sweep over groups of clauses with equal scope, or over selector blocks. 0 = off");
+
     add_arg("--bce", conf.do_bce, "Dynamic blocked clause elimination on non-indep vars during search");
     add_arg("--bceocclim", conf.bce_occ_lim, "BCE: skip a literal as blocking literal if |occ(l)|*|occ(~l)| is above this");
     add_arg("--bcecandlim", conf.bce_cand_lim, "BCE: stop setting up blocking literals once this many resolution candidates are stored");
-    add_arg("--buddymaxcls", conf.buddy_max_cls, "Run BuDDy");
+    // BuDDy options
+    add_arg("--buddy", conf.do_buddy, "Count small components with BuDDy BDDs, weighted too (needs cmake -DBUDDY=ON)");
+    add_arg("--buddymaxcls", conf.buddy_max_cls, "BuDDy: max long clauses in a component");
+    add_arg("--buddymaxnodes", conf.buddy_max_nodes, "BuDDy: max live BDD nodes; above it, give up and branch");
+    add_arg("--buddymaxwork", conf.buddy_max_work, "BuDDy: give a comp up after this many op cache misses (0 = never)");
+    add_arg("--buddyorder", conf.buddy_order, "BuDDy: 0 = var id order, clauses as found; 1 = var id order, clauses bottom-up; 2 = min-degree order, clauses bottom-up; 3 = gravity order (vars at their clauses' mean position) from var id order, clauses bottom-up; 4 = the gravity or a greedy small-frontier order, whichever scores better, clauses bottom-up");
+    add_arg("--buddygravityiters", conf.buddy_gravity_iters, "BuDDy: max gravity order iterations (--buddyorder 3 and 4)");
+    add_arg("--buddyorderminvars", conf.buddy_order_min_vars, "BuDDy: --buddyorder 4 tries the greedy order only on comps of at least this many vars");
+    add_arg("--buddycache", conf.buddy_cache, "BuDDy: operator cache entries (every GC clears it)");
+    add_arg("--buddyglobal", conf.buddy_global, "BuDDy: one level per var for the whole run (shared nodes and cache across comps) instead of renumbering each comp: 0 = off, 1 = var id order, 2 = the gravity order over the whole formula");
+    add_arg("--buddymaxcut", conf.buddy_max_cut, "BuDDy: skip comps whose var order has a wider cut (vars above a cut sharing a clause with one below)");
+    add_arg("--buddycostmodel", conf.buddy_cost_model, "BuDDy: per comp size, measure the cost of BuDDy and of branching (in work units), and use the cheaper");
+    add_arg("--buddyexplorecost", conf.buddy_explore_cost, "BuDDy: explore the cost model's loser only so often that it costs at most this many per mille of the bucket's work (0: every 256th pick)");
+    add_arg("--buddyquant", conf.buddy_quant, "BuDDy: quantify each non-indep var away right after the last clause it is in");
+    add_arg("--buddybackoff", conf.buddy_backoff, "BuDDy: after a give-up, skip exponentially many attempts on comps of that size bucket");
 
     // Shrinking options
     add_arg("--shrink", conf.do_shrink, "Block-wise secondary UIP shrinking (CaDiCaL-style)");
@@ -322,6 +367,7 @@ void add_ganak_options()
 
     // Vivif options -- inprocessing during Ganak
     add_arg("--vivif", conf.do_vivify, "Vivify clauses");
+    add_arg("--vivifsubs", conf.vivif_subs, "Vivification: delete the clause if a clause of the derivation subsumes it (a red subsumer of an irred clause becomes irred)");
     add_arg("--vivifevery", conf.vivif_every, "Vivify every N conflicts");
     add_arg("--vivifmult", conf.vivif_mult, "How much to multiply timeout for vivif");
     add_arg("--vivifoutern", conf.vivif_outer_every_n, "How many restarts between outer vivif");
@@ -345,6 +391,13 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
+    add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
+    add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
+    add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
+    add_arg("--colordomnodes", color_dom_nodes, "Node budget of the 4/5-color domain search, 0 = unlimited. Over budget: fall back to normal counting");
+    add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
+    add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
+    add_arg("--placementdomain", placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
     add_arg("--shufflevars", shuffle_vars_seed, "After Arjun, randomly renumber vars (within the no-touch/indep/opt-indep/rest blocks) and shuffle clause order, with this seed. The count is unchanged: measures how much solve time depends on presentation. 0 = off");
 
     // Analyze candidates options
@@ -353,6 +406,9 @@ void add_ganak_options()
     // Restart options
     add_arg("--rstfirst", conf.first_restart, "Run restarts");
     add_arg("--restart", conf.do_restart, "Run restarts");
+    add_arg("--rstmintw", conf.rst_min_tw, "No restarts if the TD width is below this");
+    add_arg("--rstsatconfl", conf.rst_sat_confl, "Conflict budget of the SAT call that checks the trail extends to a model before a restart");
+    add_arg("--bjdefer", conf.bj_defer, "A backjump keeps the finished comps of the level it jumps to, and they are only dropped if that level's branch turns out UNSAT");
     add_arg("--rsttype", conf.restart_type, "Check count at every step");
     add_arg("--rstcheckcnt", conf.do_cube_check_count, "Check the count of each cube. 1 = use ganak itself without restart. 2 = use CMS one-by-one counting");
     add_arg("--rstreadjust", conf.do_readjust_for_restart, "Readjust params for restart");
@@ -399,15 +455,19 @@ void parse_supported_options(int argc, char** argv) {
     }
     if (!conf.compile_fname.empty()) {
       // d-DNNF needs a single clean DPLL tree: no restarts, exact cache, no
-      // opaque leaves (BuDDy), no clause rewriting (vivify), original var
+      // no clause rewriting (vivify), original var
       // numbering (Arjun/Puura off), one thread. SAT oracle stays on; it
       // witnesses synthesized vars on projected inputs and never fires otherwise.
       conf.do_restart = 0;
+      conf.bj_defer = 0;
       conf.do_probabilistic_hashing = 0;
-      conf.do_buddy = 0;
       conf.do_vivify = 0;
-      do_arjun = 0;
-      do_puura = 0;
+      // BCE removes clauses: a SAT witness could violate one
+      conf.do_bce = 0;
+      if (shuffle_vars_seed) {
+        cout << "c o [compile] --shufflevars is ignored with --compile" << endl;
+        shuffle_vars_seed = 0;
+      }
       num_threads = 1;
       cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
@@ -495,6 +555,7 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.standalone_minimize_indep(cnf, iconf, etof_conf.all_indep);
   arjun.set_extend_ccnr(arjun_extend_ccnr);
   if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {
+    simp_conf.backbone_lucky = conf.backbone_lucky;
     arjun.standalone_elim_to_file(cnf, etof_conf, simp_conf, iconf);
   } else {
     disconnected_allowed = true;
@@ -511,6 +572,281 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   assert(lits_after <= 10 * lits_before + 100000);
   (void)lits_before; (void)lits_after;
   verb_print(1, "Arjun T: " << (cpu_time()-my_time));
+}
+
+// Compile-safe simplification: only steps whose effect on the models Arjun
+// records (need_aig) and that never take an input projection var out. No
+// independent-support minimisation, SBVA or cover drop. Extension is safe: it
+// only lets ganak branch on vars defined by the projection, which splits the
+// projected models disjointly.
+void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
+  double const my_time = cpu_time();
+  ArjunNS::Arjun arjun;
+  ArjunNS::Arjun::InterpConf iconf;
+  if (conf.verb == 0) arjun_verb = 0;
+  arjun.set_verb(arjun_verb);
+  arjun.set_or_gate_based(arjun_gates);
+  arjun.set_xor_gates_based(arjun_gates);
+  arjun.set_ite_gate_based(arjun_gates);
+  arjun.set_irreg_gate_based(arjun_gates);
+  arjun.set_extend_max_confl(arjun_extend_max_confl);
+  arjun.set_extend_ccnr(arjun_extend_ccnr);
+  cnf.set_orig_clauses(cnf.get_clauses());
+  cnf.set_orig_sampl_vars(cnf.get_sampl_vars());
+  // Arjun's definitions need a satisfiable input
+  bool sat = true;
+  {
+    CMSat::SATSolver solver;
+    solver.set_verbosity(0);
+    solver.new_vars(cnf.nVars());
+    for (const auto& cl : cnf.get_clauses()) solver.add_clause(cl);
+    sat = solver.solve() != CMSat::l_False;
+  }
+  if (do_pre_backbone && sat) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
+  if (do_puura && sat) {
+    auto sc = simp_conf;
+    sc.keep_empty_sampl = true;
+    cnf = arjun.standalone_get_simplified_cnf(cnf, sc);
+    if (etof_conf.do_autarky) arjun.standalone_autarky(cnf);
+    if (etof_conf.do_extend_indep && cnf.get_opt_sampl_vars().size() != cnf.nVars())
+      arjun.standalone_extend_sampl_set(cnf, iconf);
+  }
+  cnf.renumber_sampling_vars_for_ganak();
+  disconnected_allowed = true;
+  verb_print(1, "[compile] Arjun T: " << (cpu_time() - my_time));
+}
+
+// The circuit is given over the input's vars: map each internal var to the
+// input literals equivalent to it, and give the input vars Arjun took out of
+// the CNF as root units (constants), extra equivalent literals, AIG
+// definitions, or root free vars (unconstrained).
+void set_compile_map(const ArjunNS::SimplifiedCNF& cnf, const bool with_arjun) {
+  const uint32_t onv = with_arjun ? cnf.get_orig_num_vars() : cnf.nVars();
+  conf.compile_nvars = onv;
+  auto& m = conf.compile_lit_map;
+  m.assign(cnf.nVars(), {});
+  auto vis = [](uint32_t v, bool neg) { return neg ? -(int)(v + 1) : (int)(v + 1); };
+  std::vector<char> in_cnf(std::max<size_t>(onv, cnf.get_orig_num_vars()), 0);
+  for (const auto& [nv, ols] : cnf.get_new_to_orig_var_list()) {
+    if (nv >= cnf.nVars()) continue;
+    for (const auto& ol : ols) {
+      release_assert(ol.var() < in_cnf.size());
+      m[nv].push_back(vis(ol.var(), ol.sign()));
+      in_cnf[ol.var()] = 1;
+    }
+  }
+  if (!with_arjun) {
+    for (uint32_t v = 0; v < cnf.nVars(); v++) if (m[v].empty()) m[v].push_back((int)v + 1);
+    return;
+  }
+  std::map<uint32_t, uint32_t> new_of_orig;
+  for (const auto& [o, nl] : cnf.get_orig_to_new_var())
+    if (nl != CMSat::lit_Undef) new_of_orig[o] = nl.var();
+  std::map<const ArjunNS::AIG*, uint64_t> node_ref;
+  auto& nodes = conf.compile_def_nodes;
+  // Iterative post-order: deep AIGs would blow the stack.
+  auto ref_of = [&](const ArjunNS::aig_lit& root) -> uint64_t {
+    std::vector<std::pair<const ArjunNS::aig_lit*, bool>> st{{&root, false}};
+    auto plain = [&](const ArjunNS::aig_lit& a) -> uint64_t {
+      if (a->type == ArjunNS::AIGT::t_const) return 0;
+      if (a->type == ArjunNS::AIGT::t_lit) return 2 * (uint64_t)(a->var + 1);
+      return node_ref.at(a.get());
+    };
+    while (!st.empty()) {
+      auto [a, expanded] = st.back();
+      if ((*a)->type != ArjunNS::AIGT::t_and || node_ref.count(a->get())) { st.pop_back(); continue; }
+      if (!expanded) {
+        st.back().second = true;
+        st.push_back({&(*a)->l, false});
+        st.push_back({&(*a)->r, false});
+        continue;
+      }
+      st.pop_back();
+      const uint64_t l = plain((*a)->l) ^ ((*a)->l.neg ? 1 : 0);
+      const uint64_t r = plain((*a)->r) ^ ((*a)->r.neg ? 1 : 0);
+      node_ref[a->get()] = 2 * ((uint64_t)onv + 1 + nodes.size());
+      nodes.emplace_back(l, r);
+    }
+    return plain(root) ^ (root.neg ? 1 : 0);
+  };
+  for (uint32_t o = 0; o < onv; o++) {
+    if (in_cnf[o]) continue;
+    const auto& d = cnf.get_def(o);
+    if (d == nullptr) { conf.compile_root_free.push_back((int)o + 1); continue; }
+    if (d->type == ArjunNS::AIGT::t_const) {
+      conf.compile_root_units.push_back(vis(o, d.neg));
+      continue;
+    }
+    if (d->type == ArjunNS::AIGT::t_lit && in_cnf[d->var] && new_of_orig.count(d->var)) {
+      // o = x ^ neg, and x is (or is equivalent to) an internal var
+      const uint32_t nv = new_of_orig[d->var];
+      for (int l : std::vector<int>(m[nv])) {
+        if (std::abs(l) != (int)d->var + 1) continue;
+        const bool x_neg = l < 0;
+        m[nv].push_back(vis(o, x_neg != d.neg));
+        break;
+      }
+      in_cnf[o] = 1;
+      continue;
+    }
+    conf.compile_defs.emplace_back(o + 1, ref_of(d));
+  }
+}
+
+// The CNF the circuit is compiled from, over the input's vars: the simplified
+// clauses with one input lit per internal lit, the input lits equivalent to
+// each internal var, and the root units. Every model of the circuit satisfies it.
+vector<vector<int>> compile_cnf_clauses(const ArjunNS::SimplifiedCNF& cnf) {
+  const auto& m = conf.compile_lit_map;
+  auto in_lit = [&](const CMSat::Lit l) {
+    release_assert(l.var() < m.size() && !m[l.var()].empty());
+    return l.sign() ? -m[l.var()][0] : m[l.var()][0];
+  };
+  vector<vector<int>> r;
+  for (const auto& cl : cnf.get_clauses()) {
+    vector<int> c;
+    for (const auto& l : cl) c.push_back(in_lit(l));
+    r.push_back(std::move(c));
+  }
+  for (const auto& ls : m)
+    for (size_t i = 1; i < ls.size(); i++) {
+      r.push_back({-ls[0], ls[i]});
+      r.push_back({ls[0], -ls[i]});
+    }
+  for (int u : conf.compile_root_units) r.push_back({u});
+  return r;
+}
+
+void write_compile_cnf(const string& fname, const vector<vector<int>>& cls) {
+  std::ofstream f(fname);
+  f << "p cnf " << conf.compile_nvars << " " << cls.size() << "\n";
+  if (conf.compile_projected) {
+    f << "c p show ";
+    for (uint32_t v : conf.compile_proj) f << v << " ";
+    f << "0\n";
+  }
+  for (const auto& cl : cls) {
+    for (int l : cl) f << l << " ";
+    f << "0\n";
+  }
+  if (!f) {
+    cerr << "ERROR: cannot write " << fname << endl;
+    exit(EXIT_FAILURE);
+  }
+}
+
+// Input vars outside the projection that ganak branches on: Arjun's extension
+// (or the input's 'c p optshow'), each claimed to be a function of the projection.
+vector<uint32_t> compile_proj_defined(const ArjunNS::SimplifiedCNF& cnf) {
+  const std::set<uint32_t> proj(conf.compile_proj.begin(), conf.compile_proj.end());
+  const std::set<uint32_t> sampl(cnf.get_sampl_vars().begin(), cnf.get_sampl_vars().end());
+  std::set<uint32_t> r;
+  for (const auto& v : cnf.get_opt_sampl_vars()) {
+    if (sampl.count(v)) continue;
+    for (int l : conf.compile_lit_map[v])
+      if (!proj.count((uint32_t)std::abs(l))) r.insert((uint32_t)std::abs(l));
+  }
+  return {r.begin(), r.end()};
+}
+
+// --compilecheckthorough: what --compilecheck cannot see. With F' the CNF the
+// circuit is compiled from and F the input, F' and the definitions must imply
+// every clause of F with a defined var (the others: bdnnf verify --cnf F checks
+// them against the circuit), and each projection-defined var must be defined
+// by the projection in F' (Padoa: two models of F' agreeing on it agree on the var).
+void run_compile_check_thorough(const vector<vector<CMSat::Lit>>& orig, const vector<vector<int>>& fp,
+                            const vector<uint32_t>& pdef) {
+  const double t = cpu_time();
+  auto fail = [](const string& msg) {
+    cerr << "*** d-DNNF THOROUGH CHECK FAILED: " << msg << endl;
+    std::abort();
+  };
+  const uint32_t onv = conf.compile_nvars;
+  const auto& nodes = conf.compile_def_nodes;
+  CMSat::SATSolver s;
+  s.set_verbosity(0);
+  // thousands of tiny incremental calls: inprocessing at each would dominate
+  s.set_no_simplify();
+  s.set_no_simplify_at_startup();
+  s.set_no_equivalent_lit_replacement();
+  const uint32_t tv = onv + (uint32_t)nodes.size();  // TRUE
+  s.new_vars(tv + 1);
+  s.add_clause({CMSat::Lit(tv, false)});
+  auto lit = [](int x) { return CMSat::Lit((uint32_t)std::abs(x) - 1, x < 0); };
+  auto aref = [&](uint64_t r) {
+    const uint64_t k = r >> 1;
+    // var k is solver var k-1, and so is AND node k-onv-1, after the input vars
+    const CMSat::Lit l = k == 0 ? CMSat::Lit(tv, false) : CMSat::Lit((uint32_t)(k - 1), false);
+    return (r & 1) ? ~l : l;
+  };
+  for (size_t j = 0; j < nodes.size(); j++) {
+    const CMSat::Lit n(onv + (uint32_t)j, false), a = aref(nodes[j].first), b = aref(nodes[j].second);
+    s.add_clause({~n, a});
+    s.add_clause({~n, b});
+    s.add_clause({n, ~a, ~b});
+  }
+  for (const auto& [v, r] : conf.compile_defs) {
+    const CMSat::Lit x((uint32_t)v - 1, false), y = aref(r);
+    s.add_clause({~x, y});
+    s.add_clause({x, ~y});
+  }
+  vector<CMSat::Lit> c;
+  for (const auto& cl : fp) {
+    c.clear();
+    for (int l : cl) c.push_back(lit(l));
+    s.add_clause(c);
+  }
+  if (s.solve() == CMSat::l_False) {
+    verb_print(1, "[compile] thorough check: the compiled CNF is UNSAT T: " << (cpu_time() - t));
+    return;
+  }
+  vector<char> defined(onv + 1, 0);
+  for (const auto& [v, r] : conf.compile_defs) defined[v] = 1;
+  // A solve() costs about the formula's size, so first refute the clause's
+  // negation by propagation alone, which settles most of them.
+  uint64_t checked = 0, solved = 0;
+  vector<CMSat::Lit> implied;
+  for (const auto& cl : orig) {
+    bool has_def = false;
+    for (const auto& l : cl) has_def |= l.var() < onv && defined[l.var() + 1];
+    if (!has_def) continue;
+    checked++;
+    c.clear();
+    for (const auto& l : cl) c.push_back(~l);
+    if (!s.implied_by(c, implied)) continue;
+    solved++;
+    s.set_no_confl_needed();
+    if (s.solve(&c) == CMSat::l_True) {
+      string m;
+      for (const auto& l : cl) m += std::to_string(l.sign() ? -(int)l.var() - 1 : (int)l.var() + 1) + " ";
+      fail("input clause " + m + "0 is not implied by the compiled CNF and the definitions");
+    }
+  }
+  const double t_cls = cpu_time() - t;
+  if (!pdef.empty()) {
+    const std::set<uint32_t> proj(conf.compile_proj.begin(), conf.compile_proj.end());
+    vector<uint32_t> copy(onv + 1, 0);
+    for (uint32_t v = 1; v <= onv; v++) {
+      if (proj.count(v)) { copy[v] = v - 1; continue; }
+      copy[v] = s.nVars();
+      s.new_var();
+    }
+    for (const auto& cl : fp) {
+      c.clear();
+      for (int l : cl) c.push_back(CMSat::Lit(copy[(uint32_t)std::abs(l)], l < 0));
+      s.add_clause(c);
+    }
+    for (uint32_t y : pdef)
+      for (bool neg : {false, true}) {
+        c = {CMSat::Lit(y - 1, neg), CMSat::Lit(copy[y], !neg)};
+        s.set_no_confl_needed();
+        if (s.solve(&c) == CMSat::l_True)
+          fail("var " + std::to_string(y) + " is branched on as a function of the projection, but it is not one");
+      }
+  }
+  verb_print(1, "[compile] thorough check: " << checked << " input clauses with a defined var ("
+      << solved << " not by propagation) T: " << t_cls
+      << ", " << pdef.size() << " projection-defined vars T: " << (cpu_time() - t - t_cls));
 }
 
 const char* mpfr_prec_name(const int prec) {
@@ -596,9 +932,14 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
     mpfr_clear(e);
 }
 
-void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time) {
+void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time,
+    const mpz_class* precomputed = nullptr) {
     FF cnt = cnf.get_multiplier_weight()->dup();
-    if (!cnt->is_zero()) *cnt *= *counter.count(bits_jobs, num_threads, debug_threads);
+    if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
+    // --compile writes the circuit as a side effect of counting: count even when
+    // the weights already make the result zero.
+    else if (!cnt->is_zero() || !conf.compile_fname.empty())
+      *cnt *= *counter.count(bits_jobs, num_threads, debug_threads);
     cout << "c o Total time [Arjun+GANAK]: " << setprecision(2)
         << std::fixed << (cpu_time() - start_time) << endl;
 
@@ -699,7 +1040,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
     }
 }
 
-int main(int argc, char *argv[]) {
+int main(int argc, char *argv[]) try {
   mpf_set_default_prec(256);
   const double start_time = cpu_time();
 #if defined(__GNUC__) && defined(__linux__)
@@ -759,6 +1100,11 @@ int main(int argc, char *argv[]) {
           cout << "c o [arjun] ERROR: Must provide prime field for mode 5 via --prime" << endl;
           exit(EXIT_FAILURE);
         }
+        // weights are divided by, so it must be a field
+        if (prime_field < 2 || mpz_probab_prime_p(mpz_class(prime_field).get_mpz_t(), 30) == 0) {
+          cout << "c o ERROR: --prime " << prime_field << " is not a prime" << endl;
+          exit(EXIT_FAILURE);
+        }
         fg = std::make_unique<FGenPrime>(prime_field);
         break;
     default:
@@ -766,37 +1112,144 @@ int main(int argc, char *argv[]) {
         exit(EXIT_FAILURE);
   }
   ArjunNS::SimplifiedCNF cnf(fg);
+  // --compile with Arjun: Arjun keeps an AIG definition of every input var it
+  // takes out of the CNF, so the circuit can be given over the input's vars.
+  bool compile_arjun = !conf.compile_fname.empty() && do_arjun;
+  if (compile_arjun) cnf.set_need_aig();
 
   // Parse the CNF
-  if (!program.is_used("inputfile")) read_in_a_file("-",  &cnf, etof_conf.all_indep, fg);
-  else {
+  std::string in_fname = "-";
+  if (program.is_used("inputfile")) {
     auto files = program.get<std::vector<std::string>>("inputfile");
     if (files.empty()) {
       cerr << "ERROR: you provided --inputfile but no file. Strange. Exiting. " << endl;
       exit(EXIT_FAILURE);
-    } else if (files.size() == 1) {
-      const string& fname = files[0];
-      read_in_a_file(fname, &cnf, etof_conf.all_indep, fg);
-    } else {
+    } else if (files.size() != 1) {
         cerr << "ERROR: you must only give one CNF as input (or none, and then we read from STDIN)" << endl;
         cout << "       You provided " << files.size() << " files: ";
         for (const auto& f: files) cout << f << " ";
         cout << endl;
         exit(EXIT_FAILURE);
     }
+    in_fname = files[0];
+  }
+  read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
+  // Arjun keeps no definitions together with 'c p no-touch': compile without it
+  if (compile_arjun && cnf.get_num_no_touch() > 0) {
+    if (in_fname == "-") {
+      cerr << "ERROR: --compile of a CNF with 'c p no-touch' from STDIN: give it as a file" << endl;
+      exit(EXIT_FAILURE);
+    }
+    verb_print(1, "[compile] 'c p no-touch' given: compiling without Arjun");
+    compile_arjun = false;
+    do_arjun = 0;
+    cnf = ArjunNS::SimplifiedCNF(fg);
+    read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   }
 
-  if (cnf.get_weighted() && conf.do_buddy) {
-    cerr << "ERROR: Cannot run BuDDy with weighted CNF" << endl;
+  if (conf.do_buddy && !GANAK::buddy_enabled()) {
+    cerr << "ERROR: --buddy needs a ganak built with cmake -DBUDDY=ON" << endl;
     exit(EXIT_FAILURE);
+  }
+  if (conf.do_buddy && (num_threads != 1 || debug_threads)) {
+    // BuDDy keeps one global node table
+    verb_print(1, "[buddy] not thread-safe, turned off with --threads");
+    conf.do_buddy = 0;
   }
   cnf.clean_idiotic_mccomp_weights();
   cnf.check_cnf_sampl_sanity();
   cnf.check_cnf_vars();
   verb_print(1, "CNF projection set size: " << cnf.get_sampl_vars().size());
+  if (!conf.compile_fname.empty() && cnf.get_sampl_vars().size() < cnf.nVars()) {
+    conf.compile_projected = true;
+    for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
+  }
 
+  const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
+      && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
+      && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+  if (color_cnt && whole_unweighted_cnf) {
+    if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
+      const double t = cpu_time();
+      if (!g->fixed_triangle.empty()) verb_print(1, "[color] recognized precolored triangle");
+      uint64_t edges = 0;
+      for (const auto& e : g->edges) edges += e.size();
+      auto c = GanakInt::color::count(*g, color_nodes, color_dom_nodes);
+      verb_print(1, "[color] input is a " << g->colors << "-coloring of "
+        << g->edges.size() << " vertices, " << edges/2 << " edges: "
+        << (c ? "counted" : "over budget, counting normally") << " T: " << (cpu_time()-t));
+      if (c) {
+        Ganak counter(conf, fg);
+        run_weighted_counter(counter, cnf, start_time, &*c);
+        return 0;
+      }
+    }
+  }
+
+  // --placementcnt by Christian Reitwiessner, PR #133
+  if (placement_cnt && whole_unweighted_cnf) {
+    const double t = cpu_time();
+    if (auto p = GanakInt::placement::decode(cnf.nVars(), cnf.get_clauses())) {
+      GanakInt::placement::Stats st;
+      auto c = GanakInt::placement::count(*p, placement_budget, placement_max_domain, st);
+      std::stringstream doms;
+      for (auto d : st.domains) doms << " " << d;
+      verb_print(1, "[placement] " << p->certificate << " exact cover: " << p->cells << " cells, "
+        << p->scopes.size() << " labels, placements per label:" << doms.str()
+        << " enum nodes: " << st.enum_nodes << " estimated join work: " << std::setprecision(3) << st.estimate
+        << " join nodes: " << st.join_nodes << " memo hits: " << st.memo_hits
+        << (st.fast_join ? " (bit-parallel join)" : "") << ": "
+        << (c ? "counted" : "over budget, counting normally") << " T: " << (cpu_time()-t));
+      if (c) {
+        Ganak counter(conf, fg);
+        run_weighted_counter(counter, cnf, start_time, &*c);
+        return 0;
+      }
+    } else verb_print(2, "[placement] not a labeled exact cover T: " << (cpu_time()-t));
+  }
+
+  // Grouped root count: needs the original clause scopes, before preprocessing
+  if (conf.grouped_sweep && mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
+      && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
+      && cnf.nVars() <= 200000 && conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+    const double t = cpu_time();
+    GanakInt::grouped::Factors groups;
+    bool eligible = true;
+    std::optional<GanakInt::selector::Encoding> selectors;
+    if (GanakInt::selector::Encoding::fits(cnf.nVars(), cnf.get_clauses().size()))
+      selectors.emplace(cnf.nVars());
+    for (const auto &cl : cnf.get_clauses()) {
+      std::vector<int> lits;
+      for (auto l : cl) lits.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+      if (selectors && !selectors->add(lits)) selectors.reset();
+      if (eligible) eligible = groups.add(lits);
+      if (!eligible && !selectors) break;
+    }
+    GanakInt::selector::RootStats selector_stats;
+    auto result = selectors ? selectors->solve(&selector_stats) : std::nullopt;
+    if (result)
+      verb_print(1, "[sweep] grouped root selector blocks " << selector_stats.blocks
+           << " pairs-per-block " << selector_stats.pairs_per_block
+           << " rows " << selector_stats.rows
+           << " method " << (selector_stats.witness_search ? "witness-search" : "subset-transform")
+           << " work " << selector_stats.work);
+    else if (eligible) {
+      result = GanakInt::grouped::solve(groups, cnf.nVars());
+      if (result) verb_print(1, "[sweep] grouped root scopes " << groups.factors.size());
+    }
+    verb_print(1, "[sweep] grouped root " << (result ? "counted" : "declined") << " T: " << (cpu_time()-t));
+    if (result) {
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &*result);
+      return 0;
+    }
+  }
+
+  vector<vector<CMSat::Lit>> compile_orig_cls;
+  if (compile_check_thorough && !conf.compile_fname.empty()) compile_orig_cls = cnf.get_clauses();
   // Run Arjun
-  if (!do_arjun) {
+  if (compile_arjun) run_arjun_compile(cnf);
+  else if (!do_arjun) {
     cnf.renumber_sampling_vars_for_ganak();
     disconnected_allowed = true;
   } else run_arjun(cnf);
@@ -815,12 +1268,42 @@ int main(int argc, char *argv[]) {
   /* if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && conf.do_restart && do_breakid && cnf.clauses.size() > 1) */
   /*   generators = run_breakid(cnf); */
 
-  if (!debug_arjun_cnf.empty()) cnf.write_simpcnf(debug_arjun_cnf, true);
+  if (!debug_arjun_cnf.empty() && conf.compile_fname.empty()) cnf.write_simpcnf(debug_arjun_cnf, true);
 
   // Run Ganak
   conf.disconnected_allowed = disconnected_allowed;
+  if (!conf.compile_fname.empty()) {
+    set_compile_map(cnf, compile_arjun);
+    std::string command;
+    for (int i = 0; i < argc; i++) command += (i ? " " : "") + std::string(argv[i]);
+    conf.compile_meta = {
+      {"input", in_fname},
+      {"command", command},
+      {"arjun", ArjunNS::Arjun::get_version_sha1()},
+      {"sbva", ArjunNS::Arjun::get_sbva_version_sha1()},
+      {"cryptominisat", CMSat::SATSolver::get_version_sha1()},
+      {"cadical", CMSat::SATSolver::get_cadical_version_sha1()},
+      {"cadiback", CMSat::SATSolver::get_cadiback_version_sha1()},
+      {"approxmc", ApproxMC::AppMC::get_version_sha1()},
+      {"treedecomp", TWD::get_version_sha1()},
+    };
+    const auto pdef = compile_proj_defined(cnf);
+    if (conf.compile_projected) {
+      string pd;
+      for (uint32_t v : pdef) pd += (pd.empty() ? "" : " ") + std::to_string(v);
+      conf.compile_meta.emplace_back("projection-defined", pd);
+    }
+    if (!debug_arjun_cnf.empty() || compile_check_thorough) {
+      const auto fp = compile_cnf_clauses(cnf);
+      if (!debug_arjun_cnf.empty()) write_compile_cnf(debug_arjun_cnf, fp);
+      if (compile_check_thorough) run_compile_check_thorough(compile_orig_cls, fp, pdef);
+    }
+  }
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
   run_weighted_counter(counter, cnf, start_time);
   return 0;
+} catch (const std::bad_alloc&) {
+  std::fputs("ERROR: Ganak ran out of memory.\n", stderr);
+  return EXIT_FAILURE;
 }

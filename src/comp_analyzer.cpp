@@ -62,6 +62,9 @@ void CompAnalyzer::initialize(
   auto long_irred_cls = _long_irred_cls;
   std::sort(long_irred_cls.begin(), long_irred_cls.end(), mysorter);
 
+  const bool sweep_enabled = conf.frontier_states > 0 || conf.grouped_sweep;
+  frontier_clauses.clear();
+  if (sweep_enabled) frontier_clauses.emplace_back(); // clause IDs start at one
   max_clid = 1;
   max_tri_clid = 1;
   const bool use_bce = conf.do_bce && conf.compile_fname.empty();
@@ -70,10 +73,14 @@ void CompAnalyzer::initialize(
   vector<vector<ClData>> unif_occ_long(n);
   long_clauses_data.clear();
   long_clauses_data.push_back(SENTINEL_LIT); // MUST start with a sentinel!
+  buddy_cls.clear();
+  if (conf.do_buddy) buddy_cls.emplace_back(); // clause IDs start at one
   for (const auto& off: long_irred_cls) {
     const Clause& cl = *alloc->ptr(off);
     assert(cl.size() > 2);
+    if (conf.do_buddy) buddy_cls.emplace_back(cl.begin(), cl.end());
     const uint32_t long_cl_off = long_clauses_data.size();
+    if (sweep_enabled) frontier_clauses.emplace_back(cl.begin(), cl.end());
     if (use_bce) bce_cls.emplace_back(cl.begin(), cl.end());
     if (cl.size() > 3) {
       Lit const blk_lit = cl[cl.size()/2];
@@ -212,6 +219,7 @@ bool CompAnalyzer::explore_comp(const uint32_t v, const uint32_t sup_comp_long_c
         }
       );
       archetype.stack_level().include_solution(counter->get_fg()->one());
+      counter->get_compiler().free_proj_var(v);
     } else {
       if (counter->weighted()) archetype.stack_level().include_solution(counter->get_weight(v));
       else archetype.stack_level().include_solution(counter->get_two());
@@ -295,6 +303,7 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
       "recursively and put into search_stack_ all the variables that are connected to var: " << var);
   stats.comps_recorded++;
 
+  uint64_t work = 0;
   for (uint32_t i = 0; i < comp_vars.size(); i++) {
     const auto v = comp_vars[i];
     SLOW_DEBUG_DO(assert(is_unknown(v)));
@@ -357,9 +366,11 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
 #else
     constexpr bool all_bins = false;
 #endif
+    work++;
     if (all_bins || sup_comp_bin_cls != archetype.num_bin_cls) {
       // we have not seen all binary clauses
       // traverse binary clauses
+      work += holder.size_bin(v);
       uint32_t* bins = holder.begin_bin(v);
       uint32_t const* bins_end = bins + holder.size_bin(v);
       uint32_t bin_i = 0;
@@ -429,6 +440,7 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
 #endif
     ClData* longs = holder.begin_long(v);
     ClData* longs_end = longs+holder.size_long(v);
+    work += holder.size_long(v);
     while (longs != longs_end) {
       SLOW_DEBUG_DO(assert(archetype.num_long_cls <= sup_comp_long_cls));
       ClData& d = *longs;
@@ -482,6 +494,7 @@ end_sat:;
     /* cout << "AFTER holder.size_long(v): " << holder.size_long(v) << endl; */
     /* cout << "AFTER holder.orig_size_long(v): " << holder.orig_size_long(v) << endl; */
   }
+  stats.work_ana += work;
   debug_print(COLWHT "-> Went through all bin/tri/long and now comp_vars is "
       << comp_vars.size() << " long");
 }

@@ -164,8 +164,30 @@ def td_update(c, width, t):
 _COMP_SUM_KEYS = ["newnvars", "indepsz", "optindepsz", "irred_bin", "irred_long", "irred_tri",
                   "conflicts", "decisionsK", "compsK",
                   "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
-                  "count_time"]
-_COMP_LARGEST_KEYS = ["primal_density", "primal_edge_var_ratio", "td_nodes", "td_split",
+                  "count_time", "buddy_seen", "buddy_tried", "buddy_counted", "buddy_gaveup",
+                  "buddy_to_branch", "buddy_time", "comps_recordK", "work_propK", "work_proplK",
+                  "work_anaK", "work_compK", "work_setupK", "work_btK", "work_branchK"]
+WORK_COLS = ["work_propK", "work_proplK", "work_anaK", "work_compK", "work_setupK", "work_btK", "work_branchK"]
+BUDDY_COLS = [("buddy_seen", "INT"), ("buddy_tried", "INT"), ("buddy_counted", "INT"), ("buddy_gaveup", "INT"),
+              ("buddy_to_branch", "INT"), ("buddy_time", "FLOAT")]
+STAT_COLS = BUDDY_COLS + [("comps_recordK", "FLOAT")] + [(c, "FLOAT") for c in WORK_COLS]
+_BUDDY_BUCKET_RE = re.compile(r'^c o \[buddy\] \d+-\d+(?:/L\S+)?\s+(\S+)\s')
+
+
+def _human(x):
+    m = {"K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
+    return float(x[:-1]) * m[x[-1]] if x[-1] in m else float(x)
+
+
+def _human_time(x):
+    return sum(float(v) * {"h": 3600, "m": 60, "s": 1}[u] for v, u in re.findall(r'([0-9.]+)([hms])', x))
+
+
+FORMULA_KEYS = {
+    False: [("f_binfrac", "binfrac"), ("f_avglong", "avglong"), ("f_clsvar", "cls/var"), ("f_occcv", "cv")],
+    True: [("f_modallen", "modal-len-frac"), ("f_horn", "horn"), ("f_polarity", "polarity"), ("f_binonly", "bin-only-vars"), ("f_span", "span"), ("f_random", "randomness"), ("f_cluster", "clustering"), ("f_wbits", "bits")],
+}
+_COMP_LARGEST_KEYS = ["f_binfrac", "f_avglong", "f_clsvar", "f_occcv", "f_modallen", "f_horn", "f_polarity", "f_binonly", "f_span", "f_random", "f_cluster", "f_wbits", "primal_density", "primal_edge_var_ratio", "td_nodes", "td_split",
                       "td_bags", "td_src", "td_band", "td_cands", "td_accepts", "td_levels",
                       "td_centroid_bag", "td_soft_width", "td_ind_n", "td_ind_levels",
                       "td_ind_top_pct", "td_weight"]
@@ -227,7 +249,8 @@ def parse_ganak_output(fname):
 
     with open(fname, "r") as f:
         for line in f:
-            line = line.replace("[0m", "").replace("\x1b", "")
+            # every colour, not just the reset: "[33m" left over broke startswith()
+            line = _ANSI_RE.sub("", line).replace("[0m", "").replace("\x1b", "")
             line = ''.join(filter(lambda x: x in string.printable, line))
             line = line.strip()
 
@@ -376,6 +399,12 @@ def parse_ganak_output(fname):
                 comp()["br_share_freq"] = float(f[9])
             elif line.startswith("c o [td] decompose time:"):
                 comp()["td_time"] = float(line.split()[5])
+            elif line.startswith("c o [formula] vars ") or line.startswith("c o [formula] shape "):
+                w = line.split()
+                for col, key in FORMULA_KEYS.get(w[3] == "shape", ()):
+                    if key in w and w.index(key)+1 < len(w):
+                        try: comp()[col] = float(w[w.index(key)+1])
+                        except ValueError: pass
             elif line.startswith("c o [td] Primal graph"):
                 comp()["primal_density"] = float(line.split()[10])
                 comp()["primal_edge_var_ratio"] = float(line.split()[12])
@@ -391,6 +420,24 @@ def parse_ganak_output(fname):
                 comp()["bce_skipped_lits"] = int(w[w.index("lits:") + 1])
             elif line.startswith("c o count time:"):
                 comp()["count_time"] = float(line.split()[4])
+            # BuDDy: per Counter, with every stats block; the size buckets follow the "tried" line
+            elif line.startswith("c o [buddy] tried "):
+                m = re.search(r'tried (\S+): counted (\S+), gave up (\S+),.*(?:race|cost model) sent to branching (\S+)', line)
+                if m:
+                    c = comp()
+                    c["buddy_tried"], c["buddy_counted"], c["buddy_gaveup"], c["buddy_to_branch"] = (
+                        int(_human(m.group(i))) for i in range(1, 5))
+                    c["buddy_seen"] = 0
+            elif line.startswith("c o [buddy] time "):
+                comp()["buddy_time"] = _human_time(line.split()[4])
+            elif line.startswith("c o [buddy] ") and _BUDDY_BUCKET_RE.match(line):
+                comp()["buddy_seen"] = comp().get("buddy_seen", 0) + int(_human(_BUDDY_BUCKET_RE.match(line).group(1)))
+            elif line.startswith("c o comps recordK/non-reset ratio"):
+                comp()["comps_recordK"] = float(line.split()[5])
+            elif line.startswith("c o work K prop/cl/ana/cmp/sup/bt/br"):
+                vals = line.split("br", 1)[1].split("/")
+                for col, v in zip(WORK_COLS, vals):
+                    comp()[col] = float(v)
             elif line.startswith("c o cache miss rate"):
                 comp()["cache_miss_rate"] = float(line.split()[5])
             elif line.startswith("c o cache K (lookup/ stores/ hits/ dels)"):
@@ -407,6 +454,8 @@ def parse_ganak_output(fname):
                 result["restarts"] = int(line.split()[4])
             elif line.startswith("c o [rst-cube] Num restarts:"):
                 result["restarts"] = int(line.split()[5])
+            elif line.startswith("c o tot restarts"):
+                result["restarts"] = int(line.split()[4])
             elif line.startswith("c o sat called/sat/unsat/conflK"):
                 result["sat_called"] = int(line.split()[4])
             elif line.startswith("c o sat call/sat/unsat/confl/rst"):
@@ -934,7 +983,33 @@ def main():
           bce_reproc INT,
           bce_triples INT,
           bce_skipped_lits INT,
-          count_time FLOAT
+          count_time FLOAT,
+          f_binfrac FLOAT,
+          f_avglong FLOAT,
+          f_clsvar FLOAT,
+          f_occcv FLOAT,
+          f_modallen FLOAT,
+          f_horn FLOAT,
+          f_polarity FLOAT,
+          f_binonly FLOAT,
+          f_span FLOAT,
+          f_random FLOAT,
+          f_cluster FLOAT,
+          f_wbits FLOAT,
+          buddy_seen INT,
+          buddy_tried INT,
+          buddy_counted INT,
+          buddy_gaveup INT,
+          buddy_to_branch INT,
+          buddy_time FLOAT,
+          comps_recordK FLOAT,
+          work_propK FLOAT,
+          work_proplK FLOAT,
+          work_anaK FLOAT,
+          work_compK FLOAT,
+          work_setupK FLOAT,
+          work_btK FLOAT,
+          work_branchK FLOAT
         );
         CREATE TABLE IF NOT EXISTS preproc (
           dirname STRING NOT NULL,
@@ -970,6 +1045,8 @@ def main():
           delta_mem_MB INT,
           step_time FLOAT
         );
+        CREATE INDEX IF NOT EXISTS preproc_dirname ON preproc(dirname);
+        CREATE INDEX IF NOT EXISTS data_dirname_fname ON data(dirname, fname);
     """)
 
     data_rows = []
@@ -1075,11 +1152,27 @@ def main():
             n(f.get("bce_triples", "")),
             n(f.get("bce_skipped_lits", "")),
             n(f.get("count_time", "")),
+            n(f.get("f_binfrac", "")),
+            n(f.get("f_avglong", "")),
+            n(f.get("f_clsvar", "")),
+            n(f.get("f_occcv", "")),
+            n(f.get("f_modallen", "")),
+            n(f.get("f_horn", "")),
+            n(f.get("f_polarity", "")),
+            n(f.get("f_binonly", "")),
+            n(f.get("f_span", "")),
+            n(f.get("f_random", "")),
+            n(f.get("f_cluster", "")),
+            n(f.get("f_wbits", "")),
+            *(n(f.get(col, "")) for col, _ in STAT_COLS),
         ))
 
     # an older data.sqlite3 predates the td_* columns, add them rather than
     # forcing a full --reparse
     have = {r[1] for r in conn.execute("PRAGMA table_info(data)")}
+    if "buddy_raced" in have:  # the cost model's old name
+        conn.execute("ALTER TABLE data RENAME COLUMN buddy_raced TO buddy_to_branch")
+        have = {r[1] for r in conn.execute("PRAGMA table_info(data)")}
     for col, typ in (("td_nodes", "INT"), ("td_split", "FLOAT"), ("td_bags", "INT"),
                      ("td_src", "STRING"), ("td_band", "INT"), ("td_cands", "INT"),
                      ("td_accepts", "INT"),
@@ -1104,7 +1197,19 @@ def main():
                      ("autarky_vars", "INT"), ("autarky_time", "FLOAT"),
                      ("bce_blockedK", "INT"), ("bce_pops", "INT"), ("bce_reproc", "INT"),
                      ("bce_triples", "INT"), ("bce_skipped_lits", "INT"),
-                     ("count_time", "FLOAT")):
+                     ("count_time", "FLOAT"),
+                     ("f_binfrac", "FLOAT"),
+                     ("f_avglong", "FLOAT"),
+                     ("f_clsvar", "FLOAT"),
+                     ("f_occcv", "FLOAT"),
+                     ("f_modallen", "FLOAT"),
+                     ("f_horn", "FLOAT"),
+                     ("f_polarity", "FLOAT"),
+                     ("f_binonly", "FLOAT"),
+                     ("f_span", "FLOAT"),
+                     ("f_random", "FLOAT"),
+                     ("f_cluster", "FLOAT"),
+                     ("f_wbits", "FLOAT"), *STAT_COLS):
         if col not in have:
             conn.execute(f"ALTER TABLE data ADD COLUMN {col} {typ}")
 
@@ -1129,8 +1234,9 @@ def main():
                "irred_cls", "mc_log10", "cong_calls", "cong_and", "cong_xor",
                "cong_merged", "cong_units", "cong_time", "autarky_vars", "autarky_time",
                "bce_blockedK", "bce_pops", "bce_reproc", "bce_triples", "bce_skipped_lits",
-               "count_time"]
-    assert sorted(ordered) == sorted(data_cols), (set(ordered) ^ set(data_cols))
+               "count_time", "f_binfrac", "f_avglong", "f_clsvar", "f_occcv", "f_modallen", "f_horn", "f_polarity", "f_binonly", "f_span", "f_random", "f_cluster", "f_wbits"] + [col for col, _ in STAT_COLS]
+    # the DB may have columns another branch's parser added (e.g. from older parsers): they stay NULL
+    assert len(set(ordered)) == len(ordered) and set(ordered) <= set(data_cols), set(ordered) - set(data_cols)
     conn.executemany(
         "INSERT INTO data (" + ",".join(ordered) + ") VALUES ("
         + ",".join(["?"] * len(ordered)) + ")",

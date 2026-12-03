@@ -30,6 +30,8 @@ THE SOFTWARE.
 #include "common.hpp"
 #include "time_mem.hpp"
 
+#include <cstdio>
+#include <new>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -1036,7 +1038,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
     }
 }
 
-int main(int argc, char *argv[]) {
+int main(int argc, char *argv[]) try {
   mpf_set_default_prec(256);
   const double start_time = cpu_time();
 #if defined(__GNUC__) && defined(__linux__)
@@ -1298,4 +1300,7 @@ int main(int argc, char *argv[]) {
   setup_ganak(cnf, counter);
   run_weighted_counter(counter, cnf, start_time);
   return 0;
+} catch (const std::bad_alloc&) {
+  std::fputs("ERROR: Ganak ran out of memory.\n", stderr);
+  return EXIT_FAILURE;
 }

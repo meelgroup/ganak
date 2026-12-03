@@ -23,6 +23,8 @@ THE SOFTWARE.
 #pragma once
 
 #include <cassert>
+#include <cstdlib>
+#include <new>
 #include <vector>
 #include "../common.hpp"
 #include "structures.hpp"
@@ -142,7 +144,8 @@ inline Comp* reserve_comp_space(uint32_t nVars, uint32_t num_clauses) {
   // vars, clauses, and the two sentinels
   uint64_t bytes_needed = (nVars + num_clauses + 2) * sizeof(uint32_t);
   bytes_needed += sizeof(Comp);
-  Comp* ptr = static_cast<Comp*>(malloc(bytes_needed));
+  Comp* ptr = static_cast<Comp*>(std::malloc(bytes_needed));
+  if (!ptr) throw std::bad_alloc();
   ptr->clear();
   return ptr;
 }

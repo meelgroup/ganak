@@ -39,19 +39,22 @@ using Graph = std::vector<std::vector<uint32_t>>;
 struct Coloring { Graph edges; uint32_t colors; std::vector<uint32_t> fixed_triangle{}; };
 constexpr uint32_t max_vertices = 200;
 
-// Bit-plane encoding: vertex v is the binary code of vars v, v+m, v+2m, ...
+// Binary encoding: bits are grouped by plane or consecutively by vertex.
 // Clauses of size `bits` on one vertex forbid a code (must be the same set
 // for every vertex); clauses of size 2*bits forbid equal codes on an edge.
 template<class Clauses>
-std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits, bool precolored = false) {
+std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits, bool precolored = false,
+                                     bool vertex_major = false) {
   if (n % bits || n / bits > max_vertices || n / bits < 2) return {};
   const uint32_t m = n / bits, colors = 1u << bits;
+  const auto vertex_of = [&](uint32_t var) { return vertex_major ? var/bits : var%m; };
+  const auto plane_of = [&](uint32_t var) { return vertex_major ? var%bits : var/m; };
   std::vector<uint32_t> forbidden(m*m), unavailable(m);
   std::vector<uint32_t> fixed_bits(precolored ? m : 0), fixed_code(precolored ? m : 0);
   for (const auto& cl : clauses) {
     if (precolored && cl.size() == 1) {
       const auto lit = cl.front();
-      const uint32_t v = lit.var()%m, bit = 1u << (lit.var()/m);
+      const uint32_t v = vertex_of(lit.var()), bit = 1u << (plane_of(lit.var()));
       const bool value = !lit.sign();
       if ((fixed_bits[v]&bit) && bool(fixed_code[v]&bit) != value) return {};
       fixed_bits[v] |= bit;
@@ -59,10 +62,10 @@ std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t
       continue;
     }
     if (cl.size() == bits) {
-      uint32_t vertex = cl[0].var()%m, planes = 0, code = 0;
+      uint32_t vertex = vertex_of(cl[0].var()), planes = 0, code = 0;
       for (const auto& l : cl) {
-        uint32_t plane = l.var()/m;
-        if (l.var()%m != vertex || (planes & (1u<<plane))) return {};
+        uint32_t plane = plane_of(l.var());
+        if (vertex_of(l.var()) != vertex || (planes & (1u<<plane))) return {};
         planes |= 1u<<plane;
         if (l.sign()) code |= 1u<<plane;
       }
@@ -70,10 +73,10 @@ std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t
       continue;
     }
     if (cl.size() != 2*bits) return {};
-    uint32_t u = cl[0].var() % m, v = m;
+    uint32_t u = vertex_of(cl[0].var()), v = m;
     uint32_t seen[2]{}, code[2]{};
     for (const auto& l : cl) {
-      uint32_t vertex = l.var() % m, plane = l.var() / m;
+      uint32_t vertex = vertex_of(l.var()), plane = plane_of(l.var());
       if (vertex != u && v == m) v = vertex;
       if (vertex != u && vertex != v) return {};
       uint32_t side = vertex != u;
@@ -170,8 +173,11 @@ std::optional<Coloring> decode(uint32_t n, const Clauses& clauses, bool precolor
   if (precolored) while (first != clauses.end() && first->size() == 1) ++first;
   if (first == clauses.end()) return {};
   const uint32_t width = first->size();
-  if (width == 2 || width == 3) g = decode_bits(n, clauses, width, precolored);
-  if (width == 4 || width == 6) g = decode_bits(n, clauses, width/2, precolored);
+  if (width == 2 || width == 3 || width == 4 || width == 6) {
+    const uint32_t bits = width <= 3 ? width : width/2;
+    g = decode_bits(n, clauses, bits, precolored);
+    if (!g) g = decode_bits(n, clauses, bits, precolored, true);
+  }
   if (!g) g = decode_onehot(n, clauses);
   return g;
 }

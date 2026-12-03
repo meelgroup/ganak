@@ -43,7 +43,7 @@ constexpr uint32_t max_vertices = 200;
 // Clauses of size `bits` on one vertex forbid a code (must be the same set
 // for every vertex); clauses of size 2*bits forbid equal codes on an edge.
 template<class Clauses>
-std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits, bool precolored) {
+std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits, bool precolored = false) {
   if (n % bits || n / bits > max_vertices || n / bits < 2) return {};
   const uint32_t m = n / bits, colors = 1u << bits;
   std::vector<uint32_t> forbidden(m*m), unavailable(m);
@@ -52,9 +52,10 @@ std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t
     if (precolored && cl.size() == 1) {
       const auto lit = cl.front();
       const uint32_t v = lit.var()%m, bit = 1u << (lit.var()/m);
-      if ((fixed_bits[v]&bit) && bool(fixed_code[v]&bit) == lit.sign()) return {};
+      const bool value = !lit.sign();
+      if ((fixed_bits[v]&bit) && bool(fixed_code[v]&bit) != value) return {};
       fixed_bits[v] |= bit;
-      if (!lit.sign()) fixed_code[v] |= bit;
+      if (value) fixed_code[v] |= bit;
       continue;
     }
     if (cl.size() == bits) {
@@ -378,7 +379,7 @@ public:
     for (uint32_t v = 0; v < g.size(); v++)
       for (uint32_t u : g[v]) neighbors[v] = neighbors[v]|M::singleton(u);
   }
-  std::optional<mpz_class> solve(const std::vector<uint32_t>& clique) {
+  std::optional<mpz_class> solve(const std::vector<uint32_t>& clique = {}) {
     M all;
     for (uint32_t i = 0; i < neighbors.size(); i++) all = all|M::singleton(i);
     State initial; initial.fill(all);
@@ -406,7 +407,8 @@ inline std::vector<uint32_t> search_clique(const Coloring& g) {
       for (auto v : neighbors) if (v > b &&
           std::binary_search(g.edges[b].begin(), g.edges[b].end(), v)) {
         for (auto u : common) {
-          if (!budget--) return g.fixed_triangle;
+          if (budget == 0) return g.fixed_triangle;
+          --budget;
           if (std::binary_search(g.edges[v].begin(), g.edges[v].end(), u))
             return {a, b, u, v};
         }

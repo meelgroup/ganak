@@ -380,7 +380,7 @@ struct Fuzz {
         const auto [s1, x1] = rweight(neg);
         f << "c p weight " << l << " " << s1 << " 0\n";
         mpq_class xl = x1, xn = 1 - x1;
-        if (rnd(2)) {
+        if (rnd(2) || (!neg && x1 > 1)) {  // else 1 - x1 < 0, a negative weight nobody asked for
           const auto [s2, x2] = rweight(neg);
           f << "c p weight " << -l << " " << s2 << " 0\n";
           xn = x2;

@@ -2762,7 +2762,7 @@ int32_t Counter::find_backtrack_level_of_learnt() {
   return var(uip_clause[0]).decision_level;
 }
 
-int32_t Counter::find_lev_to_set(const int32_t backj) {
+int32_t Counter::find_lev_to_set([[maybe_unused]] const int32_t backj) {
   assert(!uip_clause.empty());
   if (uip_clause.size() == 1) return 0;
   // uip_clause[0] is the UIP at level backj; find the second-highest level among the rest
@@ -6454,7 +6454,9 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 
   vector<Lit> lits;
   if (filter_lits(lits_orig, lits)) return ok;
-  for(const auto& l: lits) assert(l.var() <= nVars() && l.var() > 0);
+  assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {
+    return l.var() <= nVars() && l.var() > 0;
+  }));
   if (!remove_duplicates(lits)) return ok;
 
   stats.incorporateIrredClauseData(lits);
@@ -6470,7 +6472,9 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 bool Counter::add_red_cl(const vector<Lit>& lits_orig, int lbd) {
   vector<Lit> lits;
   if (filter_lits(lits_orig, lits)) return ok;
-  for(const auto& l: lits) assert(l.var() <= nVars());
+  assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {
+    return l.var() <= nVars();
+  }));
   if (!remove_duplicates(lits)) return ok;
   Clause* cl = add_cl(lits, true);
   if (cl) {

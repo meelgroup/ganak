@@ -180,11 +180,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1789247225,
-        "narHash": "sha256-Y6+UvQ4H0epBPuO2nuGSy6dak24yRQ+XsnxNxJGKu4Q=",
+        "lastModified": 1795378257,
+        "narHash": "sha256-ynmh8HnYgVmuCX+uOESTx5NFXCrTW+7lFJW98AjpQ6g=",
         "owner": "meelgroup",
         "repo": "sbva",
-        "rev": "bf157b1fea71c155251d2991b5fe0de37c57efba",
+        "rev": "306d037a4f4d787312f99d2a139b66be741344d5",
         "type": "github"
       },
       "original": {

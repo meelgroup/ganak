@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -90,6 +91,21 @@ std::vector<std::string> model_lines(const std::string& s) {
 
 std::string cut(const std::string& s) { return s.size() > 3000 ? s.substr(0, 3000) + "..." : s; }
 
+// for X ~ Bin(n, p): the smaller of P(X <= k) and P(X >= k)
+double binom_tail(uint64_t n, double p, uint64_t k) {
+  if (p <= 0) return k == 0 ? 1 : 0;
+  if (p >= 1) return k == n ? 1 : 0;
+  double lo = 0, hi = 0;
+  const double ln = std::lgamma((double)n + 1), lp = std::log(p), lq = std::log1p(-p);
+  for (uint64_t i = 0; i <= n; i++) {
+    const double x = std::exp(ln - std::lgamma((double)i + 1) - std::lgamma((double)(n - i) + 1) +
+                              (double)i * lp + (double)(n - i) * lq);
+    if (i <= k) lo += x;
+    if (i >= k) hi += x;
+  }
+  return std::min(lo, hi);
+}
+
 std::string join(const std::vector<int>& ls, const char* sep) {
   std::string s;
   for (size_t i = 0; i < ls.size(); i++) s += (i ? sep : "") + std::to_string(ls[i]);
@@ -108,6 +124,7 @@ struct Fuzz {
   std::vector<mpq_class> wt, ones;  // per literal; 1 off the projection
   std::string cnf_arg, as_arg, last_cmd;
   std::vector<int> assume;
+  std::vector<mpq_class> lit_cnt;  // per literal, under assume: from check_lits
 
   Fuzz(const Gen& g_, std::mt19937_64& r, uint64_t s, std::string b, std::string a0, std::string t)
       : g(g_), rng(r), seed(s), bin(std::move(b)), argv0(std::move(a0)), tag(std::move(t)) {
@@ -371,9 +388,13 @@ struct Fuzz {
 
   void check_lits() {
     std::string want;
-    for (uint32_t v : pv)
-      want += std::to_string(v) + " " + count(wt, plus(assume, {(int)v})).get_str() + "\n-" + std::to_string(v) +
-              " " + count(wt, plus(assume, {-(int)v})).get_str() + "\n";
+    lit_cnt.assign(2 * (size_t)nv + 2, 0);
+    for (uint32_t v : pv) {
+      lit_cnt[li((int)v)] = count(wt, plus(assume, {(int)v}));
+      lit_cnt[li(-(int)v)] = count(wt, plus(assume, {-(int)v}));
+      want += std::to_string(v) + " " + lit_cnt[li((int)v)].get_str() + "\n-" + std::to_string(v) + " " +
+              lit_cnt[li(-(int)v)].get_str() + "\n";
+    }
     same(ok("lits", cnf_arg + as_arg), want, "lits");
   }
 
@@ -508,15 +529,76 @@ struct Fuzz {
     bool neg = false;
     for (uint32_t v : pv) neg |= w[2 * (size_t)v] < 0 || w[2 * (size_t)v + 1] < 0;
     const bool full = rnd(2);
-    const std::string args = " -n 30 --seed " + std::to_string(rnd(1000)) + (full ? " --full" : "") + cnf_arg + as_arg;
+    const uint64_t ns = 2000;
+    const std::string args =
+        " -n " + std::to_string(ns) + " --seed " + std::to_string(rnd(1000)) + (full ? " --full" : "") + cnf_arg + as_arg;
     if (neg) return bad("sample", args, "a negative weight");
-    if (count(wt, assume) == 0) return bad("sample", args, "no model of non-zero weight");
+    const mpq_class total = count(wt, assume);
+    if (total == 0) return bad("sample", args, "no model of non-zero weight");
     const auto ls = model_lines(ok("sample", args));
-    if (ls.size() != 30) fail("sample -n 30 gave " + std::to_string(ls.size()) + " models");
+    if (ls.size() != ns) fail("sample -n " + std::to_string(ns) + " gave " + std::to_string(ls.size()) + " models");
+    std::vector<uint64_t> hits(2 * (size_t)nv + 2, 0);
     for (const auto& l : ls) {
       mpq_class p = 1;
-      for (int x : check_model(l, full, "sample")) p *= w[li(x)];
+      for (int x : check_model(l, full, "sample")) {
+        p *= w[li(x)];
+        hits[li(x)]++;
+      }
       if (p == 0) fail("sample of weight 0: " + l);
+    }
+    // each literal's frequency against its exact share
+    const double alpha = 1e-7 / (double)std::max<size_t>(1, pv.size());
+    for (uint32_t v : pv) {
+      const mpq_class share = lit_cnt[li((int)v)] / total;
+      if (binom_tail(ns, share.get_d(), hits[li((int)v)]) < alpha)
+        fail("sample: literal " + std::to_string(v) + " in " + std::to_string(hits[li((int)v)]) + " of " +
+             std::to_string(ns) + " samples, its share is " + share.get_str());
+    }
+  }
+
+  // Sampling against the exact distribution: assumptions narrow the models to
+  // a few, enumerated, each drawn with probability weight / total weight.
+  void check_dist() {
+    for (uint32_t v : pv) if (wt[2 * (size_t)v] < 0 || wt[2 * (size_t)v + 1] < 0) return;
+    std::vector<int> B;
+    if (count(ones, B) == 0) return;
+    std::vector<uint32_t> order = pv;
+    std::shuffle(order.begin(), order.end(), rng);
+    for (uint32_t v : order) {
+      if (count(ones, B) <= 16) break;
+      int l = rnd(2) ? (int)v : -(int)v;
+      if (count(ones, plus(B, {l})) == 0) l = -l;
+      B.push_back(l);
+    }
+    const mpq_class total = count(wt, B);
+    const std::string ba = B.empty() ? "" : " --assume " + join(B, ",");
+    const uint64_t ns = 4000;
+    const std::string sargs = " -n " + std::to_string(ns) + " --seed " + std::to_string(rnd(1000)) + cnf_arg + ba;
+    if (total == 0) return bad("sample", sargs, "no model of non-zero weight");
+    std::map<std::vector<int>, size_t> idx;
+    std::vector<mpq_class> mw;
+    mpq_class sum = 0;
+    for (const auto& l : model_lines(ok("enum", ba))) {
+      const auto m = parse(l, pv);
+      mpq_class x = 1;
+      for (int y : m) x *= wt[li(y)];
+      if (!idx.emplace(m, mw.size()).second) fail("enum repeats a model: " + l);
+      mw.push_back(x);
+      sum += x;
+    }
+    if (sum != total) fail("the models of enum" + ba + " weigh " + sum.get_str() + ", the count is " + total.get_str());
+    std::vector<uint64_t> hits(mw.size(), 0);
+    for (const auto& l : model_lines(ok("sample", sargs))) {
+      auto it = idx.find(parse(l, pv));
+      if (it == idx.end()) fail("sample" + ba + " gave a model enum" + ba + " does not list: " + l);
+      hits[it->second]++;
+    }
+    const double alpha = 1e-7 / (double)mw.size();
+    for (size_t i = 0; i < mw.size(); i++) {
+      const mpq_class p = mw[i] / total;
+      if (binom_tail(ns, p.get_d(), hits[i]) < alpha)
+        fail("sample" + ba + ": a model in " + std::to_string(hits[i]) + " of " + std::to_string(ns) +
+             " samples, its probability is " + p.get_str());
     }
   }
 
@@ -695,6 +777,7 @@ struct Fuzz {
     const auto models = check_enum(U);
     check_opt(U, models);
     check_sample();
+    check_dist();
     check_atomic(U);
     check_twise(U);
     check_stream();

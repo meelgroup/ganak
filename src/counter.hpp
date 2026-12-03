@@ -403,6 +403,7 @@ public:
   void sweep_cost_branch_sample(const StackLevel& lev);
   unsigned wide_misses = 0, wide_skip = 0; // backoff for components with more than 64 clauses
   void decide_lit();
+  uint32_t articulation_branch_var(const Comp& comp) const;
   uint32_t find_best_branch(const bool ignore_td = false, const bool also_nonindep = false);
   struct ScoreParts { double td = 0; double act = 0; double freq = 0;
     double total() const { return td + act + freq; } };

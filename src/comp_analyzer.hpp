@@ -176,7 +176,7 @@ public:
   }
 
   uint32_t get_max_clid() const { return max_clid; }
-  // Literals of long irredundant clause `id`; only kept when a sweep is enabled
+  // Literals of long irredundant clause `id`; kept for frontier counting or articulation branching
   const std::vector<Lit>& frontier_clause(uint32_t id) const { return frontier_clauses.at(id); }
   uint32_t get_bin_cls() const { return archetype.num_bin_cls; }
   uint32_t get_max_var() const { return max_var; }

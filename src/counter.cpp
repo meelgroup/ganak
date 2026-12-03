@@ -5802,7 +5802,7 @@ Counter::BuddyOutcome Counter::buddy_count(const Comp& comp, FF& count, bool& un
       cnt = (proj_end == 63) ? c >> (63-n) : c;
     }
     if (buddy_int_count == nullptr) buddy_int_count = std::make_unique<ArjunNS::FMpz>(0);
-    static_cast<ArjunNS::FMpz&>(*buddy_int_count).val = (unsigned long)cnt;
+    mpz_import(static_cast<ArjunNS::FMpz&>(*buddy_int_count).val.get_mpz_t(), 1, 1, sizeof(cnt), 0, 0, &cnt);
   }
 
   stats.buddy_num_bin_cls += num_bin;

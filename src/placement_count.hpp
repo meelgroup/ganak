@@ -568,8 +568,7 @@ class Counter {
     if (const int32_t f = finish_forced(live); f >= 0) {
       std::array<const std::vector<C>*,4> four;
       for (uint32_t i = 0, j = 0; i < 5; i++) if ((int32_t)i != f) four[j++] = live[i].dom;
-      static_assert(sizeof(unsigned long) == 8);
-      if (const uint64_t t = finish(four)) total = mpz_class((unsigned long)t);
+      if (const uint64_t t = finish(four)) mpz_import(total.get_mpz_t(), 1, 1, sizeof(t), 0, 0, &t);
     } else {
       const uint32_t b = pick(live);
       std::vector<Live> next;

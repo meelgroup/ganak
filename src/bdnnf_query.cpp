@@ -406,7 +406,9 @@ void twise(bdnnf::Reader& r, const std::vector<char>& dead, const std::vector<ch
   const size_t np2 = 2 * (size_t)p, cw = (np2 + 63) / 64;
   const bool greedy2 = t == 2 && np2 * cw <= (64ULL << 20);
   std::vector<uint64_t> cov(greedy2 ? np2 * cw : 0);
+  uint64_t nsamples = 0;
   auto covered = [&](const Combo& c, uint32_t pol) {
+    if (t == 0) return nsamples > 0;  // no projection var: the empty tuple
     if (greedy2) {
       const size_t a = 2 * (size_t)c.c[0] + (pol & 1), b = 2 * (size_t)c.c[1] + ((pol >> 1) & 1);
       return ((cov[a * cw + (b >> 6)] >> (b & 63)) & 1) != 0;
@@ -559,7 +561,6 @@ void twise(bdnnf::Reader& r, const std::vector<char>& dead, const std::vector<ch
   std::vector<signed char> val(nv + 1);
   std::vector<uint64_t> stk;
   std::vector<size_t> ok_arcs;
-  uint64_t nsamples = 0;
   // grows A greedily; false if A itself is unsatisfiable
   auto grow2 = [&](std::vector<int>& A) {
     std::fill(gain.begin(), gain.end(), 0);

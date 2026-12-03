@@ -112,6 +112,18 @@ std::string join(const std::vector<int>& ls, const char* sep) {
   return s;
 }
 
+// How often a sampling test ran, and why it was skipped otherwise
+struct Tally {
+  uint64_t run = 0, weighted = 0, models = 0, neg = 0, unsat = 0, zero = 0;
+  std::string str(const char* name, bool with_models) const {
+    return std::string(name) + ": " + std::to_string(run) + " run (" + std::to_string(weighted) + " weighted" +
+           (with_models ? ", " + std::to_string(models) + " models" : "") + "), skipped: " + std::to_string(neg) +
+           " negative weight, " + std::to_string(unsat) + " no models, " + std::to_string(zero) + " zero weight";
+  }
+};
+Tally freq_tally, dist_tally;
+uint64_t defs_only_cases = 0;
+
 struct Fuzz {
   const Gen& g;
   std::mt19937_64& rng;
@@ -532,9 +544,15 @@ struct Fuzz {
     const uint64_t ns = 2000;
     const std::string args =
         " -n " + std::to_string(ns) + " --seed " + std::to_string(rnd(1000)) + (full ? " --full" : "") + cnf_arg + as_arg;
-    if (neg) return bad("sample", args, "a negative weight");
+    if (neg) {
+      freq_tally.neg++;
+      return bad("sample", args, "a negative weight");
+    }
     const mpq_class total = count(wt, assume);
-    if (total == 0) return bad("sample", args, "no model of non-zero weight");
+    if (total == 0) {
+      (count(ones, assume) == 0 ? freq_tally.unsat : freq_tally.zero)++;
+      return bad("sample", args, "no model of non-zero weight");
+    }
     const auto ls = model_lines(ok("sample", args));
     if (ls.size() != ns) fail("sample -n " + std::to_string(ns) + " gave " + std::to_string(ls.size()) + " models");
     std::vector<uint64_t> hits(2 * (size_t)nv + 2, 0);
@@ -554,14 +572,29 @@ struct Fuzz {
         fail("sample: literal " + std::to_string(v) + " in " + std::to_string(hits[li((int)v)]) + " of " +
              std::to_string(ns) + " samples, its share is " + share.get_str());
     }
+    freq_tally.run++;
+    freq_tally.weighted += weighted();
+  }
+
+  bool weighted() const {
+    for (uint32_t v : pv)
+      if (wt[2 * (size_t)v] != 1 || wt[2 * (size_t)v + 1] != 1) return true;
+    return false;
   }
 
   // Sampling against the exact distribution: assumptions narrow the models to
   // a few, enumerated, each drawn with probability weight / total weight.
   void check_dist() {
-    for (uint32_t v : pv) if (wt[2 * (size_t)v] < 0 || wt[2 * (size_t)v + 1] < 0) return;
+    for (uint32_t v : pv)
+      if (wt[2 * (size_t)v] < 0 || wt[2 * (size_t)v + 1] < 0) {
+        dist_tally.neg++;
+        return;
+      }
     std::vector<int> B;
-    if (count(ones, B) == 0) return;
+    if (count(ones, B) == 0) {
+      dist_tally.unsat++;
+      return;
+    }
     std::vector<uint32_t> order = pv;
     std::shuffle(order.begin(), order.end(), rng);
     for (uint32_t v : order) {
@@ -574,7 +607,10 @@ struct Fuzz {
     const std::string ba = B.empty() ? "" : " --assume " + join(B, ",");
     const uint64_t ns = 4000;
     const std::string sargs = " -n " + std::to_string(ns) + " --seed " + std::to_string(rnd(1000)) + cnf_arg + ba;
-    if (total == 0) return bad("sample", sargs, "no model of non-zero weight");
+    if (total == 0) {
+      dist_tally.zero++;
+      return bad("sample", sargs, "no model of non-zero weight");
+    }
     std::map<std::vector<int>, size_t> idx;
     std::vector<mpq_class> mw;
     mpq_class sum = 0;
@@ -600,6 +636,9 @@ struct Fuzz {
         fail("sample" + ba + ": a model in " + std::to_string(hits[i]) + " of " + std::to_string(ns) +
              " samples, its probability is " + p.get_str());
     }
+    dist_tally.run++;
+    dist_tally.weighted += weighted();
+    dist_tally.models += mw.size();
   }
 
   void check_atomic(const mpq_class& U) {
@@ -762,7 +801,10 @@ struct Fuzz {
   }
 
   void run() {
-    if (!g.defs.defs.empty() && !g.projected) return bad("count", "", "defined vars counted over");
+    if (!g.defs.defs.empty() && !g.projected) {
+      defs_only_cases++;
+      return bad("count", "", "defined vars counted over");
+    }
     setup();
     if (!pv.empty() && rnd(3) != 0) {
       for (uint64_t i = 0, k = 1 + rnd(3); i < k; i++) assume.push_back(rlit());
@@ -804,6 +846,11 @@ int main(int argc, char** argv) {
   const std::string tag = std::string(td && *td ? td : "/tmp") + "/query_fuzz_" + std::to_string(getpid());
   std::cout << "bdnnf-query-fuzz: seed " << seed << std::endl;
   uint64_t nodes = 0;
+  auto report = [&](uint64_t cases) {
+    std::cout << cases << " cases OK, " << nodes << " nodes, " << defs_only_cases
+              << " only check that defined vars are refused\n  " << freq_tally.str("literal frequency test", false)
+              << "\n  " << dist_tally.str("distribution test", true) << std::endl;
+  };
   for (uint64_t t = 0; t < num; t++) {
     const uint64_t s = seed + t;
     std::mt19937_64 rng(s);
@@ -812,9 +859,10 @@ int main(int argc, char** argv) {
     bdnnf_gen::write(g, f.fin, rng);
     f.run();
     nodes += g.nodes.size();
-    if ((t + 1) % 100 == 0) std::cout << (t + 1) << " cases OK, " << nodes << " nodes" << std::endl;
+    if ((t + 1) % 100 == 0) report(t + 1);
   }
-  std::cout << "bdnnf-query-fuzz: " << num << " cases OK, " << nodes << " nodes" << std::endl;
+  std::cout << "bdnnf-query-fuzz: ";
+  report(num);
   for (const char* sfx : {"_in.bdnnf", ".cnf", "_q.txt", "_obj.txt", "_s.txt", "_r.txt", "_stream.txt", "_err.txt"})
     unlink((tag + sfx).c_str());
   return EXIT_SUCCESS;

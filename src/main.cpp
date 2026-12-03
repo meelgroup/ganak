@@ -146,6 +146,7 @@ int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
 int color_cnt = 1;
+int color_precolored = 0;
 uint64_t color_nodes = 250000;
 uint64_t color_dom_nodes = 180000000;
 int placement_cnt = 1;
@@ -387,6 +388,7 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
+    add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
     add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
     add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
     add_arg("--colordomnodes", color_dom_nodes, "Node budget of the 4/5-color domain search, 0 = unlimited. Over budget: fall back to normal counting");
@@ -1164,8 +1166,9 @@ int main(int argc, char *argv[]) {
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
       && conf.compile_fname.empty() && debug_arjun_cnf.empty();
   if (color_cnt && whole_unweighted_cnf) {
-    if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses())) {
+    if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
       const double t = cpu_time();
+      if (!g->fixed_triangle.empty()) verb_print(1, "[color] recognized precolored triangle");
       uint64_t edges = 0;
       for (const auto& e : g->edges) edges += e.size();
       auto c = GanakInt::color::count(*g, color_nodes, color_dom_nodes);

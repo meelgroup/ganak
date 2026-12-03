@@ -36,18 +36,27 @@ THE SOFTWARE.
 namespace GanakInt::color {
 
 using Graph = std::vector<std::vector<uint32_t>>;
-struct Coloring { Graph edges; uint32_t colors; };
+struct Coloring { Graph edges; uint32_t colors; std::vector<uint32_t> fixed_triangle{}; };
 constexpr uint32_t max_vertices = 200;
 
 // Bit-plane encoding: vertex v is the binary code of vars v, v+m, v+2m, ...
 // Clauses of size `bits` on one vertex forbid a code (must be the same set
 // for every vertex); clauses of size 2*bits forbid equal codes on an edge.
 template<class Clauses>
-std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits) {
+std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits, bool precolored) {
   if (n % bits || n / bits > max_vertices || n / bits < 2) return {};
   const uint32_t m = n / bits, colors = 1u << bits;
   std::vector<uint32_t> forbidden(m*m), unavailable(m);
+  std::vector<uint32_t> fixed_bits(precolored ? m : 0), fixed_code(precolored ? m : 0);
   for (const auto& cl : clauses) {
+    if (precolored && cl.size() == 1) {
+      const auto lit = cl.front();
+      const uint32_t v = lit.var()%m, bit = 1u << (lit.var()/m);
+      if ((fixed_bits[v]&bit) && bool(fixed_code[v]&bit) == lit.sign()) return {};
+      fixed_bits[v] |= bit;
+      if (!lit.sign()) fixed_code[v] |= bit;
+      continue;
+    }
     if (cl.size() == bits) {
       uint32_t vertex = cl[0].var()%m, planes = 0, code = 0;
       for (const auto& l : cl) {
@@ -86,7 +95,19 @@ std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t
     edges[u].push_back(v);
     edges[v].push_back(u);
   }
-  return Coloring{std::move(edges), (uint32_t)std::popcount(palette)};
+  std::vector<uint32_t> triangle;
+  uint32_t used = 0;
+  for (uint32_t v = 0; v < fixed_bits.size(); ++v) if (fixed_bits[v]) {
+    const uint32_t code = 1u << fixed_code[v];
+    if (fixed_bits[v] != colors-1 || !(palette&code) || (used&code)) return {};
+    for (auto u : triangle)
+      if (!std::binary_search(edges[v].begin(), edges[v].end(), u)) return {};
+    triangle.push_back(v);
+    used |= code;
+  }
+  const uint32_t k = std::popcount(palette);
+  if (!triangle.empty() && (triangle.size() != 3 || (k != 4 && k != 5))) return {};
+  return Coloring{std::move(edges), k, std::move(triangle)};
 }
 
 // One-hot encoding: the positive clauses (all of size k) partition the vars
@@ -141,12 +162,15 @@ std::optional<Coloring> decode_onehot(uint32_t n, const Clauses& clauses) {
 }
 
 template<class Clauses>
-std::optional<Coloring> decode(uint32_t n, const Clauses& clauses) {
+std::optional<Coloring> decode(uint32_t n, const Clauses& clauses, bool precolored = false) {
   if (n < 3 || n > 1600 || clauses.empty() || clauses.size() > 64000) return {};
   std::optional<Coloring> g;
-  const uint32_t width = clauses.front().size();
-  if (width == 2 || width == 3) g = decode_bits(n, clauses, width);
-  if (width == 4 || width == 6) g = decode_bits(n, clauses, width/2);
+  auto first = clauses.begin();
+  if (precolored) while (first != clauses.end() && first->size() == 1) ++first;
+  if (first == clauses.end()) return {};
+  const uint32_t width = first->size();
+  if (width == 2 || width == 3) g = decode_bits(n, clauses, width, precolored);
+  if (width == 4 || width == 6) g = decode_bits(n, clauses, width/2, precolored);
   if (!g) g = decode_onehot(n, clauses);
   return g;
 }
@@ -346,26 +370,59 @@ public:
     for (uint32_t v = 0; v < g.size(); v++)
       for (uint32_t u : g[v]) neighbors[v] = neighbors[v]|M::singleton(u);
   }
-  std::optional<mpz_class> solve() {
+  std::optional<mpz_class> solve(const std::vector<uint32_t>& clique) {
     M all;
     for (uint32_t i = 0; i < neighbors.size(); i++) all = all|M::singleton(i);
     State initial; initial.fill(all);
+    for (uint32_t c = 0; c < clique.size(); ++c)
+      for (uint32_t other = 0; other < K; ++other) if (other != c)
+        initial[other] = initial[other].without(M::singleton(clique[c]));
     auto value = search(initial, 0);
     if (exhausted) return {};
     return value;
   }
 };
 
+// A triangle fixed to three distinct colors selects one of k*(k-1)*(k-2)
+// equally large classes. Fixing a four-clique instead selects 1/(k-3)
+// of that count. Both cliques can be anywhere in the same graph.
+inline std::vector<uint32_t> search_clique(const Coloring& g) {
+  if (g.fixed_triangle.empty()) return {};
+  // Bound the effort spent finding a larger clique on dense graphs.
+  uint32_t budget = 100000;
+  for (uint32_t a = 0; a < g.edges.size(); ++a) {
+    const auto& neighbors = g.edges[a];
+    for (auto b : neighbors) if (b > a) {
+      std::vector<uint32_t> common;
+      for (auto v : neighbors) if (v > b &&
+          std::binary_search(g.edges[b].begin(), g.edges[b].end(), v)) {
+        for (auto u : common) {
+          if (!budget--) return g.fixed_triangle;
+          if (std::binary_search(g.edges[v].begin(), g.edges[v].end(), u))
+            return {a, b, u, v};
+        }
+        common.push_back(v);
+      }
+    }
+  }
+  return g.fixed_triangle;
+}
+
 // domain_budget 0 = unlimited
 inline std::optional<mpz_class> count(const Coloring& g, uint64_t search_budget, uint64_t domain_budget) {
-  if (auto v = Search(g, search_budget).count(g.edges.size(), 0)) return v;
+  if (g.fixed_triangle.empty()) {
+    if (auto v = Search(g, search_budget).count(g.edges.size(), 0)) return v;
+  }
   const uint64_t lim = domain_budget ? domain_budget : UINT64_MAX;
   const size_t n = g.edges.size();
-  if (g.colors == 4 && n <= 128) return DomainSearch<2, 4>(g.edges, lim).solve();
-  if (g.colors == 4 && n <= 192) return DomainSearch<3, 4>(g.edges, lim).solve();
-  if (g.colors == 5 && n <= 128) return DomainSearch<2, 5>(g.edges, lim).solve();
-  if (g.colors == 5 && n <= 192) return DomainSearch<3, 5>(g.edges, lim).solve();
-  return {};
+  const auto clique = search_clique(g);
+  std::optional<mpz_class> value;
+  if (g.colors == 4 && n <= 128) value = DomainSearch<2, 4>(g.edges, lim).solve(clique);
+  else if (g.colors == 4 && n <= 192) value = DomainSearch<3, 4>(g.edges, lim).solve(clique);
+  else if (g.colors == 5 && n <= 128) value = DomainSearch<2, 5>(g.edges, lim).solve(clique);
+  else if (g.colors == 5 && n <= 192) value = DomainSearch<3, 5>(g.edges, lim).solve(clique);
+  if (value && clique.size() == 4) *value *= g.colors-3;
+  return value;
 }
 
 }

@@ -124,6 +124,9 @@ target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
 add_executable(ganak-model-bin gmodel_main.cpp gmodel_parse.cpp gmodel_encode.cpp)
 add_executable(bdnnf-compact-fuzz bdnnf_compact_fuzz.cpp)
 set_target_properties(bdnnf-compact-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+add_executable(bdnnf-query-fuzz bdnnf_query_fuzz.cpp)
+target_link_libraries(bdnnf-query-fuzz PRIVATE PkgConfig::GMP)
+set_target_properties(bdnnf-query-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
 add_executable(buddy-fuzz buddy_fuzz.cpp ${BUDDY_SOURCES})
 target_compile_definitions(buddy-fuzz PRIVATE CACHESTATS)
 target_include_directories(buddy-fuzz PRIVATE
@@ -132,7 +135,7 @@ set_target_properties(buddy-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_B
 if(ZSTD_FOUND)
   # Plain library paths, not an imported target: keeps the exported static
   # ganak target usable without a matching find_dependency.
-  foreach(t ganak bdnnf-bin bdnnf-compact-fuzz)
+  foreach(t ganak bdnnf-bin bdnnf-compact-fuzz bdnnf-query-fuzz)
     target_include_directories(${t} PRIVATE ${ZSTD_INCLUDE_DIRS})
     target_link_libraries(${t} PRIVATE ${ZSTD_LIBRARY})
   endforeach()

@@ -66,7 +66,8 @@ or table-counter-shaped CNFs, hence the dedicated fuzzers.
   tests only), `--big` (bigger CNFs, 5x timeout). It checks the circuit with
   the `build/bdnnf` queries against ganak, never by enumeration.
 - Minimize: `./minim_bdnnf.py file.cnf [--check verify|count|sample|structural|weights]`.
-- `build/bdnnf-compact-fuzz [--num N]` for `bdnnf compact`.
+- `build/bdnnf-compact-fuzz [--num N]` for `bdnnf compact`; `build/bdnnf-query-fuzz [--num N]`
+  for the other `bdnnf` queries, on random circuits (`src/bdnnf_gen.hpp`).
 - `--compilecheck 1` (or a `SLOW_DEBUG` build) checks every node at emission.
 - `./ddnnife_diff.py --num 500` compares with ddnnife (`cd ../ddnnife && cargo
   +nightly build --release -p ddnnife_cli`); `scripts/bench_bdnnf.py` (~6 min)

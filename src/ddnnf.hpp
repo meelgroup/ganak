@@ -219,10 +219,10 @@ public:
     int r = (root < 0) ? false_node : root;
     // Input vars outside the simplified CNF: constants and unconstrained ones.
     if (r != false_node && (!root_units.empty() || !root_free.empty())) {
-      std::vector<int> kids;
-      if (r != true_node) kids.push_back(r);
-      guard([&] { r = check_id(w.add_and(kids, root_units, root_free)); });
-      if (chk) chk->on_and((uint64_t)r, kids, root_units, root_free);
+      std::vector<int> root_children;
+      if (r != true_node) root_children.push_back(r);
+      guard([&] { r = check_id(w.add_and(root_children, root_units, root_free)); });
+      if (chk) chk->on_and((uint64_t)r, root_children, root_units, root_free);
     }
     // Decision ORs split on x / -x. Arcs carry only their own component's lits of
     // their own level, and --compile does no chronological backtracking, so no

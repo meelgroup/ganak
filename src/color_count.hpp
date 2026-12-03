@@ -286,10 +286,11 @@ template<size_t N, uint32_t K> class DomainSearch {
     }
     return reached;
   }
+  template<bool use_pressure>
   mpz_class search(State d, uint32_t depth) {
     if (nodes == limit) { exhausted = true; return 0; }
     nodes++;
-    M active = vertices(d), choice;
+    M active = vertices(d), choice, two_colors;
     while (active) {
       M a = d[0]&d[1], b = d[2]&d[3], x = d[0]|d[1], y = d[2]|d[3];
       M two = a|b|(x&y), three = (a&y)|(b&x), four = a&b, five;
@@ -302,6 +303,7 @@ template<size_t N, uint32_t K> class DomainSearch {
       M forced = active.without(two);
       if (!forced) {
         choice = active.without(three);
+        if constexpr (use_pressure) two_colors = choice;
         if (!choice) choice = active.without(four);
         if constexpr (K == 5) { if (!choice) choice = active.without(five); }
         if (!choice) choice = active;
@@ -328,8 +330,8 @@ template<size_t N, uint32_t K> class DomainSearch {
       if (part != active) {
         State left = d, right = d;
         for (uint32_t c = 0; c < K; c++) { left[c] = left[c]&part; right[c] = right[c].without(part); }
-        mpz_class result = search(left, depth+1);
-        if (!exhausted && result != 0) result *= search(right, depth+1);
+        mpz_class result = search<use_pressure>(left, depth+1);
+        if (!exhausted && result != 0) result *= search<use_pressure>(right, depth+1);
         return result;
       }
     }
@@ -337,8 +339,14 @@ template<size_t N, uint32_t K> class DomainSearch {
     while (choice) {
       uint32_t u = choice.first();
       choice = choice.without(M::singleton(u));
-      int degree = (neighbors[u]&active).count();
-      if (degree > best) { v = u; best = degree; }
+      int score = (neighbors[u]&active).count();
+      if constexpr (use_pressure) {
+        // Removing a shared color from a two-color neighbor forces its other color.
+        const M tight_neighbors = neighbors[u]&two_colors;
+        for (const M& domain : d) if (domain&M::singleton(u))
+          score += 4*(tight_neighbors&domain).count();
+      }
+      if (score > best) { v = u; best = score; }
     }
     M bit = M::singleton(v);
     State base = d;
@@ -346,7 +354,7 @@ template<size_t N, uint32_t K> class DomainSearch {
     if (best == 0) {
       uint32_t num = 0;
       for (const M& mask : d) num += bool(mask&bit);
-      return search(base, depth+1)*num;
+      return search<use_pressure>(base, depth+1)*num;
     }
     mpz_class total = 0;
     for (uint32_t c = 0; c < K;) {
@@ -355,7 +363,7 @@ template<size_t N, uint32_t K> class DomainSearch {
       if (d[c]&bit) {
         auto child = base;
         child[c] = child[c].without(neighbors[v]);
-        if (vertices(child) == active.without(bit)) total += search(child, depth+1)*(next-c);
+        if (vertices(child) == active.without(bit)) total += search<use_pressure>(child, depth+1)*(next-c);
         if (exhausted) return 0;
       }
       c = next;
@@ -377,7 +385,8 @@ public:
     for (uint32_t c = 0; c < clique.size(); ++c)
       for (uint32_t other = 0; other < K; ++other) if (other != c)
         initial[other] = initial[other].without(M::singleton(clique[c]));
-    auto value = search(initial, 0);
+    auto value = K == 4 && !clique.empty() ? search<true>(initial, 0)
+                                           : search<false>(initial, 0);
     if (exhausted) return {};
     return value;
   }

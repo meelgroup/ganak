@@ -156,6 +156,7 @@ struct CounterConfiguration {
   int td_dense_pct = 100; // 100: the band never turns on, the narrowest TD wins. See BRANCHING_NOTES.md
   int td_split_weight_pct = 100;
   int td_flat_pct = 50; // TD width >= this % of the TD graph's nodes: TD does not guide branching. 0 = off
+  int articulation_branch = 0;
   int td_sep_weight_pct = 0; // break TD-level ties by separator efficiency. 100 = up to one full level
   int td_lookahead = -1;
   int td_lookahead_tw_cutoff = 26;

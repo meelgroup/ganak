@@ -1927,6 +1927,81 @@ double Counter::td_lookahead_score(const uint32_t v, const uint32_t base_comp_tw
   return -1*std::max<int32_t>({w[0],w[1]})*w[0]*w[1];
 }
 
+// A clause node connects its live variables without materializing a clique.
+// Only variable nodes contribute weight to the sizes on either side of a cut.
+uint32_t Counter::articulation_branch_var(const Comp& comp) const {
+  const uint32_t n = comp.nVars();
+  const auto* vars = comp.vars_begin();
+  auto local = [&](uint32_t v) {
+    const auto* it = std::lower_bound(vars, vars+n, v);
+    return it != vars+n && *it == v ? uint32_t(it-vars) : n;
+  };
+  vector<vector<uint32_t>> adj(n);
+  auto edge = [&](uint32_t a, uint32_t b) {
+    adj[a].push_back(b);
+    adj[b].push_back(a);
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    if (val(vars[i]) != X_TRI) return 0;
+    for (bool sign : {false,true}) {
+      const Lit l(vars[i], sign);
+      for (const auto& w : watches[l].binaries) {
+        if (!w.irred() || w.lit().var() <= vars[i]) continue;
+        const auto j = local(w.lit().var());
+        if (j != n) edge(i,j);
+      }
+    }
+  }
+  const auto& ana = comp_manager->get_ana();
+  for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
+    const uint32_t node = adj.size();
+    adj.emplace_back();
+    for (const Lit l : ana.frontier_clause(*it)) {
+      if (val(l) == F_TRI) continue;
+      const auto j = local(l.var());
+      if (j == n || val(l) == T_TRI) return 0;
+      edge(node,j);
+    }
+  }
+
+  vector<uint32_t> seen(adj.size()), low(adj.size());
+  uint32_t clock = 0, best = 0;
+  auto best_score = std::tuple{n, n*n, UINT32_MAX};
+  auto visit = [&](auto&& dfs, uint32_t v, uint32_t parent) -> uint32_t {
+    seen[v] = low[v] = ++clock;
+    uint32_t subtree = v < n, separated = 0, largest = 0, squared = 0, sizable = 0;
+    auto piece = [&](uint32_t size) {
+      largest = std::max(largest, size);
+      squared += size*size;
+      sizable += size >= 3;
+    };
+    for (uint32_t w : adj[v]) {
+      if (w == parent) continue;
+      if (seen[w]) {
+        low[v] = std::min(low[v], seen[w]);
+      } else {
+        const auto child = dfs(dfs,w,v);
+        subtree += child;
+        low[v] = std::min(low[v], low[w]);
+        if (low[w] >= seen[v]) {
+          separated += child;
+          piece(child);
+        }
+      }
+    }
+    if (v < n && vars[v] < indep_support_end) {
+      piece(n-1-separated);
+      const auto score = std::tuple{largest,squared,vars[v]};
+      if (sizable >= 2 && score < best_score) {
+        best_score = score;
+        best = vars[v];
+      }
+    }
+    return subtree;
+  };
+  return visit(visit,0,UINT32_MAX) == n ? best : 0;
+}
+
 uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_nonindep) {
   last_dec_candidates = 0;
   bool only_optional_indep = true;
@@ -2001,6 +2076,23 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
   if (only_optional_indep && !also_nonindep) {
     is_indep = false;
     return 0;
+  }
+
+  if (conf.articulation_branch && best_var && !also_nonindep && !weighted()) {
+    auto& level = decisions.top();
+    level.articulation_probed = decisions.at(dec_level()-1).articulation_probed;
+    const auto& comp = comp_manager->get_super_comp(level);
+    if (!level.articulation_probed && comp.nVars() >= 63 && comp.nVars() <= 126 &&
+        comp.num_long_cls() <= 512) {
+      level.articulation_probed = true;
+      const uint32_t cut = articulation_branch_var(comp);
+      if (cut) {
+        verb_print(3, "[articulation] branch " << cut << " component vars " << comp.nVars());
+        best_var = cut;
+        best_parts = score_parts_of(cut, ignore_td);
+        best_var_score = best_parts.total();
+      }
+    }
   }
 
   if (best_var != 0) {

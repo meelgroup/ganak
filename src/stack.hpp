@@ -50,6 +50,7 @@ public:
   const FG& fg;
   uint64_t tstamp;
   bool is_indep;
+  bool articulation_probed = false; // ancestor already tried this branch heuristic
   // --buddycostmodel: the size bucket of a comp the cost model sent to branching (-1 if
   // none), and Counter::buddy_work_now() when that branching started
   int8_t buddy_bucket = -1;

@@ -36,7 +36,12 @@ THE SOFTWARE.
 namespace GanakInt::color {
 
 using Graph = std::vector<std::vector<uint32_t>>;
-struct Coloring { Graph edges; uint32_t colors; std::vector<uint32_t> fixed_triangle{}; };
+struct Coloring {
+  Graph edges;
+  uint32_t colors;
+  std::vector<uint32_t> fixed_triangle{};
+  std::optional<uint32_t> onehot_anchor{};
+};
 constexpr uint32_t max_vertices = 200;
 
 // Binary encoding: bits are grouped by plane or consecutively by vertex.
@@ -162,7 +167,9 @@ std::optional<Coloring> decode_onehot(uint32_t n, const Clauses& clauses) {
       edges[v].push_back(u);
     }
   }
-  return Coloring{std::move(edges), k};
+  // Any color of vertex zero is interchangeable with every other color.
+  const auto it = std::find(block.begin(), block.end(), 0);
+  return Coloring{std::move(edges), k, {}, static_cast<uint32_t>(it - block.begin())};
 }
 
 template<class Clauses>

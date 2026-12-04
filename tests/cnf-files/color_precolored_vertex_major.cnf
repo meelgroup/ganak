@@ -1,5 +1,5 @@
 c c Vertex-major four-color prism with the same eleven extensions.
-c c RUN: %solver --colorprecolored 1 %s | %OutputCheck %s
+c c RUN: %solver %s | %OutputCheck %s
 c c CHECK: recognized precolored triangle
 c c CHECK: edges: counted
 c c CHECK: ^c s exact arb int 11$

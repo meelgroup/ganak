@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - 'release/v[0-9]+.[0-9]+.[0-9]+'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/release_smoke.sh'
 
 jobs:
   build:
@@ -34,6 +38,7 @@ jobs:
           mingw-w64-ucrt-x86_64-pkgconf
           make
           zip
+          unzip
 
     - uses: actions/setup-python@v5
       if: "!contains(matrix.os, 'windows')"
@@ -143,21 +148,24 @@ jobs:
         $EXE --help
         echo $?
 
-    - name: Check the binary is statically linked (Linux)
+    - name: Check the binaries are statically linked (Linux)
       if: contains(matrix.os, 'ubuntu')
       run: |
-        file ./project/build/ganak
-        if ! file ./project/build/ganak | grep -q "statically linked"; then
-          echo "ERROR: ganak is not statically linked"
-          ldd ./project/build/ganak || true
-          exit 1
-        fi
+        for b in ganak bdnnf ganak-model; do
+          file ./project/build/$b
+          if ! file ./project/build/$b | grep -q "statically linked"; then
+            echo "ERROR: $b is not statically linked"
+            ldd ./project/build/$b || true
+            exit 1
+          fi
+        done
 
     - name: Package artifacts (non-Windows)
       if: "!contains(matrix.os, 'windows')"
       run: |
         TAG="${{ github.ref_name }}"
         TAG="${TAG#release/}"
+        TAG="${TAG//\//-}"
         if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
           ARCH="linux-amd64"
         elif [[ "${{ matrix.os }}" == "ubuntu-24.04-arm" ]]; then
@@ -171,6 +179,8 @@ jobs:
         tar czf "${ARCHIVE}" \
           -C project/build \
           ganak \
+          bdnnf \
+          ganak-model \
           lib \
           include
         echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
@@ -181,11 +191,29 @@ jobs:
       run: |
         TAG="${{ github.ref_name }}"
         TAG="${TAG#release/}"
+        TAG="${TAG//\//-}"
         ARCHIVE="ganak-${TAG}-windows-x86_64.zip"
         cd project/build
-        zip -r "../../${ARCHIVE}" ganak.exe lib include
+        zip -r "../../${ARCHIVE}" ganak.exe bdnnf.exe ganak-model.exe lib include
         cd ../..
         echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
+
+    - name: Check the archive's binaries run (non-Windows)
+      if: "!contains(matrix.os, 'windows')"
+      run: |
+        mkdir unpacked
+        tar xzf "${ARCHIVE}" -C unpacked
+        ls -l unpacked
+        bash project/scripts/release_smoke.sh unpacked project
+
+    - name: Check the archive's binaries run (Windows)
+      if: contains(matrix.os, 'windows')
+      shell: msys2 {0}
+      run: |
+        mkdir unpacked
+        unzip -q "${ARCHIVE}" -d unpacked
+        ls -l unpacked
+        bash project/scripts/release_smoke.sh unpacked project
 
     - name: Upload release asset
       uses: actions/upload-artifact@v4
@@ -195,6 +223,7 @@ jobs:
 
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/release/')
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -24,7 +24,10 @@ browser](https://www.msoos.org/ganak/)
 
 Use of the [release binaries](https://github.com/meelgroup/ganak/releases) is
 _strongly_ encouraged, as Ganak requires a specific set of libraries to be
-installed. The second best thing to use is Nix. Simply [install
+installed. Each release archive (Linux, Mac, Windows) contains three ready-to-run
+binaries: `ganak`, `bdnnf`, the query tool for circuits compiled with `ganak
+--compile` (see [below](#querying-the-circuit-bdnnf)), and `ganak-model` (see
+[below](#probabilistic-models-ganak-model)). The second best thing to use is Nix. Simply [install
 nix](https://nixos.org/download/) and then:
 ```shell
 nix shell github:meelgroup/ganak#ganak
@@ -259,7 +262,8 @@ Compiling still prints the count:
 
 ### Querying the circuit: `bdnnf`
 
-`bdnnf` answers queries on the circuit. Weights come from `--cnf`; the
+`bdnnf` answers queries on the circuit. It is in every [release
+archive](https://github.com/meelgroup/ganak/releases), next to `ganak`. Weights come from `--cnf`; the
 projection set is stored in the circuit. Queries take `--assume L1,L2,...` to
 condition on literals.
 

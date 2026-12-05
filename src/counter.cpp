@@ -1498,6 +1498,7 @@ void Counter::hyper_cut() {
     }
     if (n_he < 2 || pins_used + n_pins > conf.hc_pin_budget || sq_used + sq_pins > conf.hc_sq_budget) {
       for(const auto& v: he_vars) pins_of[v] = 0;
+      if (p.depth == 0) { flat = true; break; }
       if (n_he >= 2) {
         verb_print(1, "[hc] work budget used up at depth " << p.depth);
         break; // BFS order: nothing later is worth more
@@ -1546,6 +1547,7 @@ void Counter::hyper_cut() {
     // KaHyPar before cb9b447e crashes on a hypergraph without nets
     if (n_vert < 2 || n_nets == 0) {
       for(const auto& v: he_vars) pins_of[v] = 0;
+      if (p.depth == 0) { flat = true; break; }
       continue;
     }
     if (p.depth == 0 && !conf.hc_dump_fname.empty()) {

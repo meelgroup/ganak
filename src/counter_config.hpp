@@ -141,7 +141,7 @@ struct CounterConfiguration {
   uint32_t tot_used_cutoff_vivif = 50;
 
   int do_hyper = 0; // 1 = when there is no TD, 2 = also when the TD does not guide branching, 3 = in place of the TD, 4 = on top of the TD
-  double hc_weight = 20;
+  double hc_weight = 200;
   int hc_conf = 1; // 0 = KaHyPar quality preset, 1 = fast preset
   int hc_max_depth = 4;
   int hc_min_cls = 30;

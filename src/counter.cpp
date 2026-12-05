@@ -5365,6 +5365,10 @@ void Counter::check_sat_solution() const {
   assert(good);
 }
 
+const char* GANAK::get_kahypar_version_sha1() {
+  return kahypar_get_version_sha1();
+}
+
 bool GANAK::buddy_enabled() {
 #ifdef BUDDY_ENABLED
   return true;

@@ -177,6 +177,7 @@ string print_version()
     ss << "c o CadiBack SHA1: " << CMSat::SATSolver::get_cadiback_version_sha1() << endl;
     ss << "c o ApproxMC SHA1: " << ApproxMC::AppMC::get_version_sha1() << endl;
     ss << "c o TreeDecomp SHA1: " << TWD::get_version_sha1() << endl;
+    ss << "c o KaHyPar SHA1: " << GANAK::get_kahypar_version_sha1() << endl;
     ss << "c o BuDDy: " << (GANAK::buddy_enabled() ? "enabled" : "not compiled in") << endl;
     /* ss << "c o BreakID SHA1: " << BID::BreakID::get_version_sha1() << endl; */
     ss << ArjunNS::Arjun::get_thanks_info("c o ") << endl;
@@ -1304,6 +1305,7 @@ int main(int argc, char *argv[]) try {
       {"cadiback", CMSat::SATSolver::get_cadiback_version_sha1()},
       {"approxmc", ApproxMC::AppMC::get_version_sha1()},
       {"treedecomp", TWD::get_version_sha1()},
+      {"kahypar", GANAK::get_kahypar_version_sha1()},
     };
     const auto pdef = compile_proj_defined(cnf);
     if (conf.compile_projected) {

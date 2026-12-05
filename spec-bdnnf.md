@@ -107,7 +107,7 @@ two arcs of an OR must have complementary literals on a projection or
 projection-defined variable. Readers ignore unknown keys. Ganak
 also writes `input` (the CNF file), `command` (its command line), and the
 version (SHA1) of each component: `arjun`, `sbva`, `cryptominisat`, `cadical`,
-`cadiback`, `approxmc`, `treedecomp`. Unknown `version` values
+`cadiback`, `approxmc`, `treedecomp`, `kahypar`. Unknown `version` values
 must be rejected.
 
 The non-ASCII first byte and the `\r\n` let tools detect text-mode

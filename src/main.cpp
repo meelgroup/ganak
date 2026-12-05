@@ -287,8 +287,19 @@ void add_ganak_options()
     add_arg("--arjunweakenlim", simp_conf.weaken_limit,  "Arjun's weaken limitation");
 
     // TD options
-    add_arg("--hc", conf.do_hyper, "Run hyper-cut at toplevel");
-    add_arg("--hcmult", conf.hyper_mult, "Amount of multiplication for hypercut");
+    add_arg("--hc", conf.do_hyper, "Hypergraph nested dissection branching score (KaHyPar). 0 = off, 1 = when no TD, 2 = also when the TD does not guide branching, 3 = in place of the TD, 4 = on top of the TD");
+    add_arg("--hcw", conf.hc_weight, "Weight of the hyper-cut score (in place of the TD weight)");
+    add_arg("--hcconf", conf.hc_conf, "KaHyPar preset: 0 = quality, 1 = fast");
+    add_arg("--hcdepth", conf.hc_max_depth, "Max nested dissection depth");
+    add_arg("--hcmincls", conf.hc_min_cls, "Don't bisect parts with fewer clauses than this");
+    add_arg("--hcimb", conf.hc_imbalance, "KaHyPar imbalance of each bisection");
+    add_arg("--hcnonindw", conf.hc_nonind_w, "Hyperedge weight of vars that are not branched on (--hcdual 0)");
+    add_arg("--hcflatpct", conf.hc_flat_pct, "Top cut >= this % of the hyperedges: HC does not guide branching. 0 = off");
+    add_arg("--hcdump", conf.hc_dump_fname, "Write the toplevel hypergraph in hMetis format to this file");
+    add_arg("--hcdual", conf.hc_dual, "Hypergraph model: 0 = vertex = clause, net = var; 1 = vertex = var, net = clause");
+    add_arg("--hcpins", conf.hc_pin_budget, "Total pins handed to KaHyPar, over all bisections");
+    add_arg("--hcsq", conf.hc_sq_budget, "Total sum of squared hyperedge sizes handed to KaHyPar, over all bisections");
+    add_arg("--hcmaxnet", conf.hc_max_net, "Vars in more clauses than this go into the separator without partitioning; with --hcdual 1, longer clauses are left out");
     add_arg("--td", conf.do_td, "Run TD decompose");
     add_arg("--tdmaxw", conf.td_maxweight, "TD max weight");
     add_arg("--tdminw", conf.td_minweight, "TD min weight");
@@ -476,6 +487,10 @@ void parse_supported_options(int argc, char** argv) {
     }
     if (bits_jobs < 0 || bits_jobs > 20) {
       cerr << "ERROR: bitsjobs must be between 0 and 20, inclusive" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (conf.hc_imbalance <= 0) {
+      cerr << "ERROR: --hcimb must be larger than 0" << endl;
       exit(EXIT_FAILURE);
     }
     if (num_threads < -1) {

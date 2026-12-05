@@ -433,6 +433,8 @@ public:
   bool standard_polarity(const uint32_t var) const;
   bool get_polarity(const uint32_t var) const;
   vector<double> tdscore;
+  vector<double> hcscore; // hyper-cut score, weighted by hc_weight
+  double hc_weight = 0;
   double td_weight = 1.0;
   double td_split = -1;
   uint64_t tstamp = 10;

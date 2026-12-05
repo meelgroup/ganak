@@ -42,6 +42,9 @@ THE SOFTWARE.
 #include <tuple>
 #include <unordered_set>
 #include <memory>
+#include <mutex>
+#include <fstream>
+#include <deque>
 #include <utility>
 #include <arjun/arjun.h>
 #include "common.hpp"
@@ -1286,29 +1289,28 @@ vector<Cube> Counter::one_restart_count() {
   if (tdscore.empty() && nVars() > 10 && (conf.do_td || conf.do_hyper)
       && indep_support_end-1 >= td_at_or_above_indep) {
     tdscore.resize(nVars()+1, 0);
-    if (!td_decompose() && conf.do_hyper) hyper_cut();
+    const bool td_ran = conf.do_hyper != 3 && td_decompose();
+    const bool td_guides = td_ran && td_weight > 0;
+    bool hc = false;
+    switch (conf.do_hyper) {
+      case 1: hc = !td_ran; break;
+      case 2: hc = !td_guides; break;
+      case 3: case 4: hc = true; break;
+      default: break;
+    }
+    if (hc) hyper_cut();
   }
   count_loop();
   if (conf.verb >= 3) stats.print_short(this, comp_manager->get_cache());
   return mini_cubes;
 }
 
-//use kahypar to do hypergraph partitioning
-void Counter::hyper_cut() {
-  if (nVars() > conf.td_varlim*50) return;
-  if (nVars() < 20) return;
-  if (indep_support_end <= 3) return;
-  if (conf.verb) verb_print(1, "[hc] Running KaHyPar hypergraph partitioner");
-  double my_time = cpu_time();
-
-  std::string kaypar_config_h = R"(
-# general
+static const char* hc_kahypar_conf_quality = R"(
 mode=recursive
 objective=km1
 seed=-1
 cmaxnet=-1
 vcycles=0
-# main -> preprocessing -> min hash sparsifier
 p-use-sparsifier=true
 p-sparsifier-min-median-he-size=28
 p-sparsifier-max-hyperedge-size=1200
@@ -1316,7 +1318,6 @@ p-sparsifier-max-cluster-size=10
 p-sparsifier-min-cluster-size=2
 p-sparsifier-num-hash-func=5
 p-sparsifier-combined-num-hash-func=100
-# main -> preprocessing -> community detection
 p-detect-communities=true
 p-detect-communities-in-ip=false
 p-reuse-communities=false
@@ -1324,138 +1325,319 @@ p-max-louvain-pass-iterations=100
 p-min-eps-improvement=0.0001
 p-louvain-edge-weight=hybrid
 p-large-he-threshold=1000
-# main -> preprocessing -> large he removal
 p-smallest-maxnet-threshold=50000
 p-maxnet-removal-factor=0.01
-# main -> coarsening
 c-type=heavy_lazy
 c-s=3.25
 c-t=160
-# main -> coarsening -> rating
 c-rating-score=heavy_edge
 c-rating-use-communities=true
 c-rating-heavy_node_penalty=multiplicative
 c-rating-acceptance-criterion=best
 c-fixed-vertex-acceptance-criterion=free_vertex_only
-# main -> initial partitioning
 i-mode=direct
 i-technique=flat
-# initial partitioning -> initial partitioning
 i-algo=pool
 i-runs=20
-# initial partitioning -> bin packing
 i-bp-algorithm=worst_fit
 i-bp-heuristic-prepacking=false
 i-bp-early-restart=true
 i-bp-late-restart=true
-# initial partitioning -> local search
 i-r-type=twoway_fm
 i-r-runs=-1
 i-r-fm-stop=simple
 i-r-fm-stop-i=50
-# main -> local search
 r-type=twoway_fm_hyperflow_cutter
 r-runs=-1
 r-fm-stop=adaptive_opt
 r-fm-stop-alpha=1
 r-fm-stop-i=350
-# local_search -> flow scheduling and heuristics
 r-flow-execution-policy=exponential
-# local_search -> hyperflowcutter configuration
 r-hfc-size-constraint=mf-style
 r-hfc-scaling=16
 r-hfc-distance-based-piercing=true
 r-hfc-mbc=true)";
 
-  kahypar_context_t* context = kahypar_context_new();
-  kahypar_supress_output(context, true);
-  kahypar_configure_context_from_string(context, kaypar_config_h.c_str());
-  kahypar_set_seed(context, 42);
+// No sparsifier, no flows, fewer initial partitionings: the deeper, smaller
+// bisections don't need the quality preset.
+static const char* hc_kahypar_conf_fast = R"(
+mode=recursive
+objective=km1
+seed=-1
+cmaxnet=-1
+vcycles=0
+p-use-sparsifier=false
+p-detect-communities=true
+p-detect-communities-in-ip=false
+p-reuse-communities=false
+p-max-louvain-pass-iterations=100
+p-min-eps-improvement=0.0001
+p-louvain-edge-weight=hybrid
+p-large-he-threshold=1000
+p-smallest-maxnet-threshold=50000
+p-maxnet-removal-factor=0.01
+c-type=heavy_lazy
+c-s=3.25
+c-t=160
+c-rating-score=heavy_edge
+c-rating-use-communities=true
+c-rating-heavy_node_penalty=multiplicative
+c-rating-acceptance-criterion=best
+c-fixed-vertex-acceptance-criterion=free_vertex_only
+i-mode=direct
+i-technique=flat
+i-algo=pool
+i-runs=5
+i-bp-algorithm=worst_fit
+i-bp-heuristic-prepacking=false
+i-bp-early-restart=true
+i-bp-late-restart=true
+i-r-type=twoway_fm
+i-r-runs=-1
+i-r-fm-stop=simple
+i-r-fm-stop-i=50
+r-type=twoway_fm
+r-runs=-1
+r-fm-stop=adaptive_opt
+r-fm-stop-alpha=1
+r-fm-stop-i=350
+r-flow-execution-policy=exponential)";
 
-  uint32_t cl_id = 0;
-  vector<kahypar_hyperedge_id_t> edges;
-  vector<size_t> h_indices;
-  vector<vector<uint>> occ_list(nVars());
+// KaHyPar keeps global timing state (Timer::instance()), so one call at a time.
+static std::mutex hc_kahypar_mutex;
 
+// Nested dissection of the irred clauses with KaHyPar. Vars in the separator
+// of the bisection at depth d get a score that falls with d, like the TD
+// score falls with the distance from the centroid. Work is capped by what is
+// handed to KaHyPar, never by time.
+void Counter::hyper_cut() {
+  if (nVars() > conf.td_varlim*50 || nVars() < 20 || indep_support_end <= 3) return;
+  const double my_time = cpu_time();
+
+  vector<vector<uint32_t>> cls;
   all_lits(i) {
-    Lit lit(i/2, i%2);
-    for(const auto& ws: watches[lit].binaries) {
-      if (ws.irred() && lit < ws.lit()) {
-        occ_list[lit.var()-1].push_back(cl_id);
-        occ_list[ws.lit().var()-1].push_back(cl_id);
-        cl_id++;
-      }
-    }
+    const Lit l(i/2, i%2);
+    for(const auto& ws: watches[l].binaries)
+      if (ws.irred() && l < ws.lit()) cls.push_back({l.var(), ws.lit().var()});
   }
   for(const auto& off: long_irred_cls) {
     const Clause& cl = *alloc->ptr(off);
-    for(const auto& l: cl) occ_list[l.var()-1].push_back(cl_id);
-    cl_id++;
+    vector<uint32_t> vs;
+    for(const auto& l: cl) vs.push_back(l.var());
+    cls.push_back(std::move(vs));
   }
 
-  h_indices.push_back(0);
-  for(uint32_t i = 0; i < nVars(); i++) {
-    for(const auto& e: occ_list[i]) edges.push_back(e);
-    h_indices.push_back(edges.size());
-  }
+  kahypar_context_t* context = kahypar_context_new();
+  kahypar_supress_output(context, true);
+  kahypar_configure_context_from_string(context,
+      conf.hc_conf == 0 ? hc_kahypar_conf_quality : hc_kahypar_conf_fast);
+  kahypar_set_seed(context, 42);
 
-  const kahypar_hypernode_id_t num_vertices = cl_id;
-  const kahypar_hyperedge_id_t num_hyperedges = nVars();
+  vector<int> cut_depth(nVars()+1, -1);
+  vector<uint32_t> he_of(nVars()+1, 0);
+  vector<uint32_t> pins_of(nVars()+1, 0);
+  struct Part { vector<uint32_t> cls; int depth; };
+  std::deque<Part> todo;
+  todo.push_back({vector<uint32_t>(cls.size()), 0});
+  std::iota(todo.back().cls.begin(), todo.back().cls.end(), 0);
 
-  unique_ptr<kahypar_hyperedge_weight_t[]> hyperedge_weights = std::make_unique<kahypar_hyperedge_weight_t[]>(num_hyperedges);
-  for(uint32_t i = 0; i < num_hyperedges; i++) hyperedge_weights[i] = 1;
+  uint64_t pins_used = 0;
+  uint64_t sq_used = 0;
+  uint32_t calls = 0;
+  int max_depth = -1;
+  uint32_t top_cut = 0;
+  uint32_t top_he = 0;
+  bool flat = false;
+  vector<uint32_t> he_vars;
+  vector<uint32_t> he_vars_of(nVars()+1);
+  vector<size_t> h_indices;
+  vector<kahypar_hyperedge_id_t> pins;
+  vector<kahypar_hyperedge_weight_t> he_weights;
+  vector<kahypar_partition_id_t> partition;
+  while (!todo.empty()) {
+    Part p = std::move(todo.front());
+    todo.pop_front();
+    if (p.depth >= conf.hc_max_depth || p.cls.size() < (size_t)conf.hc_min_cls) continue;
 
-  const double imbalance = 0.03;
-  const kahypar_partition_id_t k = 2;
-
-  kahypar_hyperedge_weight_t objective = 0;
-  std::vector<kahypar_partition_id_t> partition(num_vertices, -1);
-  kahypar_partition(num_vertices, num_hyperedges,
-    imbalance, k,
-    /*vertex_weights */ nullptr, hyperedge_weights.get(),
-    h_indices.data(),edges.data(),
-    &objective, context, partition.data());
-
-  /* verb_print(4, "partition: "); */
-  /* for(uint32_t i = 0; i != num_vertices; ++i) { */
-  /*   verb_print(4, i << ":" << partition[i]); */
-  /* } */
-
-  // After partitioning, determine which hyperedges are cut
-  std::vector<bool> hyperedge_cut(num_hyperedges, false);
-
-  for (kahypar_hyperedge_id_t hid = 0; hid < num_hyperedges; ++hid) {
-      // Get the range of vertices for this hyperedge
-      size_t start_idx = h_indices[hid];
-      size_t end_idx = h_indices[hid + 1];
-
-      // Check if vertices of this hyperedge span multiple partitions
-      kahypar_partition_id_t first_partition = -1;
-      bool is_cut = false;
-
-      for (size_t i = start_idx; i < end_idx; ++i) {
-          kahypar_hyperedge_id_t vertex_id = edges[i];
-          kahypar_partition_id_t vertex_partition = partition[vertex_id];
-
-          if (first_partition == -1) first_partition = vertex_partition;
-          else if (vertex_partition != first_partition) { is_cut = true; break; }
+    he_vars.clear();
+    for(const auto& c: p.cls) for(const auto& v: cls[c]) {
+      if (cut_depth[v] != -1) continue;
+      if (pins_of[v]++ == 0) he_vars.push_back(v);
+    }
+    uint32_t n_he = 0;
+    uint64_t n_pins = 0;
+    uint64_t sq_pins = 0;
+    uint32_t n_big = 0;
+    for(const auto& v: he_vars) {
+      // A var in a huge share of the clauses is cut by any bisection, and it
+      // would dominate KaHyPar's work: put it into the separator up front
+      if (pins_of[v] > (uint32_t)conf.hc_max_net) {
+        cut_depth[v] = p.depth;
+        max_depth = std::max(max_depth, p.depth);
+        n_big++;
+        he_of[v] = std::numeric_limits<uint32_t>::max();
+      } else if (pins_of[v] >= 2) {
+        he_vars_of[n_he] = v;
+        he_of[v] = n_he++;
+        n_pins += pins_of[v];
+        sq_pins += (uint64_t)pins_of[v]*pins_of[v];
+      } else he_of[v] = std::numeric_limits<uint32_t>::max();
+    }
+    constexpr uint32_t none = std::numeric_limits<uint32_t>::max();
+    // Dual: vertex = var, net = clause. Far fewer vertices, small nets, cheap
+    // for KaHyPar. It minimizes cut clauses, the separator is then the vars
+    // of the cut clauses on one side.
+    if (conf.hc_dual) {
+      sq_pins = 0;
+      n_pins = 0;
+      for(const auto& c: p.cls) {
+        uint32_t k = 0;
+        for(const auto& v: cls[c]) k += cut_depth[v] == -1 && he_of[v] != none;
+        if (k >= 2 && k <= (uint32_t)conf.hc_max_net) { n_pins += k; sq_pins += (uint64_t)k*k; }
       }
-      hyperedge_cut[hid] = is_cut;
-  }
-
-  // Set up weights
-  td_weight = 20;
-  verb_print(2, "[hc] Cut hyperedges (variables):");
-  uint32_t cut_count = 0;
-  for (kahypar_hyperedge_id_t hid = 0; hid < num_hyperedges; ++hid) {
-      if (hyperedge_cut[hid]) {
-          verb_print(2, "[hc] Variable " << hid + 1 << " is cut");
-          tdscore[hid+1] += 0.3;
-          cut_count++;
+    }
+    if (n_he < 2 || pins_used + n_pins > conf.hc_pin_budget || sq_used + sq_pins > conf.hc_sq_budget) {
+      for(const auto& v: he_vars) pins_of[v] = 0;
+      if (n_he >= 2) {
+        verb_print(1, "[hc] work budget used up at depth " << p.depth);
+        break; // BFS order: nothing later is worth more
       }
+      continue;
+    }
+    pins_used += n_pins;
+    sq_used += sq_pins;
+
+    uint32_t n_vert;
+    uint32_t n_nets;
+    if (!conf.hc_dual) {
+      n_vert = p.cls.size();
+      n_nets = n_he;
+      h_indices.assign(n_he+1, 0);
+      for(const auto& v: he_vars) if (he_of[v] != none) h_indices[he_of[v]+1] = pins_of[v];
+      for(uint32_t i = 0; i < n_he; i++) h_indices[i+1] += h_indices[i];
+      pins.resize(n_pins);
+      he_weights.resize(n_he);
+      vector<size_t> at(h_indices.begin(), h_indices.end()-1);
+      for(uint32_t ci = 0; ci < p.cls.size(); ci++) for(const auto& v: cls[p.cls[ci]]) {
+        if (cut_depth[v] != -1 || he_of[v] == none) continue;
+        pins[at[he_of[v]]++] = ci;
+      }
+      for(const auto& v: he_vars) if (he_of[v] != none)
+        he_weights[he_of[v]] = v < opt_indep_support_end ? 1 : conf.hc_nonind_w;
+    } else {
+      n_vert = n_he;
+      n_nets = 0;
+      h_indices.assign(1, 0);
+      pins.clear();
+      for(const auto& c: p.cls) {
+        const size_t start = pins.size();
+        for(const auto& v: cls[c]) if (cut_depth[v] == -1 && he_of[v] != none) pins.push_back(he_of[v]);
+        // a huge clause would be cut by any bisection, leave it out
+        if (pins.size()-start < 2 || pins.size()-start > (size_t)conf.hc_max_net) {
+          pins.resize(start);
+          continue;
+        }
+        h_indices.push_back(pins.size());
+        n_nets++;
+      }
+      he_weights.assign(n_nets, 1);
+    }
+
+    // KaHyPar before cb9b447e crashes on a hypergraph without nets
+    if (n_vert < 2 || n_nets == 0) {
+      for(const auto& v: he_vars) pins_of[v] = 0;
+      continue;
+    }
+    if (p.depth == 0 && !conf.hc_dump_fname.empty()) {
+      std::ofstream f(conf.hc_dump_fname);
+      f << n_nets << " " << n_vert << " 1" << endl;
+      for(uint32_t he = 0; he < n_nets; he++) {
+        f << he_weights[he];
+        for(size_t i = h_indices[he]; i < h_indices[he+1]; i++) f << " " << pins[i]+1;
+        f << endl;
+      }
+      verb_print(1, "[hc] wrote top hypergraph to " << conf.hc_dump_fname);
+    }
+    partition.assign(n_vert, -1);
+    kahypar_hyperedge_weight_t objective = 0;
+    {
+      std::lock_guard<std::mutex> lock(hc_kahypar_mutex);
+      kahypar_partition(n_vert, n_nets, conf.hc_imbalance, 2,
+          nullptr, he_weights.data(), h_indices.data(), pins.data(),
+          &objective, context, partition.data());
+    }
+    calls++;
+
+    uint32_t ncut = 0;
+    Part sides[2] = {{{}, p.depth+1}, {{}, p.depth+1}};
+    if (!conf.hc_dual) {
+      for(const auto& v: he_vars) {
+        if (he_of[v] == none) continue;
+        const uint32_t he = he_of[v];
+        const auto first = partition[pins[h_indices[he]]];
+        for(size_t i = h_indices[he]+1; i < h_indices[he+1]; i++) {
+          if (partition[pins[i]] != first) { cut_depth[v] = p.depth; ncut++; break; }
+        }
+      }
+      for(uint32_t ci = 0; ci < p.cls.size(); ci++)
+        sides[partition[ci] == 0 ? 0 : 1].cls.push_back(p.cls[ci]);
+    } else {
+      // pins_of[v] is reused as a mark: bit b = v is in block b and in a cut clause
+      for(const auto& v: he_vars) pins_of[v] = 0;
+      uint32_t side_sz[2] = {0, 0};
+      for(uint32_t he = 0; he < n_nets; he++) {
+        const auto first = partition[pins[h_indices[he]]];
+        bool cut = false;
+        for(size_t i = h_indices[he]+1; i < h_indices[he+1] && !cut; i++) cut = partition[pins[i]] != first;
+        if (!cut) continue;
+        for(size_t i = h_indices[he]; i < h_indices[he+1]; i++) {
+          const uint32_t v = he_vars_of[pins[i]];
+          const int b = partition[pins[i]];
+          if (!(pins_of[v] & (1U << b))) { pins_of[v] |= 1U << b; side_sz[b]++; }
+        }
+      }
+      const int sep = side_sz[1] < side_sz[0] ? 1 : 0;
+      for(const auto& v: he_vars) if (pins_of[v] & (1U << sep)) { cut_depth[v] = p.depth; ncut++; }
+      for(const auto& c: p.cls) {
+        int b = -1;
+        for(const auto& v: cls[c]) if (cut_depth[v] == -1 && he_of[v] != none) { b = partition[he_of[v]]; break; }
+        if (b != -1) sides[b].cls.push_back(c);
+      }
+    }
+    for(const auto& v: he_vars) pins_of[v] = 0;
+    verb_print((p.depth == 0 ? 1 : 2), "[hc] depth " << p.depth << " clauses: " << p.cls.size()
+        << " hyperedges: " << n_he << " big: " << n_big << " pins: " << n_pins << " sq pins: " << sq_pins << " cut: " << ncut
+        << " T: " << setprecision(2) << cpu_time() - my_time);
+    if (p.depth == 0) {
+      top_cut = ncut+n_big;
+      top_he = n_he+n_big;
+      if (conf.hc_flat_pct > 0 && (uint64_t)(ncut+n_big)*100 >= (uint64_t)conf.hc_flat_pct*(n_he+n_big)) {
+        verb_print(1, "[hc] top cut " << ncut << " is >= " << conf.hc_flat_pct << "% of the "
+            << n_he << " hyperedges, the cut will not guide the branching");
+        flat = true;
+        break;
+      }
+    }
+    if (ncut > 0) max_depth = std::max(max_depth, p.depth);
+    if (sides[0].cls.empty() || sides[1].cls.empty()) continue;
+    todo.push_back(std::move(sides[0]));
+    todo.push_back(std::move(sides[1]));
   }
   kahypar_context_free(context);
-  verb_print(1, "[hc] KaHyPar total cut hyperedges: " << cut_count << " out of " << num_hyperedges
+
+  uint32_t num_cut = 0;
+  hcscore.assign(nVars()+1, 0);
+  if (flat) std::fill(cut_depth.begin(), cut_depth.end(), -1);
+  for(uint32_t v = 1; v <= nVars(); v++) {
+    if (cut_depth[v] == -1) continue;
+    hcscore[v] = 1.0 - (double)cut_depth[v]/(double)(max_depth+1);
+    num_cut++;
+  }
+  hc_weight = num_cut > 0 ? conf.hc_weight : 0;
+  if (num_cut == 0) hcscore.clear();
+  verb_print(1, "[hc] done. calls: " << calls << " max depth: " << max_depth
+      << " top cut: " << top_cut << "/" << top_he << " vars cut: " << num_cut << "/" << nVars()
+      << " pins used: " << pins_used << " weight: " << hc_weight
       << " T: " << setprecision(2) << cpu_time() - my_time);
 }
 
@@ -2046,6 +2228,7 @@ void Counter::decide_lit() {
 Counter::ScoreParts Counter::score_parts_of(const uint32_t v, bool ignore_td) const {
   ScoreParts p;
   if (!tdscore.empty() && !ignore_td) p.td = td_weight*tdscore[v];
+  if (!hcscore.empty() && !ignore_td) p.td += hc_weight*hcscore[v];
   p.act = var_act(v)/conf.act_score_divisor;
   p.freq = (double)comp_manager->freq_score_of(v)/conf.freq_score_divisor;
   return p;
@@ -2414,6 +2597,9 @@ void Counter::readjust_for_restart() {
     td_weight *= conf.td_weight_restart_decay;
     td_weight = std::max(td_weight, floor_w);
     verb_print(2, "[rst] td_weight decayed to: " << td_weight);
+    const double hc_floor_w = std::min(hc_weight, (double)conf.td_minweight);
+    hc_weight *= conf.td_weight_restart_decay;
+    hc_weight = std::max(hc_weight, hc_floor_w);
   }
 
   // Readjust

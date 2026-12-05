@@ -564,13 +564,32 @@ bool Counter::td_decompose() {
   }
   if (!conf.td_dump_cnf_file.empty()) dump_td_cnf(conf.td_dump_cnf_file);
 
+  auto nodes = opt_indep_support_end-1;
+  if (!conf.do_td_use_opt_indep) nodes = indep_support_end-1;
+
+  // Contracting the vars >= nodes never removes an edge between two vars
+  // < nodes, so once those alone are over the limit, the TD is skipped below
+  // anyway: stop building a graph that can have 100M edges.
+  const uint32_t kept = conf.do_td_contract ? nodes : nVars();
+  uint64_t kept_edges = 0;
   auto primal = std::make_unique<TWD::Graph>(nVars());
+  auto add_edge = [&](const uint32_t a, const uint32_t b) {
+    const auto before = primal->numEdges();
+    primal->addEdge(a, b);
+    if (primal->numEdges() != before && a < kept && b < kept) kept_edges++;
+    return kept_edges <= (uint64_t)conf.td_max_edges;
+  };
+  auto too_many = [&]() {
+    verb_print(1, "[td] Too many edges, over " << conf.td_max_edges
+        << " among the TD's nodes already while building, skipping TD");
+    return false;
+  };
   all_lits(i) {
     Lit const l(i/2, i%2 == 0);
     for(const auto& l2: watches[l].binaries) {
       if (!l2.red() && l < l2.lit()) {
         debug_print("bin cl: " << l.var() << " " << l2.lit().var());
-        primal->addEdge(l.var()-1, l2.lit().var()-1);
+        if (!add_edge(l.var()-1, l2.lit().var()-1)) return too_many();
       }
     }
   }
@@ -580,13 +599,10 @@ bool Counter::td_decompose() {
     for(uint32_t i = 0; i < cl.sz; i++) {
       for(uint32_t i2 = i+1; i2 < cl.sz; i2++) {
         debug_print("long cl: " <<  cl[i].var() << " " << cl[i2].var());
-        primal->addEdge(cl[i].var()-1, cl[i2].var()-1);
+        if (!add_edge(cl[i].var()-1, cl[i2].var()-1)) return too_many();
       }
     }
   }
-
-  auto nodes = opt_indep_support_end-1;
-  if (!conf.do_td_use_opt_indep) nodes = indep_support_end-1;
   if (conf.do_td_contract) {
     for(uint32_t i = nodes; i < nVars(); i++) {
       primal->contract(i, conf.td_max_edges*100);

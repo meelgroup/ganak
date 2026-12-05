@@ -308,6 +308,7 @@ void add_ganak_options()
     add_arg("--tdlimit", conf.td_limit, "If TD is over this, reduce weight to 0.1");
     add_arg("--tdoptindep", conf.do_td_use_opt_indep, "Use opt indep for TD computation");
     add_arg("--tdmaxdensity", conf.td_max_density, "Max density for TD computation");
+    add_arg("--tdmaxedges", conf.td_max_edges, "Max primal graph edges for TD computation");
     add_arg("--tdmaxedgeratio", conf.td_max_edge_var_ratio, "Max edge to var ratio for TD computation");
     add_arg("--tduseadj", conf.td_do_use_adj, "TD should use adjacency matrix for computing TD scores");
     add_arg("--tdreadfile", conf.td_read_file, "Read TD scores from this file");

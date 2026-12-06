@@ -1289,14 +1289,9 @@ vector<Cube> Counter::one_restart_count() {
   if (tdscore.empty() && nVars() > 10 && (conf.do_td || conf.do_hyper)
       && indep_support_end-1 >= td_at_or_above_indep) {
     tdscore.resize(nVars()+1, 0);
-    const bool td_ran = conf.do_hyper != 3 && td_decompose();
+    const bool td_ran = td_decompose();
     const bool td_guides = td_ran && td_weight > 0;
-    bool hc = false;
-    switch (conf.do_hyper) {
-      case 2: hc = !td_guides; break;
-      case 3: case 4: hc = true; break;
-      default: break;
-    }
+    const bool hc = conf.do_hyper == 4 || (conf.do_hyper == 2 && !td_guides);
     const char* hc_res = hc ? hyper_cut() : "td-guides";
     if (conf.do_hyper) verb_print(1, "[hc] decision: ran: " << hc << " result: " << hc_res
         << " td_ran: " << td_ran << " td_weight: " << (td_ran ? td_weight : 0));

@@ -140,7 +140,7 @@ struct CounterConfiguration {
   double freq_score_divisor = 25.0;
   uint32_t tot_used_cutoff_vivif = 50;
 
-  int do_hyper = 2; // 2 = when the TD does not guide branching (or did not run), 3 = in place of the TD, 4 = on top of the TD
+  int do_hyper = 2; // 2 = when the TD does not guide branching (or did not run), 4 = also on top of a guiding TD
   double hc_weight = 200;
   int hc_conf = 1; // 0 = KaHyPar quality preset, 1 = fast preset
   int hc_max_depth = 4;

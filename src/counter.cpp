@@ -1298,7 +1298,10 @@ vector<Cube> Counter::one_restart_count() {
       case 3: case 4: hc = true; break;
       default: break;
     }
-    if (hc) hyper_cut();
+    const char* hc_res = hc ? hyper_cut() : (td_guides ? "td-guides" : "td-ran");
+    if (conf.do_hyper) verb_print(1, "[hc] decision: ran: " << hc << " result: " << hc_res
+        << " td_ran: " << td_ran << " td_weight: " << (td_ran ? td_weight : 0));
+    td_scored = std::any_of(tdscore.begin(), tdscore.end(), [](double s) { return s != 0; });
   }
   count_loop();
   if (conf.verb >= 3) stats.print_short(this, comp_manager->get_cache());
@@ -1410,8 +1413,8 @@ static std::mutex hc_kahypar_mutex;
 // of the bisection at depth d get a score that falls with d, like the TD
 // score falls with the distance from the centroid. Work is capped by what is
 // handed to KaHyPar, never by time.
-void Counter::hyper_cut() {
-  if (nVars() > conf.td_varlim*50 || nVars() < 20 || indep_support_end <= 3) return;
+const char* Counter::hyper_cut() {
+  if (nVars() > conf.td_varlim*50 || nVars() < 20 || indep_support_end <= 3) return "size-limit";
   const double my_time = cpu_time();
 
   vector<vector<uint32_t>> cls;
@@ -1445,6 +1448,7 @@ void Counter::hyper_cut() {
   uint64_t sq_used = 0;
   uint32_t calls = 0;
   int max_depth = -1;
+  int budget_depth = -1;
   uint32_t top_cut = 0;
   uint32_t top_he = 0;
   bool flat = false;
@@ -1498,9 +1502,9 @@ void Counter::hyper_cut() {
     }
     if (n_he < 2 || pins_used + n_pins > conf.hc_pin_budget || sq_used + sq_pins > conf.hc_sq_budget) {
       for(const auto& v: he_vars) pins_of[v] = 0;
-      if (p.depth == 0) { flat = true; break; }
+      if (p.depth == 0) { flat = true; budget_depth = 0; break; }
       if (n_he >= 2) {
-        verb_print(1, "[hc] work budget used up at depth " << p.depth);
+        budget_depth = p.depth;
         break; // BFS order: nothing later is worth more
       }
       continue;
@@ -1630,6 +1634,9 @@ void Counter::hyper_cut() {
   uint32_t num_cut = 0;
   hcscore.assign(nVars()+1, 0);
   if (flat) std::fill(cut_depth.begin(), cut_depth.end(), -1);
+  vector<uint32_t> cut_per_depth(std::max(conf.hc_max_depth, 0), 0);
+  for(uint32_t v = 1; v <= nVars(); v++) if (cut_depth[v] != -1) cut_per_depth[cut_depth[v]]++;
+  while (!cut_per_depth.empty() && cut_per_depth.back() == 0) cut_per_depth.pop_back();
   for(uint32_t v = 1; v <= nVars(); v++) {
     if (cut_depth[v] == -1) continue;
     hcscore[v] = 1.0 - (double)cut_depth[v]/(double)(max_depth+1);
@@ -1637,10 +1644,16 @@ void Counter::hyper_cut() {
   }
   hc_weight = num_cut > 0 ? conf.hc_weight : 0;
   if (num_cut == 0) hcscore.clear();
+  std::stringstream per_depth;
+  for(uint32_t i = 0; i < cut_per_depth.size(); i++) per_depth << (i ? "," : "") << cut_per_depth[i];
   verb_print(1, "[hc] done. calls: " << calls << " max depth: " << max_depth
       << " top cut: " << top_cut << "/" << top_he << " vars cut: " << num_cut << "/" << nVars()
       << " pins used: " << pins_used << " weight: " << hc_weight
+      << " budget depth: " << budget_depth
+      << " cut/depth: " << (cut_per_depth.empty() ? "-" : per_depth.str())
       << " T: " << setprecision(2) << cpu_time() - my_time);
+  if (flat) return budget_depth == 0 ? "budget-at-top" : "flat-cut";
+  return num_cut == 0 ? "nothing-cut" : "ok";
 }
 
 void Counter::print_all_levels() const {
@@ -2230,7 +2243,7 @@ void Counter::decide_lit() {
 Counter::ScoreParts Counter::score_parts_of(const uint32_t v, bool ignore_td) const {
   ScoreParts p;
   if (!tdscore.empty() && !ignore_td) p.td = td_weight*tdscore[v];
-  if (!hcscore.empty() && !ignore_td) p.td += hc_weight*hcscore[v];
+  if (!hcscore.empty() && !ignore_td) p.hc = hc_weight*hcscore[v];
   p.act = var_act(v)/conf.act_score_divisor;
   p.freq = (double)comp_manager->freq_score_of(v)/conf.freq_score_divisor;
   return p;
@@ -2323,10 +2336,14 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
   if (dec_level() < conf.td_lookahead) tw = td_decompose_component(false);
 
   // Branching stats, see statistics.hpp
-  const bool use_td = !tdscore.empty() && !ignore_td;
+  // a TD that ran but gave no score, or was dropped (weight 0), is not counted
+  const bool use_td = td_scored && td_weight > 0 && !ignore_td;
+  const bool use_hc = !hcscore.empty() && hc_weight > 0 && !ignore_td;
   double br_max_td = -1;
   double br_min_td = 1e9;
   uint32_t br_td_ties = 0;
+  double br_max_hc = -1;
+  double br_min_hc = 1e9;
 
   stats.work_branch += comp_manager->get_super_comp(decisions.top()).nVars();
   all_vars_in_comp(comp_manager->get_super_comp(decisions.top()), it) {
@@ -2362,6 +2379,10 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
       else if (t == br_max_td) br_td_ties++;
       br_min_td = std::min(br_min_td, t);
     }
+    if (use_hc) {
+      br_max_hc = std::max(br_max_hc, hcscore[v]);
+      br_min_hc = std::min(br_min_hc, hcscore[v]);
+    }
     if (best_var == 0 || score > best_var_score) {
       best_var = v;
       best_var_score = score;
@@ -2382,10 +2403,17 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
     const double tot = best_parts.total();
     if (tot > 0) {
       stats.br_share_td += best_parts.td/tot;
+      stats.br_share_hc += best_parts.hc/tot;
       stats.br_share_act += best_parts.act/tot;
       stats.br_share_freq += best_parts.freq/tot;
     }
+    if (use_hc) {
+      stats.br_hc_decisions++;
+      stats.br_hc_obeyed += hcscore[best_var] == br_max_hc;
+      stats.br_hc_flat += br_max_hc == br_min_hc;
+    }
     if (use_td) {
+      stats.br_td_decisions++;
       stats.br_td_ties += br_td_ties;
       stats.br_td_obeyed += tdscore[best_var] == br_max_td;
       stats.br_td_flat += br_max_td == br_min_td;

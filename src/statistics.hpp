@@ -267,10 +267,15 @@ public:
   // Branching: what picked the decision variable
   uint64_t br_decisions = 0; // decisions that went through score_of()
   uint64_t br_cands = 0; // sum of candidate vars
+  uint64_t br_td_decisions = 0; // decisions where the TD score was in use
   uint64_t br_td_ties = 0; // sum of candidates sharing the best TD score
   uint64_t br_td_obeyed = 0; // chosen var had the best TD score of the candidates
   uint64_t br_td_flat = 0; // all candidates had the same TD score: TD had no say
+  uint64_t br_hc_decisions = 0; // same for the hyper-cut score
+  uint64_t br_hc_obeyed = 0;
+  uint64_t br_hc_flat = 0;
   double br_share_td = 0; // sum of the chosen var's score shares
+  double br_share_hc = 0;
   double br_share_act = 0;
   double br_share_freq = 0;
   uint64_t br_dec_level_sum = 0; // sum of the decision levels of decisions

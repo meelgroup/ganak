@@ -264,14 +264,20 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
   stat_line("br dec avg lev/cands/td-ties   ",
     << setw(9) << safe_div(br_dec_level_sum, br_decisions) << " "
     << setw(9) << safe_div(br_cands, br_decisions) << " "
-    << setw(9) << safe_div(br_td_ties, br_decisions));
+    << setw(9) << safe_div(br_td_ties, br_td_decisions));
   stat_line("br td obeyed%/td flat%         ",
-    << setw(9) << safe_div(br_td_obeyed*100, br_decisions) << " "
-    << setw(9) << safe_div(br_td_flat*100, br_decisions));
+    << setw(9) << safe_div(br_td_obeyed*100, br_td_decisions) << " "
+    << setw(9) << safe_div(br_td_flat*100, br_td_decisions));
+  stat_line("br hc obeyed%/hc flat%/used%   ",
+    << setw(9) << safe_div(br_hc_obeyed*100, br_hc_decisions) << " "
+    << setw(9) << safe_div(br_hc_flat*100, br_hc_decisions) << " "
+    << setw(9) << safe_div(br_hc_decisions*100, br_decisions));
   stat_line("br score share td/act/freq %   ",
     << setw(9) << safe_div(br_share_td*100, br_decisions) << " "
     << setw(9) << safe_div(br_share_act*100, br_decisions) << " "
     << setw(9) << safe_div(br_share_freq*100, br_decisions));
+  stat_line("br score share hc %            ",
+    << setw(9) << safe_div(br_share_hc*100, br_decisions));
 
   stat_head("simplification");
   stat_line("vivif: try/cls/clviv/litsravg/rej/unit  ",

@@ -150,7 +150,7 @@ Overview: `./create_graphs_ganak.py --nograph`.
 Ganak prints `[progress]` at 2, 4, ..., 64 s then every minute, and full stats
 at 1, 2, 4, 8 min then every 5, so a timed-out run's DB stats can be 5 min old.
 
-Binaries the cluster ran: `build/oldbins/ganak_<ganak>_<arjun>_<approxmc>_<cms>_<treedecomp>_<cadiback>`.
+Binaries the cluster ran: `build/oldbins/ganak_<ganak>_<arjun>_<approxmc>_<cms>_<treedecomp>_<cadiback>_<kahypar>`.
 To check a local build matches a run, diff conflicts/decisions/TD/count on a
 few <100 s instances against the run's `.out_ganak` logs; don't rerun the old
 binary.

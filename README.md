@@ -87,6 +87,60 @@ count, i.e. all variables are assumed to be in the projection set.
 You can run the system with the `--fast` flag when you expect the counting
 to take no more than 5 minutes. In these cases, `--fast` will terminate faster.
 
+### Python package (pyganak)
+
+Ganak is available as a Python package on [PyPI](https://pypi.org/project/pyganak/):
+
+```bash
+pip install pyganak
+```
+
+Pre-built wheels are available for Linux (x86-64, ARM64) and macOS (Apple Silicon, Intel).
+
+#### Unweighted counting
+
+```python
+from pyganak import Counter
+
+c = Counter()
+c.add_clause([1, 2])      # x1 OR x2
+c.add_clause([-1, 2])     # NOT x1 OR x2
+print(c.count())          # → 2  (exact Python int, arbitrary precision)
+```
+
+#### Weighted counting
+
+```python
+from pyganak import WeightedCounter
+
+c = WeightedCounter()
+c.add_clause([1, 2])           # x1 OR x2
+
+# Set weights for both polarities of each variable.
+c.set_lit_weight( 1, 0.3)     # weight of  x1 = 0.3
+c.set_lit_weight(-1, 0.7)     # weight of ¬x1 = 0.7
+c.set_lit_weight( 2, 0.4)     # weight of  x2 = 0.4
+c.set_lit_weight(-2, 0.6)     # weight of ¬x2 = 0.6
+
+# Models: (T,T)=0.12  (T,F)=0.18  (F,T)=0.28  → total=0.58
+print(c.count())               # → 0.58  (Python float)
+```
+
+Weights are supplied as Python `float` (double) values.  Internally,
+`WeightedCounter` uses [MPFR](https://www.mpfr.org/) floating-point
+arithmetic at configurable precision (default 128 bits, roughly 38 significant
+decimal digits).  However, because floating-point arithmetic is **not
+associative**, the result is a high-precision approximation rather than an
+exact value — the order in which terms are accumulated can affect the last few
+bits of the result.  For exact rational weighted counting use `--mode 1` from
+the command line (or the C++ library with `FGenMpq`).
+
+The `prec` constructor argument controls the MPFR precision in bits:
+
+```python
+c = WeightedCounter(prec=256)   # 256-bit internal precision
+```
+
 ## Weights and fields
 It is _highly_ encouraged to give both the positive and the negative literal's
 weight, e.g. `1` and `-1`:
@@ -240,60 +294,6 @@ Ganak for 1000 seconds and then switch to approximate counting, you can do:
 
 Note that this can _only_ be used with `--mode 0`, i.e. in unweighted
 counting.
-
-## Python Package (pyganak)
-
-Ganak is available as a Python package on [PyPI](https://pypi.org/project/pyganak/):
-
-```bash
-pip install pyganak
-```
-
-Pre-built wheels are available for Linux (x86-64, ARM64) and macOS (Apple Silicon, Intel).
-
-### Unweighted counting
-
-```python
-from pyganak import Counter
-
-c = Counter()
-c.add_clause([1, 2])      # x1 OR x2
-c.add_clause([-1, 2])     # NOT x1 OR x2
-print(c.count())          # → 2  (exact Python int, arbitrary precision)
-```
-
-### Weighted counting
-
-```python
-from pyganak import WeightedCounter
-
-c = WeightedCounter()
-c.add_clause([1, 2])           # x1 OR x2
-
-# Set weights for both polarities of each variable.
-c.set_lit_weight( 1, 0.3)     # weight of  x1 = 0.3
-c.set_lit_weight(-1, 0.7)     # weight of ¬x1 = 0.7
-c.set_lit_weight( 2, 0.4)     # weight of  x2 = 0.4
-c.set_lit_weight(-2, 0.6)     # weight of ¬x2 = 0.6
-
-# Models: (T,T)=0.12  (T,F)=0.18  (F,T)=0.28  → total=0.58
-print(c.count())               # → 0.58  (Python float)
-```
-
-Weights are supplied as Python `float` (double) values.  Internally,
-`WeightedCounter` uses [MPFR](https://www.mpfr.org/) floating-point
-arithmetic at configurable precision (default 128 bits, roughly 38 significant
-decimal digits).  However, because floating-point arithmetic is **not
-associative**, the result is a high-precision approximation rather than an
-exact value — the order in which terms are accumulated can affect the last few
-bits of the result.  For exact rational weighted counting use `--mode 1` from
-the command line (or the C++ library with `FGenMpq`).
-
-The `prec` constructor argument controls the MPFR precision in bits:
-
-```python
-c = WeightedCounter(prec=256)   # 256-bit internal precision
-```
 
 ## Using as a Library
 Ganak can be used as a library. The file `src/example.cpp` gives an example of

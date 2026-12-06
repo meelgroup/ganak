@@ -37,7 +37,7 @@
 | `br_td_ties` | Avg number of candidate vars tied on the best TD score at a decision |
 | `br_td_obeyed_pct` / `br_td_flat_pct` | % decisions that picked a var with the best TD score / % where TD had no say (all tied) |
 | `br_share_td` / `br_share_act` / `br_share_freq` | Avg share (%) of the chosen var's score from TD / activity / component frequency |
-| `hc_ran` / `hc_result` | `--hc`: hyper-cut ran / what came of it: `ok`, `size-limit`, `budget-at-top`, `flat-cut`, `nothing-cut`, or why it did not run: `td-guides`, `td-ran` |
+| `hc_ran` / `hc_result` | `--hc`: hyper-cut ran / what came of it: `ok`, `size-limit`, `budget-at-top`, `flat-cut`, `nothing-cut`, or `td-guides` when it did not run |
 | `hc_calls` / `hc_max_depth` / `hc_budget_depth` / `hc_time` | KaHyPar bisections / deepest depth that cut something / depth where the work budget ran out (-1 = never) / time |
 | `hc_top_cut` / `hc_top_he` / `hc_vars_cut` / `hc_cut_per_depth` / `hc_weight` | Top bisection: cut vars / hyperedges; vars with an HC score, and per depth (`a,b,c`); HC weight used (0 = HC does not guide) |
 | `br_hc_obeyed_pct` / `br_hc_flat_pct` / `br_hc_used_pct` / `br_share_hc` | Like the `br_td_*`: % decisions picking a var with the best HC score / % where all tied / % decisions with the HC score in use / avg HC share of the score. Before this, `br_share_td` included HC and `br_td_*` counted a TD that gave no score |

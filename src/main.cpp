@@ -288,7 +288,7 @@ void add_ganak_options()
     add_arg("--arjunweakenlim", simp_conf.weaken_limit,  "Arjun's weaken limitation");
 
     // TD options
-    add_arg("--hc", conf.do_hyper, "Hypergraph nested dissection branching score (KaHyPar). 0 = off, 1 = when no TD, 2 = also when the TD does not guide branching, 3 = in place of the TD, 4 = on top of the TD");
+    add_arg("--hc", conf.do_hyper, "Hypergraph nested dissection branching score (KaHyPar). 0 = off, 2 = when the TD does not guide branching (or did not run), 3 = in place of the TD, 4 = on top of the TD");
     add_arg("--hcw", conf.hc_weight, "Weight of the hyper-cut score (in place of the TD weight)");
     add_arg("--hcconf", conf.hc_conf, "KaHyPar preset: 0 = quality, 1 = fast");
     add_arg("--hcdepth", conf.hc_max_depth, "Max nested dissection depth");
@@ -488,6 +488,11 @@ void parse_supported_options(int argc, char** argv) {
     }
     if (bits_jobs < 0 || bits_jobs > 20) {
       cerr << "ERROR: bitsjobs must be between 0 and 20, inclusive" << endl;
+      exit(EXIT_FAILURE);
+    }
+    // 1 (only when the TD did not run) was dropped: 2 does that and more
+    if (conf.do_hyper < 0 || conf.do_hyper == 1 || conf.do_hyper > 4) {
+      cerr << "ERROR: --hc must be 0, 2, 3 or 4" << endl;
       exit(EXIT_FAILURE);
     }
     if (conf.hc_imbalance <= 0) {

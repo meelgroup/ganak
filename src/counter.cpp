@@ -1293,12 +1293,11 @@ vector<Cube> Counter::one_restart_count() {
     const bool td_guides = td_ran && td_weight > 0;
     bool hc = false;
     switch (conf.do_hyper) {
-      case 1: hc = !td_ran; break;
       case 2: hc = !td_guides; break;
       case 3: case 4: hc = true; break;
       default: break;
     }
-    const char* hc_res = hc ? hyper_cut() : (td_guides ? "td-guides" : "td-ran");
+    const char* hc_res = hc ? hyper_cut() : "td-guides";
     if (conf.do_hyper) verb_print(1, "[hc] decision: ran: " << hc << " result: " << hc_res
         << " td_ran: " << td_ran << " td_weight: " << (td_ran ? td_weight : 0));
     td_scored = std::any_of(tdscore.begin(), tdscore.end(), [](double s) { return s != 0; });

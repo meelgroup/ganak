@@ -1038,7 +1038,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
     } else if (mode == 4) {
       cout << "c s exact parity " << *cnt << endl;
     } else if (mode == 5) {
-      cout << "c s exact modprime " << *cnt << endl;
+      cout << "c s exact modprime " << *cnt << " mod " << prime_field << endl;
     }
     if (counter.get_is_approximate()) {
       cout << "c s pac guarantees epsilon: " << conf.appmc_epsilon << " delta: " << conf.delta << endl;

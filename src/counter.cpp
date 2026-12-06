@@ -1208,6 +1208,7 @@ vector<Cube> Counter::one_restart_count() {
     const bool td_ran = td_decompose();
     const bool td_guides = td_ran && td_weight > 0;
     const bool hc = conf.do_hyper == 4 || (conf.do_hyper == 2 && !td_guides);
+    hc_ran = hc;
     const char* hc_res = hc ? hyper_cut() : "td-guides";
     if (conf.do_hyper) verb_print(1, "[hc] decision: ran: " << hc << " result: " << hc_res
         << " td_ran: " << td_ran << " td_weight: " << (td_ran ? td_weight : 0));
@@ -1564,6 +1565,130 @@ const char* Counter::hyper_cut() {
       << " T: " << setprecision(2) << cpu_time() - my_time);
   if (flat) return budget_depth == 0 ? "budget-at-top" : "flat-cut";
   return num_cut == 0 ? "nothing-cut" : "ok";
+}
+
+// The candidates of the component being decided on all have the same TD/HC
+// score, so those scores say nothing here: worth cutting this component alone.
+bool Counter::hc_recut_needed(const bool also_nonindep) const {
+  if (dec_level() >= conf.hc_recut_max_lev || hc_recut_pins_used >= conf.hc_recut_pin_budget) return false;
+  if (conf.hc_recut == 1 && td_scored && td_weight > 0) return false;
+  const Comp& comp = comp_manager->get_super_comp(decisions.top());
+  if (comp.nVars() < (uint32_t)conf.hc_recut_min_vars) return false;
+  // a flat re-cut leaves the sub-comps flat too: retry only on halving sizes
+  if (comp.nVars() > hc_recut_flat_sz/2) return false;
+  uint32_t unset = 0;
+  bool first = true;
+  double s0 = 0;
+  all_vars_in_comp(comp, it) {
+    const uint32_t v = *it;
+    if (val(v) != X_TRI) continue;
+    unset++;
+    if (!also_nonindep && v >= opt_indep_support_end) continue;
+    const ScoreParts p = score_parts_of(v, false);
+    const double s = p.td + p.hc + p.rc;
+    if (first) { s0 = s; first = false; }
+    else if (s != s0) return false;
+  }
+  return unset >= (uint32_t)conf.hc_recut_min_vars;
+}
+
+// One KaHyPar bisection of the component being decided on (vertex = var, net
+// = clause, like hyper_cut()'s dual model). The vars of the cut clauses on the
+// smaller side get the re-cut score. Its sub-components re-cut themselves once
+// the separator is assigned and their scores are flat again.
+bool Counter::hc_recut() {
+  const Comp& comp = comp_manager->get_super_comp(decisions.top());
+  vector<uint32_t> verts;
+  uint64_t key = 1469598103934665603ULL;
+  all_vars_in_comp(comp, it) {
+    if (val(*it) != X_TRI) continue;
+    verts.push_back(*it);
+    key = (key ^ *it) * 1099511628211ULL;
+  }
+  if (!hc_recut_tried.insert(key).second) return false;
+  const double my_time = cpu_time();
+
+  if (hc_recut_loc.size() < nVars()+1) hc_recut_loc.assign(nVars()+1, 0);
+  for(uint32_t i = 0; i < verts.size(); i++) hc_recut_loc[verts[i]] = i+1;
+  vector<size_t> h_indices = {0};
+  vector<kahypar_hyperedge_id_t> pins;
+  auto add_net = [&](size_t start) {
+    const size_t k = pins.size()-start;
+    if (k < 2 || k > (size_t)conf.hc_max_net) pins.resize(start);
+    else h_indices.push_back(pins.size());
+  };
+  const auto& analyzer = comp_manager->get_ana();
+  all_cls_in_comp(comp, it) {
+    // create_init_comp() also adds max_clid, which is no clause
+    if (*it >= analyzer.get_max_clid()) continue;
+    const auto& lits = analyzer.frontier_clause(*it);
+    if (std::any_of(lits.begin(), lits.end(), [this](Lit l) { return val(l) == T_TRI; })) continue;
+    const size_t start = pins.size();
+    for(const auto& l: lits) if (val(l) == X_TRI && hc_recut_loc[l.var()]) pins.push_back(hc_recut_loc[l.var()]-1);
+    add_net(start);
+  }
+  for(const auto& v: verts) for(const bool sign: {false, true}) {
+    for(const auto& w: watches[Lit(v, sign)].binaries) {
+      const Lit o = w.lit();
+      if (!w.irred() || o.var() < v || val(o) != X_TRI || !hc_recut_loc[o.var()]) continue;
+      const size_t start = pins.size();
+      pins.push_back(hc_recut_loc[v]-1);
+      pins.push_back(hc_recut_loc[o.var()]-1);
+      add_net(start);
+    }
+  }
+  for(const auto& v: verts) hc_recut_loc[v] = 0;
+  const uint32_t n_nets = h_indices.size()-1;
+  hc_recut_pins_used += pins.size();
+  if (hc_recut_pins_used > conf.hc_recut_pin_budget || n_nets == 0 || verts.size() < 2) return false;
+
+  if (!hc_recut_ctx) {
+    hc_recut_ctx = kahypar_context_new();
+    kahypar_supress_output(hc_recut_ctx, true);
+    kahypar_configure_context_from_string(hc_recut_ctx,
+        conf.hc_conf == 0 ? hc_kahypar_conf_quality : hc_kahypar_conf_fast);
+    kahypar_set_seed(hc_recut_ctx, 42);
+  }
+  vector<kahypar_hyperedge_weight_t> he_weights(n_nets, 1);
+  vector<kahypar_partition_id_t> partition(verts.size(), -1);
+  kahypar_hyperedge_weight_t objective = 0;
+  {
+    std::lock_guard<std::mutex> lock(hc_kahypar_mutex);
+    kahypar_partition(verts.size(), n_nets, conf.hc_imbalance, 2,
+        nullptr, he_weights.data(), h_indices.data(), pins.data(),
+        &objective, hc_recut_ctx, partition.data());
+  }
+  stats.hc_recut_tried++;
+
+  // bit b of mark[i]: vertex i is on side b and in a cut clause
+  vector<uint8_t> mark(verts.size(), 0);
+  uint32_t side_sz[2] = {0, 0};
+  for(uint32_t he = 0; he < n_nets; he++) {
+    const auto first = partition[pins[h_indices[he]]];
+    bool cut = false;
+    for(size_t i = h_indices[he]+1; i < h_indices[he+1] && !cut; i++) cut = partition[pins[i]] != first;
+    if (!cut) continue;
+    for(size_t i = h_indices[he]; i < h_indices[he+1]; i++) {
+      const int b = partition[pins[i]];
+      if (!(mark[pins[i]] & (1U << b))) { mark[pins[i]] |= 1U << b; side_sz[b]++; }
+    }
+  }
+  const int sep = side_sz[1] < side_sz[0] ? 1 : 0;
+  const uint32_t n_sep = side_sz[sep];
+  stats.hc_recut_time += cpu_time() - my_time;
+  if (n_sep == 0) return false;
+  if (conf.hc_flat_pct > 0 && (uint64_t)n_sep*100 >= (uint64_t)conf.hc_flat_pct*verts.size()) {
+    stats.hc_recut_flat++;
+    hc_recut_flat_sz = std::min<uint32_t>(hc_recut_flat_sz, verts.size());
+    return false;
+  }
+  if (recutscore.empty()) recutscore.assign(nVars()+1, 0);
+  for(uint32_t i = 0; i < verts.size(); i++) recutscore[verts[i]] = (mark[i] & (1U << sep)) ? 1 : 0;
+  stats.hc_recut_scored++;
+  stats.hc_recut_sep_vars += n_sep;
+  verb_print(2, "[hc-recut] lev " << dec_level() << " vars: " << verts.size() << " nets: " << n_nets
+      << " sep: " << n_sep << " T: " << cpu_time() - my_time);
+  return true;
 }
 
 void Counter::print_all_levels() const {
@@ -2154,6 +2279,7 @@ Counter::ScoreParts Counter::score_parts_of(const uint32_t v, bool ignore_td) co
   ScoreParts p;
   if (!tdscore.empty() && !ignore_td) p.td = td_weight*tdscore[v];
   if (!hcscore.empty() && !ignore_td) p.hc = hc_weight*hcscore[v];
+  if (!recutscore.empty() && !ignore_td) p.rc = conf.hc_recut_weight*recutscore[v];
   p.act = var_act(v)/conf.act_score_divisor;
   p.freq = (double)comp_manager->freq_score_of(v)/conf.freq_score_divisor;
   return p;
@@ -2185,6 +2311,9 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
   uint32_t best_var = 0;
   double best_var_score = -1e8;
   ScoreParts best_parts;
+  bool have_second = false; // runner-up, for the decider stats
+  double second_score = 0;
+  ScoreParts second_parts;
   uint64_t* at = nullptr;
   is_indep = false;
   bool couldnt_find_indep = false; // only used when also_nonindep is true
@@ -2199,6 +2328,7 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
     VERBOSE_DEBUG_DO(cout << "(at[0] = " << at[0] << ") ");
   }
 
+  if (conf.hc_recut && !ignore_td && hc_recut_needed(also_nonindep)) hc_recut();
 
   // Branching stats, see statistics.hpp
   // a TD that ran but gave no score, or was dropped (weight 0), is not counted
@@ -2245,9 +2375,14 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
       br_min_hc = std::min(br_min_hc, hcscore[v]);
     }
     if (best_var == 0 || score > best_var_score) {
+      if (best_var != 0) { second_score = best_var_score; second_parts = best_parts; have_second = true; }
       best_var = v;
       best_var_score = score;
       best_parts = parts;
+    } else if (!have_second || score > second_score) {
+      second_score = score;
+      second_parts = parts;
+      have_second = true;
     }
   }
   VERBOSE_DEBUG_DO(cout << endl);
@@ -2267,6 +2402,20 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
       stats.br_share_hc += best_parts.hc/tot;
       stats.br_share_act += best_parts.act/tot;
       stats.br_share_freq += best_parts.freq/tot;
+      stats.br_share_rc += best_parts.rc/tot;
+    }
+    if (have_second) {
+      const int band = dec_level() < 10 ? 0 : (dec_level() < 50 ? 1 : 2);
+      int decider = 5;
+      if (best_var_score != second_score) {
+        const double d[5] = {best_parts.td - second_parts.td, best_parts.hc - second_parts.hc,
+          best_parts.rc - second_parts.rc, best_parts.act - second_parts.act, best_parts.freq - second_parts.freq};
+        decider = std::max_element(d, d+5) - d;
+      }
+      stats.br_decider[band][decider]++;
+      stats.br_decider_w[decider] += last_dec_candidates;
+      stats.br_dec_band[band]++;
+      if (best_var_score > 0) stats.br_margin[band] += (best_var_score - second_score)/best_var_score;
     }
     if (use_hc) {
       stats.br_hc_decisions++;
@@ -6488,6 +6637,7 @@ Counter::Counter(const CounterConfiguration& _conf, const FG& _fg) :
 
 Counter::~Counter() {
   BUDDY_DO(if (conf.do_buddy && --buddy_users == 0) bdd_done());
+  if (hc_recut_ctx) kahypar_context_free(hc_recut_ctx);
 }
 
 void Counter::simple_preprocess() {

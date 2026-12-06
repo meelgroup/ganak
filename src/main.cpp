@@ -300,6 +300,11 @@ void add_ganak_options()
     add_arg("--hcdual", conf.hc_dual, "Hypergraph model: 0 = vertex = clause, net = var; 1 = vertex = var, net = clause");
     add_arg("--hcpins", conf.hc_pin_budget, "Total pins handed to KaHyPar, over all bisections");
     add_arg("--hcsq", conf.hc_sq_budget, "Total sum of squared hyperedge sizes handed to KaHyPar, over all bisections");
+    add_arg("--hcrecut", conf.hc_recut, "Re-cut a component with KaHyPar when the TD/HC scores of its candidate vars are all equal: 0 = off, 1 = when the TD does not guide branching, 2 = also under a guiding TD");
+    add_arg("--hcrecutw", conf.hc_recut_weight, "Weight of the re-cut score");
+    add_arg("--hcrecutmin", conf.hc_recut_min_vars, "Re-cut only components with at least this many unassigned vars");
+    add_arg("--hcrecutlev", conf.hc_recut_max_lev, "Re-cut only at decision levels below this");
+    add_arg("--hcrecutpins", conf.hc_recut_pin_budget, "Total pins handed to KaHyPar by re-cuts");
     add_arg("--hcmaxnet", conf.hc_max_net, "Vars in more clauses than this go into the separator without partitioning; with --hcdual 1, longer clauses are left out");
     add_arg("--td", conf.do_td, "Run TD decompose");
     add_arg("--tdmaxw", conf.td_maxweight, "TD max weight");
@@ -490,6 +495,10 @@ void parse_supported_options(int argc, char** argv) {
     // dropped: 1 (only when the TD did not run; 2 does that and more), 3 (in place of the TD)
     if (conf.do_hyper != 0 && conf.do_hyper != 2 && conf.do_hyper != 4) {
       cerr << "ERROR: --hc must be 0, 2 or 4" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (conf.hc_recut < 0 || conf.hc_recut > 2) {
+      cerr << "ERROR: --hcrecut must be 0, 1 or 2" << endl;
       exit(EXIT_FAILURE);
     }
     if (conf.hc_imbalance <= 0) {

@@ -11,6 +11,10 @@ It can run in probabilistic mode (default), non-probabilistic mode (`--prob 0`),
 and approximate counting mode (`--appmct <timeout>`), where it switches to
 [ApproxMC](https://github.com/meelgroup/approxmc/) after a predetermined timeout.
 
+Ganak can also compile its search into a d-DNNF circuit (`--compile`), which
+the bundled `bdnnf` tool queries for counts under assumptions, samples,
+models and more; see [below](#compiling-to-a-d-dnnf-circuit).
+
 To read more about Ganak-specific ideas, refer to [our newer
 paper](https://www.msoos.org/wordpress/wp-content/uploads/2025/05/ganak2.pdf),
 and our [older paper](https://www.ijcai.org/proceedings/2019/0163.pdf). You
@@ -18,7 +22,7 @@ can also check out our presentation
 [PDF here](https://github.com/meelgroup/ganak-presentation/blob/main/ganak2-jul24-cav2025-zagreb.pdf).
 Note that Ganak employs many ideas by many people. See AUTHORS for a list.
 
-## Building
+## Getting Ganak
 You can use Ganak online, straight [from your
 browser](https://www.msoos.org/ganak/)
 
@@ -65,9 +69,6 @@ The last line says that the projection set of the counter is only variables 1
 and 2. If no projection set is given, then the counter does an unprojected
 count, i.e. all variables are assumed to be in the projection set.
 
-Beware to ALWAYS give the weight of both the literal and its negation or
-different counters may give different results.
-
 ### Accepted header directives
 
 | Directive | Meaning |
@@ -82,10 +83,11 @@ different counters may give different results.
 `c t wmc` and `c t pwmc` require a weighted field generator (i.e. not
 `--mode 0`); otherwise the parser will reject the file.
 
+### Useful options
 You can run the system with the `--fast` flag when you expect the counting
 to take no more than 5 minutes. In these cases, `--fast` will terminate faster.
 
-## Weights
+## Weights and fields
 It is _highly_ encouraged to give both the positive and the negative literal's
 weight, e.g. `1` and `-1`:
 ```plain
@@ -94,7 +96,7 @@ c p weight -1 0.8 0
 ```
 
 This is important because different counters have different defaults,
-so in order to have consistent results, you should must specify the weights of
+so in order to have consistent results, you must specify the weights of
 both the positive and the negative literals.
 
 There are many different ways you can specify the weights, the following are
@@ -113,120 +115,7 @@ therefore you can only guess whether the value they show is correct or not.
 While many claim to have "infinite precision", in reality, only their error
 can be shown to be potentially infinite.
 
-## Approximate Counting
-Ganak integrate ApproxMC and can switch to approximate counting after a timeout.
-This is done by using the `--appmct` flag. For example, if you want to run
-Ganak for 1000 seconds and then switch to approximate counting, you can do:
-```plaintext
-./ganak --appmct 1000 --mode 0 <file>
-```
-
-Note that this can _only_ be used with `--mode 0`, i.e. in unweighted
-counting.
-
-## Probabilistic Counting
-By default, Ganak uses a probabilistic caching of component counts, which means
-that in extremely rare cases, often less than 1 case per billion (depending on the
-problem), it can return incorrect count. The probability of the wrong count is displayed
-at the end of solving with:
-```plaintext
-c s pac guarantees epsilon: 0 delta: 6.45757296e-10
-```
-which means that the probability of the wrong count is at most
-`6.45757296e-10`, i.e. less than 1 in a billion.
-
-If you must have a non-probabilistic count, you can use the `--prob 0` flag.
-
-## Python Package (pyganak)
-
-Ganak is available as a Python package on [PyPI](https://pypi.org/project/pyganak/):
-
-```bash
-pip install pyganak
-```
-
-Pre-built wheels are available for Linux (x86-64, ARM64) and macOS (Apple Silicon, Intel).
-
-### Unweighted counting
-
-```python
-from pyganak import Counter
-
-c = Counter()
-c.add_clause([1, 2])      # x1 OR x2
-c.add_clause([-1, 2])     # NOT x1 OR x2
-print(c.count())          # → 2  (exact Python int, arbitrary precision)
-```
-
-### Weighted counting
-
-```python
-from pyganak import WeightedCounter
-
-c = WeightedCounter()
-c.add_clause([1, 2])           # x1 OR x2
-
-# Set weights for both polarities of each variable.
-c.set_lit_weight( 1, 0.3)     # weight of  x1 = 0.3
-c.set_lit_weight(-1, 0.7)     # weight of ¬x1 = 0.7
-c.set_lit_weight( 2, 0.4)     # weight of  x2 = 0.4
-c.set_lit_weight(-2, 0.6)     # weight of ¬x2 = 0.6
-
-# Models: (T,T)=0.12  (T,F)=0.18  (F,T)=0.28  → total=0.58
-print(c.count())               # → 0.58  (Python float)
-```
-
-Weights are supplied as Python `float` (double) values.  Internally,
-`WeightedCounter` uses [MPFR](https://www.mpfr.org/) floating-point
-arithmetic at configurable precision (default 128 bits, roughly 38 significant
-decimal digits).  However, because floating-point arithmetic is **not
-associative**, the result is a high-precision approximation rather than an
-exact value — the order in which terms are accumulated can affect the last few
-bits of the result.  For exact rational weighted counting use `--mode 1` from
-the command line (or the C++ library with `FGenMpq`).
-
-The `prec` constructor argument controls the MPFR precision in bits:
-
-```python
-c = WeightedCounter(prec=256)   # 256-bit internal precision
-```
-
-## Using as a Library
-Ganak can be used as a library. The file `src/example.cpp` gives an example of
-how to use Ganak as a library. Let's go through it step by step:
-```cpp
-  std::unique_ptr<CMSat::FieldGen> fg = std::make_unique<ArjunNS::FGenMpq>();
-  ArjunNS::SimplifiedCNF cnf(fg);
-  cnf.new_vars(10);
-  vector<CMSat::Lit> cl;
-  cl.push_back(mklit(1));
-  cl.push_back(mklit(2));
-  cnf.add_clause(cl);
-  cnf.set_weighted(true);
-  cnf.set_lit_weight(mklit(4), ArjunNS::FMpq(10));
-  cnf.set_lit_weight(mklit(-4), ArjunNS::FMpq(1));
-  cnf.set_sampl_vars(vector<uint32_t>{mklit(1).var(), mklit(2).var(), mklit(4).var()});
-
-  run_arjun(cnf);
-  conf.verb = 0;
-  Ganak counter(conf, fg);
-  setup_ganak(cnf, counter);
-
-  auto cnt = cnf.get_multiplier_weight()->dup();
-  if (!cnf.get_multiplier_weight()->is_zero()) *cnt *= *counter.count();
-  cout << "count is: " << std::fixed << *cnt << endl;
-```
-
-Here, we first create the mathematical field we'll be counting over. In this
-case, we use the field of rationals. Then we create a CNF with 10 variables and
-the clause `(x1 v x2)`, with a projection set of `(x1,x2,x4)`. This CNF has a
-count of 33, because over (x1,x2) there are 3 solutions, and for each solution,
-x4 can be either true or false, with a combined weight of 11 (=10+1). This
-makes it a total count of 3 * 11 = 33. We then push this CNF through Arjun's
-simplification, and then through Ganak's counting, finally, we combine these
-two systems' counts to get the final count.
-
-## Supported Weights
+### Supported fields
 
 | Mode | Field | Weight format example | Notes |
 |------|-------|-----------------------|-------|
@@ -326,10 +215,129 @@ The language also has `choice` variables, `flip(p)`, `if-then-else`,
 model, conditions on evidence by clicking nodes, and shows how much each event moves
 an outcome, all from the d-DNNF Ganak compiles.
 
+## Counting modes
+
+### Probabilistic counting
+By default, Ganak uses a probabilistic caching of component counts, which means
+that in extremely rare cases, often less than 1 case per billion (depending on the
+problem), it can return incorrect count. The probability of the wrong count is displayed
+at the end of solving with:
+```plaintext
+c s pac guarantees epsilon: 0 delta: 6.45757296e-10
+```
+which means that the probability of the wrong count is at most
+`6.45757296e-10`, i.e. less than 1 in a billion.
+
+If you must have a non-probabilistic count, you can use the `--prob 0` flag.
+
+### Approximate counting
+Ganak integrate ApproxMC and can switch to approximate counting after a timeout.
+This is done by using the `--appmct` flag. For example, if you want to run
+Ganak for 1000 seconds and then switch to approximate counting, you can do:
+```plaintext
+./ganak --appmct 1000 --mode 0 <file>
+```
+
+Note that this can _only_ be used with `--mode 0`, i.e. in unweighted
+counting.
+
+## Python Package (pyganak)
+
+Ganak is available as a Python package on [PyPI](https://pypi.org/project/pyganak/):
+
+```bash
+pip install pyganak
+```
+
+Pre-built wheels are available for Linux (x86-64, ARM64) and macOS (Apple Silicon, Intel).
+
+### Unweighted counting
+
+```python
+from pyganak import Counter
+
+c = Counter()
+c.add_clause([1, 2])      # x1 OR x2
+c.add_clause([-1, 2])     # NOT x1 OR x2
+print(c.count())          # → 2  (exact Python int, arbitrary precision)
+```
+
+### Weighted counting
+
+```python
+from pyganak import WeightedCounter
+
+c = WeightedCounter()
+c.add_clause([1, 2])           # x1 OR x2
+
+# Set weights for both polarities of each variable.
+c.set_lit_weight( 1, 0.3)     # weight of  x1 = 0.3
+c.set_lit_weight(-1, 0.7)     # weight of ¬x1 = 0.7
+c.set_lit_weight( 2, 0.4)     # weight of  x2 = 0.4
+c.set_lit_weight(-2, 0.6)     # weight of ¬x2 = 0.6
+
+# Models: (T,T)=0.12  (T,F)=0.18  (F,T)=0.28  → total=0.58
+print(c.count())               # → 0.58  (Python float)
+```
+
+Weights are supplied as Python `float` (double) values.  Internally,
+`WeightedCounter` uses [MPFR](https://www.mpfr.org/) floating-point
+arithmetic at configurable precision (default 128 bits, roughly 38 significant
+decimal digits).  However, because floating-point arithmetic is **not
+associative**, the result is a high-precision approximation rather than an
+exact value — the order in which terms are accumulated can affect the last few
+bits of the result.  For exact rational weighted counting use `--mode 1` from
+the command line (or the C++ library with `FGenMpq`).
+
+The `prec` constructor argument controls the MPFR precision in bits:
+
+```python
+c = WeightedCounter(prec=256)   # 256-bit internal precision
+```
+
+## Using as a Library
+Ganak can be used as a library. The file `src/example.cpp` gives an example of
+how to use Ganak as a library. Let's go through it step by step:
+```cpp
+  std::unique_ptr<CMSat::FieldGen> fg = std::make_unique<ArjunNS::FGenMpq>();
+  ArjunNS::SimplifiedCNF cnf(fg);
+  cnf.new_vars(10);
+  vector<CMSat::Lit> cl;
+  cl.push_back(mklit(1));
+  cl.push_back(mklit(2));
+  cnf.add_clause(cl);
+  cnf.set_weighted(true);
+  cnf.set_lit_weight(mklit(4), ArjunNS::FMpq(10));
+  cnf.set_lit_weight(mklit(-4), ArjunNS::FMpq(1));
+  cnf.set_sampl_vars(vector<uint32_t>{mklit(1).var(), mklit(2).var(), mklit(4).var()});
+
+  run_arjun(cnf);
+  conf.verb = 0;
+  Ganak counter(conf, fg);
+  setup_ganak(cnf, counter);
+
+  auto cnt = cnf.get_multiplier_weight()->dup();
+  if (!cnf.get_multiplier_weight()->is_zero()) *cnt *= *counter.count();
+  cout << "count is: " << std::fixed << *cnt << endl;
+```
+
+Here, we first create the mathematical field we'll be counting over. In this
+case, we use the field of rationals. Then we create a CNF with 10 variables and
+the clause `(x1 v x2)`, with a projection set of `(x1,x2,x4)`. This CNF has a
+count of 33, because over (x1,x2) there are 3 solutions, and for each solution,
+x4 can be either true or false, with a combined weight of 11 (=10+1). This
+makes it a total count of 3 * 11 = 33. We then push this CNF through Arjun's
+simplification, and then through Ganak's counting, finally, we combine these
+two systems' counts to get the final count.
+
 ## Fuzzing
 We use the [SharpVelvet](https://github.com/meelgroup/SharpVelvet) model counter
 fuzzer, developed by [Anna Latour](https://scholar.google.com/citations?user=nf5lfegAAAAJ&hl=nl)
 to check correctness of Ganak.
+
+Ganak is also checked continuously with
+[count_fuzzer](https://github.com/meelgroup/count_fuzzer), which
+cross-checks counts and compiled circuits over random option combinations.
 
 ## How to Cite
 ```

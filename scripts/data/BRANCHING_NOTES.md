@@ -164,6 +164,9 @@ min-degree 371K).
   **wrong weighted counts** (`unset_lit()` multiplied the probed lits' weights into the
   level's count), a `setBag` assert (full-size graph given to the TD after contraction),
   and an empty `tdscore` when the toplevel TD was skipped. All fixed, 220 fuzz cases pass.
+  Removed 2026-12-06: per candidate var it probed both phases and ran FlowCutter on the
+  primal graph rebuilt from the whole formula, and it overwrote the global `td_width`
+  (restart gate) and `tdscore` with a sub-component's TD, scoring vars outside it.
 * The periodic stat line needed both 20M cache lookups AND 150K conflicts, so
   low-conflict timeouts left no stats at all. Either is enough now.
 * `../count_fuzzer/fuzz.py` dies in arjun: `--bveplanner 5` is not accepted any more.

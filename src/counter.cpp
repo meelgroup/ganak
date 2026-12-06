@@ -436,90 +436,6 @@ vector<double> Counter::compute_td_sep_frac(const uint32_t nodes,
   return ret;
 }
 
-uint32_t Counter::td_decompose_component(bool update_score) {
-  auto const& sup_at = decisions.top().super_comp();
-  const auto& c = comp_manager->at(sup_at);
-  const unordered_set<uint32_t> active(c->vars_begin(), c->vars_begin() + c->nVars());
-
-  TWD::Graph primal(nVars());
-  all_lits(i) {
-    Lit const l(i/2, i%2 == 0);
-    for(const auto& l2: watches[l].binaries) {
-      if (!l2.red() && l < l2.lit() && val(l) == X_TRI && val(l2.lit()) == X_TRI
-          && active.count(l.var()) && active.count(l2.lit().var())) {
-        /* debug_print("bin cl: " << l.var() << " " << l2.lit().var()); */
-        primal.addEdge(l.var()-1, l2.lit().var()-1);
-      }
-    }
-  }
-
-  for(const auto& off: long_irred_cls) {
-    Clause& cl = *alloc->ptr(off);
-    if (std::any_of(cl.begin(), cl.end(), [this](Lit l) { return val(l) == T_TRI; })) continue;
-
-    for(uint32_t i = 0; i < cl.sz; i++) {
-      const Lit l = cl[i];
-      if (!active.count(l.var())) continue;
-      if (val(l) == F_TRI) continue;
-
-      for(uint32_t i2 = i+1; i2 < cl.sz; i2++) {
-        const Lit l2 = cl[i2];
-        if (!active.count(l2.var())) continue;
-        if (val(l2) == F_TRI) continue;
-
-        debug_print("bin cl: " <<  l.var() << " " << l2.var());
-        primal.addEdge(l.var()-1, l2.var()-1);
-      }
-    }
-  }
-
-  auto nodes = opt_indep_support_end-1;
-  if (!conf.do_td_use_opt_indep) nodes = indep_support_end-1;
-  if (conf.do_td_contract) {
-    for(uint32_t i = nodes; i < nVars(); i++) {
-      primal.contract(i, conf.td_max_edges*100);
-      if (primal.numEdges() > conf.td_max_edges*100 ) break;
-    }
-  }
-  if (primal.numEdges() > conf.td_max_edges) {
-    verb_print(1, "[td] Too many edges, " << primal.numEdges() << " skipping TD");
-    return 100;
-  }
-
-  // Like td_decompose(): after contraction only the first "nodes" vertices
-  // are left in play, so the TD must be over exactly those. Handing over the
-  // full graph gave bags with vertex ids >= nodes, which compute_td_score()
-  // (told there are only "nodes" of them) then choked on.
-  std::unique_ptr<TWD::Graph> primal_alt = nullptr;
-  if (conf.do_td_contract) {
-    primal_alt = std::make_unique<TWD::Graph>(nodes);
-    for(uint32_t i = 0 ; i < nodes; i++)
-      for(const auto& i2: primal.get_adj_list()[i])
-        if (i2 < (int)nodes) primal_alt->addEdge(i, i2);
-  }
-  const TWD::Graph& g = conf.do_td_contract ? *primal_alt : primal;
-  if (g.numNodes() == 0) return 0;
-
-  // run FlowCutter
-  verb_print(2, "[td-cmp] FlowCutter is running...");
-  TWD::IFlowCutter fc(g.numNodes(), g.numEdges(), 0);
-  fc.importGraph(g);
-
-  // Notice that this graph returned is VERY different
-  auto td = TWD::TreeDecomposition(fc.constructTD(conf.td_steps, conf.td_lookahead_iters,
-        conf.td_band_pct, conf.td_dense_pct));
-  td.centroid(0);
-  verb_print(2, "[td] FlowCutter FINISHED, TD width: " << td.width());
-
-  if (update_score) {
-    // The toplevel TD may have been skipped (too dense, too few vars, ...),
-    // in which case there are no scores to update yet
-    if (tdscore.size() < nVars()+1) tdscore.resize(nVars()+1, 0);
-    compute_td_score(td, conf.do_td_contract ? nodes : nVars(), false);
-  }
-  return td.width();
-}
-
 void Counter::dump_td_cnf(const std::string& base_fname) const {
   // Every component gets its own Counter and TD, possibly on other threads
   static std::atomic<int> dump_num{0};
@@ -2263,55 +2179,12 @@ double Counter::score_of(const uint32_t v, bool ignore_td) const {
   return score;
 }
 
-double Counter::td_lookahead_score(const uint32_t v, const uint32_t base_comp_tw) {
-  double score = 0;
-  auto my_time = cpu_time();
-
-  int32_t w[2];
-  int tdiff[2];
-  // We are inside decide_lit(): the new decision level is already pushed but
-  // its var is not set yet. reactivate_comps_and_backtrack_trail() finds the
-  // start of the level's trail through that var, so it must be set while we
-  // probe, like the toplevel prober does.
-  const uint32_t orig_var = decisions.top().var;
-  decisions.top().var = v;
-  for(bool const b: {true, false}) {
-    set_lit(Lit(v, b), dec_level());
-    int const tsz = trail.size();
-    bool const ret = propagate();
-    if (!ret) {
-      score = 1e5;
-      reactivate_comps_and_backtrack_trail();
-      decisions.top().reset_act_branch();
-      decisions.top().var = orig_var;
-      return score;
-    }
-    tdiff[b] = trail.size()-tsz;
-    if (tdiff[b] < 3) w[b] = base_comp_tw;
-    else w[b] = td_decompose_component(false);
-    reactivate_comps_and_backtrack_trail();
-    // When weighted, unset_lit() multiplies the weight of every lit it unsets
-    // into this level's count. Right for a real backtrack, but this was only
-    // a probe and the level has counted nothing yet: wipe it. With --compile a
-    // zero weight is multiplied in too, marking the branch zero: reset that too.
-    decisions.top().reset_act_branch();
-  }
-  decisions.top().var = orig_var;
-  verb_print(1, "var: " << setw(4) << v << " w[0]: " << setw(4) << w[0]
-    << " w[1]: " << setw(4) << w[1]
-    << " trail diff: " << setw(3) << tdiff[0]
-    << " trail diff: " << setw(3) << tdiff[1]
-    << " T: " << (cpu_time()-my_time));
-  /* return tdiff[0]*tdiff[1]; */
-  return -1*std::max<int32_t>({w[0],w[1]})*w[0]*w[1];
-}
-
 uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_nonindep) {
   last_dec_candidates = 0;
   bool only_optional_indep = true;
   uint32_t best_var = 0;
   double best_var_score = -1e8;
-  ScoreParts best_parts; // all-zero when the td_lookahead path picked best_var
+  ScoreParts best_parts;
   uint64_t* at = nullptr;
   is_indep = false;
   bool couldnt_find_indep = false; // only used when also_nonindep is true
@@ -2326,8 +2199,6 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
     VERBOSE_DEBUG_DO(cout << "(at[0] = " << at[0] << ") ");
   }
 
-  int32_t tw = 0;
-  if (dec_level() < conf.td_lookahead) tw = td_decompose_component(false);
 
   // Branching stats, see statistics.hpp
   // a TD that ran but gave no score, or was dropped (weight 0), is not counted
@@ -2361,12 +2232,8 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
 
     if (v < opt_indep_support_end) is_indep = true;
     if (v < indep_support_end) only_optional_indep = false;
-    double score;
-    ScoreParts parts;
-    if (dec_level() < conf.td_lookahead &&
-        tw > conf.td_lookahead_tw_cutoff)
-      score = td_lookahead_score(v, tw);
-    else { parts = score_parts_of(v, ignore_td); score = parts.total(); }
+    const ScoreParts parts = score_parts_of(v, ignore_td);
+    const double score = parts.total();
     if (use_td) {
       const double t = tdscore[v];
       if (t > br_max_td) { br_max_td = t; br_td_ties = 1; }
@@ -2414,11 +2281,6 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
     }
   }
 
-  if (dec_level() < conf.td_lookahead && tw > conf.td_lookahead_tw_cutoff) {
-    // Update scores (in case we don't do td lookahead later)
-    td_decompose_component(true);
-    verb_print(1, "best var: " << best_var << " score: " << best_var_score);
-  }
   return best_var;
 }
 

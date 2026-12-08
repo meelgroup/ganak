@@ -268,12 +268,6 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
   stat_line("br td obeyed%/td flat%         ",
     << setw(9) << safe_div(br_td_obeyed*100, br_td_decisions) << " "
     << setw(9) << safe_div(br_td_flat*100, br_td_decisions));
-  stat_line("hc recut tried/scored/flat/sepv/T",
-    << setw(9) << hc_recut_tried << " "
-    << setw(9) << hc_recut_scored << " "
-    << setw(9) << hc_recut_flat << " "
-    << setw(9) << hc_recut_sep_vars << " "
-    << setw(9) << setprecision(2) << hc_recut_time);
   stat_line("br hc obeyed%/hc flat%/used%   ",
     << setw(9) << safe_div(br_hc_obeyed*100, br_hc_decisions) << " "
     << setw(9) << safe_div(br_hc_flat*100, br_hc_decisions) << " "
@@ -284,21 +278,19 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
     << setw(9) << safe_div(br_share_freq*100, br_decisions));
   stat_line("br score share hc %            ",
     << setw(9) << safe_div(br_share_hc*100, br_decisions));
-  stat_line("br score share recut %         ",
-    << setw(9) << safe_div(br_share_rc*100, br_decisions));
   auto pcts = [](const auto& a, double tot) {
     std::ostringstream o;
     o << std::fixed << setprecision(1);
-    for(int d = 0; d < 6; d++) o << " " << setw(6) << safe_div(a[d]*100.0, tot);
+    for(int d = 0; d < 5; d++) o << " " << setw(6) << safe_div(a[d]*100.0, tot);
     return o.str();
   };
   const char* band_names[3] = {"lev<10  ", "lev10-49", "lev50+  "};
   for(int b = 0; b < 3; b++)
-    stat_line("br decider " << band_names[b] << " n td/hc/rc/act/frq/tie %",
+    stat_line("br decider " << band_names[b] << " n td/hc/act/frq/tie %",
       << " " << setw(9) << br_dec_band[b] << pcts(br_decider[b], br_dec_band[b]));
   double w_tot = 0;
-  for(int d = 0; d < 6; d++) w_tot += br_decider_w[d];
-  stat_line("br decider cand-wgt td/hc/rc/act/frq/tie %",
+  for(int d = 0; d < 5; d++) w_tot += br_decider_w[d];
+  stat_line("br decider cand-wgt td/hc/act/frq/tie %",
     << pcts(br_decider_w, w_tot));
   stat_line("br margin % lev<10/10-49/50+   ",
     << setw(9) << setprecision(2) << safe_div(br_margin[0]*100.0, br_dec_band[0]) << " "

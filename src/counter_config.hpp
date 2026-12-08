@@ -153,11 +153,6 @@ struct CounterConfiguration {
   uint64_t hc_pin_budget = 20000000;
   uint64_t hc_sq_budget = 100000000;
   int hc_max_net = 2000;
-  int hc_recut = 0; // re-cut a component whose structural scores are flat: 0 = off, 1 = when the TD does not guide, 2 = also under a guiding TD
-  int hc_recut_min_vars = 500;
-  double hc_recut_weight = 200;
-  int hc_recut_max_lev = 10;
-  uint64_t hc_recut_pin_budget = 10000000;
   int do_td = 1;
   uint32_t td_varlim = 150000;
   double td_ratiolim = 100.0;

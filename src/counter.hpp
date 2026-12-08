@@ -31,7 +31,6 @@ THE SOFTWARE.
 #include <memory>
 #include <ranges>
 #include <set>
-#include <unordered_set>
 #include <string>
 
 #include "clauseallocator.hpp"
@@ -50,8 +49,6 @@ THE SOFTWARE.
 
 #include <cryptominisat5/cryptominisat.h>
 #include <chrono>
-
-struct kahypar_context_s;
 
 namespace GanakInt {
 
@@ -407,8 +404,8 @@ public:
   unsigned wide_misses = 0, wide_skip = 0; // backoff for components with more than 64 clauses
   void decide_lit();
   uint32_t find_best_branch(const bool ignore_td = false, const bool also_nonindep = false);
-  struct ScoreParts { double td = 0; double hc = 0; double rc = 0; double act = 0; double freq = 0;
-    double total() const { return td + hc + rc + act + freq; } };
+  struct ScoreParts { double td = 0; double hc = 0; double act = 0; double freq = 0;
+    double total() const { return td + hc + act + freq; } };
   ScoreParts score_parts_of(const uint32_t v, bool ignore_td) const;
   double score_of(const uint32_t v, bool ignore_td = false) const;
   void vsads_readjust();
@@ -436,15 +433,6 @@ public:
   vector<double> tdscore;
   vector<double> hcscore; // hyper-cut score, weighted by hc_weight
   double hc_weight = 0;
-  bool hc_ran = false; // the toplevel hyper-cut ran (the TD does not guide)
-  ::kahypar_context_s* hc_recut_ctx = nullptr;
-  std::unordered_set<uint64_t> hc_recut_tried; // components already re-cut
-  vector<uint32_t> hc_recut_loc; // var -> local vertex id + 1, 0 = not in the component
-  uint64_t hc_recut_pins_used = 0;
-  uint32_t hc_recut_flat_sz = std::numeric_limits<uint32_t>::max(); // smallest comp whose re-cut was flat
-  vector<double> recutscore; // 1 = in the separator of a re-cut, weighted by --hcrecutw
-  bool hc_recut_needed(const bool also_nonindep) const;
-  bool hc_recut();
   double td_weight = 1.0;
   bool td_scored = false; // the TD gave some var a non-zero score
   double td_split = -1;

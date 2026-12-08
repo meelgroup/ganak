@@ -1194,6 +1194,32 @@ void Counter::toplevel_vivify_subsume_fullprobe() {
     }
 }
 
+void Counter::compute_tiebreak_keys() {
+  tiebreak_key.assign(nVars()+1, 0);
+  auto add = [&](uint32_t v, uint32_t sz) {
+    if (conf.tiebreak == 1) tiebreak_key[v] += 1;
+    else if (conf.tiebreak == 2) tiebreak_key[v] += sz == 2;
+    else if (conf.tiebreak == 3) tiebreak_key[v] += std::exp2(-(double)sz);
+  };
+  all_lits(i) {
+    const Lit l(i/2, i%2);
+    for(const auto& ws: watches[l].binaries)
+      if (ws.irred() && l < ws.lit()) { add(l.var(), 2); add(ws.lit().var(), 2); }
+  }
+  for(const auto& off: long_irred_cls) {
+    const Clause& cl = *alloc->ptr(off);
+    for(const auto& l: cl) add(l.var(), cl.sz);
+  }
+  for(uint32_t v = 1; v <= nVars(); v++) {
+    if (conf.tiebreak == 4) {
+      uint64_t z = v * 0x9E3779B97F4A7C15ULL; // splitmix64 finalizer
+      z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+      z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+      tiebreak_key[v] = (double)((z ^ (z >> 31)) >> 11);
+    } else if (conf.tiebreak == 5) tiebreak_key[v] = v;
+  }
+}
+
 vector<Cube> Counter::one_restart_count() {
   if (indep_support_end == std::numeric_limits<uint32_t>::max()) {
     indep_support_end = nVars()+1;
@@ -1213,6 +1239,7 @@ vector<Cube> Counter::one_restart_count() {
         << " td_ran: " << td_ran << " td_weight: " << (td_ran ? td_weight : 0));
     td_scored = std::any_of(tdscore.begin(), tdscore.end(), [](double s) { return s != 0; });
   }
+  if (conf.tiebreak && tiebreak_key.empty()) compute_tiebreak_keys();
   count_loop();
   if (conf.verb >= 3) stats.print_short(this, comp_manager->get_cache());
   return mini_cubes;
@@ -2247,7 +2274,8 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
       br_max_hc = std::max(br_max_hc, hcscore[v]);
       br_min_hc = std::min(br_min_hc, hcscore[v]);
     }
-    if (best_var == 0 || score > best_var_score) {
+    if (best_var == 0 || score > best_var_score
+        || (score == best_var_score && !tiebreak_key.empty() && tiebreak_key[v] > tiebreak_key[best_var])) {
       if (best_var != 0) { second_score = best_var_score; second_parts = best_parts; have_second = true; }
       best_var = v;
       best_var_score = score;

@@ -339,6 +339,7 @@ void add_ganak_options()
     add_arg("--vsadsadjust", conf.vsads_readjust_every, "VSADS ajust activity every N");
     add_arg("--actscorediv", conf.act_score_divisor, "Activity score divisor");
     add_arg("--freqscorediv", conf.freq_score_divisor, "Component frequency score divisor");
+    add_arg("--tiebreak", conf.tiebreak, "Branching vars with equal scores: 0 = lowest var, 1 = most irred clauses, 2 = most irred binaries, 3 = Jeroslow-Wang (sum of 2^-size over irred clauses), 4 = hash of the var, 5 = highest var");
 
     // Cache options
     add_arg("--cache", conf.do_use_cache, "Use (i.e. store and retrieve) cache");
@@ -488,6 +489,10 @@ void parse_supported_options(int argc, char** argv) {
       exit(EXIT_FAILURE);
     }
     // dropped: 1 (only when the TD did not run; 2 does that and more), 3 (in place of the TD)
+    if (conf.tiebreak < 0 || conf.tiebreak > 5) {
+      cerr << "ERROR: --tiebreak must be 0-5" << endl;
+      exit(EXIT_FAILURE);
+    }
     if (conf.do_hyper != 0 && conf.do_hyper != 2 && conf.do_hyper != 4) {
       cerr << "ERROR: --hc must be 0, 2 or 4" << endl;
       exit(EXIT_FAILURE);

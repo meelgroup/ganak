@@ -155,8 +155,9 @@ To check a local build matches a run, diff conflicts/decisions/TD/count on a
 few <100 s instances against the run's `.out_ganak` logs; don't rerun the old
 binary.
 
-Branching experiments already done: `scripts/data/BRANCHING_NOTES.md`; restarts:
-`scripts/data/RESTART_NOTES.md`. `--buddy 1` stats end with `[buddy-raw]`
+Past experiments, results and decisions: `scripts/data/EXPERIMENTS.md` (check it
+before re-trying an idea; details in `BRANCHING_NOTES.md`, `RESTART_NOTES.md`; add
+an entry after each cluster run). `--buddy 1` stats end with `[buddy-raw]`
 lines; `scripts/data/buddy_calib.py LOGS` refits the cost model's weights.
 
 ## Dependencies

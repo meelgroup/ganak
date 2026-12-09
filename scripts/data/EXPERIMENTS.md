@@ -1,14 +1,15 @@
 # Past experiments
 
 What was tried in ganak, what the data said, and what was decided. Check here before
-re-trying an idea. Run IDs are cluster batches in `build/data`
-(`out-ganak-mccomp2324-<run>-<config>`, columns in `DB_SCHEMA.md`). Longer write-ups:
+re-trying an idea. Runs are cluster log dirs in `build/data`
+(`out-ganak-mccomp2324-<run>-<config>`; what each one ran: `LOGDIRS.md`; DB columns:
+`DB_SCHEMA.md`). Longer write-ups:
 `BRANCHING_NOTES.md` (branching, TD, hyper-cut, tie-breaking), `RESTART_NOTES.md`.
 
 ## Reading results
 
 * **Noise.** Two runs of the same binary differ by ~3% per instance and by up to +-4
-  solves on the 1600-instance set (2357294-1 vs 2362983-0: identical conflicts and
+  solves on the 1600-instance set (`out-ganak-mccomp2324-2357294-1` vs `out-ganak-mccomp2324-2362983-0`: identical conflicts and
   decisions on all 1201 common instances, 1206 vs 1202 solved). Instances that solve in
   the last few % of the timeout flip either way. Before blaming code, check that the
   deterministic counters (decisions, conflicts, propagations) moved.
@@ -17,11 +18,11 @@ re-trying an idea. Run IDs are cluster batches in `build/data`
   gap under ~5% is noise.
 * **Arjun time** is near-deterministic in CPU work but not in wall time on the cluster:
   identical runs of Arjun-heavy instances varied 2058-3060 s (mc2024_track3_069, run
-  3055089). Near-timeout flips can come from Arjun alone.
+  `out-ganak-mccomp2324-3055089-*`). Near-timeout flips can come from Arjun alone.
 * **Node speed** differs by config within one run (2-5% on identical searches).
 * **GMP.** A static binary links `/usr/local/lib/libgmp.a`; GMP configured for an older
   CPU made mode 1 18-34% slower in instructions (mpq gcd is ~45% of mode 1 time). Run
-  3033240 used such a binary: compare its configs only with each other.
+  `out-ganak-mccomp2324-3033240-*` used such a binary: compare its configs only with each other.
 * For local A/Bs use `perf stat -e instructions:u` (immune to parallel load) and pick
   instances whose Arjun + TD time is a small part of the run.
 
@@ -40,14 +41,14 @@ On mid-range instances Arjun/CMS and FlowCutter often take 80%+ of the time.
 | idea | runs | result | decision |
 |---|---|---|---|
 | TD-guided branching knobs (`--tdsepwpct`, `--freqscorediv`, ...) | see BRANCHING_NOTES | local optimum inside the TD regime | leverage is in when to trust the TD and which TD |
-| `--tdflatpct 50`, `--tddensepct 100` | 2366186 | -17% time where it fires; x0.90 on 98 changed | default |
-| `--tdnewcentroid` | 2366186 | x1.042 time | removed |
-| `--cutvars`: bonus for articulation vars | 2362983 | analysis costs 1.30x, -16; bonus only helps with a guiding TD (+3/-0), hurts without (+1/-9) | removed; if revisited: static, from the comp's own clause list, gated on `td_weight > 0` |
+| `--tdflatpct 50`, `--tddensepct 100` | `out-ganak-mccomp2324-2366186-*` | -17% time where it fires; x0.90 on 98 changed | default |
+| `--tdnewcentroid` | `out-ganak-mccomp2324-2366186-*` | x1.042 time | removed |
+| `--cutvars`: bonus for articulation vars | `out-ganak-mccomp2324-2362983-*` | analysis costs 1.30x, -16; bonus only helps with a guiding TD (+3/-0), hurts without (+1/-9) | removed; if revisited: static, from the comp's own clause list, gated on `td_weight > 0` |
 | `--tdlook`: TD lookahead per candidate var | never ran | rebuilt the primal graph of the whole formula per probe, overwrote the global TD | removed 2026-12 |
-| hyper-cut `--hc 2` (KaHyPar nested dissection when the TD does not guide) | 3033240 | depth 2: +3/-0; depth 4/8: +3/-2 | default, depth 2 |
-| `--hc 4` (HC also on top of a guiding TD) | 3033240 | 1195 vs 1223, x1.35 time | kept as an option, not default |
-| `--hcrecut`: re-cut flat components during the search | 3035917 | 264 vs 263 in all 7 configs (noise); decides <= 2.3% of decisions | removed |
-| `--tiebreak`: break exactly equal scores by a static key | 3055089 | 1226-1229 for all keys incl. hash/highest-var controls | removed: the order among equal scores does not matter |
+| hyper-cut `--hc 2` (KaHyPar nested dissection when the TD does not guide) | `out-ganak-mccomp2324-3033240-*` | depth 2: +3/-0; depth 4/8: +3/-2 | default, depth 2 |
+| `--hc 4` (HC also on top of a guiding TD) | `out-ganak-mccomp2324-3033240-*` | 1195 vs 1223, x1.35 time | kept as an option, not default |
+| `--hcrecut`: re-cut flat components during the search | `out-ganak-mccomp2324-3035917-*` | 264 vs 263 in all 7 configs (noise); decides <= 2.3% of decisions | removed |
+| `--tiebreak`: break exactly equal scores by a static key | `out-ganak-mccomp2324-3055089-*` | 1226-1229 for all keys incl. hash/highest-var controls | removed: the order among equal scores does not matter |
 
 ## Restarts
 
@@ -59,18 +60,18 @@ Details: `RESTART_NOTES.md`.
 
 ## Component cache
 
-`9829f337` halved bytes per entry (~111 -> ~46 B). Run 2872197: 1218 -> 1219, memory
+`9829f337` halved bytes per entry (~111 -> ~46 B). Run `out-ganak-mccomp2324-2872197-*`: 1218 -> 1219, memory
 1519 -> 1357 MB, -7% time on cache-filling instances. Timeouts are not cache-limited:
 don't expect more solves from cache-memory work.
 
 ## Counting components without branching
 
-* **Table counters** (`--frontierstates`, `--groupedsweep`), runs 2893602, 2916601:
+* **Table counters** (`--frontierstates`, `--groupedsweep`), runs `out-ganak-mccomp2324-2893602-*`, `out-ganak-mccomp2324-2916601-*`:
   unweighted +2 solves, geomean 0.14 where the sweep is >= 20% of the run (small random
   3/4-SAT, 75-100 vars, width ~55), neutral elsewhere. Weighted needs the work-counter
-  cost model: without it the field recount loses (2963257: 625-633 vs 637), with it
-  (2971543) margin 2 is the default, 638.
-* **BuDDy** (`--buddy`), run 2939082: 1223 solved in every cost model. Branching plus the
+  cost model: without it the field recount loses (`out-ganak-mccomp2324-2963257-*`: 625-633 vs 637), with it
+  (`out-ganak-mccomp2324-2971543-*`) margin 2 is the default, 638.
+* **BuDDy** (`--buddy`), run `out-ganak-mccomp2324-2939082-*`: 1223 solved in every cost model. Branching plus the
   cache costs 1-50 us per small component, BuDDy 3-30x more; it wins only on
   binary-heavy long-clause families (2024_track1_069). FORCE order >> min-degree.
   Dropped: complement edges, a big persistent table, CUDD-style early termination,
@@ -82,11 +83,11 @@ don't expect more solves from cache-memory work.
 
 ## Simplification during the search
 
-* **Dynamic BCE** (`--bce 1`), run 2799164: 1220 vs 1210, PAR2 1899 vs 1951. Default.
+* **Dynamic BCE** (`--bce 1`), run `out-ganak-mccomp2324-2799164-*`: 1220 vs 1210, PAR2 1899 vs 1951. Default.
   The occurrence limit is irrelevant.
-* **Vivification**, runs 2887638, 2890750: every variant within noise; `--vivifinst`
+* **Vivification**, runs `out-ganak-mccomp2324-2887638-*`, `out-ganak-mccomp2324-2890750-*`: every variant within noise; `--vivifinst`
   and `--vivifimpl` removed, `--vivifsubs 1` stays.
-* **Cover drop** (drop / replace existential components), runs 2634304, 2638326: fires on
+* **Cover drop** (drop / replace existential components), runs `out-ganak-mccomp2324-2634304-*`, `out-ganak-mccomp2324-2638326-*`: fires on
   ~220-250 of 1600, +1..+4 there. Replacing components whose Y are gate-defined slows
   ganak up to 40x (gate vars are good decisions), hence the gate-defined skip.
 * **Symmetries** (branch `ganak-symm`, `--symm`): no solve gains; Arjun destroys the
@@ -104,7 +105,7 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
 * **BVE clause tie-breaks** (mc2024_track3_182, 2026-10): one tie-break in one BVE call
   decides a 372 s solve vs a timeout. Random, min/max-var, lexicographic and
   occurrence-based tie-breaks all failed across instances; `--bvetieminocc 1` (run
-  2535065) 1196 vs 1202.
+  `out-ganak-mccomp2324-2535065-*`) 1196 vs 1202.
 * **CadiBack**: a fixed bug where CaDiCaL's `compact` unmapped BVE-eliminated
   candidates. The ~58 timeouts that end inside CadiBack are hard SAT calls (random
   3-SAT at the threshold, pigeonhole-like), not a bug; of its strategies only

@@ -157,7 +157,8 @@ binary.
 
 Past experiments, results and decisions: `scripts/data/EXPERIMENTS.md` (check it
 before re-trying an idea; details in `BRANCHING_NOTES.md`, `RESTART_NOTES.md`; add
-an entry after each cluster run). `--buddy 1` stats end with `[buddy-raw]`
+an entry after each cluster run). What each `out-ganak-*` dir ran (commit,
+options): `scripts/data/LOGDIRS.md`, one line per dir, add new runs. `--buddy 1` stats end with `[buddy-raw]`
 lines; `scripts/data/buddy_calib.py LOGS` refits the cost model's weights.
 
 ## Dependencies

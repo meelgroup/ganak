@@ -4,6 +4,8 @@ Every `build/data/out-*` batch: the commit (Ganak SHA) and what each config test
 Options are relative to the base `--maxcache 5000 --arjunverb 2`; `--mode` is set per track.
 Results and decisions: `EXPERIMENTS.md`. Add a line here for each new batch.
 
+## `build/data/`, one line per config
+
 ```
 out-ganak-mccomp2324-1281478-0         8f9022b1 CMS preprocessing stats: default
 out-ganak-mccomp2324-1282000-0         8b98b180 new Puura order: default
@@ -304,4 +306,141 @@ out-ganak-mccomp2324-3055089-2         4697e17e --tiebreak: --tiebreak 2
 out-ganak-mccomp2324-3055089-3         4697e17e --tiebreak: --tiebreak 3
 out-ganak-mccomp2324-3055089-4         4697e17e --tiebreak: --tiebreak 4
 out-ganak-mccomp2324-3055089-5         4697e17e --tiebreak: --tiebreak 5
+```
+
+## Older runs: `build/data/new/`
+
+One line per batch (`-*` = all its configs): month, Ganak SHA, configs, then the options that
+differ between configs (`-` = not given). No file count = the full 1600-instance mccomp2324 set.
+`vs X` = the batch also ran solver X. Not listed: ~140 batches of 2024-03..06 tuning sweeps on
+100-200-instance per-track samples (`out-ganak-6*`/`7*.pbs101-*`).
+
+```
+out-ganak-6318929.pbs101-*                 2024-03 6368237b 7 cfgs, 200 files mc23t1, vs ApproxMC,ExactMC,sharpTD, --sbva 0/200; --cscore 0/1;~
+out-ganak-6328707.pbs101-*                 2024-03 0630ee75 8 cfgs, 200 files mc23t1, vs ExactMC, --vivif 0/1; --sbva 200/0; --decide 0/1/2/3;~
+out-ganak-6828273.pbs101-*                 2024-04 c437c3bf 609 files, default opts
+out-ganak-6896385.pbs101-*                 2024-04 3da845b8 9 cfgs, 200 files mc23t1, vs sharpTD, --buddy -/1; --buddymaxcls -/30/25/15/10/7/5~
+out-ganak-6965806.pbs101-*                 2024-05 07ce3447 7 cfgs, 400 files mc22t1, vs ExactMC,sharpTD, --restart 0/1; --tditers -/500; --rs~
+out-ganak-7015279.pbs101-*                 2024-05 8e679931 6 cfgs, 400 files mc22t1, vs gpmc, --restart 0/1; --breakid -/1/0; --rstfirst -/40~
+out-ganak-7028560.pbs101-*                 2024-05 b5927add 9 cfgs, 400 files mc22t1, --restart 0/1; --rstfirst -/700000/160000/80000/40000; -~
+out-ganak-7041485.pbs101-*                 2024-05 d30ec846 9 cfgs, 2262 files, vs ExactMC,sharpTD, --restart 0/1; --rstfirst -/500/1000/2000/~
+out-ganak-7173534.pbs101-*                 2024-05 72f3956f 9 cfgs, 200 files mc23t3, vs ApproxMC, --arjunextendmaxconfl -/100/500/2000/4000; ~
+out-ganak-7178163.pbs101-*                 2024-05 72f3956f 4 cfgs, 200 files mc23t3, vs d4,gpmc, --restart -/1; --rstreadjust -/0; --rstfirst~
+out-ganak-7178422.pbs101-*                 2024-05 22d89501 4 cfgs, 200 files mc23t1, vs d4,gpmc, --restart -/1; --rstreadjust -/0; --rstfirst~
+out-ganak-7433580.pbs101-*                 2024-06 - 200 files mc23t3, vs d4
+out-ganak-7466346.pbs101-*                 2024-06 0c32bbf0/2215e0cf 3 cfgs, 200 files mc23t1, vs d4, same opts, different builds
+out-ganak-7491797.pbs101-*                 2024-06 0edf3173 4 cfgs, 200 files mc23t2, vs d4,gpmc, --maxcache 18000/26000; --precise 1/0
+out-ganak-7505064.pbs101-*                 2024-06 0edf3173 5 cfgs, 200 files mc23t4, vs d4,gpmc, --tdminw 0.05/-; --tdexpmult 0.3/-; --precis~
+out-ganak-7511833.pbs101-*                 2024-06 0edf3173 4 cfgs, 200 files mc23t3, vs d4,gpmc, --tdminw -/0.05; --tdexpmult -/0.3
+out-ganak-7511977.pbs101-*                 2024-06 - 200 files mc23t3, vs gpmc
+out-ganak-7558933.pbs101-*                 2024-06 ae23440c 6 cfgs, 100 files mc24t1, vs d4,gpmc, --vivifevery -/40000; --tdminw -/25/8; --tdm~
+out-ganak-7559160.pbs101-*                 2024-06 ae23440c 6 cfgs, 100 files mc24t3, vs d4,gpmc, --tdminw -/0.05/0.5; --tdexpmult -/0.3; --vi~
+out-ganak-7559210.pbs101-*                 2024-06 ae23440c 5 cfgs, 100 files mc24t2, vs d4,gpmc, --precise -/0; --tdminw -/7; --tdmaxw -/50
+out-ganak-7601777.pbs101-*                 2024-06 84a2deb3 8 cfgs, 100 files mc24t4, vs d4,gpmc, --precise -/0; --arjunoraclefindbins -/1; --~
+out-ganak-7608400.pbs101-*                 2024-06 c73901ff 6 cfgs, 100 files mc24t1, vs sharpTD, --tdminw 6/8; --tdmaxw 60/70; --arjunoraclef~
+out-ganak-7608600.pbs101-*                 2024-06 c73901ff 6 cfgs, 100 files mc24t2, vs sharpTD, --tdminw 4/-; --tdmaxw 40/-; --arjunoraclefi~
+out-ganak-7608982.pbs101-*                 2024-06 - 2 cfgs, 100 files mc24t1, vs sharpTD
+out-ganak-7669369.pbs101-*                 2024-06 474c613c 100 files mc24t1, default opts; "Graph"
+out-ganak-7669419.pbs101-*                 2024-06 474c613c 100 files mc24t2, default opts; "Graph"
+out-ganak-7670361.pbs101-*                 2024-06 474c613c 100 files mc24t3, default opts; "Graph"
+out-ganak-7670422.pbs101-*                 2024-06 474c613c 100 files mc24t4, default opts; "Graph"
+out-ganak-mc2024-unw-13877443-*            2024-11 f3eed4e7 5 cfgs, 258 files mc24t1, --satrst 0/1/-; --satpolarcache 0/1/-; --satvsids 0/1/-;~
+out-ganak-mc2024-unw-13877518-*            2024-11 0dab7a65 6 cfgs, 360 files mc24t1, --arjunextend 0/-; --optindep 0/-; --satsolver 0/-; --ch~
+out-ganak-mc2024-all-13882587-*            2024-11 d130ce64 8 cfgs, 264 files mc24t1, --rsttype 7/8; --rstreadjust 0/1; --vsadsadjust 64/32; -~
+out-ganak-mc2324-13889246-*                2024-11 c90e7a8e 13 cfgs, --arjunextend 0/-; --optindep 0/-; --satsolver 0/-; --chronobt 0/-; --vsa~
+out-ganak-mc2324-13890807-*                2024-11 06c99d19 2 cfgs, --chronobt 0/-
+out-ganak-mc2324-13911802-*                2024-11 cee8e562 6 cfgs, 400 files mc24t1, --chronobt -/0; --satsolver -/0; --buddy -/1; --buddymax~
+out-ganak-mc2324-13929441-*                2024-12 7a8ba118 default opts; "Maybe dirty actually helps"
+out-ganak-mc2324-13930324-*                2024-12 be7567a0 default opts; "Removing dirty"
+out-ganak-mc2324-13931851-*                2024-12 9464b201 default opts; "Const"
+out-ganak-mc2324-13935870-*                2024-12 241fcd20 default opts; "Less print"
+out-ganak-mc2324-13943683-*                2024-12 e0926570 default opts; "Double bumping is not a good idea"
+out-ganak-mc2324-13944875-*                2024-12 241fcd20 default opts; "Less print"
+out-ganak-mc2324-13945685-*                2024-12 7313e979 default opts; "Updating to hopefully fix issue"
+out-ganak-mc2324-13946763-*                2024-12 d4cebdc3 default opts; "Fixing counting bin clauses, finally"
+out-ganak-mc2324-13972052-*                2024-12 f58d852f default opts; "Tighter datastructure, use float instead of double, use vec<>"
+out-ganak-mc2324-13973015-*                2024-12 4e1ae7d2 default opts; "Let's have double as activities again"
+out-ganak-mc2324-13977963-*                2024-12 4e1ae7d2 11 cfgs, --arjunextend 0/-; --optindep 0/-; --satsolver 0/-; --chronobt 0/-
+out-ganak-mc2324-13982113-*                2024-12 b74499b6 default opts; "Fixing up"
+out-ganak-mc2324-13982787-*                2024-12 f329d492 default opts; "Update blocking literal"
+out-ganak-mc2324-13994954-*                2024-12 f9c1ad2e 2 cfgs, --freqscorediv 12/50
+out-ganak-mc2324-14063135-*                2025-01 d622244b 12 cfgs, --arjunextend -/0; --optindep -/0; --satsolver -/0; --chronobt -/0
+out-others-14063896-*                      2025-01 - 2 cfgs, 800 files mc24t1, vs d4,gpmc
+out-ganak-mc2324-14065222-*                2025-01 d622244b 6 cfgs, --satrst 0/1/-; --satpolarcache 0/1/-; --satvsids 0/1/-; --satsolver -/0
+out-others-14064941-*                      2025-01 - 2 cfgs, 800 files mc23t1, vs d4,gpmc
+out-others-14064944-*                      2025-01 - vs sharpTD
+out-others-d4                              2025-01 - vs d4
+out-others-gpmc                            2025-01 - vs gpmc
+out-ganak-mc2324-14072353-*                2025-01 dc50a0b2 2 cfgs, --tdcontract 0/-; --optindep -/0; --satrst -/0; --satpolarcache -/0; --sat~
+out-ganak-mc2324-14086287-*                2025-01 dc50a0b2 6 cfgs, --sbvasteps -/0; --arjunextend -/0; --optindep -/0; --satrst -/0; --satpol~
+out-ganak-mc2324-14098333-*                2025-01 dc50a0b2 6 cfgs, --sbvasteps -/10/100/1000/100000/1000000
+out-ganak-mc2324-14145161-*                2025-02 c0493b41 4 cfgs, --tdlimit -/160/200/120
+out-ganak-mc2324-14164796-*                2025-02 aded0273 4 cfgs, --arjunsamplcutoff -/10; --arjuncmsmult -/2/4
+out-ganak-mc2324-14165187-*                2025-02 7cbc1045 5 cfgs, --arjunsamplcutoff -/10; --arjuncmsmult -/2; --arjunextendmaxconfl -/6000;~
+out-ganak-mc2324-14167470-*                2025-02 e246dcbb 4 cfgs, --arjunsamplcutoff -/10; --arjuncmsmult -/2/4
+out-ganak-mc2324-14171543-*                2025-02 321b2ee9 4 cfgs, --arjunsamplcutoff -/10; --arjunoraclefindbins -/10; --arjuncmsmult -/2
+out-ganak-mc2324-14195954-*                2025-02 11433e58 4 cfgs, --arjuncmsmult -/2; --arjunoraclefindbins -/10; --arjunbackwmaxc -/80000
+out-ganak-gpmc-mei-14294765-*              2025-03 - 1934 files (mei circuits), vs gpmc
+out-ganak-gpmc-mei-14295250-*              2025-03 66aef0d3 1934 files (mei circuits), default opts; "Fixing multiplication"
+out-ganak-gpmc-mei-14295899-*              2025-03 09432184 1934 files (mei circuits), default opts; "Fixing printing"
+out-ganak-gpmc-parity-14296246-*           2025-03 53a1fb90 3 cfgs, 478 files (parity), --mode 4/5; --prime -/2/3
+out-ganak-gpmc-parity-14298930-*           2025-03 53a1fb90 478 files (parity), default opts; "More speed via static_cast"
+out-ganak-mccomp2324-14299825-*            2025-03 90a94569 2 cfgs, --blocked 0/1
+out-ganak-mccomp2324-14309534-*            2025-03 - 2 cfgs, --blocked 0/1
+out-ganak-mccomp2324-14321462-*            2025-03 - default opts
+out-ganak-mccomp2324-14362931-*            2025-04 - default opts
+out-ganak-mccomp2324-14366334-*            2025-04 e301d06f default opts; "Take advantage of explore update"
+out-ganak-mccomp2324-14391524-*            2025-04 3f47f1f2 3 cfgs, --analyzecand 5/20/50
+out-ganak-mccomp2324-14513393-*            2025-05 a61bfb28 default opts; "Cleaner interface"
+out-ganak-mccomp2324-14513746-*            2025-05 6ff4fc62 default opts; "Graph"
+out-ganak-mccomp2324-14519572-*            2025-05 0db11932 2 cfgs, same opts, different builds
+out-ganak-mccomp2324-14528572-*            2025-05 087a4bf0 2 cfgs, --analyzecand 20/-
+out-ganak-mccomp2324-14538562-*            2025-05 640f3c2d 2 cfgs, --vivifevery 30000/-
+out-ganak-mccomp2324-14549970-*            2025-05 24eaff7b 2 cfgs, --sbvasteps 10000/-
+out-ganak-mccomp2324-14552736-*            2025-05 63a1af6d 2 cfgs, --resolvsub 1/-
+out-ganak-mccomp2324-14558670-*            2025-05 157bd635 2 cfgs, --arjuniter1 4/-
+out-ganak-mccomp2324-14575065-*            2025-05 9531f8ff 2 cfgs, --rdbkeepused 1/-
+out-ganak-mccomp2324-14576195-*            2025-05 4b47cf70 2 cfgs, --tdsteps 200000/400000
+out-ganak-mccomp2324-14621165-*            2025-06 fab999c4 2 cfgs, --tdexpmult -/1.05
+out-ganak-mccomp2324-14621994-*            2025-06 21914f40 2 cfgs, --tdmaxw -/90
+out-ganak-mccomp2324-14624577-*            2025-06 21914f40 2 cfgs, --cache 0/-; --tdexpmult -/1.8
+out-ganak-mccomp2324-14624580-*            2025-06 21914f40 2 cfgs, --tdexpmult 3/2.5
+out-ganak-mccomp2324-14637456-*            2025-06 21914f40 2 cfgs, --vivifevery 30000/120000
+out-ganak-mccomp2324-14648650-*            2025-06 9afc662b 2 cfgs, --restart -/1
+out-ganak-mccomp2324-14655977-*            2025-06 ea538de8 2 cfgs, --sbvasteps -/20
+out-ganak-mccomp2324-14656347-*            2025-06 b834a152 2 cfgs, --arjuncmsmult -/4
+out-ganak-mccomp2324-14661402-*            2025-06 7d976360 4 cfgs, --weakenlim 1000/4000/20000/40000
+out-ganak-mccomp2324-14675861-*            2025-06 7d976360 4 cfgs, --appmct -/1800; --tdlookiters -/20; --tditers -/200000
+out-ganak-mccomp2324-15010600-*            2025-08 ab524216 2 cfgs, --tdoptindep -/0
+out-ganak-mccomp2324-3382-*                2025-08 ab524216 2 cfgs, --tdoptindep -/0
+out-ganak-mccomp2324-21238-*               2025-08 4327a41e 3 cfgs, --prob -/0
+out-ganak-mccomp2324-21349-*               2025-08 7d976360 default opts; "Explose weakening"
+out-ganak-mccomp2324-21481-*               2025-08 7659d244/7bfebfcf 2 cfgs, --prob 0/-; --tdmaxdensity -/0.5; --tdmaxedgeratio -/60
+out-ganak-mccomp2324-33393-*               2025-08 2678a256 2 cfgs, --tdmaxdensity -/0.5; --tdmaxedgeratio -/60
+out-ganak-mccomp2324-35541-*               2025-08 d234b32b default opts; "More forgiving conversion"
+out-ganak-mccomp2324-37704-*               2025-08 4ff3326c default opts
+out-ganak-mccomp2324-41122-*               2025-08 146ad38f default opts
+out-ganak-mccomp2324-41923-*               2025-08 3a2c1890 default opts
+out-ganak-mccomp2324-43391-*               2025-08 3e22e859 default opts
+out-ganak-mccomp2324-44137-*               2025-08 a1f76a96 default opts
+out-ganak-mccomp2324-209249-*              2025-10 a7d66913 default opts; "Update to macos-15-intel runner (#60)"
+out-ganak-mccomp2324-343419-*              2025-10 f5000003 4 cfgs, --hc 0/1; --hcmult -/1.5/1.2/2.0
+out-ganak-mccomp2324-357608-*              2025-10 fd82cc26 default opts
+out-ganak-mccomp2324-606467-*              2025-12 aa44bde3 2 cfgs, --hc 0/1
+out-ganak-mccomp2324-983755-*              2026-02 ea0d6382 2 cfgs, --puuraautarky -/1
+out-ganak-mccomp2324-984574-*              2026-02 ea0d6382 2 cfgs, --puuraautarky -/1
+out-ganak-mccomp2324-1140000-*             2026-03 5a1e6069 2 cfgs, default opts
+out-ganak-mccomp2324-1140184-*             2026-03 c21c919c 2 cfgs, --sbvasteps -/0
+out-ganak-mccomp2324-1146702-*             2026-03 f9953706 7 cfgs, --arjunoraclemult 1.5/4/2/-; --sbvasteps -/30000/10000/5000/1000
+out-ganak-mccomp2324-1152658-*             2026-03 bc2c5445 5 cfgs, --puuraautarky -/1; --arjunoraclemult -/0.7/1.5/1.2
+out-ganak-mccomp2324-1193808-*             2026-03 255f3da5 5 cfgs, --puuraautarky -/1; --lru -/1; --cachetime -/0; --restart -/1; --maxcubesp~
+out-ganak-mccomp2324-1229753-*             2026-03 515855aa 5 cfgs, --puuraautarky 1/0; --restart -/1; --maxcubesperrst -/100/10; --smallcubed~
+out-ganak-mccomp2324-1231407-*             2026-03 67aa4720 2 cfgs, --vivifevery -/30000
+out-ganak-mccomp2324-1247484-*             2026-03 3c10c6a6 2 cfgs, --shrink -/0
+out-ganak-mccomp2324-1250247-*             2026-03 61923989/848b95dc 4 cfgs, --rdbemarate 0/-/1; --updatelbdcutoff -/1
+out-ganak-mccomp2324-1256426-*             2026-03 d1e46959 default opts; "Less include"
+out-ganak-mccomp2324-1261017-*             2026-04 42dc0a45 default opts; "Much cleaner printing"
+out-ganak-mccomp2324-1279568-*             2026-04 8f9022b1 default opts; "Fixing build for static binary"
+out-ganak-mccomp2324-1282412-*             2026-04 e9746c0c default opts; "No preproc data with flag"
+out-ganak-mccomp2324-1286085-*             2026-04 0d4eb58a 4 cfgs, --puuraconfig 1/2/3/4
 ```

@@ -138,7 +138,6 @@ struct CounterConfiguration {
   int vsads_readjust_every = 256;
   double act_score_divisor = 10.0;
   double freq_score_divisor = 25.0;
-  int tiebreak = 0; // equal scores: 0 = lowest var, 1 = most irred cls, 2 = most irred bins, 3 = Jeroslow-Wang, 4 = hash, 5 = highest var
   uint32_t tot_used_cutoff_vivif = 50;
 
   int do_hyper = 2; // 2 = when the TD does not guide branching (or did not run), 4 = also on top of a guiding TD

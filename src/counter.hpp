@@ -431,8 +431,6 @@ public:
   bool standard_polarity(const uint32_t var) const;
   bool get_polarity(const uint32_t var) const;
   vector<double> tdscore;
-  vector<double> tiebreak_key; // --tiebreak: among equal scores the highest key wins
-  void compute_tiebreak_keys();
   vector<double> hcscore; // hyper-cut score, weighted by hc_weight
   double hc_weight = 0;
   double td_weight = 1.0;

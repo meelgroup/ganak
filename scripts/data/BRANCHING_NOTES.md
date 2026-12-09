@@ -170,3 +170,48 @@ min-degree 371K).
 * The periodic stat line needed both 20M cache lookups AND 150K conflicts, so
   low-conflict timeouts left no stats at all. Either is enough now.
 * `../count_fuzzer/fuzz.py` dies in arjun: `--bveplanner 5` is not accepted any more.
+
+## Hyper-cut (`--hc`, KaHyPar nested dissection, 2026-12)
+
+`--hc 2` (default) cuts the formula with KaHyPar when the TD does not guide branching;
+the separator vars get a score falling with the depth of the bisection.
+
+* Run 3033240 (with a slow GMP, so compare configs only with each other): `--hc 0` 1223,
+  depth 2 1226 (+3/-0, now default), depth 4 and 8 1224 (+3/-2: on track3_012/021 the deep
+  static levels dominate the score and time out). The gains are the "too many edges for a
+  TD" structured families (track4_166/170, track3_086); HC steers ("ok") on 100 of 1600.
+* `--hc 4` (also on top of a guiding TD): 1195, +7/-34, x1.35 time. At weight 200 HC
+  overrides the TD instead of complementing it; no gate (TD width, top cut vs. centroid
+  bag, TD weight) separated the 4 wins from the 34 losses.
+* The static cut only steers the first decisions: HC decides ~1% of the decisions
+  (3-4% on the instances where it steers), see the decider stats below.
+* `--hcrecut` (removed): re-cut a component with KaHyPar during the search when its
+  structural scores are flat. Run 3035917 (the 374 HC instances, 7 configs): 264 vs 263
+  in every config, the same +1 being Arjun-time noise; re-cuts decided <= 2.3% of the
+  decisions. The ungated first version spent 227 of 239 s in KaHyPar on track4_167.
+
+## Equal scores and tie-breaking (2026-12)
+
+The `br decider` log lines name, per decision, the score part that put the chosen var
+furthest ahead of the runner-up, or a tie (exactly equal scores, the lowest var wins).
+On the 374 instances where the TD does not guide (run 3035917-0) ties decide 14% of the
+decisions below level 10 and 36% from level 50; activity ~50%, frequency ~33%,
+the hyper-cut score ~1%.
+
+`--tiebreak` (removed) broke those ties by a static key. Run 3055089, all 1600:
+
+| key | solved | time geomean vs lowest var |
+|---|---|---|
+| lowest var (default) | 1227 | |
+| most irred clauses | 1228 | 0.999 |
+| most irred binaries | 1228 | 1.010 |
+| Jeroslow-Wang | 1226 | 0.996 |
+| hash of the var (control) | 1229 | 1.008 |
+| highest var (control) | 1229 | 1.013 |
+
+The controls moved as many instances (+-20%, both ways) as the real keys. All 7 instances
+that flipped solve at 2800-3570 s, and 2 of them only through Arjun's time (track3_069:
+Arjun 2058-3060 s over identical runs). The order among equal scores does not matter.
+
+Beware when reading +-2 solves: near-timeout instances flip on Arjun's time alone, which
+varies by up to 50% between identical runs of Arjun-heavy instances.

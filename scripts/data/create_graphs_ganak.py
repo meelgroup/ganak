@@ -2647,6 +2647,7 @@ only_dirs = [
     # "out-ganak-mccomp2324-3035917", # check kahypar deep down on non-TD stuff.
     "out-ganak-mccomp2324-3055089-0", # different kinds variable tie-breaking deep down
     "out-ganak-mccomp2324-3079065-0", # cheaper CMS oracle: bitset solution cache, export fix
+    "out-ganak-mccomp2324-3088014", # oracle sparsify: eager keep, model seeding, triggered pre-pass
 
 ]
 # only_dirs = [

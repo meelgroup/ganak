@@ -120,3 +120,13 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   1819 s vs 1812 s in total). The +/-1-2 solved are downstream luck, e.g.
   mc2024_track3_094: a different CNF, cover-drop gives up, extend times out.
   Option removed.
+* **Oracle sparsify: eager keep, model seeding, triggered pre-pass** (CMS
+  `oracle-sparsify-unsat`, merged), run `out-ganak-mccomp2324-3088014-0` vs
+  `out-ganak-mccomp2324-3079065-0`: 1230 vs 1229, PAR2 1795 vs 1809; on the 1228 solved by
+  both Arjun x0.915, total x0.933, all counts equal. But the counting part is also x0.949
+  with no change there, so part of it is node speed. Sparsify time in total did not drop
+  (25.1K s -> 26.8K s): instances under 10 s and the >300 s ones got faster (x0.04-x0.3
+  on several), 10-300 s ones x1.14, with 158 slower vs 131 faster. Cause: model seeding's
+  work (`rot-work`) is not charged to the oracle budget; on big CNFs where sparsify is
+  budget-bound it grew ~10x (mc2024_track1_176, 387K cls: 3.9G -> 40.7G, 42 s -> 180 s,
+  same oracle work, same result). To fix: charge rot-work to the budget.

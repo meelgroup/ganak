@@ -119,3 +119,4 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   is budget-bound, so the budget goes to longer clauses instead (`oracle-vivif-veryfast`
   1819 s vs 1812 s in total). The +/-1-2 solved are downstream luck, e.g.
   mc2024_track3_094: a different CNF, cover-drop gives up, extend times out.
+  Option removed.

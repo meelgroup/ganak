@@ -2357,7 +2357,7 @@ def scatter_plot_time_pairs(matched_dirs, fname_like, verbose=False, pair_prefix
     con.close()
 
 
-def generate_gnuplot(fname2_s, verbose=False):
+def generate_gnuplot(fname2_s, verbose=False, nokey=False):
     gnuplotfn = f"{TMP_DIR}/cdf.gnuplot"
     pdf_file = f"{TMP_DIR}/cdf.pdf"
     png_file = f"{TMP_DIR}/cdf.png"
@@ -2387,13 +2387,15 @@ def generate_gnuplot(fname2_s, verbose=False):
             f.write(f'set terminal {term}\n')
             f.write(f'set output "{out}"\n')
             f.write('set title "Counter ganak"\n')
-            f.write('set key bottom right\n')
+            f.write('unset key\n' if nokey else 'set key bottom right\n')
             f.write('set logscale x\n')
             f.write('unset logscale y\n')
             f.write('set ylabel "Instances counted"\n')
             f.write('set xlabel "Time (s)"\n')
             f.write('set grid\n')
-            f.write('plot [100:3600][:]\\\n')
+            f.write('set xtics (100, 200, 300, 500, 1000, 2000, 3600)\n')
+            # exactly 100 drops the tick at the left edge (log-scale rounding)
+            f.write('plot [99.99:3600][:]\\\n')
             f.write(plot_lines())
             f.write('\n\n')
     return gnuplotfn, pdf_file, png_file
@@ -2600,7 +2602,7 @@ only_dirs = [
     # 0b4881b4_11e203ea_67c5648a_5e1ee18e
 
     # final MCC
-    # "out-ganak-mccomp2324-1783906-0", # final competition stuff: norm and trying kitten. Slowdown is purely machine failure/CPU overload
+    "out-ganak-mccomp2324-1783906-0", # final competition stuff: norm and trying kitten. Slowdown is purely machine failure/CPU overload
                                       # running ganak_0b4881b4_11e203ea_67c5648a_5e1ee18e
     # "out-ganak-mccomp2324-1812040-0", # 2 min timeout
     # "out-ganak-mccomp2324-1812431-4", # 2 min timeout, more configs
@@ -2645,8 +2647,8 @@ only_dirs = [
     # "out-ganak-mccomp2324-3033240-0",
     # "out-ganak-mccomp2324-3033240-2",
     # "out-ganak-mccomp2324-3035917", # check kahypar deep down on non-TD stuff.
-    "out-ganak-mccomp2324-3055089-0", # different kinds variable tie-breaking deep down
-    "out-ganak-mccomp2324-3079065-0", # cheaper CMS oracle: bitset solution cache, export fix
+    # "out-ganak-mccomp2324-3055089-0", # different kinds variable tie-breaking deep down
+    # "out-ganak-mccomp2324-3079065-0", # cheaper CMS oracle: bitset solution cache, export fix
     "out-ganak-mccomp2324-3088014", # oracle sparsify: eager keep, model seeding, triggered pre-pass
 
 ]
@@ -2693,6 +2695,8 @@ def main():
                         help="Don't print distributions of metrics")
     parser.add_argument("--cdf", action="store_true",
                         help="ONLY generate the PAR2/solved summary table and the CDF graph; skip everything else")
+    parser.add_argument("--nokey", action="store_true",
+                        help="No legend (line names) in the CDF graph")
     parser.add_argument("--bce", action="store_true",
                         help="ONLY the summary table and the BCE (--bce 1 vs --bce 0) tables and graphs")
     parser.add_argument("dirs", nargs="*", metavar="DIR",
@@ -2722,7 +2726,7 @@ def main():
         print_summary_tables(table_todo, fname_like, args.full, args.verbose)
         if args.verbose:
             print("Generating gnuplot script...")
-        gnuplotfn, pdf_file, png_file = generate_gnuplot(fname2_s, args.verbose)
+        gnuplotfn, pdf_file, png_file = generate_gnuplot(fname2_s, args.verbose, args.nokey)
         for path in [pdf_file, png_file]:
             if os.path.exists(path):
                 os.unlink(path)
@@ -2801,7 +2805,7 @@ def main():
 
     if args.verbose:
         print("Generating gnuplot script...")
-    gnuplotfn, pdf_file, png_file = generate_gnuplot(fname2_s, args.verbose)
+    gnuplotfn, pdf_file, png_file = generate_gnuplot(fname2_s, args.verbose, args.nokey)
 
     dirs = ",".join("'" + dir + "'" for dir, _ in table_todo)
     create_notebook(dirs)

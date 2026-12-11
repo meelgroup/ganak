@@ -2641,7 +2641,12 @@ only_dirs = [
     # "out-ganak-mccomp2324-2939082-0", # buddy
     # "out-ganak-mccomp2324-2963257-3", # weighted frontier
     # "out-ganak-mccomp2324-2971543-1", # weighed frontier with better cost
-    "out-ganak-mccomp2324-2983429-",
+    # # "out-ganak-mccomp2324-2983429-",
+    # "out-ganak-mccomp2324-3033240-0",
+    # "out-ganak-mccomp2324-3033240-2",
+    # "out-ganak-mccomp2324-3035917", # check kahypar deep down on non-TD stuff.
+    "out-ganak-mccomp2324-3055089-0", # different kinds variable tie-breaking deep down
+    "out-ganak-mccomp2324-3079065-0", # cheaper CMS oracle: bitset solution cache, export fix
 
 ]
 # only_dirs = [

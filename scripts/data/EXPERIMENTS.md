@@ -110,3 +110,12 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   candidates. The ~58 timeouts that end inside CadiBack are hard SAT calls (random
   3-SAT at the threshold, pigeonhole-like), not a bug; of its strategies only
   `set_phase` helped. Never cap the backbone: find the real regression.
+* **Cheaper CMS oracle** (bitset solution cache, `get_clause_query` export fix), run
+  `out-ganak-mccomp2324-3079065-0` vs `out-ganak-mccomp2324-3055089-0`: 1229 vs 1227,
+  PAR2 1809 vs 1823; on the 1226 solved by both Arjun time x0.931, total x0.928, all
+  counts equal. The `oracle-sparsify-unsat` CMS branch is not in this run.
+* **`--arjunoracleskipbins 1`** (oracle vivify skips binary clauses), run
+  `out-ganak-mccomp2324-3079065-1`: 1228, PAR2 1815, time x1.009: no gain. Oracle vivify
+  is budget-bound, so the budget goes to longer clauses instead (`oracle-vivif-veryfast`
+  1819 s vs 1812 s in total). The +/-1-2 solved are downstream luck, e.g.
+  mc2024_track3_094: a different CNF, cover-drop gives up, extend times out.

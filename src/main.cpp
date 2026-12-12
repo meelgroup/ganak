@@ -150,6 +150,7 @@ int prime_field = -1;
 int strip_opt_indep = 0;
 int color_cnt = 1;
 int color_precolored = 0;
+int color_pin_fallback = 0;
 uint64_t color_nodes = 250000;
 uint64_t color_dom_nodes = 180000000;
 int placement_cnt = 1;
@@ -406,6 +407,7 @@ void add_ganak_options()
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
+    add_arg("--colorpinfallback", color_pin_fallback, "After one-hot three-color search exceeds its budget, pin a vertex and multiply the count by three");
     add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
     add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
     add_arg("--colordomnodes", color_dom_nodes, "Node budget of the 4/5-color domain search, 0 = unlimited. Over budget: fall back to normal counting");
@@ -1206,6 +1208,13 @@ int main(int argc, char *argv[]) try {
         Ganak counter(conf, fg);
         run_weighted_counter(counter, cnf, start_time, &*c);
         return 0;
+      }
+      if (color_pin_fallback && g->colors == 3 && g->onehot_anchor) {
+        const CMSat::Lit anchor(*g->onehot_anchor, false);
+        cnf.add_clause({anchor});
+        *cnf.get_multiplier_weight() *= ArjunNS::FMpz(mpz_class(3));
+        verb_print(1, "[color-pin] one-hot colors 3 literal " << anchor.var() + 1
+            << " multiplier 3");
       }
     }
   }

@@ -1,0 +1,155 @@
+diff --git a/src/ccnr_oracle.cpp b/src/ccnr_oracle.cpp
+index ce499c2..72c2cb1 100644
+--- a/src/ccnr_oracle.cpp
++++ b/src/ccnr_oracle.cpp
+@@ -76,14 +76,19 @@ void OracleLS::build_neighborhood() {
+     }
+ }
+ 
+-bool OracleLS::local_search(int64_t mems_limit) {
++bool OracleLS::local_search(int64_t mems_limit, bool verify) {
+     mems = 0;
+     int t;
+     for (t = 0; t < max_tries; t++) {
+         for (step = 0; step < max_steps; step++) {
+             if (unsat_cls.empty()) {
+                 verb_print(3, "[ccnr] YAY, mems: " << mems << " steps: " << step);
++                // In sparsification a positive hint only retains the clause.
++#ifndef NDEBUG
+                 check_solution();
++#else
++                if (verify) check_solution();
++#endif
+                 return true;
+             }
+ 
+diff --git a/src/ccnr_oracle.h b/src/ccnr_oracle.h
+index fddef1b..296d587 100644
+--- a/src/ccnr_oracle.h
++++ b/src/ccnr_oracle.h
+@@ -92,7 +92,7 @@ struct Oconf {
+ class OracleLS {
+  public:
+     OracleLS(Solver* _solver);
+-    bool local_search(int64_t mems_limit);
++    bool local_search(int64_t mems_limit, bool verify = true);
+     void print_solution();
+     void check_solution();
+ 
+diff --git a/src/ccnr_oracle_pre.cpp b/src/ccnr_oracle_pre.cpp
+index a44184c..e02a00d 100644
+--- a/src/ccnr_oracle_pre.cpp
++++ b/src/ccnr_oracle_pre.cpp
+@@ -63,6 +63,10 @@ void CCNROraclePre::reinit() {
+     ls->initialize();
+ }
+ 
++bool CCNROraclePre::suggests_keeping_clause(int64_t mems_limit) {
++    return ls->local_search(mems_limit, false);
++}
++
+ bool CCNROraclePre::run(int64_t mems_limit) {
+     bool res = ls->local_search(mems_limit);
+     return res;
+diff --git a/src/ccnr_oracle_pre.h b/src/ccnr_oracle_pre.h
+index d45bfd3..1e5e50a 100644
+--- a/src/ccnr_oracle_pre.h
++++ b/src/ccnr_oracle_pre.h
+@@ -46,6 +46,7 @@ public:
+ 
+    void init(const vector<vector<sspp::Lit>>& cls, uint32_t _num_vars, vector<int8_t>* _assump_map);
+    void adjust_assumps(const vector<int>& assumps_changed);
++   bool suggests_keeping_clause(int64_t mems_limit);
+    bool run(int64_t mems_limit = 30LL*1000LL);
+    void reinit();
+    const vector<int8_t>& get_sol() const;
+diff --git a/src/oracle_use.cpp b/src/oracle_use.cpp
+index c733195..54c936c 100644
+--- a/src/oracle_use.cpp
++++ b/src/oracle_use.cpp
+@@ -635,6 +635,24 @@ bool Solver::oracle_sparsify(bool fast)
+     auto cs = order_clauses_for_oracle();
+     const uint32_t tot_cls = long_irred_cls.size() + bin_tri.irred_bins;
+     assert(cs.size() == tot_cls);
++    const char* setting = std::getenv("GANAK_PREP_ARM");
++    const std::string arm = setting ? setting : "stock";
++    const bool hint = arm == "keep_hint" || arm == "combined";
++    const bool sample = tot_cls >= 4096 && (arm == "sample" || arm == "combined");
++    std::vector<uint32_t> order;
++    uint32_t pilot_end = 0, tested = 0;
++    if (sample) {
++        order.reserve(tot_cls);
++        for (int pass = 0; pass < 2; ++pass) {
++            for (uint32_t i = 0; i < tot_cls; ++i) {
++                uint32_t hash = i ^ (i >> 16);
++                hash *= 0x7feb352dU;
++                hash ^= hash >> 15;
++                if (((hash & 63U) == 0) == (pass == 0)) order.push_back(i);
++            }
++            if (pass == 0) pilot_end = order.size();
++        }
++    }
+     //dump_cls_oracle("debug.xt", cs);
+ 
+     // The "+tot_cls" is for indicator variables
+@@ -722,9 +740,10 @@ bool Solver::oracle_sparsify(bool fast)
+     const int64_t pre_mems = 10*tot_lits;
+     const int64_t trigger_mems = (int64_t)conf.oracle_pre_trigger*tot_lits;
+     bool pre_done = !conf.oracle_rotate;
+-    auto prove_ahead = [&](uint32_t from) {
++    auto prove_ahead = [&](uint32_t from, uint32_t end) {
+         vector<sspp::Lit> neg;
+-        for (uint32_t j = from; j < tot_cls; j++) {
++        for (uint32_t pos = from; pos < end; ++pos) {
++            const uint32_t j = sample ? order[pos] : pos;
+             if (rot.state[j] != SparsifyRotator::untested) continue;
+             if (oracle.getStats().mems > mems_per_call/2) break;
+             const auto ind = orclit(Lit(nVars()+j, false));
+@@ -743,13 +762,15 @@ bool Solver::oracle_sparsify(bool fast)
+             } else oracle.SetAssumpLit(sspp::Neg(ind), false);
+         }
+     };
+-    for (uint32_t i = 0; i < tot_cls; i++) {
+-        if ((10*i)/(tot_cls) != last_printed) {
+-            verb_print(1, "[oracle-sparsify] done with " << ((10*i)/(tot_cls))*10 << " %"
++    for (uint32_t pos = 0; pos < tot_cls; ++pos) {
++        if (sample && pos == pilot_end && removed * 128ULL < pilot_end) break;
++        const uint32_t i = sample ? order[pos] : pos;
++        if ((10*pos)/(tot_cls) != last_printed) {
++            verb_print(1, "[oracle-sparsify] done with " << ((10*pos)/(tot_cls))*10 << " %"
+                 << " oracle mems: " << print_value_kilo_mega(oracle.getStats().mems)
+-                << " ccnr useful: " << (double)ccnr_useful/(double)i*100.0 << "%"
++                << " ccnr useful: " << (double)ccnr_useful/(double)pos*100.0 << "%"
+                 << " T: " << (cpu_time()-my_time));
+-            last_printed = (10*i)/(tot_cls);
++            last_printed = (10*pos)/(tot_cls);
+         }
+ 
+         if (conf.oracle_rotate && rot.state[i] == SparsifyRotator::proven) {
+@@ -781,7 +802,8 @@ bool Solver::oracle_sparsify(bool fast)
+         }
+         ccnr.adjust_assumps(assumps_changed);
+         assumps_changed.clear();
+-        int ret_ccnr = ccnr.run(6000);
++        ++tested;
++        int ret_ccnr = hint ? ccnr.suggests_keeping_clause(6000) : ccnr.run(6000);
+         /* int ret_ccnr = false; */
+         for(const auto& l: tmp) {
+             assumps_map[sspp::VarOf(l)] = 2;
+@@ -801,7 +823,7 @@ bool Solver::oracle_sparsify(bool fast)
+                     // Needed means needed with all clauses on, clause i too
+                     const auto ind = orclit(Lit(nVars()+i, false));
+                     oracle.SetAssumpLit(sspp::Neg(ind), false);
+-                    prove_ahead(i+1);
++                    prove_ahead(pos+1, sample && pos < pilot_end ? pilot_end : tot_cls);
+                     if (rot.state[i] == SparsifyRotator::proven) {
+                         // kept already
+                         rot.state[i] = SparsifyRotator::kept;
+@@ -868,6 +890,7 @@ bool Solver::oracle_sparsify(bool fast)
+     }
+ 
+     fin:
++    verb_print(1, "[prep-arm] " << arm << " eligible " << sample << " pilot " << pilot_end << " tested " << tested << " total " << tot_cls << " removed " << removed);
+     for (const auto& l: oracle.GetLearnedUnits(nVars())) {
+         const Lit lit = orc_to_lit(l);
+         if (value(lit.var()) == l_Undef) {

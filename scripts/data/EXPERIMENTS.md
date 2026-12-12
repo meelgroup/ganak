@@ -130,3 +130,8 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   work (`rot-work`) is not charged to the oracle budget; on big CNFs where sparsify is
   budget-bound it grew ~10x (mc2024_track1_176, 387K cls: 3.9G -> 40.7G, 42 s -> 180 s,
   same oracle work, same result). To fix: charge rot-work to the budget.
+* **Sampling and keep hints in CMS oracle sparsification** ([prep4, Trillium
+  3089616](prep4/README.md)). All four configurations solved the same 299 of 400
+  MC2023/2024 Track 1 inputs within an hour. On those solves the combination saved
+  22% of sparsification CPU time and 1.8% of total wall time. Sampling also changed
+  clause order and sometimes made counting more expensive. Keep the defaults.

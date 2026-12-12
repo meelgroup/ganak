@@ -22,6 +22,7 @@ THE SOFTWARE.
 
 #include "counter.hpp"
 #include "frontier_tables.hpp"
+#include "residual_memo.hpp"
 #include "grouped_sweep.hpp"
 #include "GitSHA1.hpp"
 
@@ -29,6 +30,7 @@ THE SOFTWARE.
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstdlib>
 #include <climits>
 #include <atomic>
 #include <cryptominisat5/cryptominisat.h>
@@ -1909,7 +1911,13 @@ bool Counter::try_sweep() {
   }
   if (!sweep_candidate) return false;
   ++sweep_stats.attempts;
+  frontier::ResidualMemo::Key memo_key;
+  frontier::ResidualMemo::Entry* memo_slot = nullptr;
   auto finish_int = [&](uint64_t value, auto&& recount) {
+    if (memo_slot) {
+      memo_slot->key = std::move(memo_key);
+      memo_slot->value = value;
+    }
     ++sweep_stats.finished;
     if (wide_candidate) wide_misses = wide_skip = 0;
     mpz_class exact;
@@ -1917,6 +1925,25 @@ bool Counter::try_sweep() {
     done(exact, recount);
     return true;
   };
+  static thread_local const bool use_memo = [] {
+    const char* setting = std::getenv("GANAK_RESIDUAL_MEMO");
+    return setting && setting[0] == '1' && setting[1] == 0;
+  }();
+  if (use_memo && !weighted() && sweep_int_field && conf.do_use_cache
+      && n >= 12 && num_clauses <= 96) {
+    // Share exact, self-contained keys across disconnected components on
+    // this worker. Allocate the table only when a component qualifies.
+    static thread_local auto memo = std::make_unique<frontier::ResidualMemo>();
+    if (memo->sample()) {
+      memo_key = frontier::ResidualMemo::encode(n, clauses);
+      memo_slot = &memo->slot(memo_key);
+      if (memo->lookup(*memo_slot, memo_key)) {
+        const uint64_t value = memo_slot->value;
+        memo_slot = nullptr;
+        return finish_int(value, [] { return std::optional<FF>{}; });
+      }
+    }
+  }
   if (auto r = frontier::word_count(n, clauses, limit, iring)) {
     ++sweep_stats.word;
     return finish_int(*r, [&] { return frontier::word_count(n, clauses, limit, *ring); });

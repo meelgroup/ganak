@@ -1,0 +1,7 @@
+__pycache__/
+inputs/
+work/
+results/
+selected.csv
+selected.tmp
+ganak-deadlines-*.log

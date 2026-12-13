@@ -1,0 +1,11 @@
+limit,control,arm,pairs,control_solved,candidate_solved,gain,loss,net,verified_gain,verified_loss,missing,errors,disagreement,both,neither
+3600,stock,cap,395,298,286,1,13,-12,1,13,0,5,0,285,96
+3600,stock,combined,395,298,296,10,12,-2,8,12,0,5,0,286,87
+3600,cap,combined,395,286,296,10,0,10,8,0,0,5,0,286,99
+3600,stock,memo,395,298,296,10,12,-2,8,12,0,5,0,286,87
+3600,combined,memo,395,296,296,0,0,0,0,0,0,5,0,296,99
+7200,stock,cap,395,302,294,3,11,-8,3,10,0,5,0,291,90
+7200,stock,combined,395,302,300,9,11,-2,6,10,0,5,0,291,84
+7200,cap,combined,395,294,300,6,0,6,3,0,0,5,0,294,95
+7200,stock,memo,395,302,300,9,11,-2,6,10,0,5,0,291,84
+7200,combined,memo,395,300,300,0,0,0,0,0,0,5,0,300,95

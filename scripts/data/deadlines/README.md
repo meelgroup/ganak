@@ -2,8 +2,8 @@
 
 The primary outcomes are paired gains and losses at 3,600 and 7,200 seconds.
 Run each configuration once per input until it finishes or reaches 7,200
-seconds. Score both deadlines from the same observation. No full cluster
-results are included here.
+seconds. Score both deadlines from the same observation. The [Trillium results](3099495/README.md)
+cover the original standalone prototype.
 
 | Arm | Build | Change from previous row |
 |---|---|---|

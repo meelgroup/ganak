@@ -1255,7 +1255,7 @@ int main(int argc, char *argv[]) try {
       verb_print(1, "[sweep] grouped root selector blocks " << selector_stats.blocks
            << " pairs-per-block " << selector_stats.pairs_per_block
            << " rows " << selector_stats.rows
-           << " method " << (selector_stats.witness_search ? "witness-search" : "subset-transform")
+           << " method " << selector_stats.method
            << " work " << selector_stats.work);
     else if (eligible) {
       result = GanakInt::grouped::solve(groups, cnf.nVars());

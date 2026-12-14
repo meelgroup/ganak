@@ -50,7 +50,7 @@ struct Block {
 struct RootStats {
   unsigned blocks = 0, pairs_per_block = 0, rows = 0;
   Word work = 0;
-  bool witness_search = false;
+  const char* method = "subset-transform";
 };
 
 struct LimitReached {};

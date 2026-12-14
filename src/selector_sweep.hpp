@@ -22,6 +22,7 @@ THE SOFTWARE.
 // Recognize the complete CNF before running an exact grouped selector count.
 #pragma once
 #include "selector_search.hpp"
+#include "selector_moments.hpp"
 
 namespace GanakInt::selector {
 class Encoding {
@@ -30,8 +31,7 @@ class Encoding {
 
 public:
   explicit Encoding(unsigned n) : vars(n), targets(n+1) {}
-  // 8 blocks of 32 pairs plus 20 selectors per block. Larger roots decline
-  // before collecting any clauses. Every accepted clause has at most 32 literals.
+  // Bound collection independently of the algorithm selected after decoding.
   static bool fits(unsigned n, size_t clauses) { return n <= 672 && clauses <= 6800; }
 
   bool add(const std::vector<int>& clause) {
@@ -69,9 +69,9 @@ public:
         side[b] = 1;
       }
     }
-    if (rows.empty() || rows.size() > 32) return {};
+    if (rows.empty() || rows.size() > moments::max_rows) return {};
     const unsigned blocks = rows.front().size();
-    if (blocks < 2 || blocks > 8 || (rows.size() > 20 && blocks > 3)) return {};
+    if (blocks < 2 || blocks > moments::max_blocks) return {};
     for (unsigned v = 1; v <= vars; ++v)
       if (targets[v].empty() ? !pair[v] : appearances[v] != 1) return {};
 
@@ -159,10 +159,21 @@ public:
 
     Budget budget{work_limit};
     try {
-      if (rows.size() > 20) {
+      // Prefer the existing counters, which also accept unequal blocks.
+      const bool use_table = rows.size() <= 20 && blocks <= 8;
+      const bool use_search = rows.size() <= 32 && blocks <= 3;
+      if (!use_table && !use_search) {
+        // Raising one block's count to a power requires equality after alignment,
+        // including the forbidden points and the order of the selector rows.
+        for (const auto& f : factors) if (f != factors.front()) return {};
+        auto answer = moments::count(width, factors.front(), blocks, budget);
+        if (stats) *stats = {blocks, width, unsigned(rows.size()), work_limit-budget.left, "moments"};
+        return answer;
+      }
+      if (!use_table) {
         WitnessSearch search(width, factors, budget);
         auto answer = search.count(rows.size());
-        if (stats) *stats = {blocks, width, unsigned(rows.size()), work_limit-budget.left, true};
+        if (stats) *stats = {blocks, width, unsigned(rows.size()), work_limit-budget.left, "witness-search"};
         return answer;
       }
       std::map<Block, unsigned> ids;

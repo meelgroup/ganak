@@ -1,0 +1,701 @@
+input,develop,develop_s,pr157,pr157_s,count_sha1_16,count_digits,pr157_route
+mc2023_track1_000,solved,20.277,timeout,60.003,2cd261b2e3c8b73c,11,
+mc2023_track1_001,solved,9.158,solved,5.355,e3dcdea60cfb6598,12,
+mc2023_track1_002,solved,1.563,solved,2.902,ddfbb334c54fa5f9,140,
+mc2023_track1_003,solved,35.893,solved,25.222,941deab748da1780,11,
+mc2023_track1_004,solved,9.757,timeout,60.003,4b68ddefbfdb418f,11,
+mc2023_track1_005,solved,35.301,solved,0.024,5b27d807323077b4,7,petri:anchor layout
+mc2023_track1_006,solved,0.046,solved,0.062,b0683d45f1a14e13,5,
+mc2023_track1_007,solved,1.372,solved,1.650,42ac6bfc1e0d5dfd,10,
+mc2023_track1_008,solved,8.846,solved,7.007,c7f15b3fe7eef31d,12,
+mc2023_track1_009,solved,9.414,solved,6.166,b97849e5ffbed400,16,
+mc2023_track1_010,solved,6.273,solved,9.702,e21af986c0c7c257,23,
+mc2023_track1_011,solved,26.984,solved,0.491,2b379c10e6332876,9,structural:finite list-coloring
+mc2023_track1_012,solved,7.814,solved,8.437,6e0c56b35d710c1a,24977,
+mc2023_track1_013,solved,21.277,solved,13.738,8cc75f9cd2875940,22778,
+mc2023_track1_014,solved,22.877,solved,22.737,256aae86b078cb5f,369,
+mc2023_track1_015,solved,3.562,solved,3.550,987e8322f333c6df,13,
+mc2023_track1_016,timeout,60.003,timeout,60.004,,,
+mc2023_track1_017,timeout,60.003,timeout,60.003,,,
+mc2023_track1_018,solved,4.430,solved,3.980,fd623bfcd9b0823d,6,
+mc2023_track1_019,solved,7.925,solved,13.949,217d77f8a67a3212,25638,
+mc2023_track1_020,solved,5.420,solved,4.995,0e843cf8de39c21c,531,
+mc2023_track1_021,solved,6.972,solved,5.145,1b6453892473a467,1,
+mc2023_track1_022,solved,16.121,solved,14.858,67a16c34677a63b0,45,
+mc2023_track1_023,solved,14.996,timeout,60.003,21f4842aaf1adb4c,12,
+mc2023_track1_024,solved,0.010,solved,0.020,775bc5c30e27f0e5,3,structural:finite list-coloring
+mc2023_track1_025,solved,41.253,solved,33.646,095015fe777358c0,263,
+mc2023_track1_026,solved,27.599,solved,41.750,5d0e9c15b3c1726a,11,
+mc2023_track1_027,solved,7.955,solved,9.032,bc8219b71e183213,96,
+mc2023_track1_028,solved,26.786,solved,20.162,9a93f66b11025a30,14,
+mc2023_track1_029,solved,38.695,solved,27.802,b01a0a1459570f81,83,
+mc2023_track1_030,solved,14.232,solved,22.318,5d5f5a1db224d075,307,
+mc2023_track1_031,solved,1.554,solved,2.419,4a0dbcd332413bf9,144,
+mc2023_track1_032,solved,28.087,solved,31.755,8cd4f41558ca2c54,12,
+mc2023_track1_033,solved,4.910,solved,7.671,d9fa00c43ff473ee,19,
+mc2023_track1_034,solved,46.983,solved,0.025,bea9f08ae1bab562,15,petri:anchor layout
+mc2023_track1_035,solved,0.008,solved,0.032,775bc5c30e27f0e5,3,structural:finite list-coloring
+mc2023_track1_036,solved,11.495,solved,14.607,1de0be4511745e25,32225,
+mc2023_track1_037,solved,1.739,solved,2.561,d9d48813c7beb4a5,173,
+mc2023_track1_038,solved,13.904,solved,10.832,ac7739ca76553a71,7,
+mc2023_track1_039,solved,56.812,solved,55.229,ae170ab006557f8b,11,
+mc2023_track1_040,solved,18.497,solved,29.157,03ac369e7681ec33,202,
+mc2023_track1_041,timeout,60.003,timeout,60.003,,,
+mc2023_track1_042,solved,0.032,solved,0.030,baf253b20f891347,4,structural:finite list-coloring
+mc2023_track1_043,solved,2.025,solved,0.080,1b032c9377c872f7,211,structural:guarded incidence-elimination
+mc2023_track1_044,solved,2.658,solved,3.469,40fc8bbf4b39a6f3,163,
+mc2023_track1_045,solved,10.564,solved,12.267,0ae2eb18a3254389,211,
+mc2023_track1_046,timeout,60.003,solved,0.015,aeaa8a872d9de96a,3,petri:anchor layout
+mc2023_track1_047,solved,52.007,timeout,60.003,8b59834165777021,43,
+mc2023_track1_048,timeout,60.004,timeout,60.003,,,
+mc2023_track1_049,solved,14.134,solved,14.663,19bfc846e472bfb6,9,
+mc2023_track1_050,timeout,60.003,timeout,60.003,,,
+mc2023_track1_051,solved,14.356,solved,13.449,92be968fa1a160ea,39089,
+mc2023_track1_052,memout,18.489,memout,23.782,,,
+mc2023_track1_053,solved,11.705,solved,21.508,d91bb1536a6dd1b9,523,
+mc2023_track1_054,solved,34.577,solved,28.952,a39993703daabcda,12,
+mc2023_track1_055,solved,23.248,solved,17.364,dc0f859dc1547f1f,547,
+mc2023_track1_056,solved,9.396,solved,14.859,b19dc177a07ce563,3,
+mc2023_track1_057,solved,14.532,solved,13.135,d8d5f9b2417ec6a6,529,
+mc2023_track1_058,solved,0.046,solved,0.031,ea2f03723b11f858,6,structural:finite list-coloring
+mc2023_track1_059,solved,0.019,solved,0.013,73ee4958bdb5a056,4,structural:finite list-coloring
+mc2023_track1_060,solved,32.630,solved,31.065,4486707d03fa9c63,244,
+mc2023_track1_061,timeout,60.004,timeout,60.004,,,
+mc2023_track1_062,solved,26.031,solved,15.815,aca83d03892a9aa7,537,
+mc2023_track1_063,solved,0.022,solved,0.022,775bc5c30e27f0e5,3,structural:finite list-coloring
+mc2023_track1_064,solved,19.364,solved,12.368,f88d661a8e14acf4,525,
+mc2023_track1_065,solved,13.299,solved,23.954,e3cbfaa27cc3b315,540,
+mc2023_track1_066,timeout,60.003,timeout,60.003,,,
+mc2023_track1_067,solved,12.658,solved,13.794,58021c94d7ff0aca,538,
+mc2023_track1_068,solved,12.927,solved,13.673,39e4352b536318a1,173,
+mc2023_track1_069,timeout,60.003,timeout,60.003,,,
+mc2023_track1_070,solved,14.342,solved,14.185,8740b463a5a0ba2a,25,
+mc2023_track1_071,solved,20.165,solved,30.259,b6610be83e3514af,49053,
+mc2023_track1_072,timeout,60.003,timeout,60.003,,,
+mc2023_track1_073,solved,10.809,solved,20.815,171a7e4f509943fb,12,
+mc2023_track1_074,timeout,60.002,timeout,60.009,,,
+mc2023_track1_075,solved,5.210,solved,7.992,74373384f069117e,106,
+mc2023_track1_076,timeout,60.003,timeout,60.004,,,
+mc2023_track1_077,solved,0.018,solved,0.019,775bc5c30e27f0e5,3,structural:finite list-coloring
+mc2023_track1_078,timeout,60.002,timeout,60.003,,,
+mc2023_track1_079,solved,11.161,solved,10.175,b19dc177a07ce563,3,
+mc2023_track1_080,timeout,60.003,timeout,60.012,,,
+mc2023_track1_081,timeout,60.004,solved,0.032,89258ac539626b30,7,petri:anchor layout
+mc2023_track1_082,timeout,60.004,timeout,60.004,,,
+mc2023_track1_083,timeout,60.003,timeout,60.003,,,
+mc2023_track1_084,solved,9.942,solved,0.063,1193e3cf8472ee3b,6,structural:finite implied-domains
+mc2023_track1_085,solved,18.384,solved,0.050,1193e3cf8472ee3b,6,structural:finite implied-domains
+mc2023_track1_086,solved,7.340,solved,6.247,f19485cbc944ed03,192,
+mc2023_track1_087,solved,51.251,solved,42.948,1916dbec4b9e4d90,119,
+mc2023_track1_088,timeout,60.004,timeout,60.003,,,
+mc2023_track1_089,timeout,60.003,timeout,60.003,,,
+mc2023_track1_090,timeout,60.003,timeout,60.003,,,
+mc2023_track1_091,timeout,60.003,timeout,60.003,,,
+mc2023_track1_092,solved,11.620,solved,0.018,e3bddb9b7d630a50,24,petri:transfer layout
+mc2023_track1_093,timeout,60.003,solved,0.026,9440fcbe693184e7,12,petri:anchor layout
+mc2023_track1_094,solved,24.278,solved,23.856,c214dfc46041e770,20,
+mc2023_track1_095,timeout,60.003,timeout,60.003,,,
+mc2023_track1_096,timeout,60.004,timeout,60.004,,,
+mc2023_track1_097,solved,9.227,solved,8.155,721d360bb7ba355d,17,
+mc2023_track1_098,solved,6.946,solved,0.050,f6a52dc1ff82bcb3,30,petri:components layout
+mc2023_track1_099,timeout,60.003,timeout,60.004,,,
+mc2023_track1_100,timeout,60.003,timeout,60.003,,,
+mc2023_track1_101,solved,25.274,solved,22.246,b26cb44171377470,62027,
+mc2023_track1_102,solved,37.309,solved,59.033,9935d14026883a3b,245,
+mc2023_track1_103,solved,51.264,solved,42.337,7d8fc1f34716c37d,35,
+mc2023_track1_104,solved,0.315,solved,0.340,bf7bd88ef1b1f169,7,
+mc2023_track1_105,solved,14.155,solved,12.970,ebef1c04abbc78c6,13,
+mc2023_track1_106,solved,8.041,solved,11.395,62d7f5cd332559f0,16,
+mc2023_track1_107,timeout,60.003,solved,0.031,dd34b19363ba39a4,18,petri:anchor layout
+mc2023_track1_108,solved,9.094,solved,14.936,5de38f88737d7b5a,15,
+mc2023_track1_109,solved,12.977,solved,14.069,c453dc958a8518c4,16,
+mc2023_track1_110,timeout,60.004,timeout,60.005,,,
+mc2023_track1_111,solved,11.431,solved,11.937,3a26da4cb8836279,17,
+mc2023_track1_112,timeout,60.003,timeout,60.003,,,
+mc2023_track1_113,timeout,60.003,timeout,60.004,,,
+mc2023_track1_114,solved,37.586,solved,33.716,b4abf5e2da2bd6fb,546,
+mc2023_track1_115,solved,11.603,solved,14.754,8f259a97306f0ef5,16,
+mc2023_track1_116,timeout,60.003,timeout,60.003,,,
+mc2023_track1_117,solved,41.857,timeout,60.004,0fa1a347b94452cc,27,
+mc2023_track1_118,solved,13.681,solved,13.459,16b089c3cc22fd20,17,
+mc2023_track1_119,timeout,60.003,timeout,60.002,,,
+mc2023_track1_120,solved,9.614,solved,9.577,594f9ab4cb7df87a,15,
+mc2023_track1_121,timeout,60.004,timeout,60.003,,,
+mc2023_track1_122,timeout,60.003,timeout,60.003,,,
+mc2023_track1_123,solved,8.661,solved,12.851,a03aa0ea79dc35b8,16,
+mc2023_track1_124,timeout,60.003,timeout,60.004,,,
+mc2023_track1_125,timeout,60.009,timeout,60.003,,,
+mc2023_track1_126,timeout,60.004,timeout,60.004,,,
+mc2023_track1_127,timeout,60.004,solved,0.326,1af9a9fc2c67f020,20,petri:residual layout
+mc2023_track1_128,solved,10.954,solved,17.608,db277d143034ffad,31,
+mc2023_track1_129,timeout,60.004,timeout,60.006,,,
+mc2023_track1_130,solved,14.795,solved,14.840,23898985a03566ed,15,
+mc2023_track1_131,timeout,60.002,timeout,60.003,,,
+mc2023_track1_132,timeout,60.003,timeout,60.003,,,
+mc2023_track1_133,timeout,60.003,timeout,60.004,,,
+mc2023_track1_134,timeout,60.003,solved,0.037,e2a40917df5b0bb4,16,petri:anchor layout
+mc2023_track1_135,solved,23.886,solved,48.582,48c8861d5e257d52,13,
+mc2023_track1_136,timeout,60.003,timeout,60.004,,,
+mc2023_track1_137,solved,1.693,solved,47.967,9d4d572680fc0843,11,structural:finite list-coloring
+mc2023_track1_138,solved,28.803,solved,28.432,7c20f258e1771db1,16,
+mc2023_track1_139,timeout,60.003,timeout,60.003,,,
+mc2023_track1_140,timeout,60.007,solved,0.026,7a6378815085ceac,16,petri:anchor layout
+mc2023_track1_141,timeout,60.003,timeout,60.004,,,
+mc2023_track1_142,timeout,60.003,solved,58.231,9ca540f6f75e56c1,108,
+mc2023_track1_143,timeout,60.003,timeout,60.003,,,
+mc2023_track1_144,solved,24.418,solved,18.033,88e193ab7cda283b,17,
+mc2023_track1_145,solved,29.731,solved,48.330,61becd3abf40fca1,14,
+mc2023_track1_146,timeout,60.028,timeout,60.003,,,
+mc2023_track1_147,timeout,60.004,timeout,60.003,,,
+mc2023_track1_148,timeout,60.003,timeout,60.003,,,
+mc2023_track1_149,solved,0.457,solved,0.488,bf7bd88ef1b1f169,7,
+mc2023_track1_150,timeout,60.003,timeout,60.003,,,
+mc2023_track1_151,timeout,60.004,timeout,60.004,,,
+mc2023_track1_152,timeout,60.003,timeout,60.003,,,
+mc2023_track1_153,timeout,60.004,timeout,60.003,,,
+mc2023_track1_154,timeout,60.002,solved,0.029,42dab636d2e81390,19,petri:anchor layout
+mc2023_track1_155,timeout,60.014,timeout,60.004,,,
+mc2023_track1_156,timeout,60.003,solved,0.031,c37cc9c66508349d,17,petri:anchor layout
+mc2023_track1_157,timeout,60.003,timeout,60.004,,,
+mc2023_track1_158,timeout,60.003,timeout,60.026,,,
+mc2023_track1_159,timeout,60.003,timeout,60.003,,,
+mc2023_track1_160,timeout,60.003,timeout,60.003,,,
+mc2023_track1_161,timeout,60.003,timeout,60.003,,,
+mc2023_track1_162,timeout,60.002,timeout,60.003,,,
+mc2023_track1_163,solved,19.571,solved,32.460,f968e5fc45780cf5,17,
+mc2023_track1_164,timeout,60.003,timeout,60.003,,,
+mc2023_track1_165,timeout,60.004,timeout,60.003,,,
+mc2023_track1_166,timeout,60.003,timeout,60.004,,,
+mc2023_track1_167,timeout,60.004,timeout,60.003,,,
+mc2023_track1_168,timeout,60.003,timeout,60.003,,,
+mc2023_track1_169,timeout,60.003,solved,0.036,2fb9bd4b30a09a32,29,petri:anchor layout
+mc2023_track1_170,timeout,60.003,timeout,60.003,,,
+mc2023_track1_171,timeout,60.003,timeout,60.006,,,
+mc2023_track1_172,timeout,60.003,timeout,60.002,,,
+mc2023_track1_173,timeout,60.015,solved,0.805,9f76744cccfb6cfb,11,structural:finite list-coloring
+mc2023_track1_174,timeout,60.003,timeout,60.003,,,
+mc2023_track1_175,solved,0.080,solved,0.081,9f2c35aac7f87a6b,21,structural:guarded oriented-subset-transform
+mc2023_track1_176,timeout,60.003,timeout,60.003,,,
+mc2023_track1_177,solved,27.885,solved,29.809,db6f9720f3c89eab,29,
+mc2023_track1_178,timeout,60.002,timeout,60.004,,,
+mc2023_track1_179,timeout,60.003,timeout,60.003,,,
+mc2023_track1_180,solved,34.335,solved,33.315,5b7705d1340a17d6,18,
+mc2023_track1_181,timeout,60.003,timeout,60.003,,,
+mc2023_track1_182,timeout,60.004,timeout,60.003,,,
+mc2023_track1_183,solved,39.239,solved,29.555,5010735b033492fa,9,
+mc2023_track1_184,timeout,60.003,timeout,60.004,,,
+mc2023_track1_185,timeout,60.003,timeout,60.003,,,
+mc2023_track1_186,timeout,60.003,timeout,60.003,,,
+mc2023_track1_187,timeout,60.003,timeout,60.003,,,
+mc2023_track1_188,timeout,60.003,timeout,60.006,,,
+mc2023_track1_189,timeout,60.003,timeout,60.004,,,
+mc2023_track1_190,timeout,60.004,timeout,60.003,,,
+mc2023_track1_191,timeout,60.004,timeout,60.003,,,
+mc2023_track1_192,solved,26.184,solved,26.908,5010735b033492fa,9,
+mc2023_track1_193,solved,50.065,solved,38.615,70160c63622e3e40,253,
+mc2023_track1_194,timeout,60.003,timeout,60.003,,,
+mc2023_track1_195,timeout,60.002,timeout,60.003,,,
+mc2023_track1_196,timeout,60.003,timeout,60.003,,,
+mc2023_track1_197,timeout,60.004,timeout,60.003,,,
+mc2023_track1_198,timeout,60.003,solved,0.104,a4c4bf82b0d5d4a6,64,petri:anchor layout
+mc2023_track1_199,timeout,60.003,timeout,60.004,,,
+mc2024_track1_000,timeout,60.003,timeout,60.003,,,
+mc2024_track1_001,timeout,60.004,solved,0.023,42dab636d2e81390,19,petri:anchor layout
+mc2024_track1_002,timeout,60.006,solved,0.403,1af9a9fc2c67f020,20,petri:residual layout
+mc2024_track1_003,solved,17.212,solved,0.019,e3bddb9b7d630a50,24,petri:transfer layout
+mc2024_track1_004,solved,15.971,solved,0.158,eccaa2aa0207200b,23,petri:transfer layout
+mc2024_track1_005,timeout,60.003,solved,0.016,dd34b19363ba39a4,18,petri:anchor layout
+mc2024_track1_006,timeout,60.003,solved,0.028,071faa96a83d2a54,28,petri:anchor layout
+mc2024_track1_007,timeout,60.003,timeout,60.003,,,
+mc2024_track1_008,memout,31.248,memout,47.191,,,
+mc2024_track1_009,timeout,60.004,timeout,60.003,,,
+mc2024_track1_010,solved,6.732,solved,4.655,ae2af09608b4dcda,665,
+mc2024_track1_011,timeout,60.003,timeout,60.003,,,
+mc2024_track1_012,timeout,60.004,timeout,60.002,,,
+mc2024_track1_013,solved,2.021,solved,0.120,c9c68919a3985c88,665,structural:guarded incidence-elimination
+mc2024_track1_014,timeout,60.003,timeout,60.003,,,
+mc2024_track1_015,solved,11.692,solved,13.098,1594d3fbe69156a9,280,
+mc2024_track1_016,solved,16.472,solved,15.023,5d5f5a1db224d075,307,
+mc2024_track1_017,timeout,60.004,timeout,60.004,,,
+mc2024_track1_018,timeout,60.004,timeout,60.004,,,
+mc2024_track1_019,timeout,60.004,timeout,60.003,,,
+mc2024_track1_020,solved,1.401,solved,0.049,8dc1c9e465cdfe16,134,structural:guarded incidence-elimination
+mc2024_track1_021,solved,5.707,solved,7.245,6e437860b792a466,125,
+mc2024_track1_022,timeout,60.004,timeout,60.003,,,
+mc2024_track1_023,solved,2.722,solved,2.407,f5f13f0b466e2eab,173,
+mc2024_track1_024,solved,13.240,solved,13.804,39e4352b536318a1,173,
+mc2024_track1_025,timeout,60.003,timeout,60.003,,,
+mc2024_track1_026,timeout,60.003,timeout,60.004,,,
+mc2024_track1_027,solved,3.683,solved,0.026,043d41e2df6e9ac0,49,structural:guarded incidence-elimination
+mc2024_track1_028,solved,1.389,solved,1.565,717cb57b556c2dd8,15,
+mc2024_track1_029,solved,2.823,solved,1.878,7a2048941391dc68,17,
+mc2024_track1_030,solved,1.452,solved,1.799,a647c7ddc8126aba,16,
+mc2024_track1_031,solved,2.440,solved,2.109,bf2c08a3fff191a1,18,
+mc2024_track1_032,solved,36.195,solved,38.996,0fc870090970e36f,20,
+mc2024_track1_033,timeout,60.003,timeout,60.003,,,
+mc2024_track1_034,timeout,60.003,timeout,60.003,,,
+mc2024_track1_035,timeout,60.002,solved,1.441,3d6d946196c01782,7,structural:finite indicator
+mc2024_track1_036,timeout,60.003,timeout,60.002,,,
+mc2024_track1_037,timeout,60.003,solved,5.221,1c9a25047143fc6e,7,structural:finite indicator
+mc2024_track1_038,timeout,60.004,timeout,60.003,,,
+mc2024_track1_039,timeout,60.004,solved,0.277,41b31a2a3bfe297c,7,structural:finite indicator
+mc2024_track1_040,timeout,60.004,solved,5.151,a1773d62a609dd09,3,structural:finite indicator
+mc2024_track1_041,timeout,60.004,solved,0.143,bc8b00be1e2ecb42,5,structural:finite indicator
+mc2024_track1_042,timeout,60.003,timeout,60.003,,,
+mc2024_track1_043,timeout,60.004,timeout,60.003,,,
+mc2024_track1_044,timeout,60.003,solved,17.781,61d25176a132540c,9,structural:finite list-coloring
+mc2024_track1_045,timeout,60.004,timeout,60.004,,,
+mc2024_track1_046,timeout,60.004,timeout,60.003,,,
+mc2024_track1_047,timeout,60.003,solved,26.148,22d200f8670dbdb3,2,structural:finite list-coloring
+mc2024_track1_048,timeout,60.004,timeout,60.002,,,
+mc2024_track1_049,timeout,60.003,timeout,60.003,,,
+mc2024_track1_050,timeout,60.004,timeout,60.002,,,
+mc2024_track1_051,solved,26.849,solved,44.453,4689bafeefcb730c,9,structural:finite list-coloring
+mc2024_track1_052,solved,1.690,solved,0.058,5d9757c93b7dd6f3,2950,structural:guarded incidence-elimination
+mc2024_track1_053,timeout,60.004,timeout,60.003,,,
+mc2024_track1_054,solved,3.121,solved,3.411,9c899aed2b868272,220,
+mc2024_track1_055,solved,4.924,solved,7.161,e1ec7b23042aa1ff,458,
+mc2024_track1_056,solved,0.354,solved,0.037,c8d681a2de6977ce,1694,structural:guarded incidence-elimination
+mc2024_track1_057,solved,0.479,solved,0.019,19a9e70f4a4c313a,722,structural:guarded incidence-elimination
+mc2024_track1_058,timeout,60.003,timeout,60.004,,,
+mc2024_track1_059,timeout,60.004,timeout,60.003,,,
+mc2024_track1_060,timeout,60.004,timeout,60.003,,,
+mc2024_track1_061,timeout,60.003,timeout,60.003,,,
+mc2024_track1_062,solved,0.010,solved,0.027,afa286ce792f7299,20,structural:guarded joint-moments
+mc2024_track1_063,solved,1.120,solved,0.880,654ebb8ba619c375,18,structural:guarded oriented-witness-search
+mc2024_track1_064,solved,0.041,solved,0.061,289c0d809d2304bf,9,structural:guarded oriented-witness-search
+mc2024_track1_065,timeout,60.003,solved,33.046,1b1f127a85c901e9,80,structural:guarded pivot-cover
+mc2024_track1_066,timeout,60.004,timeout,60.003,,,
+mc2024_track1_067,timeout,60.003,timeout,60.003,,,
+mc2024_track1_068,timeout,60.004,timeout,60.003,,,
+mc2024_track1_069,solved,0.065,solved,0.062,28b1477479b4409e,17,structural:guarded oriented-subset-transform
+mc2024_track1_070,timeout,60.004,timeout,60.004,,,
+mc2024_track1_071,timeout,60.004,timeout,60.004,,,
+mc2024_track1_072,timeout,60.002,timeout,60.015,,,
+mc2024_track1_073,timeout,60.011,timeout,60.003,,,
+mc2024_track1_074,timeout,60.004,timeout,60.003,,,
+mc2024_track1_075,timeout,60.003,timeout,60.003,,,
+mc2024_track1_076,timeout,60.004,timeout,60.003,,,
+mc2024_track1_077,timeout,60.003,timeout,60.003,,,
+mc2024_track1_078,timeout,60.003,timeout,60.004,,,
+mc2024_track1_079,solved,0.014,solved,0.015,e089bf59aba580a9,30,structural:affine xor=48
+mc2024_track1_080,solved,0.014,solved,0.021,257ea6da8361d0c3,16,structural:affine xor=24
+mc2024_track1_081,solved,0.012,solved,0.030,eba4b85194ab708e,17,structural:affine xor=28
+mc2024_track1_082,solved,0.017,solved,0.017,3b40d138af289aba,25,structural:affine xor=41
+mc2024_track1_083,solved,0.017,solved,0.018,075cb315f9633931,23,structural:affine xor=37
+mc2024_track1_084,timeout,60.004,timeout,60.004,,,
+mc2024_track1_085,solved,3.751,solved,3.010,a8afb6d492c26c2f,199,
+mc2024_track1_086,solved,1.870,solved,2.009,b4514727686d7d7f,166,
+mc2024_track1_087,solved,0.076,solved,0.169,f19ace0f7813873a,33,
+mc2024_track1_088,timeout,60.003,timeout,60.003,,,
+mc2024_track1_089,solved,0.605,solved,0.932,b11123e87af0a8f7,72,
+mc2024_track1_090,solved,2.066,solved,3.206,0b2bec48ca828b11,159,
+mc2024_track1_091,solved,1.892,solved,2.811,73506d94c1c53c52,144,
+mc2024_track1_092,solved,17.302,solved,19.281,ac7739ca76553a71,7,
+mc2024_track1_093,timeout,60.004,timeout,60.004,,,
+mc2024_track1_094,timeout,60.003,timeout,60.004,,,
+mc2024_track1_095,timeout,60.003,timeout,60.003,,,
+mc2024_track1_096,solved,41.918,solved,0.372,3718e039f49b0256,613,structural:guarded incidence-elimination
+mc2024_track1_097,timeout,60.002,timeout,60.004,,,
+mc2024_track1_098,solved,11.474,solved,11.936,356a192b7913b04c,1,
+mc2024_track1_099,timeout,60.004,timeout,60.002,,,
+mc2024_track1_100,solved,0.676,solved,0.928,1982d1f738610765,20,structural:guarded oriented-subset-transform
+mc2024_track1_101,timeout,60.003,timeout,60.004,,,
+mc2024_track1_102,timeout,60.003,solved,7.007,210a92b20b356265,63,structural:guarded joint-moments
+mc2024_track1_103,timeout,60.003,timeout,60.003,,,
+mc2024_track1_104,timeout,60.003,timeout,60.003,,,
+mc2024_track1_105,solved,7.685,solved,0.046,0d31dfc617b9bdb6,12,structural:guarded greedy-cover
+mc2024_track1_106,timeout,60.003,solved,2.339,740e0d2ce424cd15,72,structural:guarded joint-moments
+mc2024_track1_107,timeout,60.003,solved,20.336,1b1f127a85c901e9,80,structural:guarded pivot-cover
+mc2024_track1_108,solved,0.048,solved,0.057,289c0d809d2304bf,9,structural:guarded oriented-witness-search
+mc2024_track1_109,timeout,60.003,timeout,60.003,,,
+mc2024_track1_110,solved,0.061,solved,0.066,1aada3550298f120,23,structural:guarded oriented-subset-transform
+mc2024_track1_111,timeout,60.003,solved,0.162,36ec682759f03e40,31,structural:guarded joint-moments
+mc2024_track1_112,solved,5.904,solved,4.634,1e12e676caa09dae,10,structural:finite list-coloring
+mc2024_track1_113,timeout,60.003,timeout,60.003,,,
+mc2024_track1_114,timeout,60.003,timeout,60.004,,,
+mc2024_track1_115,solved,10.473,solved,8.957,1bf1771b4744eb48,11,structural:finite list-coloring
+mc2024_track1_116,timeout,60.004,timeout,60.002,,,
+mc2024_track1_117,solved,0.043,solved,0.032,bfb9fb28a78e4ba7,10,structural:finite list-coloring
+mc2024_track1_118,solved,0.057,solved,0.017,b5bf367b1fd12e43,11,structural:finite list-coloring
+mc2024_track1_119,timeout,60.002,timeout,60.004,,,
+mc2024_track1_120,timeout,60.003,timeout,60.003,,,
+mc2024_track1_121,solved,30.803,solved,58.692,8325bd66e35dedf9,11,structural:finite list-coloring
+mc2024_track1_122,timeout,60.004,timeout,60.003,,,
+mc2024_track1_123,solved,8.732,solved,6.843,e21af986c0c7c257,23,
+mc2024_track1_124,solved,22.024,solved,35.699,8cd4f41558ca2c54,12,
+mc2024_track1_125,timeout,60.003,timeout,60.004,,,
+mc2024_track1_126,timeout,60.004,timeout,60.007,,,
+mc2024_track1_127,timeout,60.003,timeout,60.003,,,
+mc2024_track1_128,solved,5.033,solved,6.442,ae9a844b7186ca77,8,
+mc2024_track1_129,solved,4.597,solved,4.949,ae9a844b7186ca77,8,
+mc2024_track1_130,solved,27.250,solved,37.354,5010735b033492fa,9,
+mc2024_track1_131,solved,0.303,solved,0.475,bf7bd88ef1b1f169,7,
+mc2024_track1_132,solved,38.740,solved,31.510,5010735b033492fa,9,
+mc2024_track1_133,timeout,60.004,timeout,60.003,,,
+mc2024_track1_134,solved,34.035,timeout,60.004,ddb5ceba781090b5,23,
+mc2024_track1_135,timeout,60.003,timeout,60.003,,,
+mc2024_track1_136,timeout,60.002,timeout,60.004,,,
+mc2024_track1_137,timeout,60.003,timeout,60.003,,,
+mc2024_track1_138,solved,18.225,solved,12.397,8740b463a5a0ba2a,25,
+mc2024_track1_139,timeout,60.003,timeout,60.004,,,
+mc2024_track1_140,timeout,60.003,timeout,60.003,,,
+mc2024_track1_141,timeout,60.004,timeout,60.003,,,
+mc2024_track1_142,timeout,60.003,solved,0.134,19c1eeb7ed437145,49,structural:circuit linear-map
+mc2024_track1_143,timeout,60.003,timeout,60.003,,,
+mc2024_track1_144,timeout,60.003,timeout,60.003,,,
+mc2024_track1_145,timeout,60.004,timeout,60.003,,,
+mc2024_track1_146,timeout,60.004,solved,0.320,abdec01ef59ba34e,51,structural:circuit linear-map
+mc2024_track1_147,timeout,60.003,timeout,60.002,,,
+mc2024_track1_148,timeout,60.004,solved,0.113,d926bd95ae0c669d,51,structural:circuit linear-map
+mc2024_track1_149,timeout,60.003,timeout,60.003,,,
+mc2024_track1_150,timeout,60.003,timeout,60.004,,,
+mc2024_track1_151,timeout,60.004,timeout,60.004,,,
+mc2024_track1_152,timeout,60.003,timeout,60.003,,,
+mc2024_track1_153,timeout,60.004,timeout,60.004,,,
+mc2024_track1_154,solved,0.292,solved,0.030,a734cd033b193ade,20,structural:guarded incidence-elimination
+mc2024_track1_155,timeout,60.003,timeout,60.004,,,
+mc2024_track1_156,timeout,60.003,timeout,60.007,,,
+mc2024_track1_157,timeout,60.003,timeout,60.003,,,
+mc2024_track1_158,timeout,60.003,timeout,60.004,,,
+mc2024_track1_159,timeout,60.003,timeout,60.003,,,
+mc2024_track1_160,timeout,60.003,timeout,60.003,,,
+mc2024_track1_161,timeout,60.003,timeout,60.004,,,
+mc2024_track1_162,timeout,60.003,timeout,60.003,,,
+mc2024_track1_163,timeout,60.004,solved,0.047,95528428c2d22cd2,54,structural:circuit linear-map
+mc2024_track1_164,timeout,60.003,solved,0.048,92dc57b165be405b,55,structural:circuit linear-map
+mc2024_track1_165,solved,59.033,solved,58.003,5ff22e453cf1d167,42,
+mc2024_track1_166,solved,18.022,solved,19.113,83185e219dc6025a,542,
+mc2024_track1_167,timeout,60.003,timeout,60.003,,,
+mc2024_track1_168,timeout,60.003,timeout,60.002,,,
+mc2024_track1_169,solved,3.174,solved,3.423,db06fb09c6fce03f,25,
+mc2024_track1_170,timeout,60.003,solved,0.965,9b5663f420917bb1,7,structural:finite indicator
+mc2024_track1_171,timeout,60.003,timeout,60.004,,,
+mc2024_track1_172,timeout,60.003,solved,0.030,8742c668ee52f7cb,4,structural:finite indicator
+mc2024_track1_173,timeout,60.003,timeout,60.003,,,
+mc2024_track1_174,timeout,60.004,solved,42.760,c80529c40ce447d7,8,
+mc2024_track1_175,timeout,60.003,timeout,60.003,,,
+mc2024_track1_176,timeout,60.003,timeout,60.004,,,
+mc2024_track1_177,solved,40.375,timeout,60.003,a816af7c193f1ca3,11,
+mc2024_track1_178,timeout,60.004,timeout,60.003,,,
+mc2024_track1_179,timeout,60.003,timeout,60.011,,,
+mc2024_track1_180,timeout,60.003,timeout,60.003,,,
+mc2024_track1_181,timeout,60.003,timeout,60.004,,,
+mc2024_track1_182,timeout,60.003,timeout,60.003,,,
+mc2024_track1_183,solved,2.046,solved,2.313,e2e2080aa2c0b872,19,
+mc2024_track1_184,timeout,60.002,timeout,60.004,,,
+mc2024_track1_185,solved,3.553,solved,3.740,44b388a02f8bdbf1,13,
+mc2024_track1_186,solved,10.207,solved,20.704,9483035f7b9ab765,7,
+mc2024_track1_187,timeout,60.002,timeout,60.003,,,
+mc2024_track1_188,timeout,60.003,timeout,60.003,,,
+mc2024_track1_189,timeout,60.003,timeout,60.003,,,
+mc2024_track1_190,solved,17.248,solved,14.783,c1e6e26f9a39c204,7,
+mc2024_track1_191,timeout,60.004,timeout,60.003,,,
+mc2024_track1_192,timeout,60.003,timeout,60.004,,,
+mc2024_track1_193,timeout,60.003,timeout,60.004,,,
+mc2024_track1_194,timeout,60.003,timeout,60.004,,,
+mc2024_track1_195,timeout,60.003,timeout,60.004,,,
+mc2024_track1_196,timeout,60.004,timeout,60.003,,,
+mc2024_track1_197,solved,18.662,solved,27.673,8e10bb0f2a125894,17,
+mc2024_track1_198,timeout,60.002,timeout,60.003,,,
+mc2024_track1_199,timeout,60.003,timeout,60.003,,,
+mc2025_track1_000,timeout,60.004,solved,0.031,e2a40917df5b0bb4,16,petri:anchor layout
+mc2025_track1_001,timeout,60.003,solved,0.030,2fb9bd4b30a09a32,29,petri:anchor layout
+mc2025_track1_002,timeout,60.003,timeout,60.003,,,
+mc2025_track1_003,timeout,60.003,solved,0.018,071faa96a83d2a54,28,petri:anchor layout
+mc2025_track1_004,timeout,60.004,solved,0.266,d87e70000240971f,33,petri:transfer layout
+mc2025_track1_005,timeout,60.003,solved,0.040,7cfb9a3927cfbfee,49,petri:transfer layout
+mc2025_track1_006,timeout,60.002,timeout,60.003,,,
+mc2025_track1_007,timeout,60.003,timeout,60.003,,,
+mc2025_track1_008,timeout,60.003,timeout,60.003,,,
+mc2025_track1_009,timeout,60.003,timeout,60.002,,,
+mc2025_track1_010,solved,18.466,solved,18.134,a92f8366bf59bac5,237,
+mc2025_track1_011,timeout,60.003,timeout,60.003,,,
+mc2025_track1_012,solved,12.346,solved,17.227,1594d3fbe69156a9,280,
+mc2025_track1_013,timeout,60.003,timeout,60.004,,,
+mc2025_track1_014,solved,2.737,solved,0.043,43ab958485a999a8,201,structural:guarded incidence-elimination
+mc2025_track1_015,timeout,60.002,timeout,60.003,,,
+mc2025_track1_016,solved,0.921,solved,0.040,2610958307b63757,67,structural:guarded incidence-elimination
+mc2025_track1_017,solved,10.853,solved,7.897,50b3dafa717ee7ca,163,
+mc2025_track1_018,timeout,60.003,timeout,60.004,,,
+mc2025_track1_019,solved,29.681,solved,29.824,cc9e8ba33bdb05ba,87,
+mc2025_track1_020,solved,2.687,solved,3.229,7a2048941391dc68,17,
+mc2025_track1_021,timeout,60.004,timeout,60.003,,,
+mc2025_track1_022,solved,29.967,solved,37.980,0fc870090970e36f,20,
+mc2025_track1_023,timeout,60.004,timeout,60.003,,,
+mc2025_track1_024,solved,2.846,solved,2.152,bf2c08a3fff191a1,18,
+mc2025_track1_025,solved,1.362,solved,1.595,717cb57b556c2dd8,15,
+mc2025_track1_026,timeout,60.003,timeout,60.004,,,
+mc2025_track1_027,solved,1.473,solved,1.126,a647c7ddc8126aba,16,
+mc2025_track1_028,timeout,60.003,timeout,60.023,,,
+mc2025_track1_029,timeout,60.003,solved,0.067,1574bddb75c78a6f,2,structural:finite indicator
+mc2025_track1_030,timeout,60.009,solved,7.402,a1773d62a609dd09,3,structural:finite indicator
+mc2025_track1_031,timeout,60.004,solved,6.073,77be7e48565ea068,12,structural:finite indicator
+mc2025_track1_032,timeout,60.026,solved,3.963,13682ac418603aa0,3,structural:finite indicator
+mc2025_track1_033,timeout,60.003,solved,53.623,4a538c0bc4d8e874,7,structural:finite list-coloring
+mc2025_track1_034,timeout,60.003,solved,24.694,e1822db470e60d09,2,structural:finite list-coloring
+mc2025_track1_035,timeout,60.003,solved,4.876,8e75247af6632ce2,66,structural:finite list-coloring
+mc2025_track1_036,timeout,60.004,solved,18.646,cb4e5208b4cd8726,2,structural:finite list-coloring
+mc2025_track1_037,timeout,60.006,solved,32.030,7b52009b64fd0a2a,2,structural:finite list-coloring
+mc2025_track1_038,timeout,60.003,timeout,60.003,,,
+mc2025_track1_039,timeout,60.003,solved,11.996,61d25176a132540c,9,structural:finite list-coloring
+mc2025_track1_040,timeout,60.003,timeout,60.045,,,
+mc2025_track1_041,solved,42.928,solved,35.817,a6ddb4dd7932052d,458,
+mc2025_track1_042,solved,0.467,solved,0.029,f7705bb505c8b91c,1048,structural:guarded incidence-elimination
+mc2025_track1_043,solved,0.894,solved,0.056,ffd5c0f301105a22,2493,structural:guarded incidence-elimination
+mc2025_track1_044,solved,0.622,solved,0.027,bb35f52f9ae5267f,254,structural:guarded incidence-elimination
+mc2025_track1_045,timeout,60.003,timeout,60.003,,,
+mc2025_track1_046,timeout,60.003,timeout,60.004,,,
+mc2025_track1_047,timeout,60.003,timeout,60.003,,,
+mc2025_track1_048,timeout,60.003,timeout,60.003,,,
+mc2025_track1_049,solved,16.347,solved,17.872,857d58489d96a619,16,
+mc2025_track1_050,timeout,60.003,timeout,60.002,,,
+mc2025_track1_051,timeout,60.026,timeout,60.003,,,
+mc2025_track1_052,solved,0.137,solved,0.139,9f2c35aac7f87a6b,21,structural:guarded oriented-subset-transform
+mc2025_track1_053,solved,0.065,solved,0.041,3065a841bc3362e8,26,structural:guarded oriented-subset-transform
+mc2025_track1_054,solved,0.059,solved,0.056,289c0d809d2304bf,9,structural:guarded oriented-witness-search
+mc2025_track1_055,timeout,60.003,timeout,60.003,,,
+mc2025_track1_056,timeout,60.004,timeout,60.003,,,
+mc2025_track1_057,timeout,60.004,timeout,60.003,,,
+mc2025_track1_058,timeout,60.004,solved,1.672,e5c07610a08ac08b,46,structural:guarded pivot-cover
+mc2025_track1_059,timeout,60.004,solved,0.175,36ec682759f03e40,31,structural:guarded joint-moments
+mc2025_track1_060,timeout,60.004,timeout,60.004,,,
+mc2025_track1_061,timeout,60.003,timeout,60.004,,,
+mc2025_track1_062,timeout,60.003,timeout,60.003,,,
+mc2025_track1_063,timeout,60.017,timeout,60.003,,,
+mc2025_track1_064,solved,0.014,solved,0.011,dd331d25242f28b6,29,structural:affine xor=48
+mc2025_track1_065,solved,0.017,solved,0.016,075cb315f9633931,23,structural:affine xor=37
+mc2025_track1_066,solved,0.021,solved,0.009,4bae12ef84247bd5,19,structural:affine xor=30
+mc2025_track1_067,solved,0.009,solved,0.024,af147f568d6072d5,31,structural:affine xor=50
+mc2025_track1_068,solved,0.017,solved,0.015,680f59add5c998a9,17,structural:affine xor=27
+mc2025_track1_069,solved,1.398,solved,2.414,02dc822aa712faf7,111,
+mc2025_track1_070,solved,4.931,solved,8.097,eaed687d4b6736be,9,
+mc2025_track1_071,solved,2.004,solved,1.157,0195a50ef74536ea,87,
+mc2025_track1_072,solved,22.797,solved,35.482,4ecb2658580b4eb5,58553,
+mc2025_track1_073,solved,3.098,solved,3.312,44bf678fb4f8245a,173,
+mc2025_track1_074,solved,1.903,solved,0.025,125ca3f0f08bd769,146,structural:guarded incidence-elimination
+mc2025_track1_075,timeout,60.023,timeout,60.003,,,
+mc2025_track1_076,solved,25.769,solved,20.461,77de68daecd823ba,1,
+mc2025_track1_077,timeout,60.008,timeout,60.004,,,
+mc2025_track1_078,solved,11.100,solved,13.866,ac3478d69a3c81fa,1,
+mc2025_track1_079,timeout,60.003,timeout,60.003,,,
+mc2025_track1_080,timeout,60.019,timeout,60.004,,,
+mc2025_track1_081,timeout,60.003,solved,3.457,740e0d2ce424cd15,72,structural:guarded joint-moments
+mc2025_track1_082,timeout,60.003,solved,23.285,1b1f127a85c901e9,80,structural:guarded pivot-cover
+mc2025_track1_083,timeout,60.003,timeout,60.004,,,
+mc2025_track1_084,timeout,60.003,solved,1.126,e5c07610a08ac08b,46,structural:guarded pivot-cover
+mc2025_track1_085,timeout,60.003,timeout,60.003,,,
+mc2025_track1_086,timeout,60.004,timeout,60.003,,,
+mc2025_track1_087,timeout,60.003,timeout,60.004,,,
+mc2025_track1_088,timeout,60.003,solved,0.791,9f76744cccfb6cfb,11,structural:finite list-coloring
+mc2025_track1_089,timeout,60.004,timeout,60.003,,,
+mc2025_track1_090,timeout,60.003,timeout,60.003,,,
+mc2025_track1_091,timeout,60.003,timeout,60.003,,,
+mc2025_track1_092,timeout,60.003,timeout,60.002,,,
+mc2025_track1_093,timeout,60.003,timeout,60.004,,,
+mc2025_track1_094,timeout,60.003,timeout,60.003,,,
+mc2025_track1_095,timeout,60.003,timeout,60.004,,,
+mc2025_track1_096,solved,22.904,solved,22.451,8cd4f41558ca2c54,12,
+mc2025_track1_097,timeout,60.004,timeout,60.008,,,
+mc2025_track1_098,timeout,60.004,timeout,60.003,,,
+mc2025_track1_099,solved,6.137,solved,9.742,e21af986c0c7c257,23,
+mc2025_track1_100,solved,6.915,solved,6.780,ae9a844b7186ca77,8,
+mc2025_track1_101,solved,0.469,solved,0.338,bf7bd88ef1b1f169,7,
+mc2025_track1_102,solved,4.489,solved,4.571,ae9a844b7186ca77,8,
+mc2025_track1_103,timeout,60.003,timeout,60.005,,,
+mc2025_track1_104,solved,25.866,solved,27.323,5010735b033492fa,9,
+mc2025_track1_105,solved,38.744,solved,39.487,5010735b033492fa,9,
+mc2025_track1_106,timeout,60.004,timeout,60.003,,,
+mc2025_track1_107,solved,52.534,solved,35.798,ddb5ceba781090b5,23,
+mc2025_track1_108,timeout,60.003,timeout,60.004,,,
+mc2025_track1_109,solved,55.713,solved,57.816,38a6ec17415b830c,60,
+mc2025_track1_110,timeout,60.003,timeout,60.003,,,
+mc2025_track1_111,timeout,60.003,timeout,60.004,,,
+mc2025_track1_112,timeout,60.004,timeout,60.015,,,
+mc2025_track1_113,solved,8.624,solved,6.103,e842348daad4b594,20,
+mc2025_track1_114,timeout,60.003,timeout,60.003,,,
+mc2025_track1_115,timeout,60.003,timeout,60.004,,,
+mc2025_track1_116,solved,17.171,solved,18.349,d08034527eded608,26,
+mc2025_track1_117,timeout,60.003,timeout,60.004,,,
+mc2025_track1_118,timeout,60.002,timeout,60.004,,,
+mc2025_track1_119,timeout,60.004,timeout,60.003,,,
+mc2025_track1_120,timeout,60.003,timeout,60.003,,,
+mc2025_track1_121,timeout,60.002,timeout,60.003,,,
+mc2025_track1_122,timeout,60.003,solved,0.213,8e1a95c94a0f847f,55,structural:circuit linear-map
+mc2025_track1_123,timeout,60.003,timeout,60.003,,,
+mc2025_track1_124,timeout,60.004,timeout,60.004,,,
+mc2025_track1_125,timeout,60.003,timeout,60.004,,,
+mc2025_track1_126,timeout,60.004,timeout,60.003,,,
+mc2025_track1_127,timeout,60.003,timeout,60.003,,,
+mc2025_track1_128,timeout,60.003,timeout,60.003,,,
+mc2025_track1_129,timeout,60.004,timeout,60.002,,,
+mc2025_track1_130,solved,51.228,timeout,60.016,9e266cbe43d87b9d,237,
+mc2025_track1_131,timeout,60.003,timeout,60.003,,,
+mc2025_track1_132,timeout,60.003,timeout,60.003,,,
+mc2025_track1_133,timeout,60.003,timeout,60.003,,,
+mc2025_track1_134,timeout,60.004,timeout,60.003,,,
+mc2025_track1_135,timeout,60.003,solved,0.064,fd1e464c550c9548,51,structural:circuit linear-map
+mc2025_track1_136,timeout,60.003,timeout,60.003,,,
+mc2025_track1_137,solved,16.227,solved,22.074,348c0d9252de8557,542,
+mc2025_track1_138,solved,0.658,solved,0.969,ba4c0296041ad5ed,16,
+mc2025_track1_139,timeout,60.003,timeout,60.004,,,
+mc2025_track1_140,solved,13.926,solved,12.539,a746a4ce3663c42e,71,
+mc2025_track1_141,timeout,60.004,timeout,60.003,,,
+mc2025_track1_142,solved,16.577,solved,15.092,eab3d0e93718cad9,516,
+mc2025_track1_143,solved,13.905,solved,14.797,e963316fff5493f7,62,
+mc2025_track1_144,solved,41.171,solved,37.248,24ba29b420778c4c,32,
+mc2025_track1_145,solved,2.161,solved,2.330,85bb591d21e0d656,95,
+mc2025_track1_146,timeout,60.003,solved,0.031,b84a59c379f6695b,54,structural:circuit linear-map
+mc2025_track1_147,solved,54.774,solved,57.571,a4e4078bb3c3fdc7,74,
+mc2025_track1_148,timeout,60.003,timeout,60.003,,,
+mc2025_track1_149,timeout,60.003,timeout,60.003,,,
+mc2025_track1_150,timeout,60.003,solved,43.399,a816af7c193f1ca3,11,
+mc2025_track1_151,timeout,60.003,solved,0.124,839c75270bb73c8b,6,structural:finite indicator
+mc2025_track1_152,timeout,60.003,timeout,60.004,,,
+mc2025_track1_153,solved,59.046,solved,35.352,c80529c40ce447d7,8,
+mc2025_track1_154,timeout,60.003,timeout,60.003,,,
+mc2025_track1_155,solved,43.661,solved,0.038,8742c668ee52f7cb,4,structural:finite indicator
+mc2025_track1_156,timeout,60.004,solved,0.613,9b5663f420917bb1,7,structural:finite indicator
+mc2025_track1_157,timeout,60.003,timeout,60.003,,,
+mc2025_track1_158,timeout,60.020,timeout,60.003,,,
+mc2025_track1_159,solved,2.360,solved,1.706,b35d0aa386c48c3c,19,
+mc2025_track1_160,solved,4.901,solved,4.963,fb997b71e91c5bc1,19,
+mc2025_track1_161,timeout,60.003,timeout,60.012,,,
+mc2025_track1_162,timeout,60.003,timeout,60.003,,,
+mc2025_track1_163,timeout,60.008,timeout,60.003,,,
+mc2025_track1_164,timeout,60.004,timeout,60.008,,,
+mc2025_track1_165,timeout,60.003,timeout,60.003,,,
+mc2025_track1_166,timeout,60.004,timeout,60.003,,,
+mc2025_track1_167,solved,17.578,solved,23.985,b5722385c078c9a8,9,
+mc2025_track1_168,timeout,60.003,timeout,60.004,,,
+mc2025_track1_169,timeout,60.004,timeout,60.003,,,
+mc2025_track1_170,timeout,60.004,timeout,60.009,,,
+mc2025_track1_171,solved,18.833,solved,16.344,4ef47d94b08cafcb,7,
+mc2025_track1_172,timeout,60.004,timeout,60.003,,,
+mc2025_track1_173,timeout,60.004,timeout,60.004,,,
+mc2025_track1_174,timeout,60.003,timeout,60.004,,,
+mc2025_track1_175,timeout,60.005,timeout,60.004,,,
+mc2025_track1_176,solved,12.027,solved,12.132,f1c5968134be79c9,9,
+mc2025_track1_177,timeout,60.003,timeout,60.003,,,
+mc2025_track1_178,solved,34.966,solved,25.967,7d8fc1f34716c37d,35,
+mc2025_track1_179,timeout,60.004,timeout,60.004,,,
+mc2025_track1_180,timeout,60.003,timeout,60.003,,,
+mc2025_track1_181,timeout,60.009,timeout,60.004,,,
+mc2025_track1_182,solved,9.076,solved,10.571,abede41c84401413,18,
+mc2025_track1_183,solved,19.766,solved,18.807,8e10bb0f2a125894,17,
+mc2025_track1_184,timeout,60.004,timeout,60.004,,,
+mc2025_track1_185,timeout,60.003,timeout,60.004,,,
+mc2025_track1_186,solved,46.814,solved,45.735,5845d138784eecf2,6,
+mc2025_track1_187,timeout,60.003,timeout,60.003,,,
+mc2025_track1_188,timeout,61.064,timeout,60.003,,,
+mc2025_track1_189,solved,34.078,solved,25.732,9cac8cabe2450d37,27,
+mc2025_track1_190,timeout,60.004,timeout,60.003,,,
+mc2025_track1_191,timeout,60.003,timeout,60.003,,,
+mc2025_track1_192,timeout,60.003,timeout,60.003,,,
+mc2025_track1_193,timeout,60.003,timeout,60.004,,,
+mc2025_track1_194,timeout,60.003,timeout,60.003,,,
+mc2025_track1_195,timeout,60.004,timeout,60.030,,,
+mc2025_track1_196,memout,12.780,memout,11.663,,,
+mc2025_track1_197,timeout,60.002,timeout,60.002,,,
+mc2025_track1_198,timeout,60.003,timeout,60.004,,,
+mc2025_track1_199,timeout,60.003,timeout,60.003,,,
+mc2026_track1_001,solved,0.030,solved,0.010,64e095fe763fc624,2,petri:anchor layout
+mc2026_track1_003,solved,0.023,solved,0.011,fe5dbbcea5ce7e29,1,petri:anchor layout
+mc2026_track1_005,solved,0.046,solved,0.011,c1dfd96eea8cc2b6,1,petri:anchor layout
+mc2026_track1_007,solved,4.969,solved,0.073,f6a52dc1ff82bcb3,30,petri:components layout
+mc2026_track1_009,solved,1.963,solved,2.005,97c2ea421673b529,21,
+mc2026_track1_011,timeout,60.003,timeout,60.003,,,
+mc2026_track1_013,solved,13.387,solved,12.827,07522a513ee28409,723,
+mc2026_track1_015,solved,1.083,solved,0.033,ae2af09608b4dcda,665,structural:guarded incidence-elimination
+mc2026_track1_017,timeout,60.003,timeout,60.003,,,
+mc2026_track1_019,solved,1.170,solved,1.375,bb9f5a17beb2fe21,84,
+mc2026_track1_021,solved,31.519,solved,27.046,0fc870090970e36f,20,
+mc2026_track1_023,solved,0.025,solved,0.017,d82f066c13c2c42d,9,
+mc2026_track1_025,timeout,60.004,timeout,60.006,,,
+mc2026_track1_027,timeout,60.004,solved,1.153,1b6453892473a467,1,structural:finite indicator
+mc2026_track1_029,timeout,60.004,timeout,60.004,,,
+mc2026_track1_031,timeout,60.003,solved,0.123,828f720439cefaeb,3,structural:finite indicator
+mc2026_track1_033,timeout,60.003,solved,19.987,fe5dbbcea5ce7e29,1,structural:finite list-coloring
+mc2026_track1_035,solved,8.649,solved,0.782,6d688478d154360f,8,structural:finite list-coloring
+mc2026_track1_037,solved,0.817,solved,0.132,7c110a3a65883872,7,structural:finite list-coloring
+mc2026_track1_039,solved,13.937,solved,9.628,63a250b73a3b0031,12,
+mc2026_track1_041,solved,0.637,solved,0.638,884afa2c312dffe2,21,
+mc2026_track1_043,solved,0.158,solved,0.273,0e6607502d23ad4e,12,
+mc2026_track1_045,solved,12.402,solved,12.538,a5566fd0c890f546,11,
+mc2026_track1_047,timeout,60.003,timeout,60.004,,,
+mc2026_track1_049,solved,53.206,solved,49.936,432c589df708e947,14,
+mc2026_track1_051,solved,13.032,solved,22.277,40594afcfc87d5bb,16,
+mc2026_track1_053,solved,42.742,solved,53.054,dc3995a380be79eb,13,
+mc2026_track1_055,solved,0.010,solved,0.057,d3cfa5efb1d25cfa,17,structural:affine xor=26
+mc2026_track1_057,solved,0.018,solved,0.022,5de70b2348873151,23,structural:affine xor=36
+mc2026_track1_059,solved,0.023,solved,0.022,057968db623bb4ad,12,structural:affine xor=19
+mc2026_track1_061,solved,0.047,solved,0.027,b6589fc6ab0dc82c,1,structural:affine inconsistent
+mc2026_track1_063,solved,0.015,solved,0.022,6ee0921a92261ca2,24,structural:affine xor=38
+mc2026_track1_065,solved,0.057,solved,0.049,591f76561cace441,4,structural:guarded incidence-elimination
+mc2026_track1_067,timeout,60.003,timeout,60.004,,,
+mc2026_track1_069,timeout,60.003,timeout,60.003,,,
+mc2026_track1_071,solved,21.118,solved,1.050,5589e7f661070ad0,11,structural:guarded greedy-cover
+mc2026_track1_073,solved,2.652,solved,0.018,e06e3567cc751d96,4,structural:guarded greedy-cover
+mc2026_track1_075,solved,1.151,solved,0.970,1266de7f213104a6,10,
+mc2026_track1_077,solved,2.215,solved,2.265,d48ee43786e5717b,13,
+mc2026_track1_079,solved,1.627,solved,2.795,c975e13ffc64746a,14,
+mc2026_track1_081,timeout,60.005,timeout,60.004,,,
+mc2026_track1_083,timeout,60.003,timeout,60.003,,,
+mc2026_track1_085,timeout,60.002,timeout,60.004,,,
+mc2026_track1_087,solved,0.141,solved,0.017,b5bf367b1fd12e43,11,structural:finite list-coloring
+mc2026_track1_089,solved,0.085,solved,0.038,b6589fc6ab0dc82c,1,
+mc2026_track1_091,solved,0.232,solved,0.076,b6589fc6ab0dc82c,1,
+mc2026_track1_093,solved,0.024,solved,0.016,356a192b7913b04c,1,structural:affine xor=70
+mc2026_track1_095,solved,0.460,solved,0.484,bf7bd88ef1b1f169,7,
+mc2026_track1_097,solved,0.013,solved,0.012,77de68daecd823ba,1,structural:finite list-coloring
+mc2026_track1_099,solved,0.352,solved,0.489,bf7bd88ef1b1f169,7,
+mc2026_track1_101,solved,0.028,solved,0.024,77de68daecd823ba,1,
+mc2026_track1_103,solved,0.017,solved,0.025,356a192b7913b04c,1,
+mc2026_track1_105,solved,0.016,solved,0.016,b70706fdb0027063,3,
+mc2026_track1_107,solved,5.146,solved,3.956,9deffcd293b8da0e,134,
+mc2026_track1_109,solved,0.694,solved,0.045,c05d81841f8430ab,142,structural:guarded incidence-elimination
+mc2026_track1_111,solved,3.914,solved,2.685,67cb5efe9bff272d,124,
+mc2026_track1_113,solved,2.683,solved,4.274,187fa002e575e762,127,
+mc2026_track1_115,solved,3.942,solved,4.798,ad5ed81d96c5ce16,13,
+mc2026_track1_117,solved,2.794,solved,1.950,c4eabacde82863cb,9,
+mc2026_track1_119,timeout,60.005,timeout,60.004,,,
+mc2026_track1_121,timeout,60.003,timeout,60.004,,,
+mc2026_track1_123,solved,11.847,solved,7.190,b6589fc6ab0dc82c,1,
+mc2026_track1_125,solved,0.014,solved,0.038,356a192b7913b04c,1,petri:anchor layout
+mc2026_track1_127,timeout,60.004,solved,0.085,bc5846d1a22fd299,54,structural:circuit linear-map
+mc2026_track1_129,timeout,60.003,timeout,60.003,,,
+mc2026_track1_131,timeout,60.003,timeout,60.004,,,
+mc2026_track1_133,timeout,60.003,timeout,60.003,,,
+mc2026_track1_135,solved,0.157,solved,0.294,bd307a3ec329e10a,2,
+mc2026_track1_137,solved,12.124,solved,12.821,9e6a55b6b4563e65,2,
+mc2026_track1_139,timeout,60.003,timeout,60.003,,,
+mc2026_track1_141,timeout,60.004,timeout,60.004,,,
+mc2026_track1_143,timeout,60.003,timeout,60.003,,,
+mc2026_track1_145,timeout,60.004,solved,0.018,356a192b7913b04c,1,structural:affine xor=1047
+mc2026_track1_147,timeout,60.003,solved,0.024,1260ebb2e483a13c,5,structural:affine xor=1180
+mc2026_track1_149,timeout,60.006,solved,0.012,1b6453892473a467,1,structural:affine xor=289
+mc2026_track1_151,timeout,60.003,solved,0.012,1260ebb2e483a13c,5,structural:affine xor=361
+mc2026_track1_153,solved,0.057,solved,0.152,c1dfd96eea8cc2b6,1,
+mc2026_track1_155,solved,0.024,solved,0.012,ae1af8f0c30cd51c,21,structural:affine xor=1
+mc2026_track1_157,solved,2.706,solved,5.015,a64e647fd1971731,125,
+mc2026_track1_159,timeout,60.003,timeout,60.003,,,
+mc2026_track1_161,timeout,60.003,timeout,60.004,,,
+mc2026_track1_163,timeout,60.015,timeout,60.003,,,
+mc2026_track1_165,timeout,60.003,timeout,60.003,,,
+mc2026_track1_167,solved,0.009,solved,0.017,b1d5781111d84f7b,2,structural:affine xor=8
+mc2026_track1_169,timeout,60.003,timeout,60.004,,,
+mc2026_track1_171,timeout,60.012,timeout,60.003,,,
+mc2026_track1_173,timeout,60.003,timeout,60.004,,,
+mc2026_track1_175,timeout,60.003,timeout,60.002,,,
+mc2026_track1_177,timeout,60.007,timeout,60.004,,,
+mc2026_track1_179,solved,0.733,solved,1.003,12cac12b6df230fc,60,
+mc2026_track1_181,timeout,60.004,timeout,60.003,,,
+mc2026_track1_183,timeout,60.005,timeout,60.004,,,
+mc2026_track1_185,timeout,60.003,timeout,60.006,,,
+mc2026_track1_187,solved,20.407,solved,19.725,75583fdddca29057,9,
+mc2026_track1_189,timeout,60.004,timeout,60.003,,,
+mc2026_track1_191,timeout,60.004,timeout,60.003,,,
+mc2026_track1_193,timeout,60.003,timeout,60.004,,,
+mc2026_track1_195,timeout,60.003,timeout,60.004,,,
+mc2026_track1_197,timeout,60.003,timeout,60.025,,,
+mc2026_track1_199,timeout,60.004,timeout,60.003,,,

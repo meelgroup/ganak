@@ -376,6 +376,9 @@ public:
   DecisionStack decisions;
   // Bounded residual counters (--frontierstates, --groupedsweep), see try_sweep()
   bool try_sweep();
+  bool try_structural();
+  unsigned residual_attempts = 0, residual_finished = 0;
+  std::chrono::steady_clock::duration residual_elapsed{};
   void print_sweep_stats() const;
   struct SweepStats {
     uint64_t attempts = 0, finished = 0, peak = 0;

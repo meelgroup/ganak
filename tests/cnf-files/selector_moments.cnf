@@ -1,5 +1,5 @@
-c c RUN: %solver %s | %OutputCheck %s
-c c RUN: %solver --groupedsweep 0 %s | %OutputCheck %s --check-prefix=OFF
+c c RUN: %solver --structural 0 %s | %OutputCheck %s
+c c RUN: %solver --structural 0 --groupedsweep 0 %s | %OutputCheck %s --check-prefix=OFF
 c c CHECK: ^c o \[sweep\] grouped root selector blocks 9 pairs-per-block 2 rows 1 method moments work [0-9]+$
 c c CHECK: ^c s exact arb int 10217078884$
 c c OFF-NOT: grouped root selector blocks

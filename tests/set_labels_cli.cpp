@@ -1,4 +1,4 @@
-#include "set_cover_count.hpp"
+#include "set_cover.hpp"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -18,7 +18,7 @@ int main(int argc, char **argv) {
         int nv = 0, nc = 0;
         std::vector<std::vector<Lit>> rows;
         std::vector<Lit> row;
-        Budget b;
+        Report b;
         try {
             while (std::getline(in, line)) {
                 std::istringstream s(line);
@@ -51,14 +51,15 @@ int main(int argc, char **argv) {
                 } while (s >> a);
             }
             check(in.eof() && row.empty() && nv > 0 && int(rows.size()) == nc);
-            auto ans = try_count(nv, rows, b);
+            auto ans = try_count(uint32_t(nv), rows, b);
             std::cout << (ans ? ans->get_str() : "decline");
         } catch (const Decline &) {
             std::cout << "decline";
         } catch (const std::exception &) {
             std::cout << "input-error";
         }
-        std::cout << " " << b.iso << " " << b.search << " " << b.terms << " " << b.dp << " "
+        // Fields kept for scripts/set_labels/test_labels.py: iso, search and dp are no longer reported.
+        std::cout << " 0 0 " << b.terms << " 0 "
                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
                   << std::endl;
     }

@@ -351,6 +351,7 @@ if(BUILD_PYTHON_EXTENSION AND UNIX AND NOT APPLE)
 endif()
 
 option(BUDDY "Build with BuDDy BDD counting of small components (--buddy)" OFF)
+option(SET_COVER "Count whole set-valued labelling CNFs (Petri-net allocation) directly (--setcover)" OFF)
 
 option(NOZLIB "Don't use zlib" OFF)
 if(NOT NOZLIB AND NOT (NOT BUILD_SHARED_LIBS AND WIN32))
@@ -617,6 +618,10 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
+  add_executable(set-label-count-test tests/set_label_counts.cpp)
+  target_include_directories(set-label-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(set-label-count-test PRIVATE PkgConfig::GMP)
+  add_test(NAME set_label_counts COMMAND set-label-count-test)
 
 endif()
 

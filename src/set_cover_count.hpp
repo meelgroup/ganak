@@ -1,5 +1,6 @@
-// Generalized set-valued coloring for a whole ordinary CNF.
-// C++20, GMP. A failure to recognize or a work limit always returns nullopt.
+// Generalized set-valued coloring: the anchored symbolic counter on an
+// already verified Problem. Recognition and dispatch are in set_cover.hpp.
+// C++20, GMP. A work limit throws Decline.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -30,7 +31,7 @@ inline mpz_class pow2(int n) {
 }
 struct Budget {
     uint64_t left = 15000000;
-    uint64_t dp = 0, search = 0, iso = 0, terms = 0;
+    uint64_t dp = 0, search = 0, terms = 0;
     void pay(uint64_t n = 1) {
         check(n <= left);
         left -= n;
@@ -41,195 +42,6 @@ struct Problem {
     std::vector<std::vector<int>> adj;
     std::vector<Mask> eligible; // any nonempty subset of labels
 };
-// Recognize arbitrary renumberings by aligning connected negative-edge
-// components to a fully observed component. Positive ORs pin row identities.
-// Different completions of the partial alignment are isomorphic descriptions,
-// never additional solutions. Validate every pair before accepting.
-template <class Clauses>
-Problem decode(uint32_t nv, const Clauses &clauses, Budget &budget, bool polar = false) {
-    check(nv >= 2 && nv <= 16384 && clauses.size() <= 1000000);
-    std::vector<int> balance(nv, 0);
-    // Every valid clause is monochromatic in the recovered polarity.
-    // Infer parity constraints across literals. A nonbinary clause is positive,
-    // and a repeated sign at a vertex must be negative (one positive OR at most).
-    if (polar) {
-        std::vector<std::vector<std::pair<int, int>>> eq(nv);
-        std::vector<std::array<unsigned, 2>> use(nv);
-        std::vector<int> signs(nv, -1), queue;
-        auto put = [&](int v, int val) {
-            if (signs[v] != -1) {
-                check(signs[v] == val);
-                return;
-            }
-            signs[v] = val;
-            queue.push_back(v);
-        };
-        for (const auto &cl : clauses) {
-            check(cl.size() && cl.size() <= 64);
-            auto start = cl[0];
-            check(start.var() < nv);
-            for (auto x : cl) {
-                check(x.var() < nv);
-                int v = x.var(), s = x.sign();
-                if (cl.size() != 2)
-                    put(v, s);
-                if (++use[v][s] >= 2)
-                    put(v, 1 - s);
-                if (v != int(start.var())) {
-                    int p = s ^ int(start.sign());
-                    eq[start.var()].push_back({v, p});
-                    eq[v].push_back({int(start.var()), p});
-                }
-            }
-        }
-        auto propagate = [&]() {
-            while (!queue.empty()) {
-                int u = queue.back();
-                queue.pop_back();
-                for (auto [v, x] : eq[u])
-                    put(v, signs[u] ^ x);
-            }
-        };
-        propagate();
-        for (uint32_t v = 0; v < nv; v++)
-            if (signs[v] < 0) {
-                put(v, 0);
-                propagate();
-            }
-        balance.swap(signs);
-    }
-    std::vector<std::vector<int>> graph(nv);
-    std::vector<int> owner(nv, -1), cid(nv, -1);
-    int n = 0;
-    for (const auto &cl : clauses) {
-        check(cl.size() && cl.size() <= 64);
-        auto neg = [&](auto x) {
-            check(x.var() < nv);
-            return bool(x.sign()) != (balance[x.var()] > 0);
-        };
-        if (neg(cl[0])) {
-            check(cl.size() == 2 && neg(cl[1]));
-            int u = cl[0].var(), v = cl[1].var();
-            check(u != v);
-            graph[u].push_back(v);
-            graph[v].push_back(u);
-        } else {
-            for (auto x : cl) {
-                check(!neg(x) && owner[x.var()] == -1);
-                owner[x.var()] = n;
-            }
-            check(++n <= 256);
-        }
-    }
-    check(n >= 2 && nv % n == 0 && nv / n <= 64);
-    int q = nv / n;
-    std::vector<std::vector<int>> layers;
-    int ref = -1;
-    for (auto &row : graph) {
-        std::sort(row.begin(), row.end());
-        row.erase(std::unique(row.begin(), row.end()), row.end());
-    }
-    for (int s = 0; s < int(nv); s++)
-        if (cid[s] < 0) {
-            int j = layers.size();
-            check(j < q);
-            std::vector<int> comp{s};
-            cid[s] = j;
-            std::vector<bool> used(n);
-            int seen = 0;
-            for (size_t i = 0; i < comp.size(); i++) {
-                int v = comp[i];
-                if (owner[v] >= 0) {
-                    check(!used[owner[v]]);
-                    used[owner[v]] = true;
-                    seen++;
-                }
-                for (int w : graph[v])
-                    if (cid[w] < 0) {
-                        comp.push_back(w);
-                        cid[w] = j;
-                        check(int(comp.size()) <= n);
-                    }
-            }
-            check(int(comp.size()) == n);
-            if (seen == n)
-                ref = j;
-            layers.push_back(std::move(comp));
-        }
-    check(int(layers.size()) == q && ref >= 0);
-    std::vector<std::vector<unsigned char>> A(n, std::vector<unsigned char>(n));
-    Problem p{n, q, std::vector<std::vector<int>>(n), std::vector<Mask>(n)};
-    for (int x : layers[ref])
-        for (int y : graph[x]) {
-            int i = owner[x], j = owner[y];
-            A[i][j] = 1;
-            p.adj[i].push_back(j);
-        }
-    auto edge = [&](int a, int b) { return std::binary_search(graph[a].begin(), graph[a].end(), b); };
-    for (int layer = 0; layer < q; layer++) {
-        const auto &nodes = layers[layer];
-        std::vector<int> forward(n, -1), back(n, -1);
-        for (int i = 0; i < n; i++)
-            if (int r = owner[nodes[i]]; r >= 0) {
-                forward[i] = r;
-                back[r] = i;
-                p.eligible[r] |= bit(layer);
-            }
-        auto compatible = [&](int i, int r) {
-            if (graph[nodes[i]].size() != p.adj[r].size())
-                return false;
-            for (int k = 0; k < n; k++)
-                if (forward[k] >= 0) {
-                    budget.pay();
-                    if (edge(nodes[i], nodes[k]) != bool(A[r][forward[k]]))
-                        return false;
-                }
-            return true;
-        };
-        for (int i = 0; i < n; i++)
-            if (forward[i] >= 0)
-                check(compatible(i, forward[i]));
-        auto align = [&](auto &&self) -> bool {
-            budget.pay();
-            budget.iso++;
-            int best = -1;
-            std::vector<int> choices;
-            for (int i = 0; i < n; i++)
-                if (forward[i] < 0) {
-                    std::vector<int> options;
-                    for (int r = 0; r < n; r++)
-                        if (back[r] < 0 && compatible(i, r))
-                            options.push_back(r);
-                    if (options.empty())
-                        return false;
-                    if (best < 0 || choices.size() > options.size()) {
-                        best = i;
-                        choices = std::move(options);
-                    }
-                    if (choices.size() == 1)
-                        break;
-                }
-            if (best < 0)
-                return true;
-            for (int r : choices) {
-                forward[best] = r;
-                back[r] = best;
-                if (self(self))
-                    return true;
-                back[r] = -1;
-                forward[best] = -1;
-            }
-            return false;
-        };
-        check(align(align));
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < i; j++)
-                check(edge(nodes[i], nodes[j]) == bool(A[forward[i]][forward[j]]));
-    }
-    for (Mask e : p.eligible)
-        check(e != 0);
-    return p;
-}
 // An anchor clique uses all labels and each vertex in it has a singleton set.
 inline std::vector<int> anchor(const Problem &p, Budget &b) {
     int n = p.n, q = p.q;
@@ -504,20 +316,5 @@ inline mpz_class solve(const Problem &p, Budget &b) {
     for (auto &[t, m] : poly)
         sum += m * assign(p.q, t, b);
     return sum;
-}
-template <class Clauses> std::optional<mpz_class> try_count(uint32_t nv, const Clauses &clauses, Budget &b) {
-    try {
-        Problem p;
-        try {
-            p = decode(nv, clauses, b);
-        } catch (const Decline &) {
-            p = decode(nv, clauses, b, true);
-        }
-        return solve(p, b);
-    } catch (const Decline &) {
-        return {};
-    } catch (const std::bad_alloc &) {
-        return {};
-    }
 }
 } // namespace GanakInt::setcover

@@ -119,6 +119,9 @@ if(WIN32)
 endif()
 
 add_executable(ganak-bin main.cpp)
+if (SET_COVER)
+  target_compile_definitions(ganak-bin PRIVATE GANAK_SET_COVER)
+endif()
 add_executable(example-bin example.cpp)
 add_executable(example-c-bin example.c)
 add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_query.cpp

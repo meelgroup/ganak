@@ -55,6 +55,7 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/color_count.hpp` | `scripts/fuzz_color.py --num 300` | `fuzz-color-out/` |
 | `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
+| `src/set_cover*.hpp` (build with `-DSET_COVER=ON`) | `ctest -R set_label_counts`, then `python3 scripts/fuzz_set_cover.py build/ganak` | JSON lines with `"ok": false` |
 | `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 
 count_fuzzer never generates graph colorings, Sudoku/Latin-square exact covers

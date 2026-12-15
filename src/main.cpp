@@ -54,6 +54,9 @@ THE SOFTWARE.
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
 #include "color_count.hpp"
+#ifdef GANAK_SET_COVER
+#include "set_cover_count.hpp"
+#endif
 #include "placement_count.hpp"
 #include "grouped_sweep.hpp"
 #include "selector_sweep.hpp"
@@ -1192,6 +1195,17 @@ int main(int argc, char *argv[]) try {
   const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
       && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+#ifdef GANAK_SET_COVER
+  if (color_cnt && whole_unweighted_cnf) {
+    GanakInt::setcover::Budget budget;
+    if (auto result = GanakInt::setcover::try_count(cnf.nVars(), cnf.get_clauses(), budget)) {
+      verb_print(1, "[set-cover] exact labelled count, terms " << budget.terms);
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &*result);
+      return 0;
+    }
+  }
+#endif
   if (color_cnt && whole_unweighted_cnf) {
     if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
       const double t = cpu_time();

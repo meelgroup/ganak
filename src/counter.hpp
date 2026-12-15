@@ -375,7 +375,15 @@ public:
     return lit_act.lit(v, false) + lit_act.lit(v, true); }
   DecisionStack decisions;
   // Bounded residual counters (--frontierstates, --groupedsweep), see try_sweep()
+  template<class Emit> bool visit_residual(const Comp& comp, Emit emit);
   bool try_sweep();
+  bool try_clause_split();
+  void print_clause_split_stats() const;
+  struct SplitStats {
+    uint64_t attempts = 0, cuts = 0, finished = 0, skipped = 0;
+    uint64_t projected = 0, unsat = 0, units = 0;
+    double seconds = 0;
+  } split_stats;
   void print_sweep_stats() const;
   struct SweepStats {
     uint64_t attempts = 0, finished = 0, peak = 0;

@@ -104,6 +104,7 @@ struct CounterConfiguration {
   int frontier_field_states = 8192; // weighted comps: budget, 0 = not counted by the table counters
   double frontier_cost_margin = 2;
   int grouped_sweep = 1;
+  int clause_split = 0;
   int do_buddy = 0;
   int do_bce = 1;
   int backbone_lucky = 0;

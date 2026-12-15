@@ -617,6 +617,10 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
+  add_executable(clause-split-test tests/clause_split_counts.cpp)
+  target_include_directories(clause-split-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(clause-split-test PRIVATE PkgConfig::GMP)
+  add_test(NAME clause_split_counts COMMAND clause-split-test)
 
 endif()
 

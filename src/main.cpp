@@ -54,6 +54,9 @@ THE SOFTWARE.
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
 #include "color_count.hpp"
+#ifdef GANAK_SET_COVER
+#include "set_cover.hpp"
+#endif
 #include "placement_count.hpp"
 #include "grouped_sweep.hpp"
 #include "selector_sweep.hpp"
@@ -149,6 +152,9 @@ int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
 int color_cnt = 1;
+#ifdef GANAK_SET_COVER
+int set_cover_cnt = 1;
+#endif
 int color_precolored = 0;
 uint64_t color_nodes = 250000;
 uint64_t color_dom_nodes = 180000000;
@@ -406,6 +412,9 @@ void add_ganak_options()
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
+#ifdef GANAK_SET_COVER
+    add_arg("--setcover", set_cover_cnt, "If the whole (unweighted, unprojected) input CNF is a set-valued labelling (e.g. Petri-net allocation), count it directly (0 disables)");
+#endif
     add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
     add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
     add_arg("--colordomnodes", color_dom_nodes, "Node budget of the 4/5-color domain search, 0 = unlimited. Over budget: fall back to normal counting");
@@ -1192,6 +1201,19 @@ int main(int argc, char *argv[]) try {
   const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
       && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+#ifdef GANAK_SET_COVER
+  if (set_cover_cnt && whole_unweighted_cnf && cnf.get_num_quant_blocks() == 0) {
+    GanakInt::setcover::Report rep;
+    if (auto result = GanakInt::setcover::try_count(cnf.nVars(), cnf.get_clauses(), rep)) {
+      verb_print(1, "[set-cover] exact labelled count, method " << rep.method << " layout " << rep.layout
+          << " rows " << rep.rows << " labels " << rep.labels << " gates " << rep.folded
+          << " terms " << rep.terms << " T: " << std::fixed << std::setprecision(3) << (cpu_time() - start_time));
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &*result);
+      return 0;
+    }
+  }
+#endif
   if (color_cnt && whole_unweighted_cnf) {
     if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
       const double t = cpu_time();

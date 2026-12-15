@@ -53,6 +53,7 @@ THE SOFTWARE.
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
+#include "circuit_count.hpp"
 #include "color_count.hpp"
 #include "placement_count.hpp"
 #include "grouped_sweep.hpp"
@@ -153,6 +154,7 @@ int color_precolored = 0;
 uint64_t color_nodes = 250000;
 uint64_t color_dom_nodes = 180000000;
 int placement_cnt = 1;
+int circuit_cnt = 1;
 uint64_t placement_budget = 30000000000;
 uint64_t placement_max_domain = 200000;
 uint32_t shuffle_vars_seed = 0;
@@ -412,6 +414,7 @@ void add_ganak_options()
     add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
     add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
     add_arg("--placementdomain", placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
+    add_arg("--circuitcnt", circuit_cnt, "If the whole (unweighted, unprojected) input CNF encodes a Boolean circuit with constraints on its signals, count the satisfying input assignments directly");
     add_arg("--shufflevars", shuffle_vars_seed, "After Arjun, randomly renumber vars (within the no-touch/indep/opt-indep/rest blocks) and shuffle clause order, with this seed. The count is unchanged: measures how much solve time depends on presentation. 0 = off");
 
     // Analyze candidates options
@@ -1230,6 +1233,29 @@ int main(int argc, char *argv[]) try {
         return 0;
       }
     } else verb_print(2, "[placement] not a labeled exact cover T: " << (cpu_time()-t));
+  }
+
+  if (circuit_cnt && whole_unweighted_cnf) {
+    const double t = cpu_time();
+    std::vector<GanakInt::circuit::Clause> cls;
+    cls.reserve(cnf.get_clauses().size());
+    for (const auto& cl : cnf.get_clauses()) {
+      GanakInt::circuit::Clause c;
+      for (auto l : cl) c.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+      cls.push_back(std::move(c));
+    }
+    GanakInt::circuit::Stats st;
+    auto c = GanakInt::circuit::count(cnf.nVars(), cls, st, conf.verb);
+    if (st.recognized)
+      verb_print(1, "[circuit] " << st.gates << " gates over " << st.leaves << " leaves, "
+        << st.constraints << " constraint clauses: "
+        << (c ? "counted" : "no method, counting normally") << " T: " << (cpu_time()-t));
+    else verb_print(2, "[circuit] not a circuit T: " << (cpu_time()-t));
+    if (c) {
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &*c);
+      return 0;
+    }
   }
 
   // Grouped root count: needs the original clause scopes, before preprocessing

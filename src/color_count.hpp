@@ -32,11 +32,21 @@ THE SOFTWARE.
 #include <optional>
 #include <vector>
 #include <gmpxx.h>
+#if defined(GANAK_COLOR_PRESSURE) && GANAK_COLOR_PRESSURE
+#include "color_canonical.hpp"
+#endif
 
 namespace GanakInt::color {
 
 using Graph = std::vector<std::vector<uint32_t>>;
-struct Coloring { Graph edges; uint32_t colors; std::vector<uint32_t> fixed_triangle{}; };
+struct Coloring {
+  Graph edges;
+  uint32_t colors;
+  std::vector<uint32_t> fixed_triangle{};
+#if defined(GANAK_COLOR_PRESSURE) && GANAK_COLOR_PRESSURE
+  std::vector<uint32_t> allowed{};
+#endif
+};
 constexpr uint32_t max_vertices = 200;
 
 // Binary encoding: bits are grouped by plane or consecutively by vertex.
@@ -167,6 +177,17 @@ std::optional<Coloring> decode_onehot(uint32_t n, const Clauses& clauses) {
 
 template<class Clauses>
 std::optional<Coloring> decode(uint32_t n, const Clauses& clauses, bool precolored = false) {
+#if defined(GANAK_COLOR_PRESSURE) && GANAK_COLOR_PRESSURE
+  if (auto p = pressure::infer(n, clauses, precolored)) {
+    Coloring out{Graph(p->n),p->colors};
+    for (unsigned v=0; v<p->n; ++v) {
+      out.allowed.push_back(p->domain[v]);
+      for (unsigned u=0; u<p->n; ++u)
+        if (p->neighbor[v]&pressure::Mask::bit(u)) out.edges[v].push_back(u);
+    }
+    return out;
+  }
+#endif
   if (n < 3 || n > 1600 || clauses.empty() || clauses.size() > 64000) return {};
   std::optional<Coloring> g;
   auto first = clauses.begin();
@@ -427,6 +448,35 @@ inline std::vector<uint32_t> search_clique(const Coloring& g) {
 
 // domain_budget 0 = unlimited
 inline std::optional<mpz_class> count(const Coloring& g, uint64_t search_budget, uint64_t domain_budget) {
+#if defined(GANAK_COLOR_PRESSURE) && GANAK_COLOR_PRESSURE
+  if (!g.allowed.empty()) {
+    // All precolors are already included in the list masks. Any decline
+    // returns to the caller's ordinary CNF path, never a partial answer.
+    if (g.edges.size()>256 || g.allowed.size()!=g.edges.size()) return {};
+    pressure::Graph p;
+    p.n=static_cast<unsigned>(g.edges.size());
+    p.colors=g.colors;
+    for (unsigned v=0; v<p.n; ++v) {
+      p.domain[v]=g.allowed[v];
+      for (auto u:g.edges[v]) {
+        if (u>=p.n || u==v) return {};
+        p.neighbor[v]=p.neighbor[v]|pressure::Mask::bit(u);
+      }
+    }
+    pressure::Statistics stats;
+    try {
+      auto value=pressure::compute(p,stats,domain_budget ? domain_budget : UINT64_MAX,
+                                   GANAK_COLOR_PRESSURE);
+      mpz_class answer;
+      mpz_import(answer.get_mpz_t(),1,1,sizeof(value),0,0,&value);
+      return answer;
+    } catch (const pressure::Exhausted&) {
+      return {};
+    } catch (const pressure::Overflow&) {
+      return {};
+    }
+  }
+#endif
   if (g.fixed_triangle.empty()) {
     if (auto v = Search(g, search_budget).count(g.edges.size(), 0)) return v;
   }

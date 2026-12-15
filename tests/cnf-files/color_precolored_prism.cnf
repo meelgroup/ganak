@@ -1,7 +1,7 @@
 c c Four-color triangular prism. Fix one face to colors 0, 1, 2.
-c c RUN: %solver --colorprecolored 1 %s | %OutputCheck %s
+c c RUN: %solver --structural 0 --colorprecolored 1 %s | %OutputCheck %s
 c c RUN: sed -e '/^-3 0$/d' -e 's/^p cnf 12 42$/p cnf 12 41/' %s > %t.cnf
-c c RUN: %solver --colorprecolored 1 %t.cnf | %OutputCheck %s --check-prefix=PARTIAL
+c c RUN: %solver --structural 0 --colorprecolored 1 %t.cnf | %OutputCheck %s --check-prefix=PARTIAL
 c c PARTIAL-NOT: recognized precolored triangle
 c c PARTIAL: ^c s exact arb int 22$
 c c CHECK: recognized precolored triangle

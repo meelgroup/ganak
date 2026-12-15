@@ -54,6 +54,8 @@ THE SOFTWARE.
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
 #include "color_count.hpp"
+#include "petri/count.hpp"
+#include "structural/dispatch.hpp"
 #include "placement_count.hpp"
 #include "grouped_sweep.hpp"
 #include "selector_sweep.hpp"
@@ -148,6 +150,11 @@ int arjun_extend_ccnr = 0;
 int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
+int petri_cnt = 1;
+int structural_cnt = 1;
+int structural_root = 1;
+int structural_resms = 250;
+Structural::Options structural_opts;
 int color_cnt = 1;
 int color_precolored = 0;
 uint64_t color_nodes = 250000;
@@ -406,6 +413,15 @@ void add_ganak_options()
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
+    add_arg("--structural", structural_cnt, "Try bounded exact structural counters on full ordinary MC (0 disables all structural routes)");
+    add_arg("--structroot", structural_root, "Try structural counters at the root before simplification (0 disables root only)");
+    add_arg("--structresms", structural_resms, "Additional total ms per counter for structural residuals on cache misses (0 disables)");
+    add_arg("--structms", structural_opts.milliseconds, "Shared wall budget in milliseconds for the new structural counters, 0 disables");
+    add_arg("--guardedcnt", structural_opts.guarded, "Count optional witness selections in repeated private blocks");
+    add_arg("--finitecnt", structural_opts.finite, "Count verified finite-domain constraints and list colorings");
+    add_arg("--circuitcnt", structural_opts.circuit, "Try exact polynomial and shared linear-map circuit counting");
+    add_arg("--affinecnt", structural_opts.affine, "Count parity systems with bounded nonlinear residuals");
+    add_arg("--petri", petri_cnt, "Detect and exactly count whole set-valued coloring CNFs, including rational weights (0 disables)");
     add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
     add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
     add_arg("--colordomnodes", color_dom_nodes, "Node budget of the 4/5-color domain search, 0 = unlimited. Over budget: fall back to normal counting");
@@ -957,9 +973,10 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
 }
 
 void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time,
-    const mpz_class* precomputed = nullptr) {
+    const mpz_class* precomputed = nullptr, const mpq_class* rational = nullptr) {
     FF cnt = cnf.get_multiplier_weight()->dup();
-    if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
+    if (rational) *cnt *= ArjunNS::FMpq(*rational);
+    else if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
     // --compile writes the circuit as a side effect of counting: count even when
     // the weights already make the result zero.
     else if (!cnt->is_zero() || !conf.compile_fname.empty())
@@ -1189,9 +1206,53 @@ int main(int argc, char *argv[]) try {
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
   }
 
+  // No external layout, filename or certificate is needed. A decline leaves
+  // the parsed CNF intact for the rest of the normal Ganak pipeline.
+  if (petri_cnt && conf.compile_fname.empty() && debug_arjun_cnf.empty()
+      && !cnf.get_projected() && cnf.get_sampl_vars().size() == cnf.nVars()
+      && ((mode == 0 && !cnf.get_weighted()) || (mode == 1 && cnf.get_weighted()))) {
+    Petri::Stats stats;
+    auto exact = Petri::try_count(cnf, stats);
+    if (exact) {
+      verb_print(1, "[petri] counted " << stats.method << " layout " << stats.layout
+          << " places " << stats.rows << " labels " << stats.labels << " gates " << stats.folded);
+      Ganak counter(conf, fg);
+      if (mode == 0) {
+        assert(exact->get_den() == 1);
+        run_weighted_counter(counter, cnf, start_time, &exact->get_num());
+      } else run_weighted_counter(counter, cnf, start_time, nullptr, &*exact);
+      return 0;
+    }
+    if (stats.rows) verb_print(1, "[petri] recognized, over budget, counting normally");
+  }
+
   const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
       && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+  if (structural_cnt && whole_unweighted_cnf && structural_opts.milliseconds > 0
+      && !cnf.get_num_quant_blocks() && cnf.get_opt_sampl_vars().size() == cnf.nVars()) {
+    std::string report;
+    auto opts = structural_opts;
+    opts.colors = color_cnt != 0;
+    if (structural_resms > 0 && (opts.finite || opts.affine || opts.guarded || opts.circuit)) {
+      conf.residual_ms = structural_resms;
+      conf.residual_counter = [opts](unsigned n, Structural::Clauses&& cs,
+                                     int ms, std::string& route) {
+        auto cfg = opts;
+        cfg.milliseconds = ms;
+        auto z = Structural::snapshot(n, std::move(cs), cfg, route);
+        return z ? z->get_str() : std::string{};
+      };
+    }
+    auto exact = structural_root ? Structural::try_count(cnf, opts, report) : Structural::Result{};
+    if (!report.empty()) verb_print(1, "[structural] " << report);
+    if (exact) {
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &*exact);
+      return 0;
+    }
+  }
+
   if (color_cnt && whole_unweighted_cnf) {
     if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
       const double t = cpu_time();
@@ -1255,7 +1316,7 @@ int main(int argc, char *argv[]) try {
       verb_print(1, "[sweep] grouped root selector blocks " << selector_stats.blocks
            << " pairs-per-block " << selector_stats.pairs_per_block
            << " rows " << selector_stats.rows
-           << " method " << (selector_stats.witness_search ? "witness-search" : "subset-transform")
+           << " method " << selector_stats.method
            << " work " << selector_stats.work);
     else if (eligible) {
       result = GanakInt::grouped::solve(groups, cnf.nVars());

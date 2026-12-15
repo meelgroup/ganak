@@ -1,7 +1,7 @@
 c c Bit-plane 4-coloring of the 5-cycle (vertex v = vars v+1, v+6): 3^5 - 3 = 240.
-c c RUN: %solver %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --colornodes 0 %s | %OutputCheck %s --check-prefix=DOMAIN
-c c RUN: %solver --colornodes 0 --colordomnodes 1 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c RUN: %solver --structural 0 %s | %OutputCheck %s --check-prefix=DIRECT
+c c RUN: %solver --structural 0 --colornodes 0 %s | %OutputCheck %s --check-prefix=DOMAIN
+c c RUN: %solver --structural 0 --colornodes 0 --colordomnodes 1 %s | %OutputCheck %s --check-prefix=FALLBACK
 p cnf 10 20
 1 6 2 7 0
 -1 6 -2 7 0

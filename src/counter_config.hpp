@@ -23,6 +23,7 @@ THE SOFTWARE.
 #pragma once
 
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -104,6 +105,13 @@ struct CounterConfiguration {
   int frontier_field_states = 8192; // weighted comps: budget, 0 = not counted by the table counters
   double frontier_cost_margin = 2;
   int grouped_sweep = 1;
+  // Optional CLI hook on fully counted independent residuals. The callback
+  // takes a private DIMACS snapshot and returns a nonnegative decimal integer
+  // or an empty string on decline. No dependency on CLI decoders in libganak.
+  using ResidualCounter = std::function<std::string(unsigned,
+      std::vector<std::vector<int>>&&, int, std::string&)>;
+  ResidualCounter residual_counter;
+  int residual_ms = 0;
   int do_buddy = 0;
   int do_bce = 1;
   int backbone_lucky = 0;

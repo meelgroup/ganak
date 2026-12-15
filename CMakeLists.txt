@@ -617,6 +617,9 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
+  add_test(NAME structural COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/structural.py $<TARGET_FILE:ganak-bin>)
+  add_test(NAME structural_transfer COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/structural_transfer.py $<TARGET_FILE:ganak-bin>)
+  add_test(NAME petri COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/petri.py $<TARGET_FILE:ganak-bin>)
 
 endif()
 

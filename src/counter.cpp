@@ -1692,6 +1692,11 @@ struct FieldRing {
 
 void Counter::print_sweep_stats() const {
   const auto& s = sweep_stats;
+  if (conf.residual_counter) {
+    verb_print(1, "[residual] attempts " << residual_attempts
+       << " finished " << residual_finished << " ms "
+       << (std::chrono::duration<double,std::milli>(residual_elapsed).count()));
+  }
   if (conf.frontier_states > 0)
     verb_print(1, "[sweep] residual attempts " << s.attempts << " finished " << s.finished
       << " (words " << s.word << " buckets " << s.bucket << " sparse " << s.sparse << ")"
@@ -1947,6 +1952,107 @@ bool Counter::try_sweep() {
   return false;
 }
 
+// At a cache miss the parent owns precisely the component selected here.
+// Use the same irredundant view as try_sweep, without its 62-bit mask limit.
+// No projected variable or unaccounted binary may enter the local domain.
+bool Counter::try_structural() {
+  using Clock = std::chrono::steady_clock;
+  using Ms = std::chrono::milliseconds;
+  if (compiler->active() || sat_mode() || weighted() || conf.residual_ms <= 0 ||
+      residual_elapsed >= Ms(conf.residual_ms)) return false;
+  auto& parent = decisions.top();
+  const auto index = parent.curr_remain_comp();
+  const auto& comp = *comp_manager->at(index);
+  const unsigned n = comp.nVars();
+  if (n < 12 || n > 4096 || (comp.num_bin_cls() & 1u)) return false;
+  const uint64_t expected = uint64_t(comp.num_long_cls()) + comp.num_bin_cls()/2;
+  if (expected < 4 || expected > 100000) return false;
+  const auto* vars = comp.vars_begin();
+  if (vars[n-1] >= indep_support_end ||
+      dynamic_cast<const ArjunNS::FMpz*>(two.get()) == nullptr) return false;
+
+  ++residual_attempts;
+  struct Timed {
+    Clock::duration& elapsed;
+    Clock::time_point begin;
+    ~Timed(){elapsed += Clock::now()-begin;}
+  } timed{residual_elapsed, Clock::now()};
+  auto remaining = [&]() {
+    return std::chrono::ceil<Ms>(Ms(conf.residual_ms) -
+        residual_elapsed - (Clock::now()-timed.begin)).count();
+  };
+  if (remaining()<=0) return false;
+  std::string answer, route;
+  size_t actual=0;
+  try {
+    std::vector<std::vector<int>> snapshot;
+    snapshot.reserve(expected);
+    for (unsigned i=0;i<n;++i)
+      if (vars[i]>=indep_support_end || val(vars[i])!=X_TRI ||
+          (i && vars[i-1]>=vars[i])) return false;
+    auto encode = [&](Lit l) {
+      auto* p = std::lower_bound(vars,vars+n,l.var());
+      // GanakInt::Lit uses true for positive, unlike CMSat::Lit.
+      return p==vars+n || *p!=l.var() ? 0 : (l.sign()?1:-1)*int((p-vars)+1);
+    };
+    const auto& analyzer = comp_manager->get_ana();
+    uint64_t work = 0;
+    for (auto it=comp.cls_begin(); *it!=sentinel; ++it) {
+      if (snapshot.size()>=expected) return false;
+      auto& c=snapshot.emplace_back();
+      for (Lit l:analyzer.frontier_clause(*it)) {
+        if (++work>650000 || val(l)==T_TRI) return false;
+        if (val(l)==X_TRI) {
+          const int lit=encode(l);
+          if (!lit || c.size()>=256) return false;
+          c.push_back(lit);
+        }
+      }
+      if (c.empty()) return false;
+    }
+    if (snapshot.size()!=comp.num_long_cls()) return false;
+    // The analyzer merges binary edges by their unsigned variable pair.
+    // Count those pairs for reconciliation, but retain EVERY polarity
+    // of every irredundant binary constraint in the local formula.
+    std::vector<unsigned> previous(n,n);
+    uint64_t pairs=0;
+    for (unsigned i=0;i<n;++i) for (bool sign:{false,true}) {
+      Lit l(vars[i],sign);
+      for (const auto& w:watches[l].binaries) {
+        if (++work>650000) return false;
+        if (!w.irred() || val(w.lit())==T_TRI) continue;
+        if (val(w.lit())!=X_TRI) return false;
+        const int right=encode(w.lit());
+        if (!right || l.var()==w.lit().var()) return false;
+        if (w.lit()<l) continue;
+        const unsigned j=unsigned(std::abs(right)-1);
+        if (previous[j]!=i) {previous[j]=i;++pairs;}
+        if (snapshot.size()>=100000) return false;
+        snapshot.push_back({(sign?1:-1)*int(i+1),right});
+      }
+    }
+    const auto ms=remaining();
+    if (pairs!=comp.num_bin_cls()/2 || ms<=0) return false;
+    actual=snapshot.size();
+    answer=conf.residual_counter(n,std::move(snapshot),int(ms),route);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  if (answer.empty() || answer.size()>n || answer.find_first_not_of("0123456789")!=std::string::npos)
+    return false;
+  const mpz_class exact(answer,10);
+  if (exact>(mpz_class(1)<<n)) return false;
+  FF count=std::make_unique<ArjunNS::FMpz>(exact);
+  if (conf.do_use_cache) comp_manager->save_count(index,count);
+  if (exact==0) parent.mark_branch_unsat();
+  else parent.include_solution(count);
+  parent.next_unproc_comp();
+  ++residual_finished;
+  if (residual_finished<=8)
+    verb_print(1, "[residual] " << route << " variables " << n << " clauses " << actual << " decision-level " << dec_level());
+  return true;
+}
+
 void Counter::count_loop() {
   assert(mini_cubes.empty());
   RetState state = RESOLVED;
@@ -1970,6 +2076,11 @@ void Counter::count_loop() {
       }
       if ((conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
           && try_sweep()) {
+        if (decisions.top().branch_found_unsat()) goto backtrack;
+        continue;
+      }
+      if (conf.residual_counter && residual_attempts < 128 && try_structural()) {
+        sweep_pending_bucket = -1;
         if (decisions.top().branch_found_unsat()) goto backtrack;
         continue;
       }

@@ -54,11 +54,12 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | vivification, watches, backtracking | `scripts/fuzz_vivif.py --num 300` (needs `build-vivif/` with `-DCMAKE_CXX_FLAGS="-DCHECK_VIVIF -DSLOW_DEBUG"`) | `fuzz-vivif-out/` |
 | `src/color_count.hpp` | `scripts/fuzz_color.py --num 300` | `fuzz-color-out/` |
 | `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
+| `src/circuit_*.hpp` | `scripts/fuzz_circuit.py --num 1000`, `build/circuit-count-test` | `fuzz-circuit-out/` |
 | `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
 | `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 
-count_fuzzer never generates graph colorings, Sudoku/Latin-square exact covers
-or table-counter-shaped CNFs, hence the dedicated fuzzers.
+count_fuzzer never generates graph colorings, Sudoku/Latin-square exact covers,
+circuits or table-counter-shaped CNFs, hence the dedicated fuzzers.
 
 ### d-DNNF compilation (`--compile`, format in `spec-bdnnf.md`)
 

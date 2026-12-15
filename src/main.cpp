@@ -57,6 +57,9 @@ THE SOFTWARE.
 #include "placement_count.hpp"
 #include "grouped_sweep.hpp"
 #include "selector_sweep.hpp"
+#if defined(GANAK_GUARDED_SECONDS) && GANAK_GUARDED_SECONDS > 0 && defined(__SIZEOF_INT128__)
+#include "guarded/entry.hpp"
+#endif
 
 static constexpr uint32_t max_digit_precision = 1e6;
 
@@ -1231,6 +1234,20 @@ int main(int argc, char *argv[]) try {
       }
     } else verb_print(2, "[placement] not a labeled exact cover T: " << (cpu_time()-t));
   }
+
+#if defined(GANAK_GUARDED_SECONDS) && GANAK_GUARDED_SECONDS > 0 && defined(__SIZEOF_INT128__)
+  if (conf.grouped_sweep && whole_unweighted_cnf) {
+    const double t = cpu_time();
+    auto result = ::GanakInt::guarded::original_cnf(
+      cnf.nVars(), cnf.get_clauses(), double(GANAK_GUARDED_SECONDS));
+    if (result) {
+      verb_print(1, "[guarded] " << result->method << " T: " << (cpu_time()-t));
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &result->count);
+      return 0;
+    }
+  }
+#endif
 
   // Grouped root count: needs the original clause scopes, before preprocessing
   if (conf.grouped_sweep && mode == 0 && !cnf.get_weighted() && !cnf.get_projected()

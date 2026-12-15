@@ -80,4 +80,57 @@ int main() {
     check(n, n, formula);
     check(n, rng()%n, formula);
   }
+
+  // Two clauses joined only through hidden bit 6 when all visible bits
+  // are false. Separate witnesses would incorrectly count that assignment.
+  auto pair = [](unsigned n, unsigned k, const CNF& formula) {
+    bool found = false;
+    GanakInt::frontier::IntRing work;
+    auto g = graph(n, formula);
+    if (g.count(k, found, work) || found) throw std::runtime_error("expected a genuine pair");
+    auto result = g.count(k, found, work, max_states, true);
+    if (!found || !result || *result != brute(n, k, formula))
+      throw std::runtime_error("two-clause count disagrees with enumeration");
+  };
+  pair(6, 5, {{1,2,3,4,5,6}, {1,2,3,4,5,-6}});
+  pair(6, 4, {{1,2,3,4,5,6}, {1,2,3,4,-5,-6}});
+  // Project the last four bits out of a saved MC 2024 Track 1 055
+  // residual. The exact support has 80 assignments. Treating independent
+  // witnesses as simultaneous would retain seven spurious assignments.
+  pair(13, 9, {{-11,-12}, {1,-10}, {-3,10}, {9,-11}, {7,-12,13}, {5,-12,-13},
+               {4,11}, {2,12,-13}, {-2,12,13}, {-5,-12,13}, {-6,-10}, {8,-13},
+               {-1,11}, {10,12}});
+  // Two distinct shared clauses across three blocks. Each block remains
+  // connected to both others if either clause is removed. Two occurrences
+  // of each local edge rule out a one-clause articulation inside a block.
+  std::mt19937 random_pair(427);
+  for (unsigned trial = 0; trial < 1000; ++trial) {
+    const unsigned n = 6 + random_pair()%5;
+    std::vector<int> vars(n);
+    std::iota(vars.begin(), vars.end(), 1);
+    std::shuffle(vars.begin(), vars.end(), random_pair);
+    CNF input(2);
+    auto sign = [&](int v) { return random_pair()%2 ? v : -v; };
+    for (unsigned j = 0; j < n; ++j) {
+      if (j < 3 || random_pair()%2) input[0].push_back(sign(vars[j]));
+      if (j < 3 || random_pair()%2) input[1].push_back(sign(vars[j]));
+      if (j < 3) continue;
+      input.push_back({sign(vars[j-3]), sign(vars[j])});
+      input.push_back({sign(vars[j-3]), sign(vars[j])});
+    }
+    std::shuffle(input.begin(), input.end(), random_pair);
+    pair(n, random_pair()%(n+1), input);
+  }
+  // Exercise arbitrary-precision products and cumulative scan accounting.
+  CNF shared(2, std::vector<int>(100));
+  std::iota(shared[0].begin(), shared[0].end(), 1);
+  std::iota(shared[1].begin(), shared[1].end(), 1);
+  shared[1].back() *= -1;
+  auto two = graph(100, shared);
+  GanakInt::frontier::IntRing budget;
+  if (two.count(100, found, budget, max_states, true) != (mpz_class(1) << 100)-2)
+    throw std::runtime_error("wrong product");
+  budget.units = max_work;
+  if (two.count(99, found, budget, max_states, true))
+    throw std::runtime_error("ignored work limit");
 }

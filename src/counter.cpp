@@ -1818,7 +1818,7 @@ bool Counter::try_clause_split() {
   if (n <= 62 && vars[n-1] < opt_indep_support_end) return false;
 
   // Successful splits can also cost more than branching. Charge the graph
-  // scan and both sweeps, with a starting allowance for early cache misses.
+  // scan and the local sweeps, with a starting allowance for early cache misses.
   if (s.units > clause_split::max_work + 16 * stats.decisions) {
     ++s.skipped;
     return false;
@@ -1833,7 +1833,11 @@ bool Counter::try_clause_split() {
   const unsigned counted = std::lower_bound(vars, vars+n, opt_indep_support_end) - vars;
   bool found = false;
   frontier::IntRing work;
+#ifdef GANAK_PAIR_SPLIT
+  auto answer = valid ? graph.count(counted, found, work, clause_split::max_states, true) : std::nullopt;
+#else
   auto answer = valid ? graph.count(counted, found, work) : std::nullopt;
+#endif
   s.units += 8 * (n + m) + work.units;
   s.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   s.cuts += found;

@@ -51,7 +51,7 @@ constexpr uint64_t max_work = 262144;
 struct Block {
   unsigned vars = 0, counted = 0;
   std::vector<Clause> clauses;
-  Clause boundary;
+  Clause boundary, second;
 };
 
 // Eliminate the existential suffix by resolution before counting the prefix.
@@ -92,6 +92,78 @@ inline std::optional<uint64_t> count_block(const Block& block, bool require_hit,
   return result;
 }
 
+// Visible assignments per block. A pair of existential witnesses need not
+// have a common extension. Keep that case distinct until blocks are joined.
+struct PairCounts {
+  uint64_t all, first, second, either, both;
+};
+
+inline std::optional<PairCounts> query_pair(const Block& block, frontier::IntRing& work,
+                                            unsigned limit) {
+  Block local = block;
+  auto query = [&](Clause fragment) -> std::optional<uint64_t> {
+    if (!fragment.vars()) return 0;
+    local.boundary = fragment;
+    return count_block(local, true, work, limit);
+  };
+  auto all = count_block(local, false, work, limit);
+  if (!all) return {};
+  if (!*all) return PairCounts{};
+  const auto x = block.boundary, y = block.second;
+  auto first = query(x);
+  if (!first) return {};
+  auto second = query(y);
+  if (!second || *first > *all || *second > *all) return {};
+  if (!*first || !*second) return PairCounts{*all, *first, *second, *first + *second, 0};
+
+  local.clauses.push_back(x);
+  auto both = query(y);
+  local.clauses.pop_back();
+  if (!both || *both > std::min(*first, *second)) return {};
+
+  // If one hit is determined by the visible prefix, separate hits imply
+  // a joint hit. Otherwise query the disjunction of the two fragments.
+  uint64_t either = *first + *second - *both;
+  const Mask hidden = ~(frontier::bit(block.counted) - 1);
+  if ((x.vars() & hidden) && (y.vars() & hidden)) {
+    Clause joined{x.pos | y.pos, x.neg | y.neg};
+    if (joined.pos & joined.neg) either = *all;
+    else {
+      auto hit = query(joined);
+      if (!hit) return {};
+      either = *hit;
+    }
+  }
+  if (either > *all || either < std::max(*first, *second) ||
+      either + *both > *first + *second) return {};
+  return PairCounts{*all, *first, *second, either, *both};
+}
+
+inline mpz_class as_integer(uint64_t x) {
+  mpz_class result;
+  mpz_import(result.get_mpz_t(), 1, 1, sizeof(x), 0, 0, &x);
+  return result;
+}
+
+inline std::optional<mpz_class> count_pair(const std::vector<Block>& blocks,
+                                          frontier::IntRing& work, unsigned limit) {
+  mpz_class total = 1, miss_x = 1, miss_y = 1, neither = 1, conflict = 0;
+  for (const auto& block : blocks) {
+    auto q = query_pair(block, work, limit);
+    if (!q) return {};
+    if (!q->all) return 0;
+    const auto empty = as_integer(q->all - q->either);
+    const auto flexible = as_integer(q->first + q->second - q->either - q->both);
+    total *= as_integer(q->all);
+    miss_x *= as_integer(q->all - q->first);
+    miss_y *= as_integer(q->all - q->second);
+    // Exactly one flexible block, with no possible hit in any other block.
+    conflict = conflict * empty + neither * flexible;
+    neither *= empty;
+  }
+  return total - miss_x - miss_y + neither - conflict;
+}
+
 class Graph {
   // Vertices [0,n) are variables. The remaining vertices are clauses.
   struct Edge { unsigned to; int next; bool positive; };
@@ -107,7 +179,7 @@ class Graph {
   // Low-link DFS rooted at a variable, so every clause has a parent.
   // A child that cannot reach a strict ancestor forms its own block.
   // Minimize the largest block, including the remainder above the cut.
-  std::optional<unsigned> separator() const {
+  std::optional<unsigned> separator(std::optional<unsigned> skip = {}) const {
     std::vector<unsigned> seen(head.size()), low(head.size());
     unsigned clock = 0, best_size = n;
     std::optional<unsigned> best;
@@ -116,7 +188,7 @@ class Graph {
       unsigned size = u < n, separated = 0, largest = 0;
       for (int i = head[u]; i >= 0; i = edges[i].next) {
         const unsigned v = edges[i].to;
-        if (v == parent) continue;
+        if (v == parent || v == skip) continue;
         if (seen[v]) {
           low[u] = std::min(low[u], seen[v]);
           continue;
@@ -137,7 +209,7 @@ class Graph {
       return size;
     };
     visit(visit, 0, 0);
-    if (clock != head.size()) return {}; // disconnected or empty clause
+    if (clock + skip.has_value() != head.size()) return {}; // disconnected or empty clause
     return best;
   }
 
@@ -154,10 +226,23 @@ public:
   }
 
   std::optional<mpz_class> count(unsigned counted, bool& found, frontier::IntRing& work,
-                                 unsigned limit = max_states) const {
+                                 unsigned limit = max_states, bool try_pairs = false) const {
     found = false;
     if (!n || n > max_vars || head.size()-n > max_clauses || counted > n || !limit) return {};
-    const auto cut = separator();
+    auto cut = separator();
+    std::optional<unsigned> other;
+    if (!cut && try_pairs) {
+      // Removing one candidate makes the other a clause articulation.
+      // Limit the extra DFS scans and debit them before counting.
+      for (unsigned c = n; c < head.size() && c - n < 16; ++c) {
+        work.work(head.size() + edges.size());
+        if (work.units > max_work) return {};
+        if ((cut = separator(c))) {
+          other = c;
+          break;
+        }
+      }
+    }
     if (!cut) return {};
     found = true;
 
@@ -174,7 +259,7 @@ public:
         for (size_t j = 0; j < queue.size(); ++j) {
           for (int i = head[queue[j]]; i >= 0; i = edges[i].next) {
             unsigned w = edges[i].to;
-            if (w == *cut || id[w] >= 0) continue;
+            if (w == *cut || w == other || id[w] >= 0) continue;
             id[w] = id[v];
             queue.push_back(w);
           }
@@ -189,12 +274,17 @@ public:
       Clause clause;
       for (int i = head[c]; i >= 0; i = edges[i].next) {
         const auto& e = edges[i];
-        auto& dst = c == *cut ? blocks[id[e.to]].boundary : clause;
+        auto& block = blocks[id[e.to]];
+        auto& dst = c == *cut ? block.boundary : c == other ? block.second : clause;
         (e.positive ? dst.pos : dst.neg) |= frontier::bit(local[e.to]);
         if (dst.pos & dst.neg) return {};
       }
-      if (c != *cut) blocks[id[c]].clauses.push_back(clause);
+      if (c == *cut || c == other) continue;
+      if (id[c] < 0) return {};
+      blocks[id[c]].clauses.push_back(clause);
     }
+
+    if (other) return count_pair(blocks, work, limit);
 
     mpz_class total = 1, missed = 1, value;
     for (const auto& b : blocks) {

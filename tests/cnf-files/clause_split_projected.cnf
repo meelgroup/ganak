@@ -1,0 +1,18 @@
+c c RUN: %solver --clausesplit 1 --arjun 0 --td 0 --bce 0 --prob 0 --frontierstates 0 --groupedsweep 0 %s | %OutputCheck %s
+c c CHECK: ^c o \[clause-split\] attempts 1 cuts 1 counted 1 projected 1 unsat 0
+c c CHECK: ^c s exact arb int 144$
+c c Each five-variable suffix has 13 models. Its first variable is false
+c c in 5 models, forcing the hidden variable true. Exclude 5 x 5 pairs.
+p cnf 12 11
+c p show 2 3 4 5 6 8 9 10 11 12 0
+1 2 0
+2 3 0
+3 4 0
+4 5 0
+5 6 0
+7 8 0
+8 9 0
+9 10 0
+10 11 0
+11 12 0
+-1 -7 0

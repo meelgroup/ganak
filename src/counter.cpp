@@ -22,6 +22,7 @@ THE SOFTWARE.
 
 #include "counter.hpp"
 #include "frontier_tables.hpp"
+#include "clause_split.hpp"
 #include "grouped_sweep.hpp"
 #include "GitSHA1.hpp"
 
@@ -1176,6 +1177,7 @@ FF Counter::outer_count() {
   collect_bce_stats();
   bce = nullptr;
   print_sweep_stats();
+  if (conf.clause_split) print_clause_split_stats();
   if (conf.verb && comp_manager) stats.print_short(this, comp_manager->get_cache());
   return cnt;
 }
@@ -1611,6 +1613,7 @@ void Counter::print_stat_line() {
   const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - count_wall_start).count();
   if (t >= next_progress_t) {
     print_progress(t);
+    if (conf.clause_split) print_clause_split_stats();
     while (next_progress_t <= t && next_progress_t < 64) next_progress_t *= 2;
     if (next_progress_t <= t) next_progress_t = t + 60;
   }
@@ -1753,6 +1756,100 @@ void Counter::sweep_cost_branch_sample(const StackLevel& lev) {
   sweep_cost_update(r.br, r.br_n, (double)(sweep_work_now() - lev.sweep_work_start));
 }
 
+// Both bounded counters need exactly the active, irredundant clauses of
+// the component. Decline if the watch lists and the analyzer disagree.
+template<class Emit>
+bool Counter::visit_residual(const Comp& comp, Emit emit) {
+  const auto* vars = comp.vars_begin();
+  const unsigned n = comp.nVars();
+  const unsigned expected = comp.num_long_cls() + comp.num_bin_cls()/2;
+  unsigned row = 0;
+  auto add = [&](Lit l) {
+    auto* p = std::lower_bound(vars, vars+n, l.var());
+    if (p == vars+n || *p != l.var() || row >= expected) return false;
+    return emit(row, unsigned(p-vars), l.sign());
+  };
+  const auto& analyzer = comp_manager->get_ana();
+  for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
+    for (Lit l : analyzer.frontier_clause(*it)) {
+      if (val(l) == T_TRI || (val(l) == X_TRI && !add(l))) return false;
+    }
+    ++row;
+  }
+  for (unsigned i = 0; i < n; ++i) {
+    if (val(vars[i]) != X_TRI) return false;
+    for (bool sign : {false,true}) {
+      Lit l(vars[i],sign);
+      for (const auto& w : watches[l].binaries) {
+        if (!w.irred() || val(w.lit()) == T_TRI) continue;
+        if (val(w.lit()) != X_TRI) return false;
+        if (w.lit() < l) continue;
+        if (!add(l) || !add(w.lit())) return false;
+        ++row;
+      }
+    }
+  }
+  return row == expected;
+}
+
+void Counter::print_clause_split_stats() const {
+  const auto& s = split_stats;
+  verb_print(1, "[clause-split] attempts " << s.attempts << " cuts " << s.cuts
+    << " counted " << s.finished << " projected " << s.projected << " unsat " << s.unsat
+    << " skipped " << s.skipped << " seconds " << s.seconds);
+}
+
+// Try the cache miss after the other fast paths have declined it. A failure
+// leaves the search stack and cache untouched.
+bool Counter::try_clause_split() {
+  auto& parent = decisions.top();
+  const auto index = parent.curr_remain_comp();
+  const auto& comp = *comp_manager->at(index);
+  const unsigned n = comp.nVars(), m = comp.num_long_cls() + comp.num_bin_cls()/2;
+  if (n < 12 || n > clause_split::max_vars || m > clause_split::max_clauses
+      || weighted() || compiler->active() || comp.vars_begin()[0] >= indep_support_end)
+    return false;
+  if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
+  if (!sweep_int_field) return false;
+
+  auto& s = split_stats;
+  const auto* vars = comp.vars_begin();
+  // Small fully counted components already have a cheap whole-component sweep.
+  if (n <= 62 && vars[n-1] < opt_indep_support_end) return false;
+
+  // Successful splits can also cost more than branching. Charge the graph
+  // scan and both sweeps, with a starting allowance for early cache misses.
+  if (s.units > clause_split::max_work + 16 * stats.decisions) {
+    ++s.skipped;
+    return false;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  ++s.attempts;
+  clause_split::Graph graph(n, m);
+  const bool valid = visit_residual(comp, [&](unsigned c, unsigned v, bool positive) {
+    return graph.add(c, v, positive);
+  });
+  // Match the projected prefix used by the BDD counter.
+  const unsigned counted = std::lower_bound(vars, vars+n, opt_indep_support_end) - vars;
+  bool found = false;
+  frontier::IntRing work;
+  auto answer = valid ? graph.count(counted, found, work) : std::nullopt;
+  s.units += 8 * (n + m) + work.units;
+  s.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  s.cuts += found;
+  if (!answer) return false;
+  ++s.finished;
+  s.projected += counted < n;
+  FF count = std::make_unique<ArjunNS::FMpz>(*answer);
+  if (conf.do_use_cache) comp_manager->save_count(index, count);
+  if (*answer == 0) {
+    ++s.unsat;
+    parent.mark_branch_unsat();
+  } else parent.include_solution(count);
+  parent.next_unproc_comp();
+  return true;
+}
+
 // Count the cache miss selected by the parent with a bounded table method
 // instead of branching on it. Returns true if the component was counted.
 // Only components over independent variables, of at most 62 variables,
@@ -1809,40 +1906,11 @@ bool Counter::try_sweep() {
     wide_skip = (1u << (wide_misses - 1)) - 1;
   }
   if (num_clauses > 65536) return false; // bound the snapshot's memory
-  std::vector<frontier::Clause> clauses;
-  clauses.reserve(num_clauses);
-  auto add_lit = [&](frontier::Clause& clause, Lit l) {
-    auto* p = std::lower_bound(vars, vars+n, l.var());
-    if (p == vars+n || *p != l.var()) return false;
-    (l.sign() ? clause.pos : clause.neg) |= frontier::bit(p-vars);
+  std::vector<frontier::Clause> clauses(num_clauses);
+  if (!visit_residual(comp, [&](unsigned c, unsigned v, bool positive) {
+    (positive ? clauses[c].pos : clauses[c].neg) |= frontier::bit(v);
     return true;
-  };
-  const auto& analyzer = comp_manager->get_ana();
-  for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
-    frontier::Clause clause;
-    for (Lit l : analyzer.frontier_clause(*it)) {
-      if (val(l) == T_TRI) return false;
-      if (val(l) == X_TRI && !add_lit(clause, l)) return false;
-    }
-    clauses.push_back(clause);
-  }
-  for (unsigned i=0; i<n; ++i) {
-    if (val(vars[i]) != X_TRI) return false;
-    for (bool sign : {false,true}) {
-      Lit l(vars[i],sign);
-      for (const auto& w : watches[l].binaries) {
-        if (!w.irred() || val(w.lit()) == T_TRI) continue;
-        if (val(w.lit()) != X_TRI) return false;
-        if (w.lit() < l) continue;
-        frontier::Clause clause;
-        if (!add_lit(clause,l) || !add_lit(clause,w.lit())) return false;
-        clauses.push_back(clause);
-      }
-    }
-  }
-  // The analyzer counts binary incidences at both endpoints. Decline if
-  // its active component and our watch-based view disagree (e.g. BCE).
-  if (clauses.size() != num_clauses) return false;
+  })) return false;
   auto finish = [&](FF count, const bool unsat) {
     cost_sample.counted = true;
     if (conf.do_use_cache) comp_manager->save_count(index, count);
@@ -1975,6 +2043,11 @@ void Counter::count_loop() {
       }
       if (conf.do_buddy && try_buddy()) {
         sweep_pending_bucket = -1; // counted by BuDDy, so not branched on
+        if (decisions.top().branch_found_unsat()) goto backtrack;
+        continue;
+      }
+      if (conf.clause_split && try_clause_split()) {
+        sweep_pending_bucket = buddy_pending_bucket = -1;
         if (decisions.top().branch_found_unsat()) goto backtrack;
         continue;
       }

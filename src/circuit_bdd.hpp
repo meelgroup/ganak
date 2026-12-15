@@ -75,7 +75,6 @@ class Bdd {
   Ref land(Ref f, Ref g) { return ite(f, g, False); }
   Ref lor(Ref f, Ref g) { return ite(f, True, g); }
   Ref lnot(Ref f) { return ite(f, False, True); }
-  Ref lxor(Ref f, Ref g) { return ite(f, lnot(g), g); }
 
   // Number of assignments to all levels that satisfy f.
   mpz_class count(Ref f) {

@@ -88,10 +88,8 @@ struct Circuit {
   std::vector<int> gate_of;             // var -> gate index or -1
   std::vector<uint32_t> constraints;    // clause indices that are not part of a gate
   std::vector<int> leaves;              // variables occurring in clauses, not gate outputs
-  std::vector<int> origin;              // var -> its input variable (for diagnostics)
   uint64_t free_vars = 0;               // input variables that vanished: factor 2 each
   bool unsat = false;
-  bool is_leaf(int v) const { return gate_of[v] < 0; }
 };
 
 // ---------------------------------------------------------------------------
@@ -108,14 +106,20 @@ class Simplifier {
   std::vector<int> rep;    // signed representative literal of each variable
   std::vector<int8_t> value;  // +1 / -1 fixed value of a representative
 
+  // With path compression: merge chains can be as long as the input.
   int find(int lit) {
-    int v = var_of(lit), s = lit < 0 ? -1 : 1;
-    while (rep[v] != v) {
-      int r = rep[v];
-      if (r < 0) s = -s;
-      v = var_of(r);
+    int root = var_of(lit), s = 1;  // var_of(lit) == s * root
+    while (rep[root] != root) {
+      if (rep[root] < 0) s = -s;
+      root = var_of(rep[root]);
     }
-    return s * v;
+    for (int u = var_of(lit), su = s; rep[u] != u;) {
+      const int next = rep[u];
+      rep[u] = su * root;
+      if (next < 0) su = -su;
+      u = var_of(next);
+    }
+    return (lit < 0 ? -s : s) * root;
   }
   // literal value: 1 true, -1 false, 0 unknown
   int val(int lit) {
@@ -249,10 +253,9 @@ inline Circuit simplify(uint32_t n, const std::vector<Clause>& input) {
   cur.erase(std::unique(cur.begin(), cur.end()), cur.end());
   std::vector<int> id(n + 1, 0);
   uint32_t m = 0;
-  c.origin.assign(1, 0);
   for (const auto& cl : cur)
     for (int l : cl)
-      if (!id[var_of(l)]) { id[var_of(l)] = int(++m); c.origin.push_back(var_of(l)); }
+      if (!id[var_of(l)]) id[var_of(l)] = int(++m);
   for (auto& cl : cur)
     for (int& l : cl) l = l < 0 ? -id[-l] : id[l];
   uint64_t reps_unfixed = 0;
@@ -269,7 +272,6 @@ inline Circuit simplify(uint32_t n, const std::vector<Clause>& input) {
 namespace detail {
 
 struct Candidate {
-  int out;
   std::vector<uint32_t> clauses;  // sorted
   Gate gate;
   bool unique;  // the clauses define no other variable
@@ -414,7 +416,6 @@ class Miner {
       for (const auto& s : seen) if (s == g.clauses) return;
       seen.push_back(g.clauses);
       Candidate cd;
-      cd.out = v;
       cd.clauses = g.clauses;
       cd.unique = g.is_and || !defines_other(g);
       cd.gate = std::move(g);

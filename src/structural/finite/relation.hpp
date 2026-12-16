@@ -21,7 +21,7 @@ using Domains=std::array<Word,256>;
 using Tables=std::vector<std::vector<std::vector<Word>>>;
 using Neighbors=std::vector<std::vector<int>>;
 struct Miss {};
-// Exact, nonnegative subtotals. Keep a single machine word on the common
+// Exact subtotals. Keep a single machine word on the ordinary nonnegative
 // path and widen only the subtotal whose next operation would overflow.
 // A wide child or cache entry never forces the rest of the search to replay.
 class Count {
@@ -53,6 +53,12 @@ public:
         value=mpz_class(integer()+term.integer()*copies);
     }
 
+    void weight(const mpz_class& w) {
+        if (w==1 || zero()) return;
+        if (auto* large=std::get_if<mpz_class>(&value)) *large*=w;
+        else value=mpz_class(integer()*w);
+    }
+
     void multiply(const Count& factor) {
         const auto* b=std::get_if<Word>(&factor.value);
         if (auto* a=std::get_if<Word>(&value); a && b && (!*b || *a<=~Word(0)/ *b)) {
@@ -73,6 +79,19 @@ struct Record {
     }
 };
 using Labels=std::array<int,8>;
+using LabelWeights=std::vector<std::array<mpz_class,64>>;
+
+// Delay products until the child is known to be nonzero. A search path
+// fixes at most 256 distinct variables. Each recursive call uses its own
+// contiguous part of the trail, addressed by the caller's end position.
+struct WeightTrail {
+    std::array<const mpz_class*,256> items{};
+    Count finish(Count z, unsigned start, unsigned stop) const {
+        if (stop!=start && !z.zero())
+            for (unsigned i=start;i<stop;++i) z.weight(*items[i]);
+        return z;
+    }
+};
 struct Layer {
     Mask adjacent;
     // row[a][b] contains the variables losing value b when this one takes a.
@@ -84,6 +103,7 @@ struct Program {
     std::array<Mask,8> initial{}, exception[8]{};
     Mask active{};
     bool aligned=true;
+    std::vector<std::array<mpz_class,8>> cost;
     std::vector<Layer> layer;
     std::array<Mask,256> flag{};
     // Contract a variable if every compatible assignment to its remaining
@@ -133,7 +153,11 @@ struct Program {
         return multiplier;
     }
     Program(int n, const Domains& live, const Tables& tab,
-            const Neighbors& adj, Record& tick) : layer(n) {
+            const Neighbors& adj, Record& tick, const LabelWeights* labels=nullptr) : layer(n) {
+        if (labels) {
+            require(int(labels->size())==n);
+            cost.resize(n);
+        }
         std::vector<Labels> values(n), index(n);
         std::vector<int> sizes(n);
         for (int u=0;u<n;++u) {
@@ -191,6 +215,7 @@ struct Program {
             auto& L=layer[u];
             for(int i=0;i<sizes[u];++i) {
                 int a=index[u][i];initial[a]=initial[a]|flag[u];
+                if (labels) cost[u][a]=(*labels)[u][values[u][i]];
             }
             for(int v:adj[u]) {
                 require(tab[v][u].size()>=size_t(std::bit_width(live[v])));
@@ -222,6 +247,9 @@ struct Program {
                     for(int i=0;i<width && !mismatch;++i) if(i!=a && i!=b)
                         mismatch=!(L.row[i][a]==L.row[i][b] && L.row[a][i]==L.row[b][i]);
                 }
+                // A permutation must preserve the weights of every still
+                // active label, including the value now being branched on.
+                if (labels && cost[u][a]!=cost[u][b]) mismatch=true;
                 if(mismatch)exception[a][b]=exception[a][b]|flag[u];
             }
         }
@@ -324,11 +352,13 @@ struct Run {
         return answer;
     }
     DomainMemo<K> memo{};
-    Count count(State d,Mask active) {
+    WeightTrail trail{};
+    Count count(State d,Mask active,unsigned mark=0) {
+        unsigned used=mark;
         if(!(tick.nodes++&1023))tick.check();
         Mask tight;
         for(;;) {
-            if(!active)return memo.leaf();
+            if(!active)return trail.finish(memo.leaf(),mark,used);
             Mask any,two,three;
             classify(d,any,two,three);
             if(!(any==active))return 0;
@@ -338,14 +368,17 @@ struct Run {
             Mask f=p.flag[v];
             int a=0;
             while(!(d[a]&f))++a;
+            if (!p.cost.empty()) trail.items[used++]=&p.cost[v][a];
             d[a]=d[a]-f;active=active-f;
             apply(d,p.layer[v],a);
         }
-        if(memo.enabled && active.size()<=64)
-            return memo.evaluate(d,[&]{return branch(d,active,tight);});
-        return branch(d,active,tight);
+        // The key describes only the surviving domains. Factors from
+        // assigned variables always belong outside the shared result.
+        auto compute=[&]{return branch(d,active,tight,used);};
+        Count z=(memo.enabled && (!p.cost.empty() || active.size()<=64))?memo.evaluate(d,compute):compute();
+        return trail.finish(std::move(z),mark,used);
     }
-    Count branch(State d,Mask active,Mask tight) {
+    Count branch(State d,Mask active,Mask tight,unsigned used) {
         int v=choose(d,active,tight);
         Mask f=p.flag[v];
         active=active-f;
@@ -359,7 +392,7 @@ struct Run {
                 // Even when a global transposition fails, equal projected
                 // children represent identical remaining assignments.
                 if constexpr(!Diagonal) {
-                    bool eq=true;
+                    bool eq=p.cost.empty() || p.cost[v][a]==p.cost[v][b];
                     for(int j=0;j<K && eq;++j)
                         eq=(d[j]-p.layer[v].row[a][j])==(d[j]-p.layer[v].row[b][j]);
                     if(eq)break;
@@ -371,7 +404,9 @@ struct Run {
         Count total;
         for(int k=0;k<num;++k) {
             auto next=d;apply(next,p.layer[v],idx[k]);
-            total.add(count(next,active),mult[k]);
+            Count part=count(next,active,used);
+            if (!p.cost.empty()) part.weight(p.cost[v][idx[k]]);
+            total.add(part,mult[k]);
         }
         return total;
     }
@@ -398,21 +433,19 @@ inline mpz_class execute(const Program& p, Record& tick) {
 namespace Structural {
 inline Result relation_count(int n, const std::array<uint64_t,256>& active,
     const relations::Tables& t, const relations::Neighbors& adj,
-    Deadline end,std::string& detail) {
+    Deadline end,std::string& detail,const relations::LabelWeights* weights=nullptr) {
     using namespace relations;
     if(n<=0 || n>256 || int(t.size())!=n || int(adj.size())!=n)return {};
     try {
         if(std::chrono::steady_clock::now()>=end)return {};
-        int edges=0;
         for(int u=0;u<n;++u) {
             if(!active[u])return mpz_class(0);
             if(std::popcount(active[u])>8)return {};
-            edges+=int(adj[u].size());
         }
-        if(edges<2*n)return {}; // sparse problems have a better tree fallback
         Record tick{end};
-        Program p(n,active,t,adj,tick);
-        const auto factor=p.contract(tick);
+        Program p(n,active,t,adj,tick,weights);
+        // Equal numbers of extensions may have different weight sums.
+        const auto factor=weights?mpz_class(1):p.contract(tick);
         // Keep a small number of compile-time layouts.
         detail="relations width="+std::to_string(p.width)+(p.aligned?" aligned":" full");
 #ifdef GANAK_RELATION_PACKED

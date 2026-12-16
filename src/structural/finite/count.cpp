@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Recover binary finite-domain constraints by certifying the mapping from
 // assignments of a block of CNF variables to the values of one CSP variable.
-#include "../api.hpp"
+#include "weighted.hpp"
 #include "relation.hpp"
 #include <algorithm>
 #include <array>
@@ -313,24 +313,29 @@ struct Search {
         return answer;
     }
 };
+
+Graph prepare(unsigned nv,const Clauses& clauses,Clock& clock,
+              std::string& detail,AssignmentMap* map=nullptr) {
+    clock.check();
+    require(nv && nv<=32768 && !clauses.empty() && clauses.size()<=1000000);
+    bool long_clause=false;
+    size_t used=0;
+    for (const auto& c:clauses) {
+        clock.tick();
+        require(!c.empty() && c.size()<=128 && (used+=c.size())<=3000000);
+        long_clause|=c.size()>2;
+        for (int x:c) require(x && x>=-int(nv) && x<=int(nv));
+    }
+    require(long_clause || (nv<=4096 && clauses.size()<=60000));
+    return lift(int(nv),clauses,clock,detail,map);
+}
 }
 
 Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail) {
     detail.clear();
     Clock clock{deadline};
-    if (!nv || nv>32768 || clauses.empty() || clauses.size()>1000000) return {};
     try {
-        clock.check();
-        bool long_clause=false;
-        size_t used=0;
-        for (const auto& c:clauses) {
-            clock.tick();
-            if (c.empty() || c.size()>128 || (used+=c.size())>3000000) return {};
-            long_clause|=c.size()>2;
-            for (int x:c) require(x && x>=-int(nv) && x<=int(nv));
-        }
-        if (!long_clause && (nv>4096 || clauses.size()>60000)) return {};
-        Graph g=lift(int(nv),clauses,clock,detail);
+        Graph g=prepare(nv,clauses,clock,detail);
         mpz_class multiplicity=order_orbits(g,clock,detail);
         size_t edges=0;
         for (const auto& neighbors:g.adj) edges+=neighbors.size();
@@ -384,6 +389,88 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
         if (!detail.empty()) detail+=" deadline";
     } catch (const Miss&) {}
       catch (const std::bad_alloc&) {}
+    return {};
+}
+
+// Each original Boolean variable belongs to exactly one label table, or
+// is free. Helpers added by Factor have a unique value for each satisfying
+// tuple and never acquire a literal weight. For each table, take the LCM
+// of its rational denominators, remove the integer gcd and keep one global
+// rational scale. No division by a literal weight is required.
+std::optional<mpq_class> finite_weighted(
+    unsigned nv, const Clauses& clauses,
+    const std::vector<std::array<mpq_class,2>>& weights,
+    Deadline end,std::string& detail) {
+    detail.clear();
+    Clock clock{end};
+    if (weights.size()!=nv) return {};
+    try {
+        AssignmentMap map;
+        Graph g=prepare(nv,clauses,clock,detail,&map);
+        std::vector<Row> members(g.n);
+        mpq_class scale=1;
+        size_t volume=0;
+        auto bits=[](const mpz_class& v){return mpz_sizeinbase(v.get_mpz_t(),2);};
+        for (unsigned v=1;v<=nv;++v) {
+            clock.tick();
+            const auto& w=weights[v-1];
+            for (const auto& a:w) {
+                require(a.get_den()>0);
+                volume+=bits(a.get_num())+bits(a.get_den());
+                require(volume<=262144);
+            }
+            int u=map.at[v];
+            if (u<0) scale*=w[0]+w[1];
+            else members[u].push_back(v);
+        }
+        if (!scale) return mpq_class(0);
+        relations::LabelWeights costs(g.n);
+        bool weighted=false;
+        size_t total_bits=0;
+        for (int u=0;u<g.n;++u) {
+            if (!g.domain[u]) return mpq_class(0);
+            require(std::popcount(g.domain[u])<=8);
+            std::array<mpq_class,64> row;
+            mpz_class denominator=1,common=0;
+            for (Word labels=g.domain[u];labels;) {
+                int a=take(labels);
+                row[a]=1;
+                for (int v:members[u]) {
+                    clock.tick();
+                    row[a]*=weights[v-1][bool(map.positive[v]&bit(a))];
+                }
+                if (!row[a]) { g.domain[u]&=~bit(a); continue; }
+                mpz_lcm(denominator.get_mpz_t(),denominator.get_mpz_t(),row[a].get_den_mpz_t());
+            }
+            if (!g.domain[u]) return mpq_class(0);
+            for (Word labels=g.domain[u];labels;) {
+                int a=take(labels);
+                auto& w=costs[u][a];
+                w=row[a].get_num()*(denominator/row[a].get_den());
+                mpz_gcd(common.get_mpz_t(),common.get_mpz_t(),w.get_mpz_t());
+            }
+            size_t width=0;
+            for (Word labels=g.domain[u];labels;) {
+                auto& w=costs[u][take(labels)];
+                w/=common;
+                weighted|=w!=1;
+                width=std::max(width,bits(w));
+            }
+            total_bits+=width;
+            require(total_bits<=24576);
+            mpq_class factor(common,denominator);
+            factor.canonicalize();
+            scale*=factor;
+            clock.check();
+        }
+        std::string info;
+        auto z=relation_count(g.n,g.domain,g.row,g.adj,clock.end,info,weighted?&costs:nullptr);
+        if (!z) return {};
+        detail+=" "+info+" bits="+std::to_string(total_bits);
+        scale*=*z;
+        clock.check();
+        return scale;
+    } catch (const Stop&) {} catch (const Miss&) {} catch (const std::bad_alloc&) {}
     return {};
 }
 } // namespace Structural

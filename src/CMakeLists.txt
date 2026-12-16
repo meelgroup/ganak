@@ -120,6 +120,7 @@ endif()
 
 add_executable(ganak-bin main.cpp
     structural/dispatch.cpp
+    structural/mixed.cpp
     structural/finite/count.cpp
     structural/guarded/count.cpp
     structural/affine/count.cpp

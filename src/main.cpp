@@ -56,6 +56,7 @@ THE SOFTWARE.
 #include "file_read_helper.h"
 #include "petri/count.hpp"
 #include "structural/dispatch.hpp"
+#include "structural/mixed.hpp"
 #include "grouped_sweep.hpp"
 #ifndef GANAK_GENERIC_ONLY
 #include "color_count.hpp"
@@ -421,7 +422,7 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
-    add_arg("--structural", structural_cnt, "Try bounded structural counters on full ordinary MC. The set counter has its own switch");
+    add_arg("--structural", structural_cnt, "Try bounded structural counters in exact integer, rational and complex modes. The set counter has its own switch");
     add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for ordinary MC");
     add_arg("--structroot", structural_root, "Try structural counters at the root before simplification (0 disables root only)");
     add_arg("--structresms", structural_resms, "Additional total ms per counter for structural residuals on cache misses (0 disables)");
@@ -1040,9 +1041,11 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
 }
 
 void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time,
-    const mpz_class* precomputed = nullptr, const mpq_class* rational = nullptr) {
+    const mpz_class* precomputed = nullptr, const mpq_class* rational = nullptr,
+    const Structural::ExactPair* complex_value = nullptr) {
     FF cnt = cnf.get_multiplier_weight()->dup();
-    if (rational) *cnt *= ArjunNS::FMpq(*rational);
+    if (complex_value) *cnt *= ArjunNS::FComplex(complex_value->real,complex_value->imag);
+    else if (rational) *cnt *= ArjunNS::FMpq(*rational);
     else if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
     // --compile writes the circuit as a side effect of counting: count even when
     // the weights already make the result zero.
@@ -1300,10 +1303,14 @@ int main(int argc, char *argv[]) try {
       return z ? z->get_str() : std::string{};
     };
   }
-  if (sets || (structural && structural_root)) {
+  const bool mixed_root=structural_cnt && structural_root && opts.milliseconds>0 &&
+      conf.compile_fname.empty() && debug_arjun_cnf.empty() && !cnf.get_num_quant_blocks() &&
+      !cnf.get_num_no_touch() && cnf.get_red_clauses().empty() &&
+      ((mode==0 && cnf.get_projected() && !cnf.get_weighted()) || mode==1 || mode==2);
+  if (sets || mixed_root || (structural && structural_root)) {
     const auto start=std::chrono::steady_clock::now();
     const auto deadline=start+std::chrono::milliseconds(opts.milliseconds);
-    auto input=Structural::RootFormula::read(cnf,sets,structural && structural_root,deadline);
+    auto input=Structural::RootFormula::read(cnf,sets || mixed_root,structural && structural_root,deadline);
     if (input && sets) {
       Petri::Stats stats;
       auto exact=Petri::try_count(cnf,*input,stats,deadline);
@@ -1324,6 +1331,18 @@ int main(int argc, char *argv[]) try {
         return 0;
       }
       if (stats.rows) verb_print(1,"[petri] recognized, over budget, counting normally");
+    }
+    if (input && mixed_root && std::chrono::steady_clock::now()<deadline) {
+      std::string route;
+      auto value=Structural::mixed(cnf,*input,opts,mode,deadline,route);
+      if (value && (mode!=0 || value->real.get_den()==1)) {
+        verb_print(1,"[elimination] counted " << route);
+        Ganak counter(conf,fg);
+        if (mode==0) run_weighted_counter(counter,cnf,start_time,&value->real.get_num());
+        else if (mode==1) run_weighted_counter(counter,cnf,start_time,nullptr,&value->real);
+        else run_weighted_counter(counter,cnf,start_time,nullptr,nullptr,&*value);
+        return 0;
+      }
     }
     const auto after_sets=std::chrono::steady_clock::now();
     if (input && structural && structural_root && after_sets<deadline) {

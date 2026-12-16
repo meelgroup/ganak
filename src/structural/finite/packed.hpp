@@ -61,11 +61,13 @@ template<int K> struct alignas(32) Packed {
         return answer;
     }
     DomainMemo<K> memo{};
-    REL_TARGET Count recurse(State d,Vec active) {
+    WeightTrail trail{};
+    REL_TARGET Count recurse(State d,Vec active,unsigned mark=0) {
+        unsigned used=mark;
         if(!(tick.nodes++&1023))tick.check();
         Vec tight;
         for(;;) {
-            if(clear(active))return memo.leaf();
+            if(clear(active))return trail.finish(memo.leaf(),mark,used);
             Vec one=d.col[0]|d.col[1],dual=d.col[0]&d.col[1];
             Vec available,two,three;
             if constexpr(K==3) {
@@ -84,18 +86,20 @@ template<int K> struct alignas(32) Packed {
             if(clear(unit)){tight=active&~three;break;}
             Mask bits;
             _mm256_storeu_si256(reinterpret_cast<Vec*>(bits.data.data()),unit);
-            const auto& r=rows[bits.first()];
+            const int v=bits.first();
+            const auto& r=rows[v];
             for(int a=0;a<K;++a){
                 const auto mask=__mmask8(-int(any(d.col[a],r.self)));
+                if (!p.cost.empty() && mask) trail.items[used++]=&p.cost[v][a];
                 d.col[a]=_mm256_mask_andnot_epi64(d.col[a],mask,r.forbid[a]|r.self,d.col[a]);
             }
             active=active&~r.self;
         }
-        if(memo.enabled && pop(active)<=64)
-            return memo.evaluate(d,[&]() REL_TARGET {return branch(d,active,tight);});
-        return branch(d,active,tight);
+        auto compute=[&]() REL_TARGET {return branch(d,active,tight,used);};
+        Count z=(memo.enabled && (!p.cost.empty() || pop(active)<=64))?memo.evaluate(d,compute):compute();
+        return trail.finish(std::move(z),mark,used);
     }
-    REL_TARGET Count branch(State d,Vec active,Vec tight) {
+    REL_TARGET Count branch(State d,Vec active,Vec tight,unsigned used) {
         const int u=choose(d,active,tight);
         const auto& r=rows[u];
         int idx[K],mult[K],num=0;
@@ -113,7 +117,8 @@ template<int K> struct alignas(32) Packed {
         active=active&~r.self;
         for(int k=0;k<num;++k) {
             int a=idx[k];Vec saved=d.col[a];d.col[a]=saved&~r.forbid[a];
-            Count part=recurse(d,active);
+            Count part=recurse(d,active,used);
+            if (!p.cost.empty()) part.weight(p.cost[u][a]);
             d.col[a]=saved;
             total.add(part,mult[k]);
         }

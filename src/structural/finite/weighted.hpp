@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "../api.hpp"
+#include <array>
+
+namespace Structural {
+// Complete weighted assignments only. weights[v-1][0/1] is the exact
+// rational weight of DIMACS variable v when false/true respectively.
+std::optional<mpq_class> finite_weighted(
+    unsigned nv, const Clauses& clauses,
+    const std::vector<std::array<mpq_class,2>>& weights,
+    Deadline end, std::string& detail);
+}

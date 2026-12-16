@@ -184,7 +184,14 @@ struct Factor {
     }
 };
 
-Graph lift(int nv,const Clauses& cs,Clock& clock,std::string& detail) {
+// Retain the assignment map only when a caller must transport literal
+// weights onto labels. Newly introduced helper domains have unit weights.
+struct AssignmentMap {
+    Row at;
+    std::vector<Word> positive;
+};
+Graph lift(int nv,const Clauses& cs,Clock& clock,std::string& detail,
+           AssignmentMap* assignment=nullptr) {
     Probe probe(nv,cs,clock);
     std::array<std::vector<const Row*>,258> proposals;
     // Series of binary implications can encode a threshold variable
@@ -359,6 +366,7 @@ Graph lift(int nv,const Clauses& cs,Clock& clock,std::string& detail) {
     if (singles || !higher.empty())
         clock.end=std::min(clock.end,std::chrono::steady_clock::now()+
                            std::chrono::milliseconds(assigned*2<nv || singles*4>compact ? 20 : 250));
+    if (assignment) *assignment={std::move(at),std::move(positive)};
     return g;
 }
 

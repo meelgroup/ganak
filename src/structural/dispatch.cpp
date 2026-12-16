@@ -89,10 +89,10 @@ struct Run {
             return mpz_class(1);
         }
         const Shape shape(b.clauses);
-        auto call=[&](auto fn,const char* family) -> Result {
+        auto call=[&](auto fn,const char* family, Deadline stop=Deadline::max()) -> Result {
             check();
             std::string info;
-            auto z=fn(b.nv,b.clauses,deadline,info);
+            auto z=fn(b.nv,b.clauses,std::min(stop,deadline),info);
             if (!info.empty() || z) {
                 recognized=std::string(family)+" "+info;
                 if (z) method=recognized;
@@ -154,8 +154,14 @@ struct Run {
             // Width-three fallback for clauses that do not yield a cheap
             // separator. Keep binary-only blocks on the implication route.
             if (opts.guarded && b.nv>=16 && b.nv<=127 && b.clauses.size()<=320 &&
-                shape.max_width==3)
-                if (auto z=call(ternary::solve,"ternary")) return z;
+                shape.max_width==3) {
+                // Above the separator range, give pure triples a bounded
+                // probe. On decline, ordinary search can use exact tables
+                // on smaller residuals. Other counters keep their budgets.
+                const bool probe=shape.uniform(3) && b.clauses.size()>2*b.nv;
+                const auto stop=probe ? Clock::now()+std::chrono::milliseconds(1200) : deadline;
+                if (auto z=call(ternary::solve,"ternary",stop)) return z;
+            }
         }
         // A single small unrecognized component must not needlessly
         // invalidate a product containing large certified components.

@@ -12,6 +12,7 @@
 #include <numeric>
 #include <string>
 #include <vector>
+#include <variant>
 
 namespace Structural::relations {
 using bits::Word;
@@ -20,7 +21,47 @@ using Domains=std::array<Word,256>;
 using Tables=std::vector<std::vector<std::vector<Word>>>;
 using Neighbors=std::vector<std::vector<int>>;
 struct Miss {};
-struct Overflow {};
+// Exact, nonnegative subtotals. Keep a single machine word on the common
+// path and widen only the subtotal whose next operation would overflow.
+// A wide child or cache entry never forces the rest of the search to replay.
+class Count {
+    std::variant<Word, mpz_class> value;
+public:
+    Count(Word v=0) : value(v) {}
+
+    mpz_class integer() const {
+        if (const auto* v=std::get_if<Word>(&value)) return bits::as_integer(*v);
+        return std::get<mpz_class>(value);
+    }
+
+    bool zero() const {
+        if (const auto* v=std::get_if<Word>(&value)) return !*v;
+        return std::get<mpz_class>(value)==0;
+    }
+
+    void add(const Count& term, unsigned copies=1) {
+        if (!copies) return;
+        const auto* part=std::get_if<Word>(&term.value);
+        if (auto* small=std::get_if<Word>(&value); small && part) {
+            const Word room=~Word(0)-*small;
+            if (copies==1 ? *part<=room : *part<=room/copies) {
+                *small+=*part*copies;
+                return;
+            }
+        }
+        // Materialize the GMP expression before replacing either operand.
+        value=mpz_class(integer()+term.integer()*copies);
+    }
+
+    void multiply(const Count& factor) {
+        const auto* b=std::get_if<Word>(&factor.value);
+        if (auto* a=std::get_if<Word>(&value); a && b && (!*b || *a<=~Word(0)/ *b)) {
+            *a*=*b;
+            return;
+        }
+        value=mpz_class(integer()*factor.integer());
+    }
+};
 inline void require(bool b) { if (!b) throw Miss{}; }
 inline int take(Word& b) { int i=std::countr_zero(b); b&=b-1; return i; }
 inline Word bit(int i) { return Word(1)<<i; }
@@ -194,17 +235,17 @@ struct Program {
 template<int K> struct DomainMemo {
     using Key = std::array<Word,4*K>;
     static constexpr unsigned slot_bits = 15;
-    struct Entry { Key key{}; Word count = 0; };
+    struct Entry { Key key{}; Count count{}; };
     std::vector<Entry> table;
     unsigned leaves = 0;
     Word queries = 0, hits = 0;
     bool enabled = false;
 
-    Word leaf() {
+    unsigned leaf() {
         if(leaves<64 && ++leaves==64) enabled=true;
         return 1;
     }
-    template<class State, class Compute> Word evaluate(const State& d, Compute compute) {
+    template<class State, class Compute> Count evaluate(const State& d, Compute compute) {
         if(table.empty()) table.resize(1u<<slot_bits);
         const auto key=std::bit_cast<Key>(d);
         Word h=0;
@@ -213,14 +254,14 @@ template<int K> struct DomainMemo {
         if(++queries==16384 && hits<queries/100) enabled=false;
         // An empty slot has an all-zero key. Empty states return at leaf().
         if(e.key==key) { ++hits; return e.count; }
-        Word value=compute();
+        Count value=compute();
         // Descendants may have reused this slot. Replace the entire entry.
         e={key,value};
         return value;
     }
 };
 
-template<int K, bool Diagonal, class Integer>
+template<int K, bool Diagonal>
 struct Run {
     using State=std::array<Mask,K>;
     const Program& p;
@@ -282,16 +323,8 @@ struct Run {
         }
         return answer;
     }
-    static void add(Integer& total,const Integer& val,unsigned copies) {
-        if constexpr(std::is_same_v<Integer,Word>){
-            if(copies>1 && val>(~Word(0))/copies)throw Overflow{};
-            Word next=total+val*copies;
-            if(next<total)throw Overflow{};
-            total=next;
-        }else total+=val*copies;
-    }
     DomainMemo<K> memo{};
-    Integer count(State d,Mask active) {
+    Count count(State d,Mask active) {
         if(!(tick.nodes++&1023))tick.check();
         Mask tight;
         for(;;) {
@@ -308,13 +341,11 @@ struct Run {
             d[a]=d[a]-f;active=active-f;
             apply(d,p.layer[v],a);
         }
-        if constexpr(std::is_same_v<Integer,Word>) {
-            if(memo.enabled && active.size()<=64)
-                return memo.evaluate(d,[&]{return branch(d,active,tight);});
-        }
+        if(memo.enabled && active.size()<=64)
+            return memo.evaluate(d,[&]{return branch(d,active,tight);});
         return branch(d,active,tight);
     }
-    Integer branch(State d,Mask active,Mask tight) {
+    Count branch(State d,Mask active,Mask tight) {
         int v=choose(d,active,tight);
         Mask f=p.flag[v];
         active=active-f;
@@ -337,14 +368,14 @@ struct Run {
             if(k==num){idx[k]=a;mult[k]=0;++num;}
             ++mult[k];
         }
-        Integer total=0;
+        Count total;
         for(int k=0;k<num;++k) {
             auto next=d;apply(next,p.layer[v],idx[k]);
-            add(total,count(next,active),mult[k]);
+            total.add(count(next,active),mult[k]);
         }
         return total;
     }
-    Integer start() {
+    Count start() {
         State d;
         std::copy_n(p.initial.begin(),K,d.begin());
         return count(d,p.active);
@@ -355,19 +386,13 @@ struct Run {
 namespace Structural::relations {
 template<int K>
 inline mpz_class execute(const Program& p, Record& tick) {
-    try {
-        Word z;
 #ifdef GANAK_RELATION_PACKED
-        if constexpr(K<=5) {
-            if(p.aligned && can_pack()) z=Packed<K>{p,tick,{}}.start();
-            else z=p.aligned?Run<K,true,Word>{p,tick}.start():Run<K,false,Word>{p,tick}.start();
-        } else
-#endif
-            z=p.aligned?Run<K,true,Word>{p,tick}.start():Run<K,false,Word>{p,tick}.start();
-        return bits::as_integer(z);
-    } catch (const Overflow&) {
-        return Run<K,false,mpz_class>{p,tick}.start();
+    if constexpr(K<=5) {
+        if(p.aligned && can_pack()) return Packed<K>{p,tick,{}}.start().integer();
     }
+#endif
+    if(p.aligned) return Run<K,true>{p,tick}.start().integer();
+    return Run<K,false>{p,tick}.start().integer();
 }
 } // namespace Structural::relations
 namespace Structural {

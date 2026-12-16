@@ -61,7 +61,7 @@ template<int K> struct alignas(32) Packed {
         return answer;
     }
     DomainMemo<K> memo{};
-    REL_TARGET Word recurse(State d,Vec active) {
+    REL_TARGET Count recurse(State d,Vec active) {
         if(!(tick.nodes++&1023))tick.check();
         Vec tight;
         for(;;) {
@@ -95,7 +95,7 @@ template<int K> struct alignas(32) Packed {
             return memo.evaluate(d,[&]() REL_TARGET {return branch(d,active,tight);});
         return branch(d,active,tight);
     }
-    REL_TARGET Word branch(State d,Vec active,Vec tight) {
+    REL_TARGET Count branch(State d,Vec active,Vec tight) {
         const int u=choose(d,active,tight);
         const auto& r=rows[u];
         int idx[K],mult[K],num=0;
@@ -109,17 +109,17 @@ template<int K> struct alignas(32) Packed {
             if(k==num){idx[k]=a;mult[k]=0;++num;}
             ++mult[k];
         }
-        Word total=0;
+        Count total;
         active=active&~r.self;
         for(int k=0;k<num;++k) {
             int a=idx[k];Vec saved=d.col[a];d.col[a]=saved&~r.forbid[a];
-            Word part=recurse(d,active);
+            Count part=recurse(d,active);
             d.col[a]=saved;
-            Run<K,true,Word>::add(total,part,mult[k]);
+            total.add(part,mult[k]);
         }
         return total;
     }
-    REL_TARGET Word start() {
+    REL_TARGET Count start() {
         static_assert(K>=3 && K<=5);
         State d;
         rows.resize(p.layer.size());

@@ -75,7 +75,7 @@ struct Graph {
 // Contiguous table rows for small, densely connected CSPs. Restrict
 // propagation to assignments and small domains, the cases where it can
 // discard values most cheaply. Full propagation is just a pruning choice.
-struct Large {};
+using relations::Count;
 template<class Mask=Word>
 struct Small {
     const Graph& g;
@@ -146,22 +146,17 @@ struct Small {
         return true;
     }
 
-    // Overflow abandons this optimization and replays the general GMP path.
-    Word product(Word a,Word b) {
-        if (b && a>~Word(0)/b) throw Large{};
-        return a*b;
-    }
-    Word solve(D& d, Word active, Word pending) {
+    Count solve(D& d, Word active, Word pending) {
         if ((++nodes&1023)==0) clock.check();
         if (!propagate(d,active,pending)) return 0;
-        Word factor=1;
+        Count factor=1;
         int best=-1, degree=0, size=1;
         for (Word left=active;left;) {
             int u=take(left);
             int k=std::popcount(d[u]);
             int e=std::popcount(adj[u]&active);
             if (!e) {
-                factor=product(factor,k);
+                factor.multiply(k);
                 active^=bit(u);
             } else if (e*size>degree*k) {
                 best=u; degree=e; size=k;
@@ -176,25 +171,25 @@ struct Small {
                 todo|=active&adj[u]&~comp;
             }
             if (comp!=active) {
-                Word other=solve(d,active^comp,0);
-                if (!other) return 0;
-                factor=product(factor,other);
+                Count other=solve(d,active^comp,0);
+                if (other.zero()) return 0;
+                factor.multiply(other);
                 active=comp;
             }
         }
-        Word sum=0;
+        Count sum;
         for (Word lab=d[best];lab;) {
             int a=take(lab);
             D sub;
             if constexpr (sizeof(Mask)==4) sub=d;
             else std::copy_n(d.begin(),g.n,sub.begin());
             sub[best]=bit(a);
-            Word val=solve(sub,active,bit(best));
-            if ((sum+=val)<val) throw Large{};
+            sum.add(solve(sub,active,bit(best)));
         }
-        return product(sum,factor);
+        sum.multiply(factor);
+        return sum;
     }
-    Word run() {
+    Count run() {
         D d{};
         std::copy_n(g.domain.begin(),g.n,d.begin());
         for (int u=0;u<g.n;++u) if(!d[u]) return 0;
@@ -353,31 +348,28 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
             clock.check();
         }
         if (g.n<=64 && edges>=size_t(g.n*4)) {
-            try {
-                auto count=[&](auto mask) {
-                    Small<decltype(mask)> fast(g,clock);
-                    Word raw=fast.run();
-                    detail+=" dense nodes="+std::to_string(fast.nodes);
-                    return raw;
-                };
-                Word raw;
+            auto count=[&](auto mask) {
+                Small<decltype(mask)> fast(g,clock);
+                Count raw=fast.run();
+                detail+=" dense nodes="+std::to_string(fast.nodes);
+                return raw;
+            };
+            Count raw;
 #ifdef GANAK_DOMAIN_AVX512
-                if (g.n>=16 && __builtin_cpu_supports("avx512f") &&
-                    __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("popcnt") &&
-                    std::all_of(g.domain.begin(),g.domain.begin()+g.n,
-                                [](Word d){return d<=UINT32_MAX;})) {
-                    detail+=" packed";
-                    raw=count(uint32_t{});
-                } else
+            if (g.n>=16 && __builtin_cpu_supports("avx512f") &&
+                __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("popcnt") &&
+                std::all_of(g.domain.begin(),g.domain.begin()+g.n,
+                            [](Word d){return d<=UINT32_MAX;})) {
+                detail+=" packed";
+                raw=count(uint32_t{});
+            } else
 #endif
-                    raw=count(Word{});
-                mpz_class answer;
-                mpz_import(answer.get_mpz_t(),1,1,sizeof(raw),0,0,&raw);
-                answer*=multiplicity;
-                answer<<=g.free_vars;
-                clock.check();
-                return answer;
-            } catch (const Large&) {}
+                raw=count(Word{});
+            mpz_class answer=raw.integer();
+            answer*=multiplicity;
+            answer<<=g.free_vars;
+            clock.check();
+            return answer;
         }
         Set all;
         for (int i=0;i<g.n;++i) all.set(i);

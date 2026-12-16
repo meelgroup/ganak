@@ -52,6 +52,9 @@ def check(task,n,cs,seen,weights,extra=()):
     actual=tuple(map(Q,z.removesuffix('i').split(' + '))) if mode==2 else (Q(z),0)
     if actual!=expected:
         raise AssertionError((formula,actual,expected,result.stdout[-800:]))
+    status=re.findall(r'^s (SATISFIABLE|UNSATISFIABLE|UNKNOWN)$',result.stdout,re.M)
+    if status!=['SATISFIABLE' if choices else 'UNSATISFIABLE']:
+        raise AssertionError((formula,status,bool(choices),result.stdout[-700:]))
     route='[elimination] counted ' in result.stdout
     if extra: assert not route
     if '[elimination] counted affine-image rank' in result.stdout:
@@ -66,6 +69,13 @@ check('pwmc',7,[[1,2],[-1,-2],[2,-3],[-2,3],[4,5,6]],[1,3,7],
 check('wmc',4,[[1,2]],[1,2,3,4],{3:(1,0),-3:(-1,0)})
 check('pmc',3,[[1],[-1,2],[-2]],[3],{})
 check('pmc',3,[[1,2],[-2,3]],[1],{},['--structms','0'])
+# Every assignment can have zero total weight without a contradiction.
+# Test the precomputed and standard fallback output paths separately.
+for opts in ([],['--structms','0']):
+    check('wmc',2,[[1]],[1,2],{2:(-1,0),-2:(1,0)},opts)
+    check('pwmc',3,[[1,2]],[3],{3:(0,0),-3:(0,0)},opts)
+    check('amc-complex',2,[[1]],[1,2],{2:(0,1),-2:(0,-1)},opts)
+    check('wmc',2,[[1],[-1]],[1,2],{2:(-1,0),-2:(1,0)},opts)
 for i in range(args.trials):
     n=rng.randrange(3,10)
     vs=list(range(1,n+1))

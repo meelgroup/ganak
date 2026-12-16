@@ -1020,7 +1020,7 @@ void print_log(const mpfr_t& cnt, string extra = "") {
     mpfr_log10(log10_val, log10_val, MPFR_RNDN);
 
     char* tmp = nullptr;
-    mpfr_asprintf(&tmp, "%.8Re", log10_val);
+    mpfr_asprintf(&tmp, "%.15Re", log10_val);
     cout << tmp << endl;
     mpfr_free_str(tmp);
     mpfr_clear(log10_val);
@@ -1040,7 +1040,7 @@ void print_log(const mpz_class& cnt, string extra = "") {
     mpfr_log10(log10_val, log10_val, MPFR_RNDN);
 
     char* tmp = nullptr;
-    mpfr_asprintf(&tmp, "%.8Re", log10_val);
+    mpfr_asprintf(&tmp, "%.15Re", log10_val);
     cout << tmp << endl;
     mpfr_free_str(tmp);
     mpfr_clear(log10_val);
@@ -1075,9 +1075,61 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
     mpfr_clear(e);
 }
 
+// A zero signed or complex sum can have satisfying assignments. A SAT
+// check needs the input clauses before any pricing-dependent simplification.
+// Only keep a bounded copy for the fallback path, and query it only on zero.
+struct ZeroStatus {
+    using Rows=std::vector<std::vector<CMSat::Lit>>;
+    bool ambiguous=false, available=false;
+    unsigned n=0;
+    Rows rows;
+    explicit ZeroStatus(const ArjunNS::SimplifiedCNF& f) : n(f.nVars()) {
+        if (mode!=1 && mode!=2) return;
+        ambiguous=f.get_multiplier_weight()->is_zero();
+        for (const auto& entry:f.get_weights()) {
+            if (ambiguous) break;
+            const auto& w=entry.second;
+            if (mode==2) { ambiguous=true; break; }
+            const auto* a=dynamic_cast<const ArjunNS::FMpq*>(w.pos.get());
+            const auto* b=dynamic_cast<const ArjunNS::FMpq*>(w.neg.get());
+            // With a fixed nonzero sign per variable no cancellation
+            // is possible, even if some signs are negative.
+            ambiguous=!a || !b || sgn(a->val)*sgn(b->val)!=1;
+        }
+        if (!ambiguous || n>100000 || f.get_clauses().size()>300000 ||
+            f.get_num_quant_blocks()) return;
+        size_t volume=0;
+        for (const auto& c:f.get_clauses()) if ((volume+=c.size())>1500000) return;
+        try {
+            rows=f.get_clauses();
+            available=true;
+        } catch (const std::bad_alloc&) {
+            // The exact count is still available even if a separate
+            // satisfiability check will have to report unknown.
+            Rows{}.swap(rows);
+        }
+    }
+    const char* decide() const try {
+        if (!ambiguous) return "UNSATISFIABLE";
+        if (!available) return "UNKNOWN";
+        CMSat::SATSolver solver;
+        solver.set_verbosity(0);
+        solver.new_vars(n);
+        for (const auto& c:rows) if (!solver.add_clause(c)) return "UNSATISFIABLE";
+        solver.set_max_time(2.0);
+        solver.set_max_confl(20000);
+        const auto sat=solver.solve();
+        if (sat==CMSat::l_True) return "SATISFIABLE";
+        if (sat==CMSat::l_False) return "UNSATISFIABLE";
+        return "UNKNOWN";
+    } catch (const std::bad_alloc&) {
+        return "UNKNOWN";
+    }
+};
+
 void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time,
     const mpz_class* precomputed = nullptr, const mpq_class* rational = nullptr,
-    const Structural::ExactPair* complex_value = nullptr) {
+    const Structural::ExactPair* complex_value = nullptr, const ZeroStatus* saved = nullptr) {
     FF cnt = cnf.get_multiplier_weight()->dup();
     if (complex_value) *cnt *= ArjunNS::FComplex(complex_value->real,complex_value->imag);
     else if (rational) *cnt *= ArjunNS::FMpq(*rational);
@@ -1095,7 +1147,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
     else out += "mc";
 
     if (!cnt->is_zero()) cout << "s SATISFIABLE" << endl;
-    else cout << "s UNSATISFIABLE" << endl;
+    else cout << "s " << (saved ? saved->decide() : ZeroStatus(cnf).decide()) << endl;
     if (mode == 0 || mode == 1 || mode == 2 || mode == 6 || mode == 7) {
       std::stringstream ss;
       ss << std::scientific << setprecision(40);
@@ -1517,6 +1569,7 @@ int main(int argc, char *argv[]) try {
     }
   }
 
+  ZeroStatus status(cnf);
   vector<vector<CMSat::Lit>> compile_orig_cls;
   if (compile_check_thorough && !conf.compile_fname.empty()) compile_orig_cls = cnf.get_clauses();
   // Run Arjun
@@ -1574,7 +1627,7 @@ int main(int argc, char *argv[]) try {
   }
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
-  run_weighted_counter(counter, cnf, start_time);
+  run_weighted_counter(counter, cnf, start_time, nullptr, nullptr, nullptr, &status);
   mpfr_free_cache();
   return 0;
 } catch (const std::bad_alloc&) {

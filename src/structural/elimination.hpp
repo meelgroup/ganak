@@ -9,6 +9,7 @@
 #include <queue>
 #include <set>
 #include <span>
+#include <type_traits>
 
 namespace Structural::elimination {
 // Bucket elimination over integers or Gaussian integers. Existential
@@ -39,6 +40,35 @@ struct Gaussian {
     friend Gaussian operator+(const Gaussian& a,const Gaussian& b) { return {a.r+b.r,a.i+b.i}; }
     friend Gaussian operator-(const Gaussian& a,const Gaussian& b) { return {a.r-b.r,a.i-b.i}; }
 };
+
+// A common denominator per variable can be factored out once because
+// each counted assignment chooses exactly one polarity, even for zero
+// or signed prices. Denominators are shared by both complex coordinates.
+template<class T>
+std::array<T,2> scaled_pair(const std::array<mpq_class,2>& real,
+                            const std::array<mpq_class,2>& imag,mpz_class& denominator) {
+    mpz_class d=1;
+    auto include=[&](const mpq_class& a) {
+        require(a.get_den()>0);
+        mpz_lcm(d.get_mpz_t(),d.get_mpz_t(),a.get_den_mpz_t());
+    };
+    for (const auto& a:real) include(a);
+    if constexpr (std::is_same_v<T,Gaussian>) for (const auto& a:imag) include(a);
+    auto scaled=[&](const mpq_class& a)->mpz_class { return a.get_num()*(d/a.get_den()); };
+    std::array<T,2> w;
+    for (unsigned b=0;b<2;++b) {
+        if constexpr (std::is_same_v<T,Gaussian>)
+            w[b]=Gaussian(scaled(real[b]),scaled(imag[b]));
+        else w[b]=scaled(real[b]);
+    }
+    if (d!=1) denominator*=d;
+    return w;
+}
+inline mpq_class rational(const mpz_class& a,const mpz_class& denominator) {
+    mpq_class q(a,denominator);
+    q.canonicalize();
+    return q;
+}
 
 inline size_t bits(const mpz_class& x) { return mpz_sizeinbase(x.get_mpz_t(),2); }
 inline size_t bits(const Gaussian& x) { return 1+std::max(bits(x.r),bits(x.i)); }

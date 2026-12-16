@@ -80,23 +80,8 @@ std::optional<ExactPair> contract(unsigned n, const Clauses& rows,
         const auto target=unsigned(std::abs(y)-1);
         hidden[target]=false;
         if (real.empty()) continue;
-        // A common denominator per variable can be factored out once
-        // because every counted assignment chooses exactly one polarity.
-        mpz_class d=1;
-        auto include=[&](const mpq_class& a) {
-            require(a.get_den()>0);
-            mpz_lcm(d.get_mpz_t(),d.get_mpz_t(),a.get_den_mpz_t());
-        };
-        for (const auto& a:real[v]) include(a);
-        if constexpr (std::is_same_v<T,Gaussian>) for (const auto& a:imag[v]) include(a);
-        auto scaled=[&](const mpq_class& a)->mpz_class { return a.get_num()*(d/a.get_den()); };
-        for (unsigned b=0;b<2;++b) {
-            auto& dst=w[target][b^(y<0)];
-            if constexpr (std::is_same_v<T,Gaussian>)
-                dst*=Gaussian(scaled(real[v][b]),scaled(imag[v][b]));
-            else dst*=scaled(real[v][b]);
-        }
-        if (d!=1) denominator*=d;
+        const auto pair=scaled_pair<T>(real[v],imag.empty()?std::array<mpq_class,2>{}:imag[v],denominator);
+        for (unsigned b=0;b<2;++b) w[target][b^(y<0)]*=pair[b];
     }
     for (unsigned threshold : {5u,3u,2u}) {
         if (Clock::now()>=end) break;
@@ -104,13 +89,9 @@ std::optional<ExactPair> contract(unsigned n, const Clauses& rows,
             std::string info;
             auto z=Counter<T>(end,reduced,w,hidden).run(cs,threshold,info);
             route=info+" aliases "+std::to_string(n-reduced);
-            auto rat=[&](const mpz_class& a) {
-                mpq_class q(a,denominator);
-                q.canonicalize();
-                return q;
-            };
-            if constexpr (std::is_same_v<T,Gaussian>) return ExactPair{rat(z.r),rat(z.i)};
-            else return ExactPair{rat(z),0};
+            if constexpr (std::is_same_v<T,Gaussian>)
+                return ExactPair{rational(z.r,denominator),rational(z.i,denominator)};
+            else return ExactPair{rational(z,denominator),0};
         } catch (const Limit&) {}
     }
     return {};

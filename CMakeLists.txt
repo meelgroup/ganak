@@ -598,7 +598,8 @@ add_custom_target(uninstall_ganak
 )
 
 option(ENABLE_TESTING "Enables testing" ON)
-if(ENABLE_TESTING)
+option(GANAK_TESTING "Enable Ganak tests independently of dependency test suites" OFF)
+if(ENABLE_TESTING OR GANAK_TESTING)
   find_package(Python3 COMPONENTS NumPy Interpreter Development REQUIRED)
   message(STATUS "Python 3 -- Python3_EXECUTABLE=${Python3_EXECUTABLE}")
   message(STATUS "Python 3 -- Python3_LIBRARIES=${Python3_LIBRARIES}")

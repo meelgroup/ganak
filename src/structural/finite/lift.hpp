@@ -11,6 +11,9 @@ struct Probe {
     Row assigned, trail, touched;
     std::vector<char> in_triple;
     std::vector<Word> fixed, truth;
+    std::vector<Word> denied;
+    std::vector<const Row*> disjunctions;
+    unsigned budget=3000000,extra=0;
     int labels=0;
     unsigned work=0;
     void charge(unsigned n=1) {
@@ -19,7 +22,7 @@ struct Probe {
     }
     Probe(int nv, const Clauses& cs, Clock& c)
         :clock(c),clauses(cs),implications(2*nv+2),longer(2*nv+2),
-         assigned(nv+1),in_triple(2*nv+2),fixed(nv+1),truth(nv+1) {
+         assigned(nv+1),in_triple(2*nv+2),fixed(nv+1),truth(nv+1),denied(2*nv+2) {
         for (const auto& row:cs) if (row.size()==3) {
             for (int x:row) in_triple[slot(-x)]=true;
             clock.tick();
@@ -27,6 +30,7 @@ struct Probe {
         for (int j=0;j<int(cs.size());++j) {
             const auto& row=cs[j];
             clock.tick(unsigned(row.size()));
+            if (row.size()>2 && disjunctions.size()<=256) disjunctions.push_back(&row);
             if (row.size()==2) {
                 implications[slot(-row[0])].push_back(row[1]);
                 implications[slot(-row[1])].push_back(row[0]);
@@ -36,6 +40,55 @@ struct Probe {
                                return in_triple[slot(x)];
                            })))
                 for (int x:row) longer[slot(-x)].push_back(j);
+        }
+    }
+    // Prove extra exclusions for a candidate row before enumerating its
+    // patterns. For each literal y, denied[y] marks choices implying !y.
+    // If i and j together deny every literal in another clause, they cannot
+    // coexist. Incomplete probing is safe: all original clauses are checked
+    // by lift() even when no new implications are found.
+    void exclude_pairs(const Row& scope) {
+        if (scope.size()<3 || scope.size()>64 || !budget || disjunctions.size()>256) return;
+        std::array<Word,64> missing{};
+        bool any=false;
+        for (int i=0;i<int(scope.size());++i) {
+            const Word b=bit(i);
+            denied[slot(-scope[i])]|=b;
+            const auto& row=implications[slot(scope[i])];
+            for (int y:row) denied[slot(-y)]|=b;
+            clock.tick(unsigned(row.size()+1));
+        }
+        for (int i=0;i<int(scope.size());++i) {
+            missing[i]=low(i)&~denied[slot(scope[i])];
+            any|=bool(missing[i]);
+        }
+        if (any) for (const Row* row:disjunctions) {
+            if (row==&scope) continue;
+            const unsigned steps=unsigned(row->size()*scope.size());
+            if (steps>budget) {budget=0;break;}
+            budget-=steps;
+            clock.tick(steps);
+            bool useful=true;
+            for (int y:*row) if (!denied[slot(y)]) {useful=false;break;}
+            if (!useful) continue;
+            for (int i=0;i<int(scope.size());++i) if (missing[i]) {
+                Word blocked=missing[i];
+                for (int y:*row) {
+                    const Word ban=denied[slot(y)];
+                    if (!(ban&bit(i))) blocked&=ban;
+                }
+                missing[i]^=blocked;
+                while (blocked) {
+                    int j=take(blocked);
+                    implications[slot(scope[i])].push_back(-scope[j]);
+                    implications[slot(scope[j])].push_back(-scope[i]);
+                    ++extra;
+                }
+            }
+        }
+        for (int x:scope) {
+            denied[slot(-x)]=0;
+            for (int y:implications[slot(x)]) denied[slot(-y)]=0;
         }
     }
     bool force(int x) {
@@ -273,6 +326,7 @@ Graph lift(int nv,const Clauses& cs,Clock& clock,std::string& detail,
         if (std::any_of(c->begin(),c->end(),[&](int x){return at[std::abs(x)]>=0;}))
             continue;
         probe.reset();
+        probe.exclude_pairs(*c);
         probe.enumerate(*c,0);
         int size=probe.labels;
         if (size>64 || (k<=6 && size>(1<<(k-1)))) continue;
@@ -361,6 +415,7 @@ Graph lift(int nv,const Clauses& cs,Clock& clock,std::string& detail,
            " inferred="+std::to_string(dependent)+" words="+std::to_string(words)+
            " singles="+std::to_string(singles)+" joins="+std::to_string(factor.pairs.size())+
            " first="+std::to_string(factor.witnesses);
+    if (probe.extra) detail+=" exclusions="+std::to_string(probe.extra);
     // A weak match should not consume the portfolio budget on a generic
     // Boolean core. Put a smaller local limit on speculative searches.
     if (singles || !higher.empty())

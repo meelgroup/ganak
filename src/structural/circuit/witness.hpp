@@ -200,7 +200,7 @@ struct Expressions {
         for (int v:p.free) if (refs[v]) inputs.push_back(v);
         std::vector<bool> hidden(inputs.size());
         Prices costs;
-        cut::Diagram d(budget,int(inputs.size()),1500000,2500000);
+        cut::Diagram d(budget,int(inputs.size()),2100000,4000000);
         V edge(nodes.size(),-1);
         for (unsigned i=0;i<inputs.size();++i) {
             edge[inputs[i]]=d.variable(i);
@@ -212,11 +212,18 @@ struct Expressions {
             need(edge[abs(x)]>=0);
             return edge[abs(x)]^(x<0);
         };
+        size_t collect=650000;
         for (int i=one+1;i<int(nodes.size());++i) if (refs[i]) {
             int e=1;
             for (int x:nodes[i]) {
-                e=d.land(e,get(x));
-                if (!e) break;
+                if (e) e=d.land(e,get(x));
+                if (!--refs[abs(x)]) edge[abs(x)]=-1;
+                if (d.nodes.size()>=collect) {
+                    edge[i]=e;
+                    d.compact(edge);
+                    collect=d.nodes.size()+500000;
+                    e=edge[i];
+                }
             }
             edge[i]=e;
         }

@@ -57,6 +57,7 @@ THE SOFTWARE.
 #include "petri/count.hpp"
 #include "structural/dispatch.hpp"
 #include "structural/mixed.hpp"
+#include "structural/reach.hpp"
 #include "grouped_sweep.hpp"
 #ifndef GANAK_GENERIC_ONLY
 #include "color_count.hpp"
@@ -1310,6 +1311,17 @@ int main(int argc, char *argv[]) try {
   if (sets || mixed_root || (structural && structural_root)) {
     const auto start=std::chrono::steady_clock::now();
     const auto deadline=start+std::chrono::milliseconds(opts.milliseconds);
+    if (structural_cnt && structural_root && opts.circuit && !cnf.get_num_no_touch() &&
+        (whole_unweighted_cnf || (mixed_root && mode<2))) {
+      std::string report;
+      if (auto z=Structural::reach::solve(cnf,deadline,report); z && (mode || z->get_den()==1)) {
+        verb_print(1,"[structural] counted reachability " << report);
+        Ganak counter(conf,fg);
+        if (mode==0) run_weighted_counter(counter,cnf,start_time,&z->get_num());
+        else run_weighted_counter(counter,cnf,start_time,nullptr,&*z);
+        return 0;
+      }
+    }
     auto input=Structural::RootFormula::read(cnf,sets || mixed_root,structural && structural_root,deadline);
     if (input && sets) {
       Petri::Stats stats;

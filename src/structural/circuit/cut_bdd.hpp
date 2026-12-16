@@ -85,6 +85,34 @@ public:
         need(levels>=0 && levels<=2048);
         nodes.push_back({levels, 0, 0});
     }
+    // Between operations, reclaim every node unreachable from the
+    // caller's live edges. Parent IDs follow child IDs. Renumber in
+    // that order and preserve the complement bit on every reference.
+    void compact(Vec& edges) {
+        need(suffix.empty());
+        Vec remap(nodes.size(),0);
+        for (int e:edges) if (e>1) remap[e/2]=1;
+        for (size_t i=nodes.size();i-- > 1;) if (remap[i]) {
+            remap[nodes[i].low/2]=1;
+            remap[nodes[i].high/2]=1;
+        }
+        remap[0]=0;
+        cache.clear();
+        table.clear();
+        auto fix=[&](int e){return remap[e/2]^(e&1);};
+        size_t used=1;
+        for (size_t i=1;i<nodes.size();++i) if (remap[i]) {
+            budget.add();
+            auto node=nodes[i];
+            node.low=fix(node.low);
+            node.high=fix(node.high);
+            remap[i]=int(2*used);
+            nodes[used++]=node;
+            table.emplace(node,remap[i]);
+        }
+        nodes.resize(used);
+        for (auto& e:edges) if (e>=0) e=fix(e);
+    }
     int exists(int edge,const std::vector<bool>& hidden) {
         need(hidden.size()==size_t(nodes.front().level));
         // Quantification does not commute with complementation. Cache each

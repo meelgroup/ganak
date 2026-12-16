@@ -424,7 +424,7 @@ void add_ganak_options()
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--structural", structural_cnt, "Try bounded structural counters in exact integer, rational and complex modes. The set counter has its own switch");
-    add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for ordinary MC");
+    add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for exact counting");
     add_arg("--structroot", structural_root, "Try structural counters at the root before simplification (0 disables root only)");
     add_arg("--structresms", structural_resms, "Additional total ms per counter for structural residuals on cache misses (0 disables)");
     add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms including clause intake and set systems, 0 disables");
@@ -578,20 +578,47 @@ static bool can_factor_input(const ArjunNS::SimplifiedCNF& f) {
 static void compact_unused(ArjunNS::SimplifiedCNF& f) {
   const uint32_t n=f.nVars();
   // Small formulas already recover their free variables in the dispatcher.
-  if (n<4096 || f.get_clauses().empty() || !can_factor_input(f)) return;
+  if (n<4096 || f.get_clauses().empty() || !structural_cnt || !structural_root ||
+      !structural_factor || structural_opts.milliseconds<=0 || mode<0 || mode>2 ||
+      (mode==0 && f.get_weighted()) || !conf.compile_fname.empty() ||
+      !debug_arjun_cnf.empty() || f.get_num_no_touch() || f.get_num_quant_blocks() ||
+      !f.get_red_clauses().empty()) return;
   std::vector<uint32_t> remap(n,UINT32_MAX);
   for (const auto& c:f.get_clauses()) for (auto x:c) remap[x.var()]=0;
   uint32_t used=0;
   for (auto& x:remap) if (x==0) x=used++;
   if (!used || n-used < n/16) return;
-  std::vector<uint32_t> vars;
-  vars.reserve(used);
-  for (uint32_t i=0;i<n;++i) if (remap[i]!=UINT32_MAX) vars.push_back(i);
-  mpz_class extra=mpz_class(1)<<(n-used);
+  std::vector<uint32_t> vars,opt,erase;
+  vars.reserve(std::min<size_t>(used,f.get_sampl_vars().size()));
+  uint32_t unpriced=0;
+  auto extra=f.get_multiplier_weight()->dup();
+  for (uint32_t v:f.get_sampl_vars()) {
+    if (remap[v]!=UINT32_MAX) { vars.push_back(v); continue; }
+    // A visible free variable contributes the sum of its literal prices.
+    // A hidden free variable has a witness for either value and costs 1.
+    const auto it=f.get_weights().find(v);
+    if (it==f.get_weights().end()) { ++unpriced; continue; }
+    auto sum=it->second.pos->dup();
+    *sum+=*it->second.neg;
+    *extra*=*sum;
+    erase.push_back(v);
+  }
+  for (uint32_t v:f.get_opt_sampl_vars()) if (remap[v]!=UINT32_MAX) opt.push_back(v);
+  // A separately priced optional variable has a different contract.
+  size_t unused_weights=0;
+  for (const auto& w:f.get_weights()) unused_weights+=remap[w.first]==UINT32_MAX;
+  if (unused_weights!=erase.size()) return;
+  if (unpriced) {
+    mpz_class power=mpz_class(1)<<unpriced;
+    if (mode==0) *extra*=ArjunNS::FMpz(power);
+    else if (mode==1) *extra*=ArjunNS::FMpq(power);
+    else *extra*=ArjunNS::FComplex(mpq_class(power),mpq_class(0));
+  }
+  for (auto v:erase) f.unset_var_weight(v);
   f.set_sampl_vars(vars,true);
-  f.set_opt_sampl_vars(vars);
+  f.set_opt_sampl_vars(opt);
   f.renumber_vars(remap,used);
-  *f.get_multiplier_weight()*=ArjunNS::FMpz(extra);
+  f.set_multiplier_weight(extra);
   verb_print(1,"[compact] removed " << (n-used) << " unused variables, active " << used);
 }
 

@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 
-def network(size, edges, positive, disconnected=False):
+def network(size, edges, positive, disconnected=False, ports=None):
     # A Boolean recurrence plus a certificate of progress. Build both
     # comparisons directly as disjunctions of first-difference terms.
     width = (size - 1).bit_length()
@@ -74,6 +74,8 @@ def network(size, edges, positive, disconnected=False):
         disjunction(support, r[i])
         rows.append([-r[i], seed] + witness)
     rows.append([r[-1] if positive else -r[-1]])
+    if ports is not None:
+        ports.extend([r, rank])
     return top, rows
 
 

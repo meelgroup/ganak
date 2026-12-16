@@ -210,7 +210,36 @@ static void projected() {
     }
 }
 
+static void budgets() {
+    // Disjoint eight-cliques are immediately contradictory with four
+    // labels. Only the dense, fully matched system can use a longer limit.
+    const int n=64;
+    Weights w(2*n,{1,1});
+    w[0]={-2,3};
+    auto trial=[&](bool sparse,bool broken,bool extension) {
+        Clauses cs;
+        for (int i=1;i<=n;++i) for (int j=i+1;j<=n;++j) {
+            if ((i-1)/8!=(j-1)/8) continue;
+            if (sparse && i>8 && j!=i+1) continue;
+            for (int a:{1,-1}) for (int b:{1,-1}) {
+                if (broken && i==1 && j==2 && a>0 && b>0) continue;
+                cs.push_back({i*a,(i+n)*b,j*a,(j+n)*b});
+            }
+        }
+        auto end=steady_clock::now()+seconds(1);
+        std::string info;
+        auto found=finite_weighted(2*n,cs,w,end,info,extension?end+seconds(1):Deadline{});
+        check(found && *found==0);
+        check((info.find("extended")!=std::string::npos)==(extension && !sparse && !broken));
+    };
+    trial(false,false,true);
+    trial(true,false,true);
+    trial(false,true,true);
+    trial(false,false,false);
+}
+
 int main() {
+    budgets();
     projected();
     image_sums();
     overflow();
@@ -346,5 +375,5 @@ int main() {
         answer*=std::accumulate(row.back().begin(),row.back().end(),mpz_class(0));
         test(cs,w,mpq_class(answer));
     }
-    std::cout<<"500 signed rational truth tables, 3 weighted cycles, 4 dense products 96 label symmetry checks and 54 projections passed\n";
+    std::cout<<"500 signed rational truth tables, 3 weighted cycles, 4 dense products, 96 label symmetry checks, 54 projections and 4 budget checks passed\n";
 }

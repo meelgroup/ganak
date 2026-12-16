@@ -30,6 +30,7 @@ struct Network {
     std::vector<Gate> gates;
     std::vector<const V*> residual;
     std::vector<Vertex> nodes{{0,0,{},{},{}}};
+    V forced;
     V vertex,bit_owner,bit_pos,pin,owner,arm,order;
     std::vector<Arc> edges;
     DisjointSets components;
@@ -191,8 +192,9 @@ struct Network {
     V disjunction(int x) const {
         auto& g=gates[abs(x)];
         need(g.out && (g.out==-x || g.in.size()==1));
-        V args=g.in;
-        if(g.out==-x)for(int& a:args)a=-a;
+        V args;
+        args.reserve(g.in.size());
+        for(int a:g.in)args.push_back(g.out==-x?-a:a);
         return args;
     }
     int input(int x) const {
@@ -322,6 +324,7 @@ struct Proof {
         if(count==(1<<bits))small=1;
         gt=d.land(gt,guard);
         int r=a.variable(0),q=a.variable(1);
+        V candidates;
         auto evaluate=[&](auto& self,int v)->Value {
             if(stamp[v]==i)return memo[v];
             Value f;
@@ -367,6 +370,8 @@ struct Proof {
                     if(f.pair==succ || f.pair==(succ^1))f.row=next(f.arc)^(f.pair!=succ);
                 }
             }
+            if(!net.forced.empty() && f.row>=0 && net.owner[v]==i && net.gates[v].out)
+                candidates.push_back(v);
             stamp[v]=i;return memo[v]=f;
         };
         int actual=1;
@@ -395,6 +400,20 @@ struct Proof {
         // Additional range constraints are admissible if they cannot
         // remove any shortest distance within this connected component.
         need(a.land(actual,expected^1)==0 && a.land(a.land(expected,small),actual^1)==0);
+
+        // A guarded successor is lower. A lower neighbour implies a
+        // positive local rank, hence reached and not a seed. Use these
+        // necessary conditions only after the universal proof above.
+        // This collapses priced gates that otherwise span several arcs.
+        if(!candidates.empty()) {
+            int premise=a.land(actual,a.land(any,inner^1)^1);
+            for(int j=degree;j>=1;--j)premise=a.land(premise,a.land(next(j),less(j)^1)^1);
+            for(int v:candidates) {
+                int diff=a.combine(memo[v].row,inner,true);
+                if(!a.land(premise,diff))net.forced[v]=i;
+                else if(!a.land(premise,diff^1))net.forced[v]=-i;
+            }
+        }
     }
 };
 
@@ -518,10 +537,12 @@ inline mpz_class count(Network& net,const std::vector<Weights>& weights) {
 }
 
 
+#include "reach_distance.hpp"
+
 // A sampled alias of a switch determines the switch, including under
 // complementation. Other wires may be sampled only when all independent
 // inputs are visible, so their unique extensions introduce no multiplicity.
-mpq_class evaluate(Network& net, const ArjunNS::SimplifiedCNF& cnf) {
+mpq_class evaluate(Network& net, const ArjunNS::SimplifiedCNF& cnf, std::string& detail) {
     std::vector<bool> show(net.n+1),visible(net.n+1);
     bool internal=false;
     for(auto raw:cnf.get_sampl_vars()) {
@@ -531,6 +552,42 @@ mpq_class evaluate(Network& net, const ArjunNS::SimplifiedCNF& cnf) {
         int x=abs(net.follow(v));
         if(net.gates[x].out || net.bit_owner[x])internal=true;
         else visible[x]=true;
+    }
+
+    bool distance=false;
+    for(auto& [raw,pair]:cnf.get_weights()) {
+        need(raw<unsigned(net.n));
+        int x=std::abs(net.follow(int(raw)+1));
+        if((net.gates[x].out && net.vertex[x]!=net.target) || net.bit_owner[x]) {
+            auto* neg=dynamic_cast<const ArjunNS::FMpq*>(pair.neg.get());
+            auto* pos=dynamic_cast<const ArjunNS::FMpq*>(pair.pos.get());
+            need(neg && pos);
+            if(neg->val!=pos->val)distance=true;
+        }
+    }
+    if(distance) {
+        need(net.nodes.size()<=512 && !net.forced.empty());
+        for(int v=1;v<=net.n;++v)if(!visible[v] && !net.gates[v].out && !net.bit_owner[v] && !net.pin[v])
+            need(false);
+        distance_dp::Costs costs(net.n);
+        size_t volume=0;
+        for(auto& [raw,pair]:cnf.get_weights()) {
+            auto* neg=dynamic_cast<const ArjunNS::FMpq*>(pair.neg.get());
+            auto* pos=dynamic_cast<const ArjunNS::FMpq*>(pair.pos.get());
+            need(neg && pos);
+            const auto& a=neg->val;
+            const auto& b=pos->val;
+            if(a==1 && b==1)continue;
+            need(show[raw+1]);
+            volume+=mpz_sizeinbase(a.get_num_mpz_t(),2)+mpz_sizeinbase(a.get_den_mpz_t(),2)
+                   +mpz_sizeinbase(b.get_num_mpz_t(),2)+mpz_sizeinbase(b.get_den_mpz_t(),2);
+            need(volume<=1800000);
+            costs.price(int(raw)+1,a,b);
+        }
+        distance_dp::RankPricing engine(net,costs);
+        auto answer=engine.run();
+        detail+=" distance width "+std::to_string(engine.width);
+        return answer;
     }
 
     std::vector<Weights> weights(net.n+1,{1,1});
@@ -612,11 +669,12 @@ std::optional<mpq_class> solve(const ArjunNS::SimplifiedCNF& cnf, Deadline end, 
     net.parse(clauses);
     net.check_dag();
     net.graph();
+    if(!cnf.get_weights().empty())net.forced.resize(net.n+1);
     Proof proof(net);
     for(int i=1;i<int(net.nodes.size());++i)proof.verify(i);
-    auto result=evaluate(net,cnf);
-    time.check();
     detail="vertices "+std::to_string(net.nodes.size()-1)+" edges "+std::to_string(net.edges.size());
+    auto result=evaluate(net,cnf,detail);
+    time.check();
     return result;
 } catch(const circuit::Miss&) { return {}; }
   catch(const circuit::Limit&) { return {}; }

@@ -1307,7 +1307,8 @@ int main(int argc, char *argv[]) try {
   const bool mixed_root=structural_cnt && structural_root && opts.milliseconds>0 &&
       conf.compile_fname.empty() && debug_arjun_cnf.empty() && !cnf.get_num_quant_blocks() &&
       !cnf.get_num_no_touch() && cnf.get_red_clauses().empty() &&
-      ((mode==0 && cnf.get_projected() && !cnf.get_weighted()) || mode==1 || mode==2);
+      ((mode==0 && !cnf.get_weighted() &&
+          (cnf.get_projected() || cnf.get_sampl_vars().size()<cnf.nVars())) || mode==1 || mode==2);
   if (sets || mixed_root || (structural && structural_root)) {
     const auto start=std::chrono::steady_clock::now();
     const auto deadline=start+std::chrono::milliseconds(opts.milliseconds);

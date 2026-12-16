@@ -122,6 +122,7 @@ add_executable(ganak-bin main.cpp
     structural/dispatch.cpp
     structural/mixed.cpp
     structural/reach.cpp
+    structural/projected_domains.cpp
     structural/finite/count.cpp
     structural/guarded/count.cpp
     structural/affine/count.cpp

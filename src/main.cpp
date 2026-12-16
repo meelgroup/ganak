@@ -58,6 +58,7 @@ THE SOFTWARE.
 #include "structural/dispatch.hpp"
 #include "structural/mixed.hpp"
 #include "structural/reach.hpp"
+#include "structural/projected_domains.hpp"
 #include "grouped_sweep.hpp"
 #ifndef GANAK_GENERIC_ONLY
 #include "color_count.hpp"
@@ -1344,6 +1345,17 @@ int main(int argc, char *argv[]) try {
       std::string report;
       if (auto z=Structural::reach::solve(cnf,deadline,report); z && (mode || z->get_den()==1)) {
         verb_print(1,"[structural] counted reachability " << report);
+        Ganak counter(conf,fg);
+        if (mode==0) run_weighted_counter(counter,cnf,start_time,&z->get_num());
+        else run_weighted_counter(counter,cnf,start_time,nullptr,&*z);
+        return 0;
+      }
+    }
+    if (mixed_root && mode<2 && opts.finite && std::chrono::steady_clock::now()<deadline) {
+      std::string report;
+      if (auto z=Structural::projected_domains::solve(cnf,deadline,report);
+          z && (mode || z->get_den()==1)) {
+        verb_print(1,"[structural] counted projected domains " << report);
         Ganak counter(conf,fg);
         if (mode==0) run_weighted_counter(counter,cnf,start_time,&z->get_num());
         else run_weighted_counter(counter,cnf,start_time,nullptr,&*z);

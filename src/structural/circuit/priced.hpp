@@ -248,7 +248,7 @@ inline std::optional<std::array<mpq_class,2>> priced(unsigned n,const Clauses& c
         budget.check();
         Collector sum(budget,w);
         sum.prepare(part);
-        functional::Packed(net,part).visit([&](Word bits,auto read){sum.emit(bits,read);});
+        functional::Packed(net,part).visit([&](Word mask,auto read){sum.emit(mask,read);});
         answer*=sum.get();
         if (answer==0) return zero();
     }

@@ -4,7 +4,6 @@
 #include "../truth_table.hpp"
 #include <limits>
 #include <queue>
-#include <type_traits>
 
 // These counters take an unmodified, normalized formula. Projected variables
 // and weights use zero-based vector indices, gate and literal IDs start at 1.
@@ -39,13 +38,13 @@ struct Net {
     const Problem& problem;
     Budget& budget;
     std::vector<Definition> gates;
-    V order, pins, fixed;
+    V order, pins, fixed, residual;
     explicit Net(const Problem& p, Budget& b):problem(p),budget(b),gates(p.n+1) {}
 
     // Remove sink gates, leaving all output pins in place. Every live
     // occurrence must be covered by one cofactor proof. Consequently a
     // source tuple has precisely one extension before applying the pins.
-    void peel() {
+    void peel(bool partial=false) {
         const auto& clauses=problem.clauses;
         std::vector<V> incident(problem.n+1);
         std::vector<bool> live(clauses.size(),true);
@@ -107,7 +106,12 @@ struct Net {
             }
         }
         need(!order.empty());
-        for (int x:degree) need(x==0);
+        // Every unrecovered clause must now be a constraint on source
+        // variables alone. A partial decomposition retains each of them.
+        for (unsigned j=0;j<clauses.size();++j) if (live[j] && clauses[j].size()>1) {
+            need(partial && clauses[j].size()<=truth::inputs_per_word);
+            residual.push_back(j);
+        }
     }
 
     // Factor a pin predicate by exact Cartesian products. Every accepted
@@ -199,6 +203,25 @@ struct Net {
                 gates[v]={std::move(args),table};
                 surviving.push_back(v);
             }
+        }
+        for (int j:residual) {
+            V args;
+            bool satisfied=false;
+            unsigned bad=0;
+            for (int l:problem.clauses[j]) {
+                int v=std::abs(l);
+                need(gates[v].inputs.empty());
+                if (fixed[v]) satisfied|=fixed[v]==l;
+                else {
+                    if (l<0) bad|=1u<<args.size();
+                    args.push_back(v);
+                }
+            }
+            if (satisfied) continue;
+            if (args.empty()) return false;
+            Word ok=truth::valid(unsigned(args.size()))^(Word(1)<<bad);
+            pins.push_back(int(gates.size()));
+            gates.push_back({std::move(args),ok});
         }
         order=pins;
         order.insert(order.end(),surviving.begin(),surviving.end());
@@ -552,7 +575,6 @@ struct Packed {
     const Part& part;
     const int width;
     int output=0;
-    V wires;
     Packed(const Net& model,const Part& p):net(model),part(p),width(int(p.sources.size())) {}
 
     // Wire 0 is false. A low-bit tag negates an edge. A generated wire is
@@ -584,12 +606,11 @@ struct Packed {
         b=gate(ops,width,e,b,false);
         return gate(ops,width,a^1,b^1,false)^1;
     }
-    void compile(bool priced=false) {
-        need(width>=1 && width<=34 && (priced || part.observe.empty()));
+    void compile() {
+        need(width>=1 && width<=34 && part.observe.empty());
         const auto& p=net.problem;
-        for (int v:part.sources) need(p.projected(v) && (priced || !p.asymmetric(v)));
-        wires.assign(net.gates.size(),-1);
-        V usage(width);
+        for (int v:part.sources) need(p.projected(v) && !p.asymmetric(v));
+        V wires(net.gates.size(),-1),usage(width);
         std::vector<Word> support(net.gates.size());
         for (int i=0;i<width;++i) support[part.sources[i]]=Word(1)<<i;
         for (int v:part.gates) {
@@ -631,12 +652,8 @@ struct Packed {
         }
     }
 
-    // Evaluate each live block once. A weighted consumer can read any
-    // requested truth plane after the prefix simplifications.
-    template<class Visitor>
-    Word visit(Visitor emit) {
-        static constexpr bool priced=!std::is_same_v<Visitor,std::nullptr_t>;
-        compile(priced);
+    mpq_class run() {
+        compile();
         static constexpr int k=std::countr_zero(std::tuple_size_v<Plane>)+6;
         int low=std::min(width,k);
         std::vector<Block> memory(1+low+ops.size());
@@ -657,32 +674,16 @@ struct Packed {
             for (const auto& op:ops)
                 index[++id]=gate(reduced,low,map(op.a),map(op.b),op.parity);
             int edge=map(output);
-            if (!edge) continue;
-            if (!priced && edge==1) {sum+=Word(1)<<k;continue;}
+            if (edge<2) {sum+=Word(edge)<<k;continue;}
             id=low;
             for (const auto& op:reduced) execute(op,memory,memory[++id].bits);
             const auto& plane=memory[edge/2].bits;
             Word mask=Word(0)-(edge&1);
-            if constexpr (!priced) {
-                for (Word v:plane) sum+=std::popcount(v^mask);
-            } else {
-                const Word valid=low<6?truth::valid(low):~Word(0);
-                for (int j=0;j<(1<<std::max(0,low-6));++j) {
-                    Word lanes=(plane[j]^mask)&valid;
-                    if (!lanes) continue;
-                    emit(lanes,[&](int v) {
-                        int e=map(wires[v]);
-                        return memory[e/2].bits[j]^(Word(0)-(e&1));
-                    });
-                }
-            }
+            for (Word v:plane) sum+=std::popcount(v^mask);
         }
         // Small formulas repeat equally in all the unused coordinates.
-        return sum>>(k-low);
-    }
-
-    mpq_class run() {
-        mpq_class result=mpz_class(static_cast<unsigned long>(visit(nullptr)));
+        if (width<k) sum>>=k-width;
+        mpq_class result=mpz_class(static_cast<unsigned long>(sum));
         for (int v:part.sources) result*=net.problem.weight(v,false);
         return result;
     }

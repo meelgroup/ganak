@@ -3,6 +3,7 @@
 // assignments of a block of CNF variables to the values of one CSP variable.
 #include "weighted.hpp"
 #include "obligations.hpp"
+#include "positions.hpp"
 #include "relation.hpp"
 #include <algorithm>
 #include <array>
@@ -443,6 +444,7 @@ Graph prepare(unsigned nv,const Clauses& clauses,Clock& clock,
 Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail,
               Deadline extended) {
     detail.clear();
+    if (auto z=positions::Assignment::solve(nv,clauses,nullptr,deadline,detail)) return z->get_num();
     if (auto z=obligations::solve(nv,clauses,nullptr,deadline,detail)) return z->get_num();
     Clock clock{deadline};
     try {
@@ -503,6 +505,7 @@ static std::optional<mpq_class> price(
     Clock clock{end};
     if (weights.size()!=nv && !(show && weights.empty())) return {};
     if (!show) {
+        if (auto z=positions::Assignment::solve(nv,clauses,&weights,end,detail)) return z;
         if (auto z=obligations::solve(nv,clauses,&weights,end,detail)) return z;
     }
     if (show) {

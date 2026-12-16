@@ -687,7 +687,13 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_cms_glob_mult(arjun_cms_glob_mult);
   arjun.set_cms_abs_budget(arjun_cms_abs_budget);
   arjun.set_cms_sweep(arjun_cms_sweep);
-  arjun.set_cms_oracle_dump(arjun_cms_oracle_dump);
+  // Support the Arjun revision in this checkout's flake.lock, too.
+  [](auto& solver) {
+    if constexpr (requires { solver.set_cms_oracle_dump(arjun_cms_oracle_dump); })
+      solver.set_cms_oracle_dump(arjun_cms_oracle_dump);
+    else if (!arjun_cms_oracle_dump.empty())
+      throw std::invalid_argument("--arjunoracledump needs newer Arjun");
+  }(arjun);
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   arjun.standalone_minimize_indep(cnf, iconf, etof_conf.all_indep);
   arjun.set_extend_ccnr(arjun_extend_ccnr);

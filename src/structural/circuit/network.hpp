@@ -3,6 +3,7 @@
 // variable must have a unique value for each retained satisfying assignment.
 #pragma once
 #include "../api.hpp"
+#include "../disjoint_sets.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -80,6 +81,8 @@ struct Network {
       index.emplace(c,int(index.size()));
     }
     std::vector<bool> used(index.size());
+    struct Choice {const V* clause; int id; V outputs;};
+    std::vector<Choice> choices;
     for(const auto& [c,i]:index){
       time.add(c.size());
       if(c.size()<3 || c.size()>12)continue;
@@ -87,18 +90,52 @@ struct Network {
       for(int l:c){parity^=l<0;key.push_back(std::abs(l));}
       std::sort(key.begin(),key.end());
       groups[{key,parity}].push_back(i);
+      V outputs;
       for(int x:c){
-        V args,consumed{i};
-        for(int y:c)if(x!=y){
-          auto it=index.find(V{std::min(-x,-y),std::max(-x,-y)});
-          if(it==index.end())break;
-          args.push_back(-y);consumed.push_back(it->second);
+        bool complete=true;
+        for(int y:c)if(x!=y && !index.count(V{std::min(-x,-y),std::max(-x,-y)})){
+          complete=false;break;
         }
-        if(consumed.size()!=c.size())continue;
-        need(gates.emplace(std::abs(x),Gate{x,args}).second);
-        for(int j:consumed)used[j]=true;
+        if(complete)outputs.push_back(x);
+      }
+      if(!outputs.empty())choices.push_back({&c,i,std::move(outputs)});
+    }
+    // A wide clause can support several complete AND definitions. Orient
+    // them from sinks to sources. A sink occurs in only one remaining
+    // candidate clause, so no remaining gate can depend on its output.
+    // Mark only the chosen definition's clauses. Unused implications
+    // remain in 'other' unless covered by a different exact definition.
+    std::vector<V> incident(n+1);
+    V degree(n+1),queue;
+    for(size_t j=0;j<choices.size();++j)for(int x:*choices[j].clause){
+      incident[std::abs(x)].push_back(int(j));
+      ++degree[std::abs(x)];
+    }
+    for(int x=1;x<=n;++x)if(degree[x]==1)queue.push_back(x);
+    for(size_t j=0;j<queue.size();++j){
+      int v=queue[j];
+      if(!degree[v])continue;
+      for(int pos:incident[v]){
+        const auto& item=choices[pos];
+        if(used[item.id])continue;
+        time.add(item.clause->size());
+        auto it=std::find_if(item.outputs.begin(),item.outputs.end(),
+                             [&](int x){return std::abs(x)==v;});
+        if(it==item.outputs.end())break;
+        const int x=*it;
+        V args;
+        used[item.id]=true;
+        for(int y:*item.clause){
+          if(--degree[std::abs(y)]==1)queue.push_back(std::abs(y));
+          if(x==y)continue;
+          args.push_back(-y);
+          used[index.at(V{std::min(-x,-y),std::max(-x,-y)})]=true;
+        }
+        need(gates.emplace(v,Gate{x,std::move(args)}).second);
+        break;
       }
     }
+    need(gates.size()==choices.size());
     need(!gates.empty());
     for(auto& [key,ids]:groups)if(ids.size()==(size_t(1)<<(key.first.size()-1))){
       Set equation(key.first.begin(),key.first.end());
@@ -206,13 +243,6 @@ struct Network {
     }
     return r;
   }
-};
-struct DSU{
-  V parent;
-  explicit DSU(int n):parent(n+1){std::iota(parent.begin(),parent.end(),0);}
-  int root(int v){while(parent[v]!=v){parent[v]=parent[parent[v]];v=parent[v];}return v;}
-  void join(int v,int u){parent[root(v)]=root(u);}
-  void link(const Set& s){int last=0;for(int v:s)if(v){if(last)join(last,v);last=v;}}
 };
 // Sparse elimination with explicit eligible pivots. A pivot removes one
 // variable and one equation and has exactly one value on every extension.

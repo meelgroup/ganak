@@ -1,4 +1,5 @@
 #include "gates.hpp"
+#include <algorithm>
 #include <cstdlib>
 
 namespace Petri {
@@ -51,7 +52,7 @@ bool fold(int out, Clauses& clauses, const Clauses& occ, std::vector<bool>& touc
 std::optional<Reduced> reduce_or_gates(uint32_t nv, Clauses clauses, const std::vector<bool>& neutral, unsigned max_width) {
     // All literals originate in Arjun's normalized, non-tautological clauses.
     // Keep input CNF and numbering untouched so any decline is reversible.
-    if (max_width>256 || !nv || nv>65536 || clauses.size()>1000000 || neutral.size()!=nv) return {};
+    if (max_width>65536 || !nv || nv>65536 || clauses.size()>1000000 || neutral.size()!=nv) return {};
     for (const auto& c:clauses) {
         if (c.empty() || c.size()>max_width) return {};
         for (int x:c) if (!x || x < -int(nv) || x > int(nv)) return {};
@@ -81,23 +82,11 @@ std::optional<Reduced> reduce_or_gates(uint32_t nv, Clauses clauses, const std::
     if (removed.empty()) return {};
     // Renumber every remaining variable, including unused ones. No existential
     // projection, missing free-variable factor or extra multiplicity.
-    std::vector<int> compact(nv+1), original{0};
-    for (int v=1;v<=int(nv);++v) if (!eliminated[v]) {
-        compact[v]=int(original.size());
-        original.push_back(v);
-    }
+    std::vector<int> compact(nv+1);
+    int next=0;
+    for (int v=1;v<=int(nv);++v) if (!eliminated[v]) compact[v]=++next;
     for (auto& cl:clauses) for (int& x:cl)
         x=(x<0 ? -1 : 1)*compact[std::abs(x)];
-    return Reduced{std::move(clauses),std::move(original),std::move(removed)};
+    return Reduced{std::move(clauses),std::move(removed)};
 }
-
-std::optional<Folded> fold_or_gates(uint32_t nv, Clauses clauses, const std::vector<bool>& neutral) {
-    auto reduced=reduce_or_gates(nv,std::move(clauses),neutral);
-    if (!reduced) return {};
-    auto e=recognize(uint32_t(reduced->original.size()-1),reduced->clauses);
-    if (!e) return {};
-    for (int& x:e->literals)
-        x=(x<0 ? -1 : 1)*reduced->original[std::abs(x)];
-    return Folded{std::move(*e),std::move(reduced->removed)};
-}
-}
+} // namespace Petri

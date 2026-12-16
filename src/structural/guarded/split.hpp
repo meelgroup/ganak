@@ -2,6 +2,7 @@
 #pragma once
 #include "core.hpp"
 #include <tuple>
+#include <type_traits>
 // Variable elimination by separating supports incident on a pivot row.
 // The outside traversal and local sums use bit-sliced binary counters.
 // Keep integer bounds explicit. Every rejected plan returns no result.
@@ -17,16 +18,16 @@ inline U compress(Mask s, Mask domain) {
   }
   return out;
 }
-struct Bits {
-  U a=0,b=0,c=0;
-  Bits plus(U s)const{
+template<typename T> struct Profile {
+  T a=0,b=0,c=0;
+  Profile plus(T s)const{
     return {a^s,b^(a&s),c^(a&b&s)};
   }
-  Bits plus(Bits t)const{
-    U x=a&t.a;
+  Profile plus(Profile t)const{
+    T x=a&t.a;
     return {a^t.a,b^t.b^x,c^t.c^((b&t.b)|(x&(b^t.b)))};
   }
-  U covered()const{return a|b|c;}
+  T covered()const{return a|b|c;}
   template<unsigned K>
   I exponent_key()const{
     I e=0;
@@ -36,6 +37,38 @@ struct Bits {
     if constexpr(K>=5)e+=I(std::popcount(c&~b&a))<<18;
     if constexpr(K>=6)e+=I(std::popcount(c&b&~a))<<24;
     return e;
+  }
+};
+using Bits=Profile<U>;
+
+// For a larger separator retain one more 64-bit limb in the local
+// product and the outer accumulated sums. Both have explicit bounds.
+struct Triple {
+  U a=0,b=0,c=0;
+  explicit operator bool()const{return a||b||c;}
+  void multiply(U n){
+    U128 x=U128(a)*n;
+    a=U(x);x=U128(b)*n+(x>>64);
+    b=U(x);c=c*n+U(x>>64);
+  }
+  void add(Triple t){
+    U128 x=U128(a)+t.a;
+    a=U(x);x=U128(b)+t.b+(x>>64);
+    b=U(x);c+=t.c+U(x>>64);
+  }
+};
+struct LargeSum {
+  U a=0,b=0,c=0,d=0;
+  void add(Triple t,U n){
+    U128 x=U128(t.a)*n+a;
+    a=U(x);x=U128(t.b)*n+b+(x>>64);
+    b=U(x);x=U128(t.c)*n+c+(x>>64);
+    c=U(x);d+=U(x>>64);
+  }
+  mpz_class as_integer()const{
+    U w[4]{a,b,c,d};mpz_class z;
+    mpz_import(z.get_mpz_t(),4,-1,sizeof(U),0,0,w);
+    return z;
   }
 };
 // Sum of products with three limbs. An input bound checked before visiting
@@ -56,12 +89,15 @@ struct Sum {
     return z;
   }
 };
-struct Buckets {
-  struct Bin {Sum sum; I code=~I(0);};
+template<bool wide> struct Buckets {
+  using SumType=std::conditional_t<wide,LargeSum,Sum>;
+  static constexpr unsigned shift=wide?8:6;
+  struct Bin {SumType sum; I code=~I(0);};
   std::vector<Bin> table;
   I used=0;
-  Buckets():table(4096){}
-  inline Sum& get(I key){
+  Clock timer;
+  explicit Buckets(Clock c):table(4096),timer(c){}
+  inline SumType& get(I key){
     I mask=I(table.size())-1;
     I at=((key*2654435761u)>>(32-std::countr_zero(I(table.size()))));
     while(true){
@@ -69,11 +105,15 @@ struct Buckets {
       if(bin.code==key) return bin.sum;
       if(bin.code==~I(0)){
         if(2*used>=table.size()){
-          need(table.size()<1u<<21,"bucket limit");
-          auto old=std::move(table);
-          table.assign(2*old.size(),{});
+          need(table.size()<(1u<<(wide?23:21)),"bucket limit");
+          std::vector<Bin> old;
+          old.swap(table);
+          timer.grow(table,2*old.size());
           used=0;
-          for(const auto &entry:old)if(entry.code!=~I(0))get(entry.code)=entry.sum;
+          for(size_t i=0;i<old.size();++i){
+            if(!(i&4095))timer.check();
+            if(old[i].code!=~I(0))get(old[i].code)=old[i].sum;
+          }
           return get(key);
         }
         ++used;bin.code=key;
@@ -84,12 +124,15 @@ struct Buckets {
   }
   mpz_class finish() const {
     mpz_class ans=0;
-    for(const auto &entry:table)if(entry.code!=~I(0)){
+    for(size_t i=0;i<table.size();++i){
+      if(!(i&4095))timer.check();
+      const auto& entry=table[i];
+      if(entry.code==~I(0))continue;
       auto t=entry.sum.as_integer();
       I code=entry.code;
-      for(unsigned j=2;code;++j,code>>=6){
+      for(unsigned j=2;code;++j,code>>=shift){
         mpz_class p;
-        mpz_ui_pow_ui(p.get_mpz_t(),(1ul<<j)-1,code&63);
+        mpz_ui_pow_ui(p.get_mpz_t(),(1ul<<j)-1,code&((1u<<shift)-1));
         t*=p;
       }
       ans+=t;
@@ -97,8 +140,8 @@ struct Buckets {
     return ans;
   }
 };
-struct Item {
-  U outside,local;
+template<typename T> struct Entry {
+  T outside;U local;
   U h;
   I projection,capacity;
 };
@@ -109,22 +152,41 @@ inline mpz_class power(U a,unsigned k) {
   mpz_pow_ui(z.get_mpz_t(),z.get_mpz_t(),k);
   return z;
 }
-class Counter {
+template<bool wide> class Engine {
+  using Local=std::conditional_t<wide,Triple,U128>;
+  using Outer=std::conditional_t<wide,Mask,U>;
+  using Item=Entry<Outer>;
+  using Outside=Profile<Outer>;
+  std::array<Mask,8> planes{};
+  unsigned nplanes=0;
+  // A row class of multiplicity m contributes m copies of the exponent.
+  unsigned expanded(Mask x)const{
+    if constexpr(!wide)return pc(x);
+    unsigned n=0;
+    for(unsigned j=0;j<nplanes;++j)n+=pc(x&planes[j])<<j;
+    return n;
+  }
+  I key(Outside x)const{
+    if constexpr(!wide)return x.template exponent_key<6>();
+    else return expanded(x.b&~x.a&~x.c) | (expanded(x.b&x.a&~x.c)<<8) |
+         (expanded(x.c&~x.b&~x.a)<<16) | (expanded(x.c&~x.b&x.a)<<24);
+  }
+  std::array<unsigned,8> chunk{};
   const Clock &timer;
   std::vector<Item> A,B;
   std::vector<Term> terms;
   unsigned k,nw,nv,pivot;
-  U W,V,h_a=0,h_b=0,h_max=0;
+  Outer V;U W,h_a=0,h_b=0,h_max=0;
   unsigned a_bound=0,b_bound=0;
   I radix=0;
-  std::array<std::vector<I>,64> candidates;
+  std::array<std::vector<I>,wide?128:64> candidates;
   std::array<std::array<U128,64>,8> powers{};
-  std::vector<U128> memo;
+  std::vector<Local> memo;
   std::vector<I> stamp;
   I epoch=0;
   U ticks=0;
 
-  Buckets buckets;
+  Buckets<wide> buckets;
   void check(U units=1) {
     if((ticks+=units)>65536){ticks=0;timer.check();}
   }
@@ -143,42 +205,117 @@ class Counter {
       build(left-1,i,r,profile.plus(A[i].local),(weight/r)*A[i].h);
     }
   }
-  U128 local(Bits b,I idx) {
+  Local local(Bits b,I idx) {
     if(stamp[idx]==epoch)return memo[idx];
 
     stamp[idx]=epoch;
-    U128 total=0;
+    Local total{};
+    size_t visited=0;
     for(const auto &t:terms) {
+      if(!(++visited&16383))timer.check();
       auto x=b.plus(t.profile);
       if(x.covered()!=W) continue;
-      U128 w=t.weight;
-      I key=x.exponent_key<6>();
-      for(unsigned j=2;key!=0;++j,key>>=6)
-        w*=powers[j][key&63];
-      if(k==7)w*=powers[7][std::popcount(x.a&x.b&x.c)];
-      total+=w;
+      I code=x.exponent_key<6>();
+      if constexpr(wide){
+        Triple w{t.weight};
+        for(unsigned j=2;code;++j,code>>=6){
+          unsigned n=code&63;
+          while(n>chunk[j]){w.multiply(U(powers[j][chunk[j]]));n-=chunk[j];}
+          if(n)w.multiply(U(powers[j][n]));
+        }
+        total.add(w);
+      }else{
+        U128 w=t.weight;
+        for(unsigned j=2;code;++j,code>>=6)w*=powers[j][code&63];
+        if(k==7)w*=powers[7][std::popcount(x.a&x.b&x.c)];
+        total+=w;
+      }
     }
 
     check(terms.size());
     memo[idx]=total;
     return total;
   }
+  // After all outside rows are covered, the last three choices have no
+  // feasibility test. The packed exponent key is additive per row modulo
+  // 2^32. Expand each row's contribution in the three Boolean membership
+  // bits. Singleton and pair terms can be tabulated once. Only the cubic
+  // difference on the three-way intersection remains in the inner loop.
+  void tail(I start,unsigned repeated,Outside out,Bits inner,U weight){
+    const I n=I(B.size())-start;
+    std::vector<Item> items(B.begin()+start,B.end());
+    std::vector<I> freq(radix);
+    for(const auto& b:items)++freq[b.projection];
+    // Keep the boundary item first for repetitions in the fixed prefix.
+    // Remaining supports may be put in any fixed order for this suffix.
+    std::sort(items.begin()+1,items.end(),[&](const auto& a,const auto& b){
+      return std::tie(freq[a.projection],a.projection,a.outside)<
+             std::tie(freq[b.projection],b.projection,b.outside);
+    });
+    const I base=key(out);
+    std::vector<I> one(n),pairs,end(n);
+    timer.grow(pairs,size_t(n)*n);
+    for(I i=n;i--;){
+      one[i]=key(out.plus(items[i].outside))-base;
+      end[i]=(i+1<n && items[i].projection==items[i+1].projection)?end[i+1]:i+1;
+    }
+    for(I i=0;i<n;++i){
+      check(n);
+      const auto a=out.plus(items[i].outside);
+      for(I j=i;j<n;++j)pairs[i*n+j]=key(a.plus(items[j].outside))-base-one[i]-one[j];
+    }
+    std::array<I,128> cube{};
+    for(Outer bits=V;bits;bits&=bits-1){
+      Outer bit=bits&-bits;
+      auto a=out.plus(bit),b=a.plus(bit),c=b.plus(bit);
+      cube[first(bit)]=key(c)-3*key(b)+3*key(a)-base;
+    }
+    for(I i=0;i<n;++i){
+      const I rep_i=i?1:repeated+1;
+      const U wi=(weight/rep_i)*items[i].h;
+      const Bits ai=inner.plus(items[i].local);
+      for(I j=i;j<n;++j){
+        check(n-j);
+        const I rep_j=i==j?rep_i+1:1;
+        const U wj=(wi/rep_j)*items[j].h;
+        const Bits aj=ai.plus(items[j].local);
+        const I pre=(items[i].projection*radix+items[j].projection)*radix;
+        const auto *a=pairs.data()+i*n,*b=pairs.data()+j*n;
+        const I fixed=base+one[i]+one[j]+a[j];
+        const Outer both=items[i].outside&items[j].outside;
+        for(I at=j;at<n;at=end[at]){
+          const auto z=local(aj.plus(items[at].local),pre+items[at].projection);
+          if(!z)continue;
+          for(I t=at;t<end[at];++t){
+            I code=fixed+one[t]+a[t]+b[t];
+            for(Outer m=both&items[t].outside;m;m&=m-1)code+=cube[first(m)];
+            U w=(t==j?wj/(rep_j+1):wj)*items[t].h;
+            buckets.get(code).add(z,w);
+          }
+        }
+      }
+    }
+  }
   template<unsigned R>
-  void walk(I start, unsigned repeated, Bits out, Bits inner,U weight,I idx) {
+  void walk(I start, unsigned repeated, Outside out, Bits inner,U weight,I idx) {
     auto u=V&~out.covered();
-    auto need_count=unsigned(std::popcount(u));
-    if constexpr(R==3) { next_epoch();idx=0; }
+    auto need_count=pc(u);
+    if constexpr(R==3) {
+      next_epoch();idx=0;
+      if(!u && B.size()-start>=48 && B.size()-start<=4096)
+        return tail(start,repeated,out,inner,weight);
+    }
     if constexpr(R==1){
       auto visit=[&](I j,U p){
         auto &s=B[j];
-        U128 z=local(inner.plus(s.local),idx*radix+s.projection);
+        Local z=local(inner.plus(s.local),idx*radix+s.projection);
 
         if(!z) return;
         auto y=out.plus(s.outside);
-        buckets.get(y.exponent_key<6>()).add(z,p*s.h);
+        buckets.get(key(y)).add(z,p*s.h);
       };
       if(u) {
-        auto &list=candidates[std::countr_zero(u)];
+        auto &list=candidates[first(u)];
         check(list.size());
         for(auto j:list){
           if(j<start)continue;
@@ -193,13 +330,13 @@ class Counter {
       }
     } else {
       auto hi=I(B.size());
-      for(U v=u;v;v&=v-1)
-        hi=std::min<I>(hi,candidates[std::countr_zero(v)].back()+1);
+      for(Outer v=u;v;v&=v-1)
+        hi=std::min<I>(hi,candidates[first(v)].back()+1);
       check(B.size()-start);
       for(I j=start;j<hi;++j) {
         auto &s=B[j];
         if(R*s.capacity<need_count)break;
-        if(unsigned(std::popcount(u&~s.outside))>(R-1)*s.capacity)continue;
+        if(pc(u&~s.outside)>(R-1)*s.capacity)continue;
         auto m=(j==start)?repeated+1:1;
         const I code=R>3?0:idx*radix+s.projection;
         walk<R-1>(j,m,out.plus(s.outside),inner.plus(s.local),(weight/m)*s.h,code);
@@ -211,12 +348,11 @@ class Counter {
     if(Bn>=k || nv>Bn*B.front().capacity)return 0;
     const unsigned An=k-Bn;
     const U mult=choose(k,Bn);
-    // Allow at most a 128-bit local sum, a 64-bit outer prefactor, and
-    // a 192-bit subtotal before multiplying by outside witness counts.
+    // Prove all local, outer and bucket accumulator widths.
     const mpz_class zmax=power(h_a,An)<<(An*a_bound+Bn*b_bound);
-    need(mpz_sizeinbase(zmax.get_mpz_t(),2)<=128,"local integer bound");
+    need(mpz_sizeinbase(zmax.get_mpz_t(),2)<=(wide?192:128),"local integer bound");
     const mpz_class vmax=zmax*power(h_b,Bn);
-    need(mpz_sizeinbase(vmax.get_mpz_t(),2)<=192,"bucket integer bound");
+    need(mpz_sizeinbase(vmax.get_mpz_t(),2)<=(wide?256:192),"bucket integer bound");
     // Every prefix of length d is <= Bn!/d! times h_b^d by
     // the multinomial identity. The maximum over d is bounded
     // by max(h_b,Bn)^Bn, independently of repeated supports.
@@ -226,7 +362,7 @@ class Counter {
     need(mpz_sizeinbase(tmax.get_mpz_t(),2)<=64,"local term bound");
     terms.clear();
     build(An,0,0,{},factorial(An));
-    buckets=Buckets();
+    buckets=Buckets<wide>(timer);
     next_epoch();
 
     walk<Bn>(0,0,{},{},factorial(Bn),0);
@@ -234,10 +370,22 @@ class Counter {
     return z;
   }
 public:
-  explicit Counter(const Clock &c):timer(c){}
-  mpz_class run(const Input& data) {
+  explicit Engine(const Clock &c):timer(c),buckets(c){}
+  mpz_class run(const Input& data,const std::vector<unsigned>& mult={}) {
+    timer.check();
     k=data.k;
-    need(k>=2 && k<=7 && data.r<=126 && data.r>=2 && data.h.size()<=8192,"split dimensions");
+    need(k>=2 && k<=(wide?6u:7u) && data.r<=(wide?128u:126u) && data.r>=2 && data.h.size()<=8192,"split dimensions");
+    if constexpr(wide){
+      need(mult.size()==data.r,"class dimensions");
+      unsigned physical=0;
+      for(unsigned j=0;j<data.r;++j){
+        need(mult[j] && mult[j]<=255 && (physical+=mult[j])<=255,"row multiplicity");
+        for(unsigned i=0;i<8;++i)if(mult[j]>>i&1){
+          planes[i]|=Mask(1)<<j;
+          nplanes=std::max(nplanes,i+1);
+        }
+      }
+    }
     std::array<Mask,128> neighbors{};
     std::array<unsigned,128> degrees{};
     for(auto [s,h]:data.h){
@@ -247,23 +395,32 @@ public:
     auto best=std::tuple{~0u,~0u,~0u};
     for(unsigned i=0;i<data.r;i++){
       if(!degrees[i])return 0;
-      auto n=pc(neighbors[i]);
-      if(n<64 && n<data.r && data.r-n<64)
+      auto n=expanded(neighbors[i]);
+      if(n<64 && pc(neighbors[i])<data.r && (wide||data.r-n<64))
         best=std::min(best,std::tuple{degrees[i],n,i});
     }
     pivot=std::get<2>(best);
     need(pivot<data.r,"no low-width pivot");
     auto w=neighbors[pivot],v=ones(data.r)^w;
-    nw=pc(w);nv=pc(v);W=U(ones(nw));V=U(ones(nv));
+    nw=expanded(w);nv=pc(v);W=U(ones(nw));V=wide?v:ones(nv);
     std::map<U,I> ids;
     for(auto [s,h]:data.h){
-      auto x=compress(s,v),y=compress(s,w);
+      Outer x;U y=0;
+      if constexpr(wide){
+        x=s&v;
+        unsigned at=0;
+        for(Mask t=w;t;t&=t-1){
+          unsigned n=mult[first(t)];
+          if(t&s&-t)y|=U(ones(n))<<at;
+          at+=n;
+        }
+      }else{x=compress(s,v);y=compress(s,w);}
       if((s>>pivot)&1){
         A.push_back({0,y,h,0,0});h_a+=h;
         a_bound=std::max(a_bound,unsigned(std::popcount(y)));
       } else {
         auto [it,_]=ids.try_emplace(y,I(ids.size()));
-        B.push_back({x,y,h,it->second,unsigned(std::popcount(x))});h_b+=h;
+        B.push_back({x,y,h,it->second,pc(x)});h_b+=h;
         b_bound=std::max(b_bound,unsigned(std::popcount(y)));
         h_max=std::max(h_max,h);
       }
@@ -274,16 +431,22 @@ public:
       if(a.projection!=b.projection)return a.projection<b.projection;
       return a.outside>b.outside;
     });
-    for(I i=0;i<B.size();i++)for(U s=B[i].outside;s;s&=s-1)
-      candidates[std::countr_zero(s)].push_back(i);
-    for(unsigned i=0;i<nv;i++) if(candidates[i].empty())return 0;
+    for(I i=0;i<B.size();i++)for(Outer s=B[i].outside;s;s&=s-1)
+      candidates[first(s)].push_back(i);
+    for(Outer t=V;t;t&=t-1)if(candidates[first(t)].empty())return 0;
     U slots=1;
     for(unsigned j=0;j<std::min(k-1,3u);j++)slots*=radix;
     need(slots<=(1u<<24),"projection table memory");
-    memo.resize(slots);stamp.resize(slots);
+    timer.grow(memo,slots);timer.grow(stamp,slots);
     for(unsigned i=2;i<=k;i++){
       powers[i][0]=1;
-      for(unsigned j=1;j<=nw;j++)powers[i][j]=powers[i][j-1]*((U(1)<<i)-1);
+      for(unsigned j=1;j<=nw;j++){
+        powers[i][j]=powers[i][j-1]*((U(1)<<i)-1);
+        if constexpr(wide){
+          if(powers[i][j]>~U(0))break;
+          chunk[i]=j;
+        }
+      }
     }
     mpz_class answer=0;
     answer+=group<1>();
@@ -291,9 +454,11 @@ public:
     answer+=group<3>();
     answer+=group<4>();
     answer+=group<5>();
-    answer+=group<6>();
+    if constexpr(!wide)answer+=group<6>();
     timer.check();
     return answer;
   }
 };
+using Counter=Engine<false>;
+using Wide=Engine<true>;
 }

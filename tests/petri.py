@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as d:
     dest=Path(d)/'dnnf.out'
     case('base',6,base,True)
     case('unsat',6,[[1],[4]]+base[2:],True)
-    case('fold',7,gate,True)
+    case('fold',7,gate)  # Petri or a structural route
     case('neutral-weighted-aux',7,gate,True,{1:'0.3',-1:'0.7',7:'0.4',-7:'0.4'},7)
     case('asymmetric-aux',7,gate,False,{7:'0.7',-7:'0.3'})
     case('flipped-negative-weight-literal',6,base,True,{-3:'0.375'})
@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as d:
     case('compile',6,base,False,compile=True)
     case('quantifiers',6,base,False,quant=True)
     case('factor',6,base,True,mult=7)
-    case('missing-conflict',6,base[:-1],False)
+    case('missing-conflict',6,base[:-1])  # Petri or a structural route
     case('extra-clause',6,base+[[1,-5]],False)
     case('one-way-gate',7,gate[:2]+gate[4:],False)
     case('empty-clause',7,gate+[[]],False)

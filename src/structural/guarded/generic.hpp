@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "split.hpp"
+#include "../truth_table.hpp"
+#include "../disjoint_sets.hpp"
 #include <numeric>
 #include <set>
 namespace Structural::witness::generic {
@@ -15,15 +17,6 @@ struct System {
   std::map<Hist,unsigned> types;
   mpz_class independent=1;
 };
-struct Partition {
-  std::vector<unsigned> parent;
-  explicit Partition(unsigned n):parent(n+1){std::iota(parent.begin(),parent.end(),0);}
-  unsigned root(unsigned x){
-    while(parent[x]!=x){parent[x]=parent[parent[x]];x=parent[x];}
-    return x;
-  }
-  void link(unsigned x,unsigned y){parent[root(x)]=root(y);}
-};
 struct Guard {
   int active; // local selector slot or -1 for unconditional CNF clauses
   Clause terms;
@@ -33,12 +26,6 @@ struct Part {
   std::vector<unsigned> rows;
   std::vector<Guard> guards;
 };
-inline U truth(unsigned var,unsigned base){
-  constexpr U pattern[6]={0xAAAAAAAAAAAAAAAAULL,0xCCCCCCCCCCCCCCCCULL,
-    0xF0F0F0F0F0F0F0F0ULL,0xFF00FF00FF00FF00ULL,0xFFFF0000FFFF0000ULL,0xFFFFFFFF00000000ULL};
-  if(var<6) return pattern[var];
-  return -U((base>>var)&1);
-}
 // Arbitrary local constraints, with implication guards allowing optional
 // private witnesses. Enumerate 64 assignments per word. No assumption of
 // pair variables, literal signs, uniform block width or row duplication.
@@ -58,14 +45,10 @@ inline Hist enumerate(const Part& p,const Clock &timer,U &cost){
   for(unsigned base=0;base<count;base+=64){
     if(!(base&16383)){timer.check();need(h.size()<=250000,"support count");}
     if((ticks+=word_work)>=1048576){ticks=0;timer.check();}
-    U valid=count<64?(U(1)<<count)-1:~U(0);
+    U valid=truth::valid(n);
     std::fill(active.begin(),active.end(),valid);
     for(const auto &g:p.guards){
-      U sat=0;
-      for(int lit:g.terms) {
-        auto word=truth(std::abs(lit)-1,base);
-        sat|=lit<0?~word:word;
-      }
+      const U sat=truth::clause(g.terms,base);
       if(g.active==-1)valid&=sat;
       else active[g.active]&=sat;
       if(!valid)break;
@@ -80,14 +63,66 @@ inline Hist enumerate(const Part& p,const Clock &timer,U &cost){
   }
   return h;
 }
-// A bridge clause requires at least one active selector literal. Every
-// selector must occur once there, then only with the opposite sign in
-// local clauses containing no other selector. The threshold affects
-// detection only. All occurrences are checked after choosing bridges.
 struct Layout {
   unsigned rows;
   std::map<unsigned,Part> parts;
 };
+// A cut proposes clauses to remove when discovering connected components.
+// Recheck every clause afterwards. A selected clause may still be local.
+// Each crossing row gets one fragment per incident component. Coverage
+// uses that disjunction directly. Inclusion-exclusion conditions on its
+// failure, a conjunction of negated literals with the same row number.
+enum class Fragment { satisfied, violated };
+struct CutLimits {
+  unsigned rows, blocks, width;
+  Fragment event;
+};
+template<class Selected,class Charge>
+Layout separate(const CNF& cnf,CutLimits limit,Selected selected,Charge charge){
+  DisjointSets part(cnf.n+1);
+  for(size_t j=0;j<cnf.cls.size();++j)if(!selected(j)){
+    const auto& c=cnf.cls[j];
+    charge(c.size());
+    for(int t:c)part.join(std::abs(c.front()),std::abs(t));
+  }
+  std::vector<int> slot(cnf.n+1);
+  Layout layout{};
+  for(unsigned v=1;v<=cnf.n;++v){
+    auto& p=layout.parts[part.root(v)];
+    need(layout.parts.size()<=limit.blocks && p.local.size()<limit.width,"cut components");
+    p.local.push_back(v);
+    slot[v]=p.local.size();
+  }
+  need(layout.parts.size()>=2,"uncut");
+  for(const auto& c:cnf.cls){
+    charge(c.size());
+    unsigned head=part.root(std::abs(c.front()));
+    if(std::all_of(c.begin(),c.end(),[&](int t){return part.root(std::abs(t))==head;})){
+      auto& local=layout.parts.at(head).guards.emplace_back(Guard{-1,{}});
+      for(int t:c)local.terms.push_back(t<0?-slot[-t]:slot[t]);
+      continue;
+    }
+    need(layout.rows<limit.rows,"cut rows");
+    for(int t:c){
+      auto& p=layout.parts.at(part.root(std::abs(t)));
+      const int x=t<0?-slot[-t]:slot[t];
+      if(p.rows.empty() || p.rows.back()!=layout.rows){
+        if(limit.event==Fragment::satisfied)p.guards.push_back({int(p.rows.size()),{}});
+        p.rows.push_back(layout.rows);
+      }
+      if(limit.event==Fragment::satisfied)p.guards.back().terms.push_back(x);
+      else p.guards.push_back({int(p.rows.size()-1),{-x}});
+    }
+    ++layout.rows;
+  }
+  need(layout.rows,"no crossing");
+  return layout;
+}
+
+// A bridge clause requires at least one active selector literal. Every
+// selector must occur once there, then only with the opposite sign in
+// local clauses containing no other selector. The threshold affects
+// detection only. All occurrences are checked after choosing bridges.
 inline Layout extract(const CNF& cnf,unsigned threshold=2,const Clock* timer=nullptr) {
   const int n=cnf.n;
   need(n>0 && n<=8192 && !cnf.cls.empty() && cnf.cls.size()<=150000,"CNF dimensions");
@@ -104,7 +139,7 @@ inline Layout extract(const CNF& cnf,unsigned threshold=2,const Clock* timer=nul
   std::vector<int> active(n+1),row(n+1,-1),slot(n+1,-1);
   unsigned rows=0;
   std::vector<bool> bridge;
-  Partition part(n);
+  DisjointSets part(n+1);
   for(auto &c:cnf.cls){
     if(timer && !(++steps&1023))timer->check();
     bool is=std::all_of(c.begin(),c.end(),[&](int t){
@@ -119,7 +154,7 @@ inline Layout extract(const CNF& cnf,unsigned threshold=2,const Clock* timer=nul
       }
       ++rows;
     }else{
-      for(int t:c)part.link(std::abs(c.front()),std::abs(t));
+      for(int t:c)part.join(std::abs(c.front()),std::abs(t));
     }
   }
   need(rows>=1 && rows<=256,"coverage row limit");

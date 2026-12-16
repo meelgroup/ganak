@@ -1,6 +1,7 @@
 // Inclusion-exclusion for ordinary (unweighted, unprojected) set-valued coloring.
 // Include after set_cover_count.hpp. Decoder/caller must certify the whole CNF.
 #pragma once
+#include "set_cover_count.hpp"
 #include <gmpxx.h>
 #include <algorithm>
 #include <array>
@@ -57,9 +58,15 @@ struct Engine {
     std::unordered_map<Word, Word> cache;
     std::vector<std::vector<mpz_class>> binom;
     size_t layer_entries = 0;
-    explicit Engine(TransferStats& s) : stats(s) {}
+    const GanakInt::setcover::Deadline end;
+    Engine(TransferStats& s,GanakInt::setcover::Deadline stop) : stats(s),end(stop) {}
+
+    void check_time() const {
+        require(!GanakInt::setcover::expired(end),"deadline");
+    }
 
     void spend(size_t n) {
+        if ((stats.work>>12)!=((stats.work+n)>>12)) check_time();
         stats.work += n;
         require(stats.work <= 60000000, "transfer work cap");
     }
@@ -67,6 +74,7 @@ struct Engine {
     Word cliques(Word S) {
         if (!S) return 1;
         if (auto h = cache.find(S); h != cache.end()) return h->second;
+        if (!(stats.clique_cache&1023)) check_time();
         require(++stats.clique_cache <= 300000, "clique cache cap");
         int x = std::countr_zero(S);
         Word count = cliques(S ^ bit(x)) + cliques(S & neighbors[x]);
@@ -200,19 +208,23 @@ struct Engine {
 };
 } // namespace transfer_detail
 inline std::optional<mpz_class> transfer(const GanakInt::setcover::Problem& p,
-                                         TransferStats& stats) {
+                                         TransferStats& stats,
+                                         Deadline end=Deadline::max()) {
     stats = {};
     try {
-        transfer_detail::Engine engine(stats);
+        transfer_detail::Engine engine(stats,end);
+        engine.check_time();
         mpz_class ans=engine.run(p);
+        engine.check_time();
         stats.reason="count";
         return ans;
     } catch (const transfer_detail::Declined& e) { stats.reason=e.message; }
       catch (const std::bad_alloc&) { stats.reason="allocation"; }
     return {};
 }
-inline std::optional<mpz_class> transfer(const GanakInt::setcover::Problem& p) {
+inline std::optional<mpz_class> transfer(const GanakInt::setcover::Problem& p,
+                                         Deadline end=Deadline::max()) {
     TransferStats stats;
-    return transfer(p,stats);
+    return transfer(p,stats,end);
 }
 } // namespace Petri

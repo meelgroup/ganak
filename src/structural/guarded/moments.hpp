@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "generic.hpp"
+#include "lanes.hpp"
 
 namespace Structural::witness::mixed {
 using namespace generic;
@@ -8,9 +9,12 @@ using Z=mpz_class;
 using Groups=std::vector<Mask>;
 using I64=int64_t;
 
-inline Groups compress_rows(const std::map<Mask,unsigned>& support,unsigned r){
+inline Groups compress_rows(const std::map<Mask,unsigned>& support,unsigned r,const Clock& timer){
   Groups groups{ones(r)};
+  size_t visits=0;
   for(auto [s,_]:support){
+    if(groups.size()==r)break;
+    if(!(visits++&1023))timer.check();
     const auto n=groups.size();
     for(unsigned j=0;j<n;j++)if((groups[j]&s) && (groups[j]&~s)){
       groups.push_back(groups[j]&s);
@@ -24,10 +28,14 @@ inline Plan plan(const Groups& groups,const std::map<Mask,unsigned>& support,uns
   const Mask all=ones(rows);
   std::set<Mask> sets{all};
   std::vector<Mask> compatible;
+  size_t visits=0;
   for(auto g:groups){
     timer.check();
     Mask other=all^g;
-    for(auto [s,_]:support)if(s&g)other&=~s;
+    for(auto [s,_]:support){
+      if(!(visits++&4095))timer.check();
+      if(s&g)other&=~s;
+    }
     compatible.push_back(other);
     Groups before(sets.begin(),sets.end());
     for(auto l:before)sets.insert(l&other);
@@ -51,7 +59,7 @@ inline Plan plan(const Groups& groups,const std::map<Mask,unsigned>& support,uns
   return best;
 }
 struct State {Mask allowed;I64 sign;};
-inline std::vector<State> states(const Groups &g){
+inline std::vector<State> states(const Groups &g,const Clock& timer){
   std::vector<State> out{{0,1}};
   for(auto s:g){
     unsigned n=pc(s);
@@ -60,7 +68,10 @@ inline std::vector<State> states(const Groups &g){
     Mask t=s;
     for(unsigned j=0;j<=n;++j){
       I64 w=I64(choose(n,j))*(((n-j)&1)?-1:1);
-      for(auto [m,v]:out)next.push_back({m|(s^t),v*w});
+      for(auto [m,v]:out){
+        if(!(next.size()&16383))timer.check();
+        next.push_back({m|(s^t),v*w});
+      }
       if(t)t&=t-1;
     }
     out.swap(next);
@@ -98,10 +109,12 @@ struct Side {
   std::vector<std::vector<U>> values;
   std::vector<unsigned> copies;
   unsigned r=0,D=1,limbs=0;
+  std::vector<I64> signs;
   bool required=false;
   Mask separator=0;
-  explicit Side(Groups groups,const std::vector<unsigned>&k):g(std::move(groups)),choice(states(g)),terms(k.size()),values(k.size()),copies(k){
-    for(auto &v:values)v.resize(choice.size());
+  Side(Groups groups,const std::vector<unsigned>&k,const Clock& timer)
+    :g(std::move(groups)),choice(states(g,timer)),terms(k.size()),values(k.size()),copies(k){
+    for(auto &v:values)timer.grow(v,choice.size());
     for(auto q:k)D*=q+1;
     for(auto m:g)r+=pc(m);
   }
@@ -117,6 +130,12 @@ struct Side {
     if(copies.size()!=1)return;
     U bound=0;
     for(auto t:terms[0])bound+=t.weight<<(required?0:pc(t.mask));
+#ifdef GANAK_MOMENT_IFMA
+    if(bound<(U(1)<<29) && r<=11 && copies[0]<=lanes::degree &&
+       choice.size()%8==0 && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512ifma")){
+      for(const auto& item:choice)signs.push_back(item.sign);
+    }
+#endif
     Z max=split::power(std::max<U>(bound,1),copies[0])<<r;
     limbs=(mpz_sizeinbase(max.get_mpz_t(),2)+63)/64;
   }
@@ -134,6 +153,17 @@ struct Side {
     }
     ans[0]=choice.size()==1?1:0;
     for(unsigned d=1;d<=k;d++)ans[d]=positive[d].as_integer()-negative[d].as_integer();
+  }
+  bool accelerate(std::vector<Z> &ans,const Clock&)const{
+#ifdef GANAK_MOMENT_IFMA
+    if(!signs.empty()){
+      lanes::sum(values[0].data(),signs.data(),signs.size(),copies[0],ans);
+      return true;
+    }
+#else
+    (void)ans;
+#endif
+    return false;
   }
   void compute(Mask z,std::vector<Z> &ans,const Clock& timer){
     for(unsigned t=0;t<copies.size();++t){
@@ -166,6 +196,7 @@ struct Side {
         stride=block;
       }
     }
+    if(accelerate(ans,timer))return;
     switch(limbs){
       case 1:return powers<1>(ans,timer);
       case 2:return powers<2>(ans,timer);
@@ -198,7 +229,9 @@ struct Side {
   }
 };
 inline Z solve(const System &sys,const Clock &timer,bool required=false,U work_cap=36000000000ULL){
+  timer.check();
   if(sys.independent==0)return 0;
+  size_t visits=0;
   need(sys.rows && sys.rows<=60 && !sys.types.empty(),"moment row limit");
   std::map<Mask,unsigned> support;
   Mask seen=0;
@@ -209,17 +242,18 @@ inline Z solve(const System &sys,const Clock &timer,bool required=false,U work_c
     D*=k+1;copies.push_back(k);
     Mask bound=0;
     for(auto [s,n]:h){
+      if(!(visits++&4095))timer.check();
       need((s&~ones(sys.rows))==0 && n>0 && n<=U(1)<<32,"bad support");
       seen|=s;++support[s];bound+=Mask(n)<<(required?0:pc(s));
       need(bound<=~U(0),"local moment integer bound");
     }
   }
   if(seen!=ones(sys.rows))return 0;
-  auto groups=compress_rows(support,sys.rows);
+  auto groups=compress_rows(support,sys.rows,timer);
   auto p=plan(groups,support,sys.rows,sys.types.size(),D,timer,work_cap);
   Groups l,r,z;
   for(auto g:groups){if(g&p.left)l.push_back(g);else if(g&p.right)r.push_back(g);else z.push_back(g);}
-  Side a(l,copies),b(r,copies);
+  Side a(l,copies,timer),b(r,copies,timer);
   // Split separator assignments into two short independent tables. The
   // Cartesian product recovers each state and its signed multiplicity
   // exactly, including groups of rows with equivalent incidence.
@@ -229,12 +263,13 @@ inline Z solve(const System &sys,const Clock &timer,bool required=false,U work_c
     if(n0<=n1){z0.push_back(g);n0*=pc(g)+1;}
     else {z1.push_back(g);n1*=pc(g)+1;}
   }
-  auto sep0=states(z0),sep1=states(z1);
+  auto sep0=states(z0,timer),sep1=states(z1,timer);
   a.required=b.required=required;
   a.separator=b.separator=ones(sys.rows)^p.left^p.right;
   unsigned type=0;
   for(auto &[h,k]:sys.types){
     for(auto [s,n]:h) {
+      if(!(visits++&4095))timer.check();
       need(!(s&p.left) || !(s&p.right),"crossing support");
       (s&p.right?b:a).add(type,s,n);
     }

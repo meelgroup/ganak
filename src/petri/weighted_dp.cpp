@@ -32,21 +32,7 @@ struct Data : Weights {
     const Problem& p;
     Graph adj;
 
-    explicit Data(const Instance& in) : Weights(in), p(in.p) {
-        require(p.n >= 1 && p.n <= max_rows && p.q >= 1 && p.q <= 64);
-        require(int(p.adj.size()) == p.n && int(p.eligible.size()) == p.n);
-        require(int(in.weights.size()) == p.n * p.q);
-        adj.resize(p.n);
-        for (int u = 0; u < p.n; ++u) {
-            require(p.eligible[u] && !(p.eligible[u] & ~GanakInt::setcover::mask(p.q)));
-            for (int v : p.adj[u]) {
-                require(v >= 0 && v < p.n && u != v);
-                adj[u].set(v);
-            }
-        }
-        for (int u = 0; u < p.n; ++u)
-            for (int v : p.adj[u]) require(adj[v][u]);
-    }
+    Data(const Instance& in,Deadline end) : Weights(in,end), p(in.p), adj(conflicts<max_rows>(p)) {}
 
     auto& pair(int v, int j) const { return w[v * p.q + j]; }
 };
@@ -77,14 +63,15 @@ struct Tree {
     std::vector<Tree> children;
 };
 
-Tree decompose(const Graph& graph, const Rows& rows, size_t& joins) {
+Tree decompose(const Data& d, const Rows& rows, size_t& joins) {
+    d.poll();
     Tree t;
     if (rows.size() == 1) {
         t.leaf = rows.front();
         return t;
     }
     for (bool join : {false,true}) {
-        auto parts = components(graph,rows,join);
+        auto parts = components(d.adj,rows,join);
         if (parts.size() <= 1) continue;
         t.join = join;
         if (join) joins += parts.size() - 1;
@@ -93,26 +80,31 @@ Tree decompose(const Graph& graph, const Rows& rows, size_t& joins) {
         std::sort(parts.begin(),parts.end(),[](const Rows& a,const Rows& b) {
             return a.size() > b.size();
         });
-        for (const auto& c : parts) t.children.push_back(decompose(graph,c,joins));
+        for (const auto& c : parts) t.children.push_back(decompose(d,c,joins));
         return t;
     }
     throw Limit{};
 }
 
-void zeta(Values& a, bool inverse) {
-    for (size_t s = 1; s < a.size(); s *= 2)
+void zeta(const Data& d,Values& a, bool inverse) {
+    for (size_t s = 1; s < a.size(); s *= 2) {
+        d.poll();
         for (size_t base = 0; base < a.size(); base += 2*s)
             for (size_t i = base; i < base+s; ++i) {
                 if (inverse) a[i+s] -= a[i];
                 else a[i+s] += a[i];
             }
+    }
 }
 
 Values cograph_table(const Data& d, const Tree& t) {
+    d.poll();
     const unsigned size = 1u << d.p.q;
     if (t.leaf >= 0) {
         Values a(size);
-        for (unsigned s = 1; s < size; ++s) if (s & d.p.eligible[t.leaf]) {
+        for (unsigned s=1;s<size;++s) {
+            if (!(s&1023)) d.poll();
+            if (!(s&d.p.eligible[t.leaf])) continue;
             a[s] = 1;
             for (int j = 0; j < d.p.q; ++j)
                 a[s] *= d.pair(t.leaf,j)[(s >> j) & 1u];
@@ -120,26 +112,32 @@ Values cograph_table(const Data& d, const Tree& t) {
         return a;
     }
     Values a = cograph_table(d,t.children.front());
-    if (!t.join) zeta(a,false);
+    if (!t.join) zeta(d,a,false);
     for (size_t i = 1; i < t.children.size(); ++i) {
         Values b = cograph_table(d,t.children[i]);
         if (t.join) {
             // Complete cross conflicts require disjoint nonempty supports.
             Values c(size);
+            unsigned visits=0;
             for (unsigned u = 1; u < size; ++u) if (a[u] != 0) {
                 unsigned available = (size-1) ^ u;
-                for (unsigned v = available; v; v = (v-1) & available)
+                for (unsigned v = available; v; v = (v-1) & available) {
+                    if (!(++visits&1023)) d.poll();
                     if (b[v] != 0)
                         mpz_addmul(c[u|v].get_mpz_t(),a[u].get_mpz_t(),b[v].get_mpz_t());
+                }
             }
             a.swap(c);
         } else {
             // Overlaps allowed. Zeta transform turns OR convolution into a product.
-            zeta(b,false);
-            for (unsigned k = 0; k < size; ++k) a[k] *= b[k];
+            zeta(d,b,false);
+            for (unsigned k=0;k<size;++k) {
+                if (!(k&255)) d.poll();
+                a[k]*=b[k];
+            }
         }
     }
-    if (!t.join) zeta(a,true);
+    if (!t.join) zeta(d,a,true);
     return a;
 }
 
@@ -147,7 +145,7 @@ mpz_class cograph(const Data& d, const Rows& rows) {
     int q = d.p.q;
     require(q <= 14);
     size_t joins = 0;
-    Tree plan = decompose(d.adj,rows,joins);
+    Tree plan = decompose(d,rows,joins);
     uint64_t pairs = 1;
     for (int j = 0; j < q; ++j) pairs *= 3;
     uint64_t size = 1u << q;
@@ -187,8 +185,11 @@ struct Subsets {
     std::vector<unsigned> conflict;
     unsigned allowed = 0, required = 0, eligible = 0;
     int slot = 0;
+    unsigned visits=0;
     Subsets(const Data& data, const Rows& group)
-        : d(data), rows(group), memo(1u << rows.size()), ready(memo.size()), conflict(rows.size()) {
+        : d(data), rows(group), conflict(rows.size()) {
+        d.grow(memo,1u<<rows.size());
+        ready.resize(memo.size());
         for (size_t i = 0; i < rows.size(); ++i)
             for (size_t k = 0; k < rows.size(); ++k)
                 if (d.adj[rows[i]][rows[k]]) conflict[i] |= 1u << k;
@@ -208,6 +209,7 @@ struct Subsets {
     }
     const mpz_class& mass(unsigned s) {
         if (ready[s]) return memo[s];
+        if (!(++visits&1023)) d.poll();
         ready[s] = 1;
         const int i = std::countr_zero(s);
         const unsigned rest = s & (s-1);
@@ -263,9 +265,10 @@ mpz_class by_subset(const Data& d) {
         table.initialize(j,col);
         bool last = k+1 == slots.size();
         unsigned old_mask = unsigned(products.size())-1;
-        if (!last) products.resize(sizes[k]);
+        if (!last) d.grow(products,sizes[k]);
         // Descending order preserves old entries until their last use.
         for (unsigned s = sizes[k]; s-- > 0;) {
+            if (!(s&511)) d.poll();
             unsigned omit = s & table.eligible;
             if (omit & table.required) {
                 if (!last) products[s] = 0;
@@ -336,6 +339,7 @@ mpz_class by_join(const Data& d, const Rows& rows) {
     states.emplace(std::move(initial),1);
     uint64_t work = 0;
     for (size_t i = 0; i < groups.size(); ++i) {
+        d.poll();
         const size_t width = slots.size();
         const size_t keep = size_t(std::count_if(slots.begin(),slots.end(),[&](int j) {
             return last[j] > int(i);
@@ -348,8 +352,13 @@ mpz_class by_join(const Data& d, const Rows& rows) {
         std::map<Values,long> changes;
         {
             Subsets table(d,g);
-            std::vector<Values> deltas(count,Values(width));
+            std::vector<Values> deltas(count);
+            for (unsigned j=0;j<count;++j) {
+                if (!(j&63)) d.poll();
+                deltas[j].resize(width);
+            }
             for (size_t k = 0; k < width; ++k) {
+                d.poll();
                 int j = slots[k];
                 const auto& col = columns[j];
                 table.initialize(j,col);
@@ -361,8 +370,10 @@ mpz_class by_join(const Data& d, const Rows& rows) {
                     else if (omit & table.allowed) deltas[s][k] = table.mass(table.allowed & ~omit) - all;
                 }
             }
-            for (unsigned s = 0; s < count; ++s)
+            for (unsigned s=0;s<count;++s) {
+                if (!(s&511)) d.poll();
                 changes[std::move(deltas[s])] += (std::popcount(s) & 1) ? -1 : 1;
+            }
         }
         std::erase_if(changes,[](const auto& a) { return a.second == 0; });
         work += uint64_t(states.size()) * changes.size() * width;
@@ -372,8 +383,10 @@ mpz_class by_join(const Data& d, const Rows& rows) {
         std::map<Values,mpz_class> next;
         Values key(keep);
         mpz_class coeff;
+        unsigned visits=0;
         for (const auto& [state,weight] : states)
             for (const auto& [change,sign] : changes) {
+                if (!(++visits&255)) d.poll();
                 coeff = weight * sign;
                 for (size_t j = keep; j < width; ++j) coeff *= state[j] + change[j];
                 if (coeff == 0) continue;
@@ -391,9 +404,10 @@ mpz_class by_join(const Data& d, const Rows& rows) {
 
 } // namespace
 
-std::optional<mpq_class> weighted_dp(const Instance& in, std::string& method) {
+std::optional<mpq_class> weighted_dp(const Instance& in, std::string& method,Deadline end) {
     try {
-        Data d(in);
+        Data d(in,end);
+        d.poll();
         if (d.scale == 0) {
             method = "zero-pair";
             return mpq_class(0);
@@ -406,14 +420,18 @@ std::optional<mpq_class> weighted_dp(const Instance& in, std::string& method) {
             method = "cotree";
         } catch (const Limit&) {
             try {
+                d.poll();
                 sum = by_join(d,rows);
                 method = "join";
             } catch (const Limit&) {
+                d.poll();
                 sum = by_subset(d);
                 method = "subset";
             }
         }
-        return mpq_class(sum)*d.scale;
+        mpq_class value=mpq_class(sum)*d.scale;
+        d.poll();
+        return value;
     } catch (const Limit&) {
         return std::nullopt;
     } catch (const GanakInt::setcover::Decline&) {

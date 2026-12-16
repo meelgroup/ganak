@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "network.hpp"
+#include "../truth_table.hpp"
 namespace Structural::circuit {
-inline Word pattern(unsigned col,unsigned base){
-  static constexpr Word masks[]={0xaaaaaaaaaaaaaaaaULL,0xccccccccccccccccULL,
-    0xf0f0f0f0f0f0f0f0ULL,0xff00ff00ff00ff00ULL,0xffff0000ffff0000ULL,0xffffffff00000000ULL};
-  return col<6?masks[col]:Word(0)-Word((base>>col)&1u);
-}
 // Compile an arbitrary terminal CNF into a disjunction of parity violations.
 // All visible tuples are tested. Two hidden extensions for one tuple cause
 // a decline. The complement must equal its inferred equality system in size.
@@ -19,7 +15,7 @@ inline Clause terminal(const std::map<int,Poly>& driver,const Set& body,
   for(int x:body)if(!driver.count(x))cell[x]=int(cell.size());
   const unsigned count=1u<<k, words=(count+63)/64, nh=1u<<(body.size()-k);
   std::vector<Word> good(words);
-  const Word full=k<6?(Word(1)<<count)-1:~Word(0);
+  const Word full=truth::valid(k);
   uint64_t size=0;
   Clauses local;
   for(const auto& c:clauses){
@@ -54,9 +50,7 @@ inline Clause terminal(const std::map<int,Poly>& driver,const Set& body,
       for(const auto& c:check){
         ticks+=1+c.size();
         if(ticks>=32768){budget.add((ticks+15)/16);ticks=0;}
-        Word sat=0;
-        for(int x:c){Word v=pattern(std::abs(x)-1,i<<6);sat|=x<0?~v:v;}
-        if(!(live&=sat))break;
+        if(!(live&=truth::clause(c,i<<6)))break;
       }
       need(!(live&good[i]));good[i]|=live;
     }
@@ -75,7 +69,7 @@ inline Clause terminal(const std::map<int,Poly>& driver,const Set& body,
       bool same=true,opposite=true;
       for(unsigned i=0;i<words;++i){
         Word mask=full&~good[i];
-        Word diff=pattern(cell.at(x),i<<6)^(ref?pattern(cell.at(ref),i<<6):0);
+        Word diff=truth::variable(cell.at(x),i<<6)^(ref?truth::variable(cell.at(ref),i<<6):0);
         if(mask&diff)same=false;
         if(mask&~diff)opposite=false;
         if(!same && !opposite)break;
@@ -94,9 +88,9 @@ inline Clause terminal(const std::map<int,Poly>& driver,const Set& body,
 }
 inline Reduced cones(const Network& net,Budget& budget){
   Set products,sources,observed;
-  DSU xorGraph(net.n);
+  DisjointSets xorGraph(net.n+1);
   for(auto& row:net.xors){
-    xorGraph.link(row);
+    xorGraph.join_variables(row);
     for(int x:row)if(net.gates.count(x))products.insert(x);
   }
   need(!products.empty());
@@ -175,12 +169,12 @@ inline Reduced cones(const Network& net,Budget& budget){
     else if(!p.empty())r.eq.push_back(std::move(p));
   }
   need(out.size()==term.size());
-  DSU components(net.n);
+  DisjointSets components(net.n+1);
   for(auto& c:rest){
     int head=std::abs(c.front());
     for(int x:c)components.join(head,std::abs(x));
   }
-  for(auto& e:r.linear)components.link(e);
+  for(auto& e:r.linear)components.join_variables(e);
   Set heads,body;
   for(int v:term)heads.insert(components.root(v));
   for(int v:r.variables)if(heads.count(components.root(v)))body.insert(v);

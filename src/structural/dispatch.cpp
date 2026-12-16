@@ -1,8 +1,24 @@
 // SPDX-License-Identifier: MIT
 #include "dispatch.hpp"
+#include "disjoint_sets.hpp"
+#include "rewrite.hpp"
+#include "partitions/solve.hpp"
+#include "polynomial/solve.hpp"
+#include "products/solve.hpp"
+#include "sequence/solve.hpp"
+#include "sequence/spanning.hpp"
+#include "ternary/solve.hpp"
+#include "separators/solve.hpp"
+#if defined(__SIZEOF_INT128__) && (defined(__GNUC__) || defined(__clang__))
+#include "binary/solve.hpp"
+#endif
+#include "dense.hpp"
+#include "paired.hpp"
+#include "conditional.hpp"
+#include "closure.hpp"
 #include "circuit/count.hpp"
 #include "../petri/gates.hpp"
-#include <arjun/arjun.h>
+#include "../petri/count.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <numeric>
@@ -17,26 +33,40 @@ struct Block {
     Clauses clauses;
 };
 
-// For a plain connected-component partition only the positive indices are
-// used. Signed equivalence classes are handled separately below.
-class Partition {
-    std::vector<unsigned> parent, size;
-public:
-    explicit Partition(unsigned n): parent(n), size(n,1) {
-        std::iota(parent.begin(),parent.end(),0);
+// Inspect a validated nonempty block once. These inexpensive filters
+// only choose candidate compilers. Each one still verifies every clause.
+struct Shape {
+    size_t min_width=std::numeric_limits<size_t>::max(), max_width=0;
+    size_t binary=0, ternary=0;
+    explicit Shape(const Clauses& clauses) {
+        for (const auto& c:clauses) {
+            binary+=c.size()==2;
+            ternary+=c.size()==3;
+            min_width=std::min(min_width,c.size());
+            max_width=std::max(max_width,c.size());
+        }
     }
-    unsigned find(unsigned i) {
-        while (parent[i]!=i) {parent[i]=parent[parent[i]]; i=parent[i];}
-        return i;
-    }
-    void join(unsigned i,unsigned j) {
-        i=find(i); j=find(j);
-        if (i==j) return;
-        if (size[i]<size[j]) std::swap(i,j);
-        parent[j]=i;
-        size[i]+=size[j];
-    }
+    bool uniform(size_t n) const { return min_width==n && max_width==n; }
 };
+
+// Both routes verify the complete input, including every extra clause.
+// A failed truth-table reduction can still have long conjunctions whose
+// incidence sets supply an alternative, independently checkable proof.
+Result sum_products(unsigned n, const Clauses& clauses, Deadline end, std::string& detail) {
+    if (auto z=polynomial::solve(n,clauses,end,detail)) {
+        detail="truth-table "+detail;
+        return z;
+    }
+    if (Clock::now()>=end) return {};
+    auto binary=std::count_if(clauses.begin(),clauses.end(),
+                              [](const auto& c){ return c.size()==2; });
+    if (size_t(binary)*2<clauses.size()) return {};
+    if (auto z=products::solve(n,clauses,end,detail)) {
+        detail="transversals "+detail;
+        return z;
+    }
+    return {};
+}
 
 struct Run {
     const Options& opts;
@@ -46,7 +76,7 @@ struct Run {
         if (Clock::now()>=deadline) throw BudgetExceeded{};
     }
 
-    Result solve(const Block& b, std::string& method) {
+    Result solve(const Block& b, std::string& method, bool independent) {
         check();
         if (b.nv==1) {
             // Normalized clauses on one variable have a single literal.
@@ -58,6 +88,7 @@ struct Run {
             }
             return mpz_class(1);
         }
+        const Shape shape(b.clauses);
         auto call=[&](auto fn,const char* family) -> Result {
             check();
             std::string info;
@@ -69,23 +100,63 @@ struct Run {
             check();
             return z;
         };
+        // A whole-CNF decoder may have been blocked by another, unrelated
+        // component. Its exact row relation can still be checked in isolation.
+        if (independent && opts.sets && opts.milliseconds>=100 && b.nv<=65536)
+            if (auto z=call(Petri::count_component,"set-system")) return z;
         // Dense gate networks can have a tiny algebraic description even
         // if ordinary propagation would destroy useful output definitions.
         if (opts.circuit && b.nv>=24)
             if (auto z=call(circuit::solve,"circuit")) return z;
-        // List-color decoding is cheap and more restrictive than general CSP.
-        if (opts.finite && opts.colors)
-            if (auto z=call(coloring,"finite")) return z;
+        // A certified partition can have very few orbits even when a
+        // variable-by-variable decomposition would build huge tables.
+        if (opts.finite && b.nv<=1024)
+            if (auto z=call(partitions::solve,"partitions")) return z;
         if (opts.guarded)
             if (auto z=call(witnesses,"guarded")) return z;
         if (opts.affine)
             if (auto z=call(affine,"affine")) return z;
+        if (opts.finite && opts.milliseconds>=100 && b.nv<=4096 &&
+            b.clauses.size()<=50000 && shape.max_width>3 && shape.max_width<=12 &&
+            4*shape.ternary>=3*b.clauses.size())
+            if (auto z=call(sequence::spanning::solve,"sequence")) return z;
+        if (opts.finite && opts.milliseconds>=100 && b.nv>=4 && shape.min_width==1)
+            if (auto z=call(sequence::solve,"sequence")) return z;
         if (opts.finite)
             if (auto z=call(finite,"finite")) return z;
+        if (opts.finite && opts.milliseconds>=100 && b.nv<=1024 &&
+            b.clauses.size()<=200000 && shape.binary>=b.nv && shape.ternary)
+            if (auto z=call(conditional::solve,"conditional")) return z;
         if (opts.circuit && b.nv<24)
             if (auto z=call(circuit::solve,"circuit")) return z;
         if (opts.guarded)
             if (auto z=call(incidence_count,"guarded")) return z;
+        // Each candidate works on the complete unprojected block. Avoid
+        // expensive planning in short-lived residual callbacks.
+        if (opts.milliseconds>=100) {
+#if defined(__SIZEOF_INT128__) && (defined(__GNUC__) || defined(__clang__))
+            if (opts.finite && b.nv>=16 && shape.max_width<=2)
+                if (auto z=call(binary::solve,"binary")) return z;
+#endif
+            if (opts.guarded && b.nv<=64 && shape.uniform(3) && b.clauses.size()>=4*b.nv)
+                if (auto z=call(closure::solve,"closure")) return z;
+            if (opts.guarded && b.nv<=512 && shape.uniform(4))
+                if (auto z=call(paired::solve,"comparisons")) return z;
+            // Higher-arity prohibitions share the independent-set bit masks.
+            // Mixed signs are checked by the counter on every occurrence.
+            if (opts.guarded && b.nv<=4096 && b.clauses.size()>=4*b.nv &&
+                b.clauses.size()<=400000 && shape.max_width>2 && shape.max_width<=6)
+                if (auto z=call(dense::solve,"hypergraph")) return z;
+            if (opts.circuit && b.nv>96 && b.clauses.size()>=b.nv)
+                if (auto z=call(sum_products,"products")) return z;
+            if (opts.guarded && b.nv>=16 && b.nv<=127 && b.clauses.size()<=2*b.nv)
+                if (auto z=call(separators::solve,"separators")) return z;
+            // Width-three fallback for clauses that do not yield a cheap
+            // separator. Keep binary-only blocks on the implication route.
+            if (opts.guarded && b.nv>=16 && b.nv<=127 && b.clauses.size()<=320 &&
+                shape.max_width==3)
+                if (auto z=call(ternary::solve,"ternary")) return z;
+        }
         // A single small unrecognized component must not needlessly
         // invalidate a product containing large certified components.
         if (b.nv<=12 && b.clauses.size()<=192) {
@@ -106,11 +177,11 @@ struct Run {
         return {};
     }
 
-    // Exact factorization by incidence connectivity. No contribution from
-    // partially solved components may escape if any other block declines.
-    Result product(unsigned n, Clauses cs, std::string& method) {
+    // A computed product can leave alongside an exact remainder only for
+    // the original ordinary input. Never return a partial product as a count.
+    Result product(unsigned n, Clauses cs, std::string& method, Remainder* partial=nullptr) {
         check();
-        Partition d(n+1);
+        DisjointSets d(n+1);
         std::vector<unsigned> which(n+1), index(n+1);
         for (const auto& c:cs) {
             unsigned head=std::abs(c.front());
@@ -124,7 +195,7 @@ struct Run {
         std::vector<Block> blocks;
         for (unsigned v=1; v<=n; ++v) {
             if (!index[v]) {++free; continue;}
-            auto& id=which[d.find(v)];
+            auto& id=which[d.root(v)];
             if (!id) {
                 if (blocks.size()>=256) return {};
                 blocks.emplace_back();
@@ -137,7 +208,7 @@ struct Run {
             blocks[0].clauses=std::move(cs);
         } else {
             for (auto& c:cs) {
-                auto& b=blocks[which[d.find(std::abs(c.front()))]-1];
+                auto& b=blocks[which[d.root(std::abs(c.front()))]-1];
                 for (int& x:c) x=(x<0?-1:1)*int(index[std::abs(x)]);
                 b.clauses.emplace_back(std::move(c));
             }
@@ -148,12 +219,33 @@ struct Run {
         std::sort(blocks.begin(),blocks.end(),[](const auto& a,const auto& b){
             return a.clauses.size()>b.clauses.size();
         });
+        Remainder rest;
         for (auto& b:blocks) {
             std::string sub;
-            auto z=solve(b,sub);
-            if (!z) return {};
+            auto z=solve(b,sub,blocks.size()>1);
+            if (!z) {
+                if (!partial || blocks.size()==1) return {};
+                // Only wholly disconnected input components can reach this
+                // path. Preserve every variable and clause of a decline.
+                for (auto& c:b.clauses) {
+                    for (int& x:c) x+=(x>0 ? int(rest.nv) : -int(rest.nv));
+                    rest.clauses.emplace_back(std::move(c));
+                }
+                rest.nv+=b.nv;
+                continue;
+            }
             if (methods.size()<320) methods+=(methods.empty()?"":" + ")+sub;
+            ++rest.completed;
+            if (*z==0) {method=methods+" zero component";return mpz_class(0);}
             answer*=*z;
+        }
+        if (rest.nv) {
+            if (partial && rest.completed) {
+                rest.multiplier=answer<<free;
+                rest.routes=std::move(methods);
+                *partial=std::move(rest);
+            }
+            return {};
         }
         method=methods;
         if (blocks.size()>1) method+=" components "+std::to_string(blocks.size());
@@ -165,8 +257,9 @@ struct Run {
 
 // Unit propagation fixes variables uniquely. A variable that merely loses
 // all occurrences is still part of the counting domain and remains free.
-inline unsigned code(int x) { return 2u*(unsigned(std::abs(x))-1)+(x<0); }
-struct Unsat {};
+using rewrite::code;
+using rewrite::Unsat;
+using rewrite::aliases;
 unsigned propagate(unsigned& n,Clauses& cs,int assume=0) {
     if (!assume && std::none_of(cs.begin(),cs.end(),[](auto& c){return c.size()==1;})) return 0;
     std::vector<std::vector<unsigned>> occ(2*n);
@@ -218,62 +311,6 @@ unsigned propagate(unsigned& n,Clauses& cs,int assume=0) {
     return unsigned(todo.size());
 }
 
-// SCCs in the binary implication graph certify signed aliases, including
-// cycles without a single explicit equality pair. Reverse arcs out of x
-// are complements of forward arcs out of ~x. Avoid recursive DFS.
-unsigned aliases(unsigned& n, Clauses& clauses) {
-    if (std::none_of(clauses.begin(),clauses.end(),[](auto& c){return c.size()==2;})) return 0;
-    std::vector<std::vector<unsigned>> arcs(2*n);
-    for (auto& c:clauses) if (c.size()==2) {
-        auto a=code(c[0]),b=code(c[1]);
-        arcs[a^1].push_back(b);
-        arcs[b^1].push_back(a);
-    }
-    std::vector<unsigned> order,st,next(2*n),component(2*n,2*n);
-    std::vector<bool> seen(2*n);
-    for (unsigned v=0;v<2*n;++v) if (!seen[v]) {
-        st.push_back(v);seen[v]=true;
-        while (!st.empty()) {
-            unsigned x=st.back();
-            if (next[x]==arcs[x].size()) {order.push_back(x);st.pop_back();continue;}
-            unsigned y=arcs[x][next[x]++];
-            if (!seen[y]) {st.push_back(y);seen[y]=true;}
-        }
-    }
-    for (auto it=order.rbegin();it!=order.rend();++it) {
-        const auto v=*it;
-        if (component[v]!=2*n) continue;
-        component[v]=v;
-        st.push_back(v);
-        while (!st.empty()) {
-            unsigned x=st.back();st.pop_back();
-            for (auto t:arcs[x^1]) {
-                unsigned y=t^1;
-                if (component[y]==2*n) {component[y]=v;st.push_back(y);}
-            }
-        }
-    }
-    std::vector<int> literal(2*n);
-    unsigned reduced=0;
-    for (unsigned x=0;x<2*n;x+=2) {
-        auto a=component[x],b=component[x^1];
-        if (a==b) throw Unsat{};
-        if (!literal[a]) {literal[a]=int(++reduced);literal[b]=-int(reduced);}
-    }
-    const unsigned saved=n-reduced;
-    if (!saved) return 0;
-    n=reduced;
-    for (auto& c:clauses) {
-        for (int& x:c) x=literal[component[code(x)]];
-        std::sort(c.begin(),c.end(),[](int a,int b){return code(a)<code(b);});
-        c.erase(std::unique(c.begin(),c.end()),c.end());
-    }
-    std::erase_if(clauses,[](const auto& c){
-        return std::adjacent_find(c.begin(),c.end(),[](int a,int b){return a==-b;})!=c.end();
-    });
-    return saved;
-}
-
 // Exact equality of canonical literal vectors is required. Duplicate clauses
 // contribute no choices, whereas two distinct selector rows generally do.
 bool dedup(Clauses& cs) {
@@ -284,6 +321,48 @@ bool dedup(Clauses& cs) {
     if (end==cs.end()) return false;
     cs.erase(end,cs.end());
     return true;
+}
+
+// Preserve fixed outputs when recognizing a circuit or a relation. Propagating
+// them first may erase part of a complete definition. Both transformations
+// below are bijections on models, including any unused representatives.
+// Work on a private copy. A decline leaves the ordinary fallback untouched.
+template<class Recognize>
+Result retry_definitions(unsigned n, Clauses cs, Deadline end, std::string& method,
+                         unsigned width, Recognize recognize) {
+    if (Clock::now()>=end) return {};
+    unsigned merged=0;
+    try {
+        merged=rewrite::aliases(n,cs);
+    } catch (const rewrite::Unsat&) {
+        method="contradictory implications";
+        return mpz_class(0);
+    }
+    auto attempt=[&](unsigned folded) -> Result {
+        if (Clock::now()>=end) return {};
+        if (cs.empty()) {
+            method="free representatives";
+            return mpz_class(1)<<n;
+        }
+        std::string info;
+        auto z=recognize(n,cs,info);
+        if (z) method=info+" compressed aliases="+std::to_string(merged)
+                           +" gates="+std::to_string(folded);
+        return z;
+    };
+    if (merged) {
+        dedup(cs);
+        if (auto z=attempt(0)) return z;
+    }
+    if (Clock::now()>=end || n>65536) return {};
+    // The limit on the width of the use is independent of the fan-in
+    // of a definition. All definitions still require both implications.
+    auto reduced=Petri::reduce_or_gates(n,std::move(cs),std::vector<bool>(n,true),width);
+    if (!reduced) return {};
+    const unsigned folded=unsigned(reduced->removed.size());
+    n-=folded;
+    cs=std::move(reduced->clauses);
+    return attempt(folded);
 }
 
 Result expose(Run& run,unsigned n,Clauses cs,std::string& method,
@@ -400,28 +479,93 @@ Result unfold(Run& run,unsigned n,Clauses cs,std::string& method) {
         return mpz_class(0);
     }
 }
-} // namespace
-
-Result snapshot(unsigned n,Clauses cs,const Options& opts,std::string& report) {
-    report.clear();
-    if (!n || n>200000 || cs.empty() || cs.size()>750000 ||
-        opts.milliseconds<=0 || !(opts.finite || opts.affine || opts.guarded || opts.circuit)) return {};
-    Run run{opts,Clock::now()+std::chrono::milliseconds(opts.milliseconds),{}};
+// A second independent attempt after the untouched formula declines.
+// No partial projection is allowed. Every accepted elimination has a
+// local proof of uniqueness and every unused variable has multiplicity two.
+Result rewrite_retry(Run& run,unsigned n,Clauses cs,std::string& method) {
+    namespace rw=Structural::rewrite;
     try {
-        size_t volume=0;
-        // Both callers supply normalized clauses. Reject any malformed
-        // snapshot before indexing sign tables or reasoning about sizes.
-        std::vector<size_t> seen(n+1);
-        for (size_t j=0;j<cs.size();++j) {
-            const auto& c=cs[j];
-            if (c.empty() || c.size()>256 || (volume+=c.size())>2400000) return {};
-            for (int x:c) {
-                if (!x || x < -int(n) || x > int(n) || seen[std::abs(x)]==j+1) return {};
-                seen[std::abs(x)]=j+1;
+        rw::Formula f{n,std::move(cs),{}};
+        rw::Limit lim{std::min(run.deadline,Clock::now()+std::chrono::milliseconds(200)),4000000};
+        Run trial{run.opts,lim.end,{}};
+        rw::deduplicate(f.cs);
+        for (int pass=0;pass<8 && f.n;++pass) {
+            run.check();
+            if (Clock::now()>=lim.end) return {};
+            bool any=rw::coalesce(f.cs,lim);
+            if (any) ++f.strengthened;
+            if (f.merge()) any=true;
+            if (f.compact()) any=true;
+            if (f.eliminate(lim)) any=true;
+            else if (rw::strengthen(f.n,f.cs,lim)) { ++f.strengthened; any=true; }
+            if (!any) break;
+            auto z=f.n?trial.product(f.n,f.cs,method):Result{mpz_class(1)};
+            if (z) {
+                if (!f.n) method="resolved";
+                method+=" rewrite unique="+std::to_string(f.determined)
+                        +" aliases="+std::to_string(f.merged)+" free="+std::to_string(f.unused)
+                        +" strengthened="+std::to_string(f.strengthened);
+                return mpz_class(*z*f.scale.get_num());
             }
         }
+    } catch (const rw::Stop&) {
+    } catch (const BudgetExceeded&) {
+    } catch (const Unsat&) {
+        method="rewrite contradiction"; return mpz_class(0);
+    }
+    return {};
+}
+} // namespace
+
+static Result count_snapshot(RootFormula&& input,const Options& opts,std::string& report,
+                             Remainder* partial) {
+    report.clear();
+    if (opts.milliseconds<=0 || !(opts.finite || opts.affine || opts.guarded || opts.circuit)) return {};
+    Run run{opts,Clock::now()+std::chrono::milliseconds(opts.milliseconds),{}};
+    try {
+        auto n=input.variables();
+        size_t volume=input.literals();
+        auto cs=std::move(input).take_rows();
         std::string method;
-        auto z=run.product(n,cs,method);
+        // A bank of unit constraints may collapse a large set of domains
+        // into one small relation. Use a short independent attempt so a
+        // disconnected unit cannot force an expensive full-size search.
+        if (n>=64 && volume<=400000 && opts.milliseconds>=100 &&
+            std::count_if(cs.begin(),cs.end(),[](auto& c){return c.size()==1;})>=int(n/32)) {
+            Run first{opts,std::min(run.deadline,Clock::now()+std::chrono::milliseconds(300)),{}};
+            try {
+                if (auto z=expose(first,n,cs,method,0,false)) {
+                    report="counted "+method+" unit-first";
+                    return z;
+                }
+            } catch (const BudgetExceeded&) {}
+            method.clear();
+        }
+        auto z=run.product(n,cs,method,partial);
+        // Retry only the unsolved blocks. Retain the exact remainder for
+        // regular Ganak if the simplifier declines or exhausts its budget.
+        if (partial && partial->nv) {
+            n=partial->nv;
+            cs=partial->clauses;
+            volume=0;
+            for (const auto& c:cs) volume+=c.size();
+        }
+        // Preserve the original unit clauses in a bounded retry. The usual
+        // unit propagation and structural passes remain available afterwards.
+        if (!z && opts.milliseconds>=100 && n<=65536 && volume<=600000 &&
+            std::any_of(cs.begin(),cs.end(),[](const auto& c){return c.size()==1;})) {
+            const auto stop=std::min(run.deadline,Clock::now()+std::chrono::seconds(15));
+            Run trial{opts,stop,{}};
+            try {
+                z=retry_definitions(n,cs,stop,method,256,
+                    [&](unsigned vars,const Clauses& rows,std::string& info) {
+                        return trial.product(vars,rows,info);
+                    });
+            } catch (const BudgetExceeded&) {}
+        }
+        if (!z && n<=16000 && volume<=220000 && opts.milliseconds>=100 && cs.size()>=8) {
+            z=rewrite_retry(run,n,cs,method);
+        }
         if (!z && opts.circuit && n>=24 && n<=16000 && volume<=450000 &&
             cs.size()>=n && cs.size()<=70000 &&
             std::count_if(cs.begin(),cs.end(),[](auto& c){return c.size()==2;})>=n/6 &&
@@ -430,7 +574,15 @@ Result snapshot(unsigned n,Clauses cs,const Options& opts,std::string& report) {
             if(!z)z=unfold(run,n,std::move(cs),method);
         } else if (!z) z=expose(run,n,std::move(cs),method);
         run.check();
-        if (z) {report="counted "+method;return z;}
+        if (z) {
+            if (partial && partial->nv) {
+                *z*=partial->multiplier;
+                method=partial->routes+" + "+method+" remainder";
+                *partial=Remainder{};
+            }
+            report="counted "+method;
+            return z;
+        }
         if (!run.recognized.empty()) report="declined "+run.recognized;
     } catch (const BudgetExceeded&) {
         report="time limit "+run.recognized;
@@ -440,29 +592,50 @@ Result snapshot(unsigned n,Clauses cs,const Options& opts,std::string& report) {
     return {};
 }
 
-Result try_count(const ArjunNS::SimplifiedCNF& cnf,const Options& opts,std::string& report) {
+Result snapshot(unsigned n, Clauses cs, const Options& opts, std::string& report) {
     report.clear();
-    auto nv=cnf.nVars();
-    const auto& source=cnf.get_clauses();
-    if (!nv || nv>200000 || source.empty() || source.size()>750000 ||
-        opts.milliseconds<=0 || !(opts.finite || opts.affine || opts.guarded || opts.circuit) ||
-        cnf.get_weighted() || cnf.get_projected() || cnf.get_num_quant_blocks() ||
-        !cnf.get_red_clauses().empty() || cnf.get_sampl_vars().size()!=nv ||
-        cnf.get_opt_sampl_vars().size()!=nv) return {};
-    const auto start=Clock::now();
-    try {
-        size_t used=0;
-        Clauses cs;
-        cs.reserve(source.size());
-        for (const auto& c:source) {
-            if (c.empty() || c.size()>256 || (used+=c.size())>2400000) return {};
-            auto& row=cs.emplace_back();
-            row.reserve(c.size());
-            for (auto x:c) row.push_back((x.sign()?-1:1)*int(x.var()+1));
+    if (opts.milliseconds<=0) return {};
+    auto input=RootFormula::residual(n,std::move(cs));
+    if (!input) return {};
+    return count_snapshot(std::move(*input),opts,report,nullptr);
+}
+
+Result try_count(RootFormula&& input, const Options& opts, std::string& report,
+                 Remainder* partial) {
+    if (partial) *partial=Remainder{};
+    report.clear();
+    if (!input.supports_ordinary() || opts.milliseconds<=0 ||
+        !(opts.finite || opts.affine || opts.guarded || opts.circuit)) return {};
+    if (!input.oversized() && input.width()<=256)
+        return count_snapshot(std::move(input),opts,report,partial);
+    const auto nv=input.variables();
+    auto cs=std::move(input).take_rows();
+    if (input.oversized()) {
+        if (opts.guarded && opts.milliseconds>=100) {
+            auto end=Clock::now()+std::chrono::milliseconds(opts.milliseconds);
+            std::string info;
+            auto z=paired::solve(nv,cs,end,info);
+            if (z) report="counted comparisons "+info;
+            return z;
         }
-        auto cfg=opts;
-        cfg.milliseconds-=int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());
-        return snapshot(nv,std::move(cs),cfg,report);
+        return {};
+    }
+    // Wide inputs can only use routes whose bounds admit a long use.
+    if (!opts.circuit) return {};
+    try {
+        const auto end=Clock::now()+std::chrono::milliseconds(opts.milliseconds);
+        std::string info;
+        auto z=sum_products(nv,cs,end,info);
+        if (z) {
+            report="counted products "+info;
+            return z;
+        }
+        z=retry_definitions(nv,std::move(cs),end,info,65536,
+            [&](unsigned vars,const Clauses& rows,std::string& detail) {
+                return sum_products(vars,rows,end,detail);
+            });
+        if (z) report="counted "+info;
+        return z;
     } catch (const std::bad_alloc&) {
         report="allocation limit";
         return {};

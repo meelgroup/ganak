@@ -120,7 +120,6 @@ endif()
 
 add_executable(ganak-bin main.cpp
     structural/dispatch.cpp
-    structural/color/count.cpp
     structural/finite/count.cpp
     structural/guarded/count.cpp
     structural/affine/count.cpp
@@ -190,6 +189,11 @@ target_link_libraries(example-c-bin
       arjun
       PkgConfig::GMP
 )
+
+option(GANAK_GENERIC_ONLY "Use general counters without legacy whole-input decoders" ON)
+if(GANAK_GENERIC_ONLY)
+    target_compile_definitions(ganak-bin PRIVATE GANAK_GENERIC_ONLY=1)
+endif()
 
 target_include_directories(ganak-bin PRIVATE
     ${PROJECT_SOURCE_DIR}

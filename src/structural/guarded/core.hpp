@@ -36,6 +36,16 @@ inline mpz_class as_mpz(Mask x) {
 struct Clock {
   std::chrono::steady_clock::time_point deadline;
   void check() const { need(std::chrono::steady_clock::now()<deadline,"wall budget"); }
+  // One table can contain millions of entries. Avoid initializing all
+  // of them after the caller has exhausted the shared time allowance.
+  template<class T> void grow(std::vector<T>& values,size_t target) const {
+    check();
+    values.reserve(target);
+    while(values.size()<target){
+      values.resize(std::min(target,values.size()+16384));
+      check();
+    }
+  }
 };
 struct Input {
   unsigned k,r;

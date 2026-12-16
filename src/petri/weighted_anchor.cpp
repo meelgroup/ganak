@@ -5,6 +5,51 @@
 namespace Petri {
 namespace {
 using namespace GanakInt::setcover;
+// If every normalized literal pair depends only on its row and eligibility,
+// a permutation with h eligible hits has a known weight. The ordinary slot
+// DP already records h. No subset permanent or row omissions are needed.
+struct RowMass {
+    const Weights& weights;
+    int q;
+    bool symmetric=true;
+    std::vector<std::array<int,2>> representative;
+
+    RowMass(const Problem& p,const Weights& w):weights(w),q(p.q),representative(p.n,{-1,-1}) {
+        for (int u=0;u<p.n;++u) if (w.special[u]) {
+            for (int j=0;j<q;++j) {
+                int& k=representative[u][bool(p.eligible[u]&bit(j))];
+                if (k<0) k=u*q+j;
+                else if (w.w[k]!=w.w[u*q+j]) {symmetric=false;return;}
+            }
+        }
+    }
+
+    static mpz_class power(const mpz_class& v,int n) {
+        mpz_class result;
+        mpz_pow_ui(result.get_mpz_t(),v.get_mpz_t(),n);
+        return result;
+    }
+
+    mpz_class operator()(const Rule& r,int hits) const {
+        if (r.weighted_row<0) return unit_mass(r,hits);
+        const auto& ids=representative[r.weighted_row];
+        const int eligible=std::popcount(r.eligible);
+        const int optional=std::popcount(r.slots)-hits;
+        check(hits>0 && hits<=eligible && optional>=0 && optional<=q-eligible);
+        const auto& a=weights.w[ids[1]];
+        // A free row may take any nonempty subset of its eligible hits.
+        mpz_class z=power(a[0],eligible-hits);
+        if (r.free) z*=power(a[0]+a[1],hits)-power(a[0],hits);
+        else z*=power(a[1],hits);
+        if (ids[0]>=0) {
+            const auto& b=weights.w[ids[0]];
+            z*=power(b[0],q-eligible-optional);
+            z*=power(r.free ? b[0]+b[1] : b[1],optional);
+        }
+        return z;
+    }
+};
+
 // A q-clique uses q different singleton slots. Assigning the actual labels
 // to those slots is a bijection. A matrix entry (j,s) holds the product of
 // factors induced by assigning label j to slot s. Sum over bijections by
@@ -24,6 +69,7 @@ class Labelings {
                         const std::vector<Mask>& required) {
         dp[0] = 1;
         for (Mask s = 1; s < dp.size(); ++s) {
+            if (!(s&4095)) weights.poll();
             const int j = std::popcount(s) - 1;
             mpz_class& v = dp[s];
             v = 0;
@@ -51,9 +97,11 @@ class Labelings {
 
 public:
     Labelings(const Problem& p, const Weights& w) :
-        q(p.q), weights(w), order(q), dp(bit(q))
+        q(p.q), weights(w), order(q)
     {
+        weights.grow(dp,bit(q));
         budget.left = 150000000;
+        budget.end = weights.deadline;
         // Nested eligibility sets become prefixes even after a permutation.
         std::iota(order.begin(), order.end(), 0);
         std::vector<int> freq(q);
@@ -107,6 +155,7 @@ public:
         budget.pay((bit(q) + (1 + inclusion.size()) * q*q) * subsets);
         mpz_class answer = 0;
         for (Mask omitted = 0; omitted < subsets; ++omitted) {
+            weights.poll();
             auto matrix = fixed;
             for (size_t i = 0; i < inclusion.size(); ++i) {
                 const auto& r = inclusion[i];
@@ -139,38 +188,41 @@ public:
 };
 } // namespace
 
-std::optional<mpq_class> weighted_anchor(const Instance& in) {
+std::optional<mpq_class> weighted_anchor(const Instance& in,Deadline end) {
     using namespace GanakInt::setcover;
     const auto& p = in.p;
     try {
-        check(1 <= p.q && p.q <= 18 && p.q <= p.n && p.n <= 512);
-        check(in.weights.size() == size_t(p.n*p.q));
-        check(p.eligible.size() == size_t(p.n) && p.adj.size() == size_t(p.n));
-        for (Mask m : p.eligible) check(m && !(m & ~mask(p.q)));
-        std::vector<bool> edges(p.n * p.n);
-        for (int u = 0; u < p.n; ++u) {
-            for (int v : p.adj[u]) {
-                check(0 <= v && v < p.n && v != u && !edges[u*p.n+v]);
-                edges[u*p.n+v] = true;
-            }
+        check_time(end);
+        check(p.q<=p.n);
+        conflicts<512>(p);
+        const Weights weights(in,end);
+        const RowMass mass(p,weights);
+        check(mass.symmetric || p.q<=18);
+        weights.poll();
+        if (weights.scale==0) return mpq_class(0);
+        Budget budget{.end=end};
+        const auto poly=anchored(p,budget,&weights.special);
+        if (mass.symmetric) {
+            // Reserve room for two maps with GMP coefficients, including
+            // the label permutation multiplicity and all active row counts.
+            size_t bytes=160+p.n+p.q+(weights.total_bits+6*p.q+7)/8;
+            size_t cap=std::min<size_t>(100000,(48u<<20)/bytes);
+            try {
+                auto z=sum_terms(poly,[&](const Term& t){return assign(p.q,t,budget,mass,cap);});
+                mpq_class result=weights.scale*z;
+                weights.poll();
+                return result;
+            } catch (const Decline&) {}
         }
-        for (int u = 0; u < p.n; ++u)
-            for (int v : p.adj[u]) check(edges[v*p.n+u]);
-
-        Budget budget;
-        const auto clique = anchor(p, budget);
-        const Weights weights(in);
-        if (weights.scale == 0) return mpq_class(0);
-        // Conservative bound on one subset-DP table including GMP storage.
-        check((uint64_t(weights.total_bits + 640) << p.q) <= (96ULL << 23));
-        std::vector<Mask> domains(p.n, mask(p.q));
-        for (int i = 0; i < p.q; ++i) domains[clique[i]] = bit(i);
-        const auto poly = Symbolic{p, budget, &weights.special}.rec(std::move(domains));
-        Labelings labels(p, weights);
-        mpz_class answer = 0;
-        for (const auto& [term, mult] : poly)
-            answer += mult * labels.sum(term);
-        return mpq_class(weights.scale * answer);
+        // Arbitrary pair matrices retain the dense subset recurrence.
+        weights.poll();
+        check(p.q<=18);
+        check((uint64_t(weights.total_bits+640)<<p.q)<=(96ULL<<23));
+        Labelings labels(p,weights);
+        auto z=sum_terms(poly,[&](const Term& t){return labels.sum(t);});
+        mpq_class result=weights.scale*z;
+        weights.poll();
+        return result;
     } catch (const Decline&) {
         return std::nullopt;
     } catch (const std::bad_alloc&) {

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "generic.hpp"
+#include "../indicators.hpp"
 #include <queue>
 
 namespace Structural::witness::incidence {
-// A long clause contributes 1 minus the product of its false-literal
-// indicators. Represent it by one signed bit t, weight +1 for t=1 and
-// -1 for t=0, with binary constraints (t OR !literal). Summing t gives
-// exactly the clause indicator. Short clauses can stay in primal form.
+// Short clauses stay in primal form. The other clauses use the same
+// signed expansion as the frontier counter.
 // Eliminate the two kinds of bits together, so only LOCAL neighbourhoods
 // need to be small, even for thousands of connected crossing clauses.
 using Scope=std::vector<unsigned>;
+using Prices=std::vector<std::array<mpz_class,2>>;
 struct Factor {
   Scope vars;
   // Initial clauses forbid exactly one tuple. Derived factors have a full
@@ -21,6 +21,7 @@ struct Factor {
 class Counter {
   const Clock& timer;
   const unsigned original;
+  const Prices& prices;
   std::vector<std::set<unsigned>> adj;
   std::vector<Factor> initial;
   Scope order,rank;
@@ -55,6 +56,15 @@ class Counter {
       }
     }
     need(order.size()==n,"incomplete order");
+    if(!prices.empty()){
+      // Every intermediate term uses each eliminated variable at most
+      // once. Allow one bit per possible summation, including indicators.
+      size_t bits=n+1;
+      for(const auto& w:prices)
+        bits+=std::max(mpz_sizeinbase(w[0].get_mpz_t(),2),mpz_sizeinbase(w[1].get_mpz_t(),2));
+      // Retained tables plus the largest transient product.
+      need(bits<=65536 && (cells+(2u<<width))*(64+(bits+7)/8)<=(96u<<20),"weighted table size");
+    }
   }
   template<class Range>
   unsigned first_in(const Range& vars) const {
@@ -93,6 +103,7 @@ class Counter {
           }
           // Set all extensions of this forbidden tuple to zero.
           for(unsigned t=free;;t=(t-1)&free){
+            if(!(t&4095))timer.check();
             product[t|bad]=0;
             if(!t)break;
           }
@@ -110,8 +121,12 @@ class Counter {
       next.values.resize(size/2);
       for(unsigned t=0;t<size;t+=2){
         if(!(t&4095))timer.check();
-        if(v<original)next.values[t/2]=product[t+1]+product[t];
-        else next.values[t/2]=product[t+1]-product[t];
+        // Each declared variable, including an unused one, receives its
+        // literal weight once when eliminated. A private indicator always
+        // contributes [1,-1] regardless of the original pricing.
+        if(v>=original)next.values[t/2]=product[t]-product[t+1];
+        else if(prices.empty())next.values[t/2]=product[t]+product[t+1];
+        else next.values[t/2]=product[t]*prices[v][0]+product[t+1]*prices[v][1];
       }
       if(next.vars.empty())result*=next.values.front();
       else bucket[first_in(next.vars)].push_back(std::move(next));
@@ -119,23 +134,19 @@ class Counter {
     return result;
   }
 public:
-  Counter(const Clock& c,unsigned n):timer(c),original(n),adj(n){}
+  Counter(const Clock& c,unsigned n,const Prices& w):timer(c),original(n),prices(w),adj(n){}
   mpz_class run(const generic::CNF& cnf,unsigned threshold,std::string& detail){
-    for(const auto& row:cnf.cls){
+    indicators(cnf.n,cnf.cls,threshold,[&](std::span<const int> row){
       if(!(initial.size()&255))timer.check();
-      if(row.size()>threshold){
-        unsigned t=adj.size();
-        adj.emplace_back();
-        for(int x:row)add({{unsigned(std::abs(x)-1),t},unsigned(x>0),{}});
-      }else{
-        Factor f;
-        for(int x:row){
-          if(x<0)f.forbidden|=1u<<f.vars.size();
-          f.vars.push_back(std::abs(x)-1);
-        }
-        add(std::move(f));
+      Factor f;
+      for(int x:row){
+        if(x<0)f.forbidden|=1u<<f.vars.size();
+        unsigned v=std::abs(x)-1;
+        if(v==adj.size())adj.emplace_back();
+        f.vars.push_back(v);
       }
-    }
+      add(std::move(f));
+    });
     timer.check();
     plan();
     auto result=evaluate();
@@ -146,7 +157,9 @@ public:
   }
 };
 
-inline Result solve(const generic::CNF& cnf,const Clock& timer,std::string& detail){
+inline Result solve(const generic::CNF& cnf,const Clock& timer,std::string& detail,
+                    const Prices& prices={}){
+  if(!prices.empty() && prices.size()!=cnf.n)return {};
   if(cnf.n<4 || cnf.n>4096 || cnf.cls.size()>12000 || cnf.cls.size()>5*cnf.n)return {};
   unsigned terms=0,short_rows=0,ternary=0;
   Scope seen(cnf.n+1);
@@ -167,10 +180,10 @@ inline Result solve(const generic::CNF& cnf,const Clock& timer,std::string& deta
   if(terms>12*cnf.n || (!short_rows && cnf.cls.size()>2*cnf.n))return {};
   timer.check();
   try{
-    return Counter(timer,cnf.n).run(cnf,3,detail);
+    return Counter(timer,cnf.n,prices).run(cnf,3,detail);
   }catch(const Unsupported&){timer.check();}
   if(ternary && short_rows && cnf.cls.size()<=2*cnf.n)
-    return Counter(timer,cnf.n).run(cnf,2,detail);
+    return Counter(timer,cnf.n,prices).run(cnf,2,detail);
   return {};
 }
 } // namespace Structural::witness::incidence

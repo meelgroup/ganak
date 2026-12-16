@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "rank.hpp"
+#include "walsh.hpp"
+#include "cut_bdd.hpp"
 namespace Structural::circuit {
 // Walsh character sum of a quadratic Boolean polynomial, using
 // sum_{x,y} (-1)^(xy+xA+yB+C) = 2 (-1)^(AB+C).
@@ -70,6 +71,8 @@ inline Result solve(unsigned n,const Clauses& clauses,Deadline until,std::string
     budget.check();
     Network g(int(n),clauses,budget);
     if(n>96 && g.gates.size()<n/32)return {};
+    if (auto z=cut::solve(g,until,detail)) return z;
+    budget.check();
     for(int path=0;path<2;++path)try{
       auto r=path?cones(g,budget):g.dag(budget);
       // Verify that no constraint still refers to an eliminated bit.
@@ -78,7 +81,7 @@ inline Result solve(unsigned n,const Clauses& clauses,Deadline until,std::string
       for(auto& e:r.linear)for(int x:e)need(!x || r.variables.count(x));
       std::string kind;
       mpz_class z;
-      try{z=rank_count(n,r,budget,kind);}
+      try{z=walsh::solve(n,r,budget,kind);}
       catch(const Miss&){z=quadratic(r,budget);kind="quadratic";}
       budget.check();
       need(z>=0 && z<=(mpz_class(1)<<n));

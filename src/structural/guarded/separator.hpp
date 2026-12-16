@@ -11,38 +11,12 @@ using namespace generic;
 // local constraint or as the disjunction of its component fragments.
 inline mpz_class count(const CNF& cnf, const std::vector<bool>& cut,
                        const Clock& timer, unsigned& rows, unsigned& blocks) {
-  Partition d(cnf.n);
-  for(size_t j=0;j<cnf.cls.size();++j)if(!cut[j]){
-    const auto& c=cnf.cls[j];
-    for(int t:c)d.link(std::abs(c.front()),std::abs(t));
-  }
-  std::map<unsigned,Part> parts;
-  std::vector<int> slot(cnf.n+1);
-  for(unsigned v=1;v<=cnf.n;++v){
-    auto& p=parts[d.root(v)];
-    p.local.push_back(v);
-    need(p.local.size()<=18,"separator width");
-    slot[v]=int(p.local.size());
-  }
-  rows=0;
-  for(size_t j=0;j<cnf.cls.size();++j){
-    const auto& c=cnf.cls[j];
-    std::map<unsigned,Clause> fragments;
-    for(int t:c){
-      unsigned v=std::abs(t);
-      fragments[d.root(v)].push_back(t<0?-slot[v]:slot[v]);
-    }
-    const bool crosses=fragments.size()>1;
-    for(auto& [id,terms]:fragments){
-      auto& p=parts.at(id);
-      // enumerate() sets this bit exactly when the local disjunction
-      // holds. Each component has one fragment per crossing clause.
-      p.guards.push_back({crosses?int(p.rows.size()):-1,std::move(terms)});
-      if(crosses)p.rows.push_back(rows);
-    }
-    rows+=crosses;
-  }
-  need(rows>0 && rows<=16,"separator rows");
+  size_t work=0;
+  auto layout=separate(cnf,{16,cnf.n,18,Fragment::satisfied},
+      [&](size_t j){return cut[j];},
+      [&](size_t amount){if((work+=amount)>=8192){work=0;timer.check();}});
+  const auto& parts=layout.parts;
+  rows=layout.rows;
   blocks=0;
   unsigned connected=0;
   for(const auto& [_,p]:parts)if(!p.rows.empty()){

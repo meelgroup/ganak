@@ -39,7 +39,7 @@ def permute(n,cs):
     rng.shuffle(out)
     return out
 
-def case(kind,n,cs,expected=None,extra=(),header='',bypass=False,require='',anon=True):
+def case(kind,n,cs,expected=None,extra=(),header='',bypass=False,anon=True):
     if expected is None: expected=brute(n,cs)
     if anon: cs=permute(n,cs)
     dimacs=f'p cnf {n} {len(cs)}\n'+header+''.join(' '.join(map(str,c))+' 0\n' for c in cs)
@@ -47,8 +47,7 @@ def case(kind,n,cs,expected=None,extra=(),header='',bypass=False,require='',anon
     p=subprocess.run(args,input=dimacs,text=True,capture_output=True,timeout=10)
     markers=[x.split('[structural] counted ')[1] for x in p.stdout.splitlines() if '[structural] counted ' in x]
     vals=re.findall(r'^c s exact arb (?:int|frac) (\S+)',p.stdout,re.M)
-    if (p.returncode or len(vals)!=1 or Fraction(vals[0])!=expected or (bypass and markers)
-            or (require and not any(require in m for m in markers))):
+    if (p.returncode or len(vals)!=1 or Fraction(vals[0])!=expected or (bypass and markers)):
         raise AssertionError((kind,expected,args,dimacs,markers,p.stdout[-1200:],p.stderr[-300:]))
     stats[kind+' / '+(markers[0].split()[0] if markers else 'other')]+=1
 
@@ -121,7 +120,7 @@ for j in range(a.trials):
     case('arbitrary',n,cs)
 
 f=xor([1,2,3,4],0)+xor([2,4,5],1)
-case('multiplier',5,f,brute(5,f)*7,header='c MUST MULTIPLY BY 7 0\n',require='affine')
+case('multiplier',5,f,brute(5,f)*7,header='c MUST MULTIPLY BY 7 0\n')
 case('projection',5,f,2,header='c p show 1 0\n',bypass=True,anon=False)
 case('weighted',5,f,4,extra=['--mode','1'],header='c p weight 1 0.25 0\nc p weight -1 0.75 0\n',bypass=True,anon=False)
 case('off',5,f,extra=['--structural','0'],bypass=True)
@@ -133,5 +132,5 @@ with tempfile.TemporaryDirectory() as tmp:
 for _ in range(8):
     n,g=guard()
     shifted=[[x+n if x>0 else x-n for x in c] for c in f]
-    case('product',n+5+1+200,g+shifted+[[n+6]],brute(n,g)*brute(5,f)*(1<<200),require='components')
+    case('product',n+5+1+200,g+shifted+[[n+6]],brute(n,g)*brute(5,f)*(1<<200))
 print(json.dumps(dict(binary_sha256=hashlib.sha256(a.binary.read_bytes()).hexdigest(),seed=a.seed,tests=sum(stats.values()),groups=stats),indent=2,sort_keys=True))

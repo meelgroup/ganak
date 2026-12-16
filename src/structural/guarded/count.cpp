@@ -6,7 +6,8 @@
 #include "moments.hpp"
 #include "separator.hpp"
 #include "incidence.hpp"
-#include "orient.hpp"
+#include "interfaces.hpp"
+#include "collapse.hpp"
 #endif
 
 namespace Structural {
@@ -50,15 +51,26 @@ Result witnesses(unsigned nv, const Clauses& clauses, Deadline deadline, std::st
                 }
             } catch (const Unsupported&) { timer.check(); }
         }
-        // A wide private block can be much cheaper in the dual space of
-        // small row sets. Try the original bounded solver before greedily
-        // exploring private assignments. Preserve signs and all multiplicities.
+        if (layout.rows>126 && layout.rows<=255 && blocks<=6) {
+            try {
+                std::string mode;
+                auto z=generic::wide(layout,timer,mode);
+                timer.check();
+                detail=mode+shape;
+                return z;
+            } catch (const Unsupported&) { timer.check(); }
+        }
+        // Compile wide private CNF into products of arbitrary local
+        // assignment tables before falling back to enumeration.
         timer.check();
-        std::string method;
-        if (auto z=oriented_tables(nv,clauses.size(),layout,blocks,method)) {
-            timer.check();
-            detail=method+shape;
-            return z;
+        if (blocks<=domains::max_blocks && layout.rows<=128) {
+            try {
+                std::string mode;
+                auto z=domains::Search(timer).run(layout,&mode);
+                timer.check();
+                detail=mode+shape;
+                return z;
+            } catch (const Unsupported& e) { timer.check(); detail+=" "+std::string(e.what()); }
         }
         // When local truth tables are too large, enumerate only supports
         // capable of reaching the necessary lower bound on uncovered rows.
@@ -74,7 +86,8 @@ Result witnesses(unsigned nv, const Clauses& clauses, Deadline deadline, std::st
     }
     try {
         timer.check();
-        return separator::solve({nv,clauses},timer,detail);
+        if (auto z=separator::solve({nv,clauses},timer,detail)) return z;
+        return domains::cuts({nv,clauses},timer,detail);
     } catch (const Unsupported&) {
         return {};
     } catch (const std::bad_alloc&) {
@@ -100,9 +113,5 @@ Result incidence_count(unsigned nv, const Clauses& clauses, Deadline deadline, s
     (void)nv; (void)clauses; (void)deadline; (void)detail;
     return {};
 #endif
-}
-Result guarded(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail) {
-    if (auto z=witnesses(nv,clauses,deadline,detail)) return z;
-    return incidence_count(nv,clauses,deadline,detail);
 }
 } // namespace Structural

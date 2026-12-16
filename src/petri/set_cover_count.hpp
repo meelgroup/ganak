@@ -1,5 +1,6 @@
 // Set-valued coloring on validated models. A work limit throws Decline.
 #pragma once
+#include "deadline.hpp"
 #include <gmpxx.h>
 #include <algorithm>
 #include <array>
@@ -17,13 +18,20 @@ namespace GanakInt::setcover {
 using Mask = uint64_t;
 struct Decline {};
 inline void check(bool ok) { if (!ok) throw Decline{}; }
+inline void check_time(Deadline end) { check(!expired(end)); }
 inline Mask bit(int i) { return Mask(1)<<i; }
 inline Mask mask(int n) { return n==64? ~Mask(0):bit(n)-1; }
 inline mpz_class pow2(int n) { mpz_class z=1; z<<=n; return z; }
 struct Budget {
   uint64_t left=15000000;
   uint64_t dp=0, search=0, terms=0;
-  void pay(uint64_t n=1) { check(n<=left); left-=n; }
+  Deadline end=Deadline::max();
+  void pay(uint64_t n=1) {
+    check(n<=left);
+    const auto previous=left;
+    left-=n;
+    if ((previous>>12)!=(left>>12)) check_time(end);
+  }
 };
 struct Problem {
   int n=0,q=0;
@@ -166,7 +174,29 @@ struct StateLess {
     return a.size()<b.size();
   }
 };
-inline mpz_class assign(int q,Term t,Budget& b){
+// An isolated row chooses a subset of d slots meeting at least one of
+// the h eligible hits. A fixed row merely tests this condition.
+inline mpz_class unit_mass(const Rule& r,int hits) {
+  check(r.weighted_row<0);
+  if (!r.free) return 1;
+  int d=std::popcount(r.slots);
+  return pow2(d)-pow2(d-hits);
+}
+
+// A mass function may also price rational rows after removing a common
+// scale, provided its value depends only on the final hit count.
+template<class Mass>
+inline mpz_class assign(int q,const Term& rules,Budget& b,const Mass& mass,size_t cap){
+  mpz_class fixed=1;
+  Term t;
+  for (const Rule& r:rules) {
+    // When all labels are eligible, or every slot is available, the
+    // intersection size is independent of the permutation.
+    if (r.eligible==mask(q) || r.slots==mask(q))
+      fixed*=mass(r,std::popcount(r.slots&r.eligible));
+    else t.push_back(r);
+  }
+  if (!fixed) return 0;
   int nr=int(t.size());
   std::vector<int> order(q),last(nr);
   std::iota(order.begin(),order.end(),0);
@@ -204,10 +234,7 @@ inline mpz_class assign(int q,Term t,Budget& b){
           if((r.eligible&bit(order[k]))&&(r.slots&bit(j)))dst[i]++;
           if(last[i]==k) {
             if(!dst[i]){mult=0;break;}
-            if(r.free){
-              int d=std::popcount(r.slots);
-              mult*=pow2(d)-pow2(d-dst[i]);
-            }
+            if(r.free || r.weighted_row>=0) mult*=mass(r,dst[i]);
             dst[i]=0;
           }
         }
@@ -215,22 +242,38 @@ inline mpz_class assign(int q,Term t,Budget& b){
         for(int h=0;h<q;h++)if(h!=newrep[h]){
           dst[nr+newrep[h]]+=dst[nr+h];dst[nr+h]=0;
         }
-        next[dst]+=w*mult;check(next.size()<=100000);
+        next[dst]+=w*mult;check(next.size()<=cap);
       }
     }
     dp.swap(next);
   }
   mpz_class ans=0;for(auto& x:dp)ans+=x.second;
-  return ans;
+  return fixed*ans;
 }
-inline mpz_class solve(const Problem& p,Budget& b){
+
+// Ordinary and weighted plans assign the same abstract slots. Any row
+// with nonconstant weights must remain identifiable in each symbolic term.
+inline Polynomial anchored(const Problem& p,Budget& b,const std::vector<bool>* weighted=nullptr) {
+  check_time(b.end);
   auto K=anchor(p,b);
-  std::vector<Mask>d(p.n,mask(p.q));
+  std::vector<Mask> d(p.n,mask(p.q));
   for(int i=0;i<p.q;i++)d[K[i]]=bit(i);
-  auto poly=Symbolic{p,b}.rec(std::move(d));
+  auto poly=Symbolic{p,b,weighted}.rec(std::move(d));
+  check_time(b.end);
   b.terms=poly.size();
+  return poly;
+}
+
+template<class Evaluate>
+inline mpz_class sum_terms(const Polynomial& poly,Evaluate evaluate) {
   mpz_class sum=0;
-  for(auto& [t,m]:poly)sum+=m*assign(p.q,t,b);
+  for(const auto& [t,m]:poly)sum+=m*evaluate(t);
   return sum;
+}
+
+inline mpz_class solve(const Problem& p,Budget& b){
+  auto total=sum_terms(anchored(p,b),[&](const Term& t){return assign(p.q,t,b,unit_mass,100000);});
+  check_time(b.end);
+  return total;
 }
 } // namespace GanakInt::setcover

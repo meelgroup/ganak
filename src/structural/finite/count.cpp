@@ -2,6 +2,7 @@
 // Recover binary finite-domain constraints by certifying the mapping from
 // assignments of a block of CNF variables to the values of one CSP variable.
 #include "../api.hpp"
+#include "relation.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -12,6 +13,11 @@
 #include <numeric>
 #include <utility>
 #include <vector>
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(GANAK_DOMAIN_SCALAR) && \
+    ((__GNUC__>=11) || (defined(__clang_major__) && __clang_major__>=14))
+#include <immintrin.h>
+#define GANAK_DOMAIN_AVX512
+#endif
 
 namespace Structural {
 namespace {
@@ -64,378 +70,64 @@ struct Graph {
     }
 };
 
-// All long clauses must be pairwise disjoint indicator blocks, modulo
-// repetitions. Their signs specify the positive polarity of each indicator.
-// A local binary implication proof under each positive indicator must either
-// conflict or force every variable in its block, with just this indicator
-// true. This covers complete pairwise AMO and sequential AMO, including
-// auxiliary bits, without existentially dropping any extension multiplicity.
-Graph indicators(int nv, const Clauses& clauses, Clock& clock, std::string& kind) {
-    std::vector<std::vector<int>> blocks;
-    std::vector<int> owner(nv+1,-1);
-    std::vector<Word> label(nv+1);
-    for (const auto& c:clauses) {
-        clock.tick();
-        if (c.size()<=2) continue;
-        require(c.size()<=64);
-        std::vector<int> key=c;
-        std::sort(key.begin(),key.end());
-        int u=owner[std::abs(key[0])];
-        if (u>=0) { require(key==blocks[u]); continue; }
-        u=int(blocks.size());
-        require(u<limit);
-        for (int j=0;j<int(key.size());++j) {
-            int v=std::abs(key[j]);
-            require(owner[v]<0);
-            owner[v]=u; label[v]=bit(j);
-        }
-        blocks.push_back(std::move(key));
-    }
-    Graph g;
-    g.init(int(blocks.size()));
-    std::vector<std::vector<int>> implications(2*nv+2);
-    std::vector<std::vector<int>> graph(nv+1), units(g.n);
-    std::vector<bool> used(nv+1);
-    for (const auto& c:clauses) if (c.size()<=2) {
-        clock.tick();
-        int a=std::abs(c.front()), b=std::abs(c.back());
-        used[a]=used[b]=true;
-        if (!label[a] || !label[b]) {
-            graph[a].push_back(b); graph[b].push_back(a);
-        }
-    }
-    bool auxiliary=false;
-    for (int i=1;i<=nv;++i) if (owner[i]<0) {
-        if (!used[i]) { ++g.free_vars; continue; }
-        std::vector<int> connected{i};
-        owner[i]=-2;
-        int target=-1;
-        for (size_t j=0;j<connected.size();++j) for (int v:graph[connected[j]]) {
-            clock.tick();
-            if (label[v]) {
-                require(target<0 || owner[v]==target);
-                target=owner[v];
-            } else if (owner[v]==-1) {
-                owner[v]=-2; connected.push_back(v);
-            }
-        }
-        require(target>=0);
-        for (int x:connected) owner[x]=target;
-        auxiliary=true;
-    }
-    std::vector<int> width(g.n);
-    for (int i=1;i<=nv;++i) if (owner[i]>=0) ++width[owner[i]];
-    for (int u=0;u<g.n;++u) g.domain[u]=low(int(blocks[u].size()));
-    auto falsity=[&](int lit) {
-        int x=std::abs(lit);
-        require(label[x]!=0);
-        int u=owner[x];
-        return blocks[u][std::countr_zero(label[x])]==lit ? g.domain[u]^label[x] : label[x];
-    };
-    for (const auto& c:clauses) if (c.size()<=2) {
-        clock.tick();
-        int a=c.front(), b=c.back();
-        int u=owner[std::abs(a)], v=owner[std::abs(b)];
-        if (u!=v) g.exclude(u,falsity(a),v,falsity(b));
-        else if (c.size()==1) units[u].push_back(a);
-        else {
-            implications[slot(-a)].push_back(b);
-            implications[slot(-b)].push_back(a);
-        }
-    }
-    std::vector<int> value(nv+1), queue;
-    for (int u=0;u<g.n;++u) for (int h:blocks[u]) {
-        queue.clear();
-        bool conflict=false;
-        auto force=[&](int lit) {
-            int& fixed=value[std::abs(lit)];
-            if (!fixed) { fixed=lit; queue.push_back(lit); }
-            else if (fixed!=lit) conflict=true;
-        };
-        force(h);
-        for (int x:units[u]) force(x);
-        for (size_t j=0;j<queue.size() && !conflict;++j) {
-            const auto& next=implications[slot(queue[j])];
-            clock.tick(unsigned(next.size()+1));
-            for (int x:next) force(x);
-        }
-        if (conflict) g.domain[u]&=~label[std::abs(h)];
-        else {
-            require(int(queue.size())==width[u]);
-            for (int x:blocks[u]) if (x!=h) require(value[std::abs(x)]==-x);
-        }
-        for (int x:queue) value[std::abs(x)]=0;
-    }
-    kind=auxiliary ? "indicator-aux" : "indicator";
-    return g;
-}
-
-// A clause over at most two blocks is false on the Cartesian product
-// of their local falsifying values. Unary restrictions only shrink domains,
-// so a value eliminated by an earlier clause never needs a later edge.
-void project(Graph& g, const Clauses& clauses, const std::vector<int>& at,
-             const std::vector<Word>& positive, Clock& clock) {
-    for (const auto& c:clauses) {
-        clock.tick();
-        int u=at[std::abs(c.front())],v=-1;
-        Word a=g.domain[u], b=0;
-        for (int x:c) {
-            int i=std::abs(x), w=at[i];
-            Word fail=x<0 ? positive[i] : ~positive[i];
-            if (w==u) a&=fail;
-            else {
-                if (v<0) { v=w; b=g.domain[v]; }
-                require(v==w); b&=fail;
-            }
-        }
-        if (v<0) g.domain[u]&=~a;
-        else g.exclude(u,a,v,b);
-    }
-}
-
-// A support clause such as (-x_i OR y_2 OR y_4) can overlap the
-// at-least-one clauses and use either polarity. Find disjoint exactly-one
-// witnesses instead of assuming every long clause defines a domain. A
-// witness needs its own clause AND every pairwise exclusion. Greedy choice
-// can only cost recognition: every clause is then independently projected,
-// and every used variable must belong to a certified domain.
-Graph support(int nv, const Clauses& clauses, Clock& clock) {
-    require(nv<=64*limit);
-    std::array<std::vector<const std::vector<int>*>,65> candidates;
-    std::vector<std::vector<int>> excludes(2*nv+2);
-    std::vector<bool> active(nv+1);
-    for (const auto& c:clauses) {
-        clock.tick();
-        if (c.size()==2) {
-            excludes[slot(-c[0])].push_back(-c[1]);
-            excludes[slot(-c[1])].push_back(-c[0]);
-        } else if (c.size()>=3 && c.size()<=64) candidates[c.size()].push_back(&c);
-        for (int x:c) active[std::abs(x)]=true;
-    }
-    for (auto& row:excludes) {
-        clock.tick(unsigned(row.size()+1));
-        std::sort(row.begin(),row.end());
-    }
-    Graph g;
-    std::vector<int> at(nv+1,-1);
-    std::vector<Word> positive(nv+1);
-    unsigned checks=0;
-    auto witness=[&](const std::vector<int>& c) {
-        for (int x:c) if (at[std::abs(x)]>=0 || excludes[slot(x)].size()+1<c.size())
-            return false;
-        for (size_t i=0;i<c.size();++i) {
-            const auto& row=excludes[slot(c[i])];
-            for (size_t j=0;j<i;++j) {
-                clock.tick();
-                require(++checks<=2000000);
-                if (std::abs(c[i])==std::abs(c[j]) ||
-                    !std::binary_search(row.begin(),row.end(),c[j])) return false;
-            }
-        }
-        return true;
-    };
-    int n=0;
-    for (int k=64;k>=3;--k) for (const auto* c:candidates[k]) {
-        clock.tick(k);
-        if (!witness(*c)) continue;
-        require(n<limit);
-        g.domain[n]=low(k);
-        for (int j=0;j<k;++j) {
-            int x=(*c)[j], i=std::abs(x);
-            at[i]=n;
-            positive[i]=x>0 ? bit(j) : g.domain[n]^bit(j);
-        }
-        ++n;
-    }
-    for (int i=1;i<=nv;++i) if (at[i]<0) {
-        require(!active[i]);
-        ++g.free_vars;
-    }
-    g.init(n);
-    project(g,clauses,at,positive,clock);
-    return g;
-}
-
-// Bit-blasted tables are a second encoding. Bits occurring together in
-// exactly the same long clauses suggest a word. Accept a partition only
-// when EVERY clause projects onto one or two such words. Enumerating all
-// bit patterns keeps unused codes unless the CNF itself excludes them.
-Graph with_words(int nv, const Clauses& clauses, Clock& clock, Graph g,
-                 std::vector<int>& at, std::vector<Word>& positive) {
-    const int first=g.n;
-    std::vector<std::vector<int>> incidence(nv+1);
-    std::vector<bool> active(nv+1);
-    // When a clause already touches an indicator domain, every remaining
-    // bit in that clause must belong to a single word. Merge these bits
-    // even if they occur separately in other clauses. Keep the minimum
-    // index at the root so its word is assigned before its other bits.
-    std::vector<int> parent(first ? nv+1 : 0);
-    std::iota(parent.begin(),parent.end(),0);
-    auto root=[&](int i) {
-        while (parent[i]!=i) { parent[i]=parent[parent[i]]; i=parent[i]; }
-        return i;
-    };
-    int id=0;
-    for (const auto& c:clauses) {
-        clock.tick();
-        if (!first) require(c.size()<=12);
-        bool anchored=first && c.size()>2 && std::any_of(c.begin(),c.end(),
-            [&](int x){return at[std::abs(x)]>=0;});
-        int leader=0;
-        for (int x:c) if (at[std::abs(x)]<0) {
-            int i=std::abs(x);
-            active[i]=true;
-            if (c.size()>2) incidence[i].push_back(id);
-            if (anchored) {
-                int j=root(i);
-                if (!leader) leader=j;
-                else {
-                    if (j<leader) std::swap(j,leader);
-                    parent[j]=leader;
-                }
-            }
-        }
-        ++id;
-    }
-    std::map<std::vector<int>,int> groups;
-    std::vector<int> widths(limit);
-    int n=first, grouped=0;
-    for (int i=1;i<=nv;++i) if (at[i]<0) {
-        clock.tick(unsigned(incidence[i].size()+1));
-        if (!active[i]) { ++g.free_vars; continue; }
-        if (first && parent[i]!=i) at[i]=at[root(i)];
-        else if (incidence[i].empty()) at[i]=n++;
-        else {
-            auto [it,created]=groups.try_emplace(std::move(incidence[i]),n);
-            if (created) ++n;
-            at[i]=it->second;
-        }
-        require(n<=limit);
-        int j=widths[at[i]]++;
-        require(j<6);
-        grouped+=(j>0);
-        for (int k=0;k<64;++k) if (k&(1<<j)) positive[i]|=bit(k);
-    }
-    require(first || grouped>0);
-    g.init(n);
-    for (int u=first;u<n;++u) g.domain[u]=low(1<<widths[u]);
-    project(g,clauses,at,positive,clock);
-    // A small number of indicators can coexist with a hard, mostly
-    // Boolean residual. Limit speculation on these weaker matches.
-    if (first && n>first)
-        clock.end=std::min(clock.end,std::chrono::steady_clock::now()+std::chrono::milliseconds(250));
-    return g;
-}
-
-Graph bitwords(int nv, const Clauses& clauses, Clock& clock) {
-    require(nv<=6*limit);
-    std::vector<int> at(nv+1,-1);
-    std::vector<Word> positive(nv+1);
-    return with_words(nv,clauses,clock,Graph{},at,positive);
-}
-
-// A long clause proves that some literal holds. Use the full binary
-// implication graph to prove each possible choice rules out all others.
-// The proof can cross block boundaries: it only needs to be necessary for
-// every model. We project every original clause again to ensure sufficiency.
-Graph implied(int nv, const Clauses& clauses, Clock& clock) {
-    std::array<std::vector<const std::vector<int>*>,65> candidates;
-    std::vector<std::vector<int>> next(2*nv+2);
-    for (const auto& c:clauses) {
-        clock.tick();
-        if (c.size()==2) {
-            next[slot(-c[0])].push_back(c[1]);
-            next[slot(-c[1])].push_back(c[0]);
-        } else if (c.size()>=3 && c.size()<=64) candidates[c.size()].push_back(&c);
-    }
-    Graph g;
-    std::vector<int> at(nv+1,-1), inferred(nv+1,-1), seen(nv+1), queue, touched;
-    std::vector<Word> positive(nv+1), fixed(nv+1), truth(nv+1);
-    unsigned work=0;
-    for (int k=64;k>=3;--k) for (const auto* c:candidates[k]) {
-        clock.tick(k);
-        if (std::any_of(c->begin(),c->end(),[&](int x){
-            return at[std::abs(x)]>=0 || next[slot(x)].empty();
-        })) continue;
-        Word live=low(k);
-        bool valid=true;
-        touched.clear();
-        for (int j=0;j<k && valid;++j) {
-            queue.clear();
-            bool conflict=false;
-            auto force=[&](int x) {
-                int& s=seen[std::abs(x)];
-                if (!s) { s=x; queue.push_back(x); }
-                else if (s!=x) conflict=true;
-            };
-            force((*c)[j]);
-            for (size_t t=0;t<queue.size() && !conflict;++t) {
-                const auto& row=next[slot(queue[t])];
-                unsigned step=unsigned(row.size()+1);
-                require((work+=step)<=4000000);
-                clock.tick(step);
-                for (int x:row) force(x);
-            }
-            if (conflict) live&=~bit(j);
-            else for (int i=0;i<k;++i) if (i!=j) {
-                int x=(*c)[i];
-                if (seen[std::abs(x)]!=-x) { valid=false; break; }
-            }
-            for (int x:queue) {
-                int v=std::abs(x);
-                seen[v]=0;
-                if (!fixed[v]) touched.push_back(v);
-                fixed[v]|=bit(j);
-                if (x>0) truth[v]|=bit(j);
-            }
-        }
-        if (valid) {
-            require(g.n<limit);
-            g.domain[g.n]=live;
-            // Reserve the indicators. A variable determined by another
-            // group may still be needed later as a separate indicator.
-            for (int x:*c) {
-                int v=std::abs(x);
-                require(at[v]<0);
-                at[v]=g.n;
-                positive[v]=truth[v]&live;
-            }
-            for (int v:touched) if (at[v]<0 && inferred[v]<0 && (fixed[v]&live)==live) {
-                inferred[v]=g.n;
-                positive[v]=truth[v]&live;
-            }
-            ++g.n;
-        }
-        for (int v:touched) fixed[v]=truth[v]=0;
-    }
-    require(g.n>0);
-    for (int i=1;i<=nv;++i) if (at[i]<0) at[i]=inferred[i];
-    // Partially constrained auxiliaries are still counted variables. A
-    // complete binary word (possibly a singleton) keeps every extension.
-    return with_words(nv,clauses,clock,std::move(g),at,positive);
-}
+#include "lift.hpp"
 
 // Contiguous table rows for small, densely connected CSPs. Restrict
 // propagation to assignments and small domains, the cases where it can
 // discard values most cheaply. Full propagation is just a pruning choice.
+struct Large {};
+template<class Mask=Word>
 struct Small {
     const Graph& g;
     Clock& clock;
     uint64_t nodes=0;
-    using D=std::array<Word,64>;
-    D adj{};
+    using D=std::array<Mask,64>;
+    std::array<Word,64> adj{};
     std::vector<std::vector<D>> forb;
     explicit Small(const Graph& graph, Clock& c):g(graph),clock(c),forb(g.n) {
         for(int i=0;i<g.n;++i) {
             forb[i].resize(64);
             for (int j:g.adj[i]) {
                 adj[i]|=bit(j);
-                for (int a=0;a<64;++a) forb[i][a][j]=g.row[i][j][a];
+                for (int a=0;a<64;++a) forb[i][a][j]=Mask(g.row[i][j][a]);
             }
         }
     }
 
+#ifdef GANAK_DOMAIN_AVX512
+    // Each lane stores the live values of a different neighbor. A label
+    // is removed iff every remaining value of u excludes it. The CPU
+    // guard and storage-width test run once before entering this search.
+    __attribute__((target("avx512f,avx512vpopcntdq,popcnt")))
+    bool packed(D& d,Word& active,Word pending) {
+        while (pending) {
+            int u=take(pending);
+            const auto& f=forb[u];
+            Word s=d[u];
+            int a=take(s);
+            if (!s) active&=~bit(u);
+            Word next=0;
+            for (int j=0;j<g.n;j+=16) {
+                auto before=_mm512_loadu_si512(d.data()+j);
+                auto cut=_mm512_loadu_si512(f[a].data()+j);
+                for (Word z=s;z;) cut=_mm512_and_si512(cut,
+                    _mm512_loadu_si512(f[take(z)].data()+j));
+                __mmask16 changed=__mmask16(active>>j)&_mm512_test_epi32_mask(before,cut);
+                auto after=_mm512_maskz_andnot_epi32(0xffff,cut,before);
+                if (changed&_mm512_testn_epi32_mask(after,after)) return false;
+                _mm512_mask_storeu_epi32(d.data()+j,changed,after);
+                auto small=_mm512_cmple_epi32_mask(_mm512_popcnt_epi32(after),_mm512_set1_epi32(3));
+                next|=Word(changed&small)<<j;
+            }
+            pending|=next;
+        }
+        return true;
+    }
+#endif
     bool propagate(D& d, Word& active, Word pending) {
+#ifdef GANAK_DOMAIN_AVX512
+        if constexpr (sizeof(Mask)==4) return packed(d,active,pending);
+#endif
         while (pending) {
             const int u=take(pending);
             Word vs=adj[u]&active;
@@ -455,7 +147,6 @@ struct Small {
     }
 
     // Overflow abandons this optimization and replays the general GMP path.
-    struct Large {};
     Word product(Word a,Word b) {
         if (b && a>~Word(0)/b) throw Large{};
         return a*b;
@@ -495,7 +186,8 @@ struct Small {
         for (Word lab=d[best];lab;) {
             int a=take(lab);
             D sub;
-            std::copy_n(d.begin(),g.n,sub.begin());
+            if constexpr (sizeof(Mask)==4) sub=d;
+            else std::copy_n(d.begin(),g.n,sub.begin());
             sub[best]=bit(a);
             Word val=solve(sub,active,bit(best));
             if ((sum+=val)<val) throw Large{};
@@ -503,7 +195,7 @@ struct Small {
         return product(sum,factor);
     }
     Word run() {
-        D d;
+        D d{};
         std::copy_n(g.domain.begin(),g.n,d.begin());
         for (int u=0;u<g.n;++u) if(!d[u]) return 0;
         return solve(d,low(g.n),low(g.n));
@@ -642,42 +334,56 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
             long_clause|=c.size()>2;
             for (int x:c) require(x && x>=-int(nv) && x<=int(nv));
         }
-        if (!long_clause) return {};
-        Graph g;
-        try { g=indicators(int(nv),clauses,clock,detail); }
-        catch (Miss&) {
-            try {
-                g=bitwords(int(nv),clauses,clock);
-                detail="bit-words";
-            } catch (Miss&) {
-                try {
-                    g=support(int(nv),clauses,clock);
-                    detail="indicator-support";
-                } catch (Miss&) {
-                    g=implied(int(nv),clauses,clock);
-                    detail="implied-domains";
-                }
-            }
-        }
-        detail+=" domains="+std::to_string(g.n);
+        if (!long_clause && (nv>4096 || clauses.size()>60000)) return {};
+        Graph g=lift(int(nv),clauses,clock,detail);
+        mpz_class multiplicity=order_orbits(g,clock,detail);
         size_t edges=0;
         for (const auto& neighbors:g.adj) edges+=neighbors.size();
+        if (edges>=size_t(g.n*2) && std::all_of(g.domain.begin(),g.domain.begin()+g.n,
+                [](Word d){return std::popcount(d)<=8;})) {
+            std::string info;
+            if (auto z=relation_count(g.n,g.domain,g.row,g.adj,clock.end,info)) {
+                detail+=" "+info;
+                *z*=multiplicity;
+                *z<<=g.free_vars;
+                clock.check();
+                return z;
+            }
+            if (!info.empty()) detail+=" "+info;
+            clock.check();
+        }
         if (g.n<=64 && edges>=size_t(g.n*4)) {
-            Small fast(g,clock);
             try {
-                Word raw=fast.run();
+                auto count=[&](auto mask) {
+                    Small<decltype(mask)> fast(g,clock);
+                    Word raw=fast.run();
+                    detail+=" dense nodes="+std::to_string(fast.nodes);
+                    return raw;
+                };
+                Word raw;
+#ifdef GANAK_DOMAIN_AVX512
+                if (g.n>=16 && __builtin_cpu_supports("avx512f") &&
+                    __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("popcnt") &&
+                    std::all_of(g.domain.begin(),g.domain.begin()+g.n,
+                                [](Word d){return d<=UINT32_MAX;})) {
+                    detail+=" packed";
+                    raw=count(uint32_t{});
+                } else
+#endif
+                    raw=count(Word{});
                 mpz_class answer;
                 mpz_import(answer.get_mpz_t(),1,1,sizeof(raw),0,0,&raw);
+                answer*=multiplicity;
                 answer<<=g.free_vars;
                 clock.check();
-                detail+=" dense nodes="+std::to_string(fast.nodes);
                 return answer;
-            } catch (const Small::Large&) {}
+            } catch (const Large&) {}
         }
         Set all;
         for (int i=0;i<g.n;++i) all.set(i);
         Search s{g,clock};
         mpz_class answer=s.solve(g.domain,all,-1);
+        answer*=multiplicity;
         answer<<=g.free_vars;
         clock.check();
         detail+=" nodes="+std::to_string(s.nodes);

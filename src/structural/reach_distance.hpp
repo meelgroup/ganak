@@ -33,48 +33,119 @@ struct Costs {
 struct Paths {
     Network& net;
     int n;
-    vector<vector<int>> edges,distance;
+    vector<vector<int>> edges,distance,members,fixed;
     vector<set<int>> pred;
     vector<V> states;
-    V pos,path,seeds;
+    V limit,seeds;
     size_t probes=0;
-    int index(int v,int d){return v*n+d;}
-    Paths(Network& graph):net(graph),n(int(graph.nodes.size())),edges(n),distance(n,V(n,n)),pred(n*n),states(n),pos(n) {
-        for(int i=1;i<n;++i)distance[i][i]=0;
+    int index(int v,int d) const {return v*n+d;}
+    Paths(Network& graph):net(graph),n(int(graph.nodes.size())),edges(n),distance(n,V(n,n)),
+        members(n),fixed(n),pred(n*n),states(n),limit(n,n) {
         for(auto e:net.edges) {
             if(!e.from){seeds.push_back(e.to);continue;}
-            if(!e.control)distance[e.from][e.to]=distance[e.to][e.from]=1;
-            edges[e.from].push_back(e.to);
-            edges[e.to].push_back(e.from);
+            auto& target=e.control?edges:fixed;
+            target[e.from].push_back(e.to);
+            target[e.to].push_back(e.from);
         }
-        for(int k=1;k<n;++k)for(int i=1;i<n;++i)if(distance[i][k]<n) {
-            net.time.add(n);
-            for(int j=1;j<n;++j)distance[i][j]=min(distance[i][j],distance[i][k]+distance[k][j]);
+        auto unique_keys=[](V& row){
+            std::sort(row.begin(),row.end());
+            row.erase(std::unique(row.begin(),row.end()),row.end());
+        };
+        unique_keys(seeds);
+        for(auto& row:edges)unique_keys(row);
+        for(int i=1;i<n;++i) {
+            auto& list=members[i];
+            list.push_back(i);distance[i][i]=0;
+            for(size_t k=0;k<list.size();++k) {
+                int v=list[k];
+                net.time.add(1+fixed[v].size());
+                for(int u:fixed[v])if(distance[i][u]==n){
+                    distance[i][u]=distance[i][v]+1;
+                    list.push_back(u);
+                }
+            }
         }
-        for(int seed:seeds) {
-            visit(seed);
-        }
+        for(int seed:seeds)visit(seed,1,0);
         for(int i=1;i<n;++i){
             if(!net.positive || distance[i][net.target]==n)states[i].push_back(0);
             if(net.positive||distance[i][net.target]==n)
                 for(int d=1;d<n;++d)if(!pred[index(i,d)].empty())states[i].push_back(d);
         }
     }
-    void visit(int v){
-        int d=int(path.size())+1;
+    // Visit every geodesic inside a mandatory component together.
+    // Once its entry label is fixed, an intermediate vertex on a
+    // geodesic cannot impose a tighter upper bound on any subsequent
+    // label, by the triangle inequality. Keep equal-length predecessor
+    // alternatives even when no further branching is necessary.
+    void visit(int v,int d,int prior){
+        if(limit[v]<d)return;
+        need(d<n);
+        pred[index(v,d)].insert(prior);
+        if(limit[v]==d)return;
         need(++probes<=10000000);
-        net.time.add(path.size()+1);
-        for(int u:path)if(distance[u][v]<d-pos[u])return;
-        pred[index(v,d)].insert(d==1?0:path.back());
-        path.push_back(v);pos[v]=d;
-        for(int w:edges[v])if(!pos[w]) {
-            visit(w);
+        net.time.add(members[v].size()+1);
+        vector<std::pair<int,int>> changed;
+        for(int w:members[v]){
+            int layer=d+distance[v][w];
+            if(layer>=n || layer>limit[w])continue;
+            net.time.add(fixed[w].size()+edges[w].size());
+            for(int u:fixed[w])if(distance[v][u]+1==distance[v][w])pred[index(w,layer)].insert(u);
+            if(layer==limit[w])continue;
+            changed.emplace_back(w,limit[w]);
+            limit[w]=layer;
         }
-        path.pop_back();pos[v]=0;
+        for(const auto& item:changed) {
+            int w=item.first;
+            for(int u:edges[w])visit(u,limit[w]+1,w);
+        }
+        for(auto [w,bound]:changed)limit[w]=bound;
     }
 };
-
-
+// Conditions on a partial boundary that all its completions must
+// satisfy. A unique possible predecessor is enforced by that bundle's
+// own factor. Mark its witness early, even if the factor is pending.
+struct Compatible {
+    static constexpr int width=10;
+    static constexpr uint64_t field=(1ULL<<width)-1;
+    struct Chord {int i,j,span;};
+    struct Slot {int required=-1;bool unique=false;};
+    vector<Chord> chords;
+    vector<vector<Slot>> check;
+    Compatible(const Paths& paths,const V& scope) :check(scope.size()){
+        for(int i=0;i<int(scope.size());++i) {
+            int v=scope[i];
+            for(int j=0;j<i;++j){
+                int span=paths.distance[v][scope[j]];
+                if(span<paths.n)chords.push_back({i,j,span});
+            }
+            auto& row=check[i];
+            row.resize(paths.n);
+            for(int d:paths.states[v]) {
+                const auto& p=paths.pred[paths.index(v,d)];
+                if(p.size()==1){
+                    row[d].unique=true;
+                    auto pos=find(scope.begin(),scope.end(),*p.begin());
+                    if(pos!=scope.end())row[d].required=int(pos-scope.begin());
+                }
+            }
+        }
+    }
+    bool operator()(uint64_t& key) const {
+        int d[6];
+        for(int i=0;i<int(check.size());++i)d[i]=int((key>>(i*width))&field)/2;
+        for(auto c:chords) {
+            int x=d[c.i],y=d[c.j];
+            if(bool(x)!=bool(y)||abs(x-y)>c.span)return false;
+            if(c.span==1&&x!=y)key|=uint64_t(1)<<((x>y?c.i:c.j)*width);
+        }
+        for(int i=0;i<int(check.size());++i) {
+            auto slot=check[i][d[i]];
+            if(slot.required>=0 && (!d[slot.required] || d[slot.required]+1!=d[i]))return false;
+            if(slot.unique)key|=uint64_t(1)<<(i*width);
+        }
+        return true;
+    }
+};
 // Each packed field holds a distance label plus a low bit indicating
 // that a lower predecessor has already been selected. Entries agree on
 // shared distances and their witness bits merge by OR. A forgotten
@@ -88,7 +159,7 @@ struct RankTable {
     void put(uint64_t key, const mpz_class& w) {
         if(!w)return;
         auto [p,fresh]=rows.try_emplace(key);
-        if(fresh)bytes+=96+mpz_size(p->second.get_mpz_t())*8;
+        if(fresh)bytes+=96;
         size_t prev=mpz_size(p->second.get_mpz_t());
         p->second+=w;
         bytes+=max<size_t>(mpz_size(p->second.get_mpz_t()),prev)*8-prev*8;
@@ -100,7 +171,7 @@ struct RankTable {
         uint64_t mask=0;
         unordered_map<uint64_t,vector<Match>> by;
     };
-    static RankTable eliminate(int v, vector<RankTable>& tables, Budget& time) {
+    static RankTable eliminate(int v, vector<RankTable>& tables, Budget& time,const Paths& paths) {
         V scope{v};
         vector<Index> indexes;
         while(true){
@@ -130,6 +201,7 @@ struct RankTable {
             use->scope.clear();
         }
         need(!indexes.empty());
+        Compatible allowed(paths,scope);
         RankTable result;
         result.scope.assign(scope.begin()+1,scope.end());
         auto walk=[&](auto& self,size_t j,uint64_t key,const mpz_class& w)->void {
@@ -140,7 +212,7 @@ struct RankTable {
                 time.add();
                 uint64_t next=key|bits;
                 if(j+1==indexes.size()) {
-                    if(!(next&field) || next&1)result.put(next>>width,w*(*factor));
+                    if(allowed(next)&&(!(next&field) || next&1))result.put(next>>width,w*(*factor));
                 }else if(*factor==1)self(self,j+1,next,w);
                 else self(self,j+1,next,w*(*factor));
             }
@@ -150,6 +222,8 @@ struct RankTable {
         return result;
     }
 };
+
+#include "reach_observations.hpp"
 
 struct RankPricing {
     Network& net;
@@ -161,13 +235,13 @@ struct RankPricing {
     map<std::pair<int,int>,V> links;
     int stamp=0,control=0;
     mpz_class scalar=1;
-    vector<RankTable> tables;
+    const std::vector<bool>* observations=nullptr;
     int width=0;
     RankPricing(Network& graph,Costs& prices)
         :net(graph),costs(prices),n(int(net.nodes.size())),paths(net),base(net.n+1),domain(n),seen(net.n+1),truth(net.n+1),edge_id(net.n+1,-1),initial(net.n+1),single(n),pair(net.edges.size()),free(net.n+1){
         for(int i=1;i<n;++i){
             int x=net.nodes[i].base;
-            if(net.gates[abs(x)].out)base[abs(x)]=x>0?i:-i;
+            if(!net.pin[abs(x)])base[abs(x)]=x>0?i:-i;
         }
         for(int i=0;i<int(net.edges.size());++i) {
             auto e=net.edges[i];
@@ -186,8 +260,10 @@ struct RankPricing {
     bool evaluate(int v){
         if(seen[v]==stamp)return truth[v];
         seen[v]=stamp;
+        net.time.add();
         bool value;
         if(net.pin[v])value=net.pin[v]>0;
+        else if(int b=base[v])value=(domain[abs(b)]==1)==(b>0);
         else if(initial[v]) {need(abs(control)==v);value=control>0;}
         else if(int r=net.vertex[v])value=(domain[r]!=0)==(net.nodes[r].reach>0);
         else if(int i=net.bit_owner[v]){
@@ -197,7 +273,6 @@ struct RankPricing {
             value=bit==(net.nodes[i].bits[k]>0);
         }
         else if(int f=net.forced[v])value=(domain[abs(f)]>1)==(f>0);
-        else if(int b=base[v])value=(domain[abs(b)]==1)==(b>0);
         else{
             auto& g=net.gates[v];
             need(g.out);
@@ -223,7 +298,9 @@ struct RankPricing {
         V constants;
         for(int v=1;v<=net.n;++v){
             auto& w=costs.factors[v];
-            if(w[0]==w[1]){scalar*=w[0];continue;}
+            if(observations) {
+                if(!(*observations)[v])continue;
+            }else if(w[0]==w[1]){scalar*=w[0];continue;}
             int label=0;
             set<int> vertices;
             ++stamp;
@@ -255,25 +332,59 @@ struct RankPricing {
             }
         }
         scalar*=product(constants);
-        for(int v=1;v<=net.n;++v)if(initial[v]&&edge_id[v]<0)
-            scalar*=product(free[v],v)+product(free[v],-v);
+        for(int v=1;v<=net.n;++v)if(initial[v]&&edge_id[v]<0) {
+            if(observations) {
+                auto a=observe(free[v],v),b=observe(free[v],-v);
+                scalar*=a.code==b.code?a.value:a.value+b.value;
+            }else scalar*=product(free[v],v)+product(free[v],-v);
+        }
     }
+    struct Observation {std::string code;mpz_class value=1;bool active=false;};
+    Observation observe(const V& wires,int setting=0){
+        Observation ob;
+        ob.value=product(wires,setting);
+        for(int v:wires)ob.code.push_back(truth[v]?'1':'0');
+        return ob;
+    }
+    struct Local {
+        map<std::string,std::pair<Bag,mpz_class>> seen;
+        size_t size=0;
+        void add(uint64_t key,Observation&& ob){
+            if(!ob.value)return;
+            auto [p,fresh]=seen.try_emplace(move(ob.code));
+            auto& [states,value]=p->second;
+            if(fresh)value=move(ob.value);
+            else need(value==ob.value);
+            states.push_back(key);
+            need(++size<=1000000);
+        }
+        void finish(BagTable& table){
+            for(auto& [sig,data]:seen)table.put(move(data.first),data.second);
+        }
+    };
     // Parallel edges share a single predecessor event. Aggregate their
     // on/off masses before applying the gap and witness restrictions.
-    void factors(){
+    template<class Table> void factors(vector<Table>& tables){
+        constexpr bool project=std::is_same_v<Table,BagTable>;
+        size_t used=0;
         for(int i=1;i<n;++i) {
             auto& u=tables.emplace_back();
             u.scope={i};
+            Local local;
             for(int d:paths.states[i]){
                 domain[i]=d;
-                u.put(2*d,product(single[i]));
+                if constexpr(project)local.add(2*d,observe(single[i]));
+                else u.put(2*d,product(single[i]));
             }
+            if constexpr(project)local.finish(u);
+            need((used+=u.bytes)<280000000);
         }
         paths.states[0]={0};
         for(auto& [ends,indices]:links){
             auto [i,j]=ends;
             auto& f=tables.emplace_back();
             f.scope=i?V{i,j}:V{j};
+            Local local;
             for(int a:paths.states[i])for(int b:paths.states[j]){
                 net.time.add(1+indices.size());
                 domain[i]=a;domain[j]=b;
@@ -283,25 +394,55 @@ struct RankPricing {
                 bool up=(a==b+1 && b>0 && left.count(j));
                 bool down=(b==a+1 && (!i||a>0) && right.count(i));
                 bool active=up||down||(i&&a==b&&!force);
-                if(force&&!active)continue;
-                mpz_class off=1,on=0;
-                for(int k:indices){
-                    int x=net.edges[k].control;
-                    mpz_class closed=x?product(pair[k],-x):mpz_class(0);
-                    mpz_class open=active?product(pair[k],x):mpz_class(0);
-                    on=on*closed+(on+off)*open;
-                    off*=closed;
+                if(left.size()==1&&*left.begin()==j&&!up)continue;
+                if(right.size()==1&&*right.begin()==i&&!down)continue;
+                if constexpr(project) {
+                    vector<Observation> old(1),choices;
+                    for(int k:indices){
+                        int x=net.edges[k].control;
+                        choices.clear();
+                        auto add=[&](int z,bool on) {
+                            auto obs=observe(pair[k],z);
+                            for(auto& p:old){
+                                choices.push_back({p.code+obs.code,p.value*obs.value,p.active||on});
+                                need(choices.size()<=4096);
+                            }
+                        };
+                        if(x)add(-x,false);
+                        if(active)add(x,true);
+                        old.swap(choices);
+                    }
+                    int shift=i?BagTable::width:0;
+                    uint64_t basekey=(uint64_t(2*b)<<shift)|(2*a);
+                    for(auto& obs:old)if(!force||obs.active) {
+                        uint64_t key=basekey;
+                        if(obs.active)key|=unsigned(up)|(uint64_t(down)<<shift);
+                        local.add(key,move(obs));
+                    }
+                } else {
+                    mpz_class off=1,on=0;
+                    for(int k:indices){
+                        int x=net.edges[k].control;
+                        mpz_class closed=x?product(pair[k],-x):mpz_class(0);
+                        mpz_class open=active?product(pair[k],x):mpz_class(0);
+                        on=on*closed+(on+off)*open;
+                        off*=closed;
+                    }
+                    int shift=i?RankTable::width:0;
+                    uint64_t key=(uint64_t(2*b)<<shift)|(2*a);
+                    if(!force)f.put(key,off);
+                    f.put(key|unsigned(up)|(uint64_t(down)<<shift),on);
                 }
-                int shift=i?RankTable::width:0;
-                uint64_t key=(uint64_t(2*b)<<shift)|(2*a);
-                if(!force)f.put(key,off);
-                f.put(key|unsigned(up)|(uint64_t(down)<<shift),on);
             }
+            if constexpr(project)local.finish(f);
+            need((used+=f.bytes)<280000000);
         }
     }
-    mpq_class run(){
+    template<class Table> mpq_class run(){
+        for(auto& row:paths.states)for(int d:row)need(d<512);
         assign();
-        factors();
+        vector<Table> tables;
+        factors(tables);
         vector<set<int>> graph(n);
         for(auto& [ends,ids]:links)if(ends.first){
             graph[ends.first].insert(ends.second);
@@ -327,7 +468,7 @@ struct RankPricing {
             }
             need(k>0);active[k]=0;
             width=max(width,int(graph[k].size()));
-            RankTable tab=RankTable::eliminate(k,tables,net.time);
+            Table tab=Table::eliminate(k,tables,net.time,paths);
             if(tab.scope.empty()){
                 if(tab.rows.empty())return 0;
                 scalar*=tab.rows.begin()->second;

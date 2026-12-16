@@ -6,6 +6,7 @@
 #include "circuit/cut_bdd.hpp"
 #include <arjun/arjun.h>
 #include <unordered_set>
+#include <type_traits>
 
 namespace Structural::reach {
 namespace {
@@ -565,10 +566,12 @@ mpq_class evaluate(Network& net, const ArjunNS::SimplifiedCNF& cnf, std::string&
             if(neg->val!=pos->val)distance=true;
         }
     }
-    if(distance) {
-        need(net.nodes.size()<=512 && !net.forced.empty());
-        for(int v=1;v<=net.n;++v)if(!visible[v] && !net.gates[v].out && !net.bit_owner[v] && !net.pin[v])
-            need(false);
+    bool complete=true;
+    for(int v=1;v<=net.n;++v)if(!visible[v] && !net.gates[v].out && !net.bit_owner[v] && !net.pin[v])
+        complete=false;
+    const bool project=internal && !complete;
+    if(distance || project) {
+        need(net.nodes.size()<=620 && !net.forced.empty());
         distance_dp::Costs costs(net.n);
         size_t volume=0;
         for(auto& [raw,pair]:cnf.get_weights()) {
@@ -582,10 +585,13 @@ mpq_class evaluate(Network& net, const ArjunNS::SimplifiedCNF& cnf, std::string&
             volume+=mpz_sizeinbase(a.get_num_mpz_t(),2)+mpz_sizeinbase(a.get_den_mpz_t(),2)
                    +mpz_sizeinbase(b.get_num_mpz_t(),2)+mpz_sizeinbase(b.get_den_mpz_t(),2);
             need(volume<=1800000);
+            net.time.add(64);
             costs.price(int(raw)+1,a,b);
         }
         distance_dp::RankPricing engine(net,costs);
-        auto answer=engine.run();
+        if(project)engine.observations=&show;
+        auto answer=project?engine.run<distance_dp::BagTable>():engine.run<distance_dp::RankTable>();
+        if(project)detail+=" projected";
         detail+=" distance width "+std::to_string(engine.width);
         return answer;
     }
@@ -669,7 +675,7 @@ std::optional<mpq_class> solve(const ArjunNS::SimplifiedCNF& cnf, Deadline end, 
     net.parse(clauses);
     net.check_dag();
     net.graph();
-    if(!cnf.get_weights().empty())net.forced.resize(net.n+1);
+    if(!cnf.get_weights().empty() || cnf.get_sampl_vars().size()<n)net.forced.resize(net.n+1);
     Proof proof(net);
     for(int i=1;i<int(net.nodes.size());++i)proof.verify(i);
     detail="vertices "+std::to_string(net.nodes.size()-1)+" edges "+std::to_string(net.edges.size());

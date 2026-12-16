@@ -53,7 +53,7 @@ def extensions(n, clauses, vertices, edges, positive, disconnected, ports):
         yield chosen
 
 
-def trial(exe, seed):
+def trial(exe, seed, projected):
     rng = random.Random(seed)
     vertices = 3+seed%3
     edges = [(i,i+1) for i in range(vertices-1)]
@@ -82,33 +82,41 @@ def trial(exe, seed):
             weights[x] = rng.choice(choices)
     if seed%4==0:
         weights[2] = '0'
+    observed = set(range(1, n+1))
+    weighted = True
+    if projected:
+        # Hide at least one primary and expose an interior reach wire.
+        observed = set(rng.sample(range(2,n+1), rng.randint(1,min(30,n-1))))
+        observed.add(ports[0][-2])
+        weighted = bool(seed%2)
+        weights = {x:w for x,w in weights.items() if abs(x) in observed and weighted}
+    partial={tuple(sorted(x for x in chosen if abs(x) in observed))
+             for chosen in extensions(n,rows,vertices,edges,positive,disconnected,ports)}
     intweights = {x:int(Fraction(w)*4) for x,w in weights.items()}
-    numer = sum(prod(intweights[x] for x in chosen)
-                for chosen in extensions(n,rows,vertices,edges,positive,disconnected,ports))
-    expected = Fraction(numer,4**n)
+    numer = sum(prod(intweights.get(x,4) for x in chosen) for chosen in partial)
+    expected = Fraction(numer,4**len(observed))
     lines = [f'p cnf {n} {len(rows)}']
+    if projected:
+        lines.append('c p show '+' '.join(str(abs(rename(x))) for x in observed)+' 0')
     for x, w in weights.items():
         lines.append(f'c p weight {rename(x)} {w} 0')
     for row in rng.sample(rows, len(rows)):
         lines.append(' '.join(str(rename(x)) for x in rng.sample(row, len(row)))+' 0')
     inp = ('\n'.join(lines)+'\n').encode()
-    if exe=='write':
-        Path('rank-tests').mkdir(exist_ok=True)
-        Path(f'rank-tests/{seed}.cnf').write_bytes(inp)
-        print(f'rank-tests/{seed}.cnf',expected)
-        return
-    cmd = [exe,'--seed','0','--verb','1','--prob','0','--mode','1']
+    cmd = [exe,'--seed','0','--verb','1','--prob','0','--mode',str(int(weighted))]
     res = subprocess.run(cmd,input=inp,capture_output=True,timeout=12,check=True)
     out = res.stdout.decode()
     values = re.findall(r'^c s exact arb (?:int|frac) (\S+)',out,re.M)
     assert '[structural] counted reachability' in out,(seed,out[-500:])
+    if projected:
+        assert 'projected distance width' in out,(seed,out[-500:])
     assert len(values)==1 and Fraction(values[0])==expected,(seed,expected,values)
 
 
 if __name__=='__main__':
-    exe = str(Path(sys.argv[1]).resolve()) if sys.argv[1]!='write' else 'write'
+    exe = str(Path(sys.argv[1]).resolve())
     trials = int(sys.argv[2]) if len(sys.argv)>2 else 16
     for seed in range(trials):
-        trial(exe,seed)
-    if exe!='write':
-        print(f'{trials} signed all-wire network pricing checks passed')
+        trial(exe,seed,False)
+        trial(exe,seed,True)
+    print(f'{2*trials} signed full and projected network pricing checks passed')

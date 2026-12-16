@@ -123,6 +123,9 @@ struct Network {
             }
         };
         for(int v=1;v<=n;++v)if(gates[v].out)fill(v);
+        // Preserve the proposed rank bits as cone inputs. Choosing an
+        // arbitrary copy by variable number loses signed permutations.
+        for(int v=1;v<=n;++v)if(bit_owner[v])fill(v);
         for(int v=1;v<=n;++v)fill(v);
         for(int v=1;v<=n;++v) {
             if(vertex[v]) need(gates[v].out);
@@ -144,7 +147,7 @@ struct Network {
     // Orient the feedback equations at the proposed reach variables.
     // Outside those cuts every internal wire must have a unique value.
     void check_dag() {
-        V state(n+1);
+        V state(n+1),height(n+1);
         std::vector<V> support(n+1);
         V score(n+1);
         auto visit=[&](auto& self,int v,int depth)->void {
@@ -153,6 +156,10 @@ struct Network {
             if(bit_owner[v])support[v].push_back(v);
             if(!vertex[v]) for(int x:gates[v].in) {
                 self(self,abs(x),depth+1);
+                // A node visited earlier can hide a deep path from DFS.
+                // Bound the actual DAG depth before recursive evaluation.
+                height[v]=std::max(height[v],1+height[abs(x)]);
+                need(height[v]<256);
                 auto& src=support[abs(x)];
                 time.add(1+src.size());
                 support[v].insert(support[v].end(),src.begin(),src.end());
@@ -492,7 +499,9 @@ inline mpz_class count(Network& net,const std::vector<Weights>& weights) {
         auto start=std::partition(tables.begin(),tables.end(),[&](const Factor& f) {
             return !std::binary_search(f.scope.begin(),f.scope.end(),v);
         });
-        need(start!=tables.end());
+        // A previous elimination may already have turned the final
+        // incident factor of a disconnected vertex into a scalar.
+        if(start==tables.end())continue;
         for(auto it=start;it!=tables.end();++it)product.multiply(*it,net.time,(it+1==tables.end()?v:-1));
         tables.erase(start,tables.end());
         if(product.scope.size()<=1)scalar*=product.count.at(0);

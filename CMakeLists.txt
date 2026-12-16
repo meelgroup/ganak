@@ -600,6 +600,10 @@ add_custom_target(uninstall_ganak
 option(ENABLE_TESTING "Enables testing" ON)
 option(GANAK_TESTING "Enable Ganak tests independently of dependency test suites" OFF)
 if(ENABLE_TESTING OR GANAK_TESTING)
+  # SBVA names its executable "test", colliding with Ninja's CTest rule.
+  if(TARGET sbva-test)
+    set_target_properties(sbva-test PROPERTIES OUTPUT_NAME sbva-test)
+  endif()
   find_package(Python3 COMPONENTS NumPy Interpreter Development REQUIRED)
   message(STATUS "Python 3 -- Python3_EXECUTABLE=${Python3_EXECUTABLE}")
   message(STATUS "Python 3 -- Python3_LIBRARIES=${Python3_LIBRARIES}")

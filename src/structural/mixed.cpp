@@ -3,9 +3,117 @@
 #include "finite/weighted.hpp"
 #include <arjun/arjun.h>
 #include <array>
+#include <type_traits>
+#include "elimination.hpp"
+#include "equivalence.hpp"
 
 namespace Structural {
 using Pairs = std::vector<std::array<mpq_class,2>>;
+
+namespace {
+using namespace elimination;
+using Clock = std::chrono::steady_clock;
+
+// Preserve the units themselves. An assigned visible variable is still
+// priced, even when no other clause mentions it. A hidden unit has value 1.
+void propagate(unsigned n, Clauses& rows, Deadline end) {
+    std::vector<std::vector<unsigned>> occur(2*n);
+    std::vector<int> assigned(n+1), queue;
+    std::vector<unsigned> left(rows.size());
+    auto enqueue=[&](int x) {
+        auto& p=assigned[std::abs(x)];
+        if (p==-x) throw rewrite::Unsat{};
+        if (!p) { p=x; queue.push_back(x); }
+    };
+    for (unsigned i=0;i<rows.size();++i) {
+        const auto& c=rows[i];
+        if (c.empty()) throw rewrite::Unsat{};
+        if (c.size()==1) enqueue(c.front());
+        else {
+            left[i]=c.size();
+            for (int x:c) occur[rewrite::code(x)].push_back(i);
+        }
+    }
+    for (size_t j=0;j<queue.size();++j) {
+        if (!(j&511)) require(Clock::now()<end);
+        for (auto i:occur[rewrite::code(-queue[j])]) if (--left[i]<=1) {
+            if (!left[i]) throw rewrite::Unsat{};
+            for (int x:rows[i]) if (assigned[std::abs(x)]!=-x) {
+                enqueue(x);
+                break;
+            }
+        }
+    }
+    if (queue.empty()) return;
+    std::erase_if(rows,[&](auto& c) {
+        if (std::any_of(c.begin(),c.end(),[&](int x){return assigned[std::abs(x)]==x;}))
+            return true;
+        std::erase_if(c,[&](int x){return assigned[std::abs(x)]==-x;});
+        if (c.empty()) throw rewrite::Unsat{};
+        return false;
+    });
+    for (int x:queue) rows.push_back({x});
+}
+
+template<class T>
+std::optional<ExactPair> contract(unsigned n, const Clauses& rows,
+    const std::vector<bool>& show, const Pairs& real, const Pairs& imag,
+    Deadline end, std::string& route) {
+    if (n>65536 || rows.size()>300000 || Clock::now()>=end) return {};
+    Clauses cs=rows;
+    propagate(n,cs,end);
+    std::vector<int> map;
+    unsigned reduced=n;
+    if (rewrite::aliases(reduced,cs,&map)) propagate(reduced,cs,end);
+    // Each signed equivalence class represents one observable choice iff
+    // it contains at least one requested variable. Only those variables
+    // contribute prices. Do not divide by 2 for an existential alias.
+    Prices<T> w(reduced,{T(1),T(1)});
+    std::vector<bool> hidden(reduced,true);
+    mpz_class denominator=1;
+    for (unsigned v=0;v<n;++v) {
+        if (!(v&255)) require(Clock::now()<end);
+        if (!show[v]) continue;
+        int y=map.empty() ? int(v+1) : map[v+1];
+        const auto target=unsigned(std::abs(y)-1);
+        hidden[target]=false;
+        if (real.empty()) continue;
+        // A common denominator per variable can be factored out once
+        // because every counted assignment chooses exactly one polarity.
+        mpz_class d=1;
+        auto include=[&](const mpq_class& a) {
+            require(a.get_den()>0);
+            mpz_lcm(d.get_mpz_t(),d.get_mpz_t(),a.get_den_mpz_t());
+        };
+        for (const auto& a:real[v]) include(a);
+        if constexpr (std::is_same_v<T,Gaussian>) for (const auto& a:imag[v]) include(a);
+        auto scaled=[&](const mpq_class& a)->mpz_class { return a.get_num()*(d/a.get_den()); };
+        for (unsigned b=0;b<2;++b) {
+            auto& dst=w[target][b^(y<0)];
+            if constexpr (std::is_same_v<T,Gaussian>)
+                dst*=Gaussian(scaled(real[v][b]),scaled(imag[v][b]));
+            else dst*=scaled(real[v][b]);
+        }
+        if (d!=1) denominator*=d;
+    }
+    for (unsigned threshold : {5u,3u,2u}) {
+        if (Clock::now()>=end) break;
+        try {
+            std::string info;
+            auto z=Counter<T>(end,reduced,w,hidden).run(cs,threshold,info);
+            route=info+" aliases "+std::to_string(n-reduced);
+            auto rat=[&](const mpz_class& a) {
+                mpq_class q(a,denominator);
+                q.canonicalize();
+                return q;
+            };
+            if constexpr (std::is_same_v<T,Gaussian>) return ExactPair{rat(z.r),rat(z.i)};
+            else return ExactPair{rat(z),0};
+        } catch (const Limit&) {}
+    }
+    return {};
+}
+} // namespace
 
 std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootFormula& input,
                              const Options& opts, int mode, Deadline end, std::string& route) try {
@@ -53,6 +161,13 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
             return ExactPair{*z,0};
         }
     }
+    if (!opts.guarded) return {};
+    if (mode==2) return contract<Gaussian>(n,rows,show,weights,imag,end,route);
+    return contract<mpz_class>(n,rows,show,weights,imag,end,route);
+} catch (const rewrite::Unsat&) {
+    route="contradiction";
+    return ExactPair{0,0};
+} catch (const elimination::Limit&) {
     return {};
 } catch (const std::bad_alloc&) {
     return {};

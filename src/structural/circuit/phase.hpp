@@ -2,7 +2,8 @@
 #pragma once
 #include "projected.hpp"
 #include "../elimination.hpp"
-#include <bitset>
+#include "../bit_sets.hpp"
+#include <type_traits>
 
 namespace Structural::circuit::phase {
 using Scalar=elimination::Gaussian;
@@ -15,99 +16,151 @@ inline constexpr Word one=Word(1)<<63;
 inline int bit(Word a) { return std::popcount(a)&1; }
 inline Word pivot(Word x) { return x&(-x); }
 
-// Keep a reduced row basis. The last coordinate may be a constant.
-struct Basis {
-    Rows rows;
-    Word reduce(Word x) const {
-        for (auto r:rows) if (x&pivot(r)) x^=r;
+using Wide=bits::Set<8>;
+using WideRows=std::vector<Wide>;
+inline constexpr int constant=511;
+inline Wide& operator^=(Wide& a,const Wide& b) {
+    for (unsigned j=0;j<a.data.size();++j) a.data[j]^=b.data[j];
+    return a;
+}
+inline Wide operator^(Wide a,const Wide& b) {return a^=b;}
+inline int first(Word x) {return std::countr_zero(x);}
+inline int first(const Wide& x) {return x.first();}
+template<class M> inline M axis(int j) {
+    if constexpr (std::is_same_v<M,Word>) return Word(1)<<j;
+    else { M x; x.add(j); return x; }
+}
+template<class M> inline int take(M& x) {
+    int j=first(x);
+    x^=axis<M>(j);
+    return j;
+}
+
+// Keep a reduced row basis. For augmented rows the last coordinate can
+// stand for the constant one. In that case a lone constant is a conflict.
+template<class M>
+struct Reduced {
+    std::vector<M> rows;
+    M reduce(M x) const {
+        for (auto& r:rows) if (x&axis<M>(first(r))) x^=r;
         return x;
     }
-    void add(Word x) {
+    void add(M x) {
         x=reduce(x);
         if (!x) return;
-        auto p=pivot(x);
+        auto p=axis<M>(first(x));
         for (auto& r:rows) if (r&p) r^=x;
-        auto it=std::lower_bound(rows.begin(),rows.end(),p,[](Word r,Word b){return pivot(r)<b;});
+        auto it=std::lower_bound(rows.begin(),rows.end(),first(p),
+                                 [](const M& r,int b){return first(r)<b;});
         rows.insert(it,x);
     }
-    // A representative in which only pivot coordinates are nonzero.
-    Word representative(unsigned selector) const {
-        Word x=0;
-        for (;selector;selector&=selector-1) x|=pivot(rows[std::countr_zero(selector)]);
+    M representative(unsigned selector) const {
+        M x{};
+        for (;selector;selector&=selector-1)
+            x^=axis<M>(first(rows[std::countr_zero(selector)]));
         return x;
     }
 };
+using Basis=Reduced<Word>;
+using FullBasis=Reduced<Wide>;
+using Coefficients=std::array<unsigned,64>;
+
+// Finite differences on a complete binary table. All mixed coefficients
+// of degree two must be even. All higher coefficients must vanish.
+inline bool quadratic(Coefficients& coeff,unsigned k) {
+    for (unsigned j=0;j<k;++j)
+        for (unsigned i=0;i<(1u<<k);++i) if ((i>>j)&1)
+            coeff[i]=(coeff[i]-coeff[i^(1u<<j)])&3;
+    for (unsigned i=1;i<(1u<<k);++i) if (coeff[i] && std::popcount(i)>1) {
+        if (std::popcount(i)>2 || coeff[i]!=2) return false;
+    }
+    return true;
+}
 
 // q(x) = c + sum_j (lo_j+2 hi_j) x_j + 2 sum_{j<k} A_{jk} x_j x_k mod 4.
-struct Quadratic {
-    Mask lo=0,hi=0,c=0;
-    std::array<Mask,64> a{};
-    void linear(Mask mask,unsigned k) {
+template<class M,unsigned N>
+struct Polynomial {
+    M lo{},hi{};
+    unsigned c=0;
+    std::array<M,N> a{};
+    void linear(M mask,unsigned k) {
         if (k&2) hi^=mask;
         if (k&1) {
             hi^=mask&lo;
             lo^=mask;
             // parity(x) = sum x_j - 2 sum x_j x_k (mod 4).
-            for (auto q=mask;q;q&=q-1) a[std::countr_zero(q)]^=mask^Mask(pivot(q));
+            for (auto q=mask;q;) {
+                int j=take(q);
+                a[j]^=mask^axis<M>(j);
+            }
         }
     }
-    void product(Mask x,Mask y) {
+    void product(M x,M y) {
         hi^=x&y;
-        for (auto q=x;q;q&=q-1) a[std::countr_zero(q)]^=y;
-        for (auto q=y;q;q&=q-1) a[std::countr_zero(q)]^=x;
+        for (auto q=x;q;) a[take(q)]^=y;
+        for (auto q=y;q;) a[take(q)]^=x;
     }
-    void add(const Quadratic& b) {
+    template<class Row>
+    void compose(const Coefficients& coeff,unsigned k,Row row) {
+        c+=coeff[0];
+        for (unsigned i=1;i<(1u<<k);++i) if (coeff[i]) {
+            unsigned j=std::countr_zero(i);
+            if (i==(1u<<j)) linear(row(j),coeff[i]);
+            else product(row(j),row(std::countr_zero(i&(i-1))));
+        }
+    }
+    void add(const Polynomial& b) {
         c+=b.c;
         hi^=b.hi^(lo&b.lo);
         lo^=b.lo;
         for (unsigned j=0;j<a.size();++j) a[j]^=b.a[j];
     }
-    void subtract(const Quadratic& b) {
-        add(b);
-        c-=2*b.c;
-        hi^=b.lo;
-    }
 
     // Eliminate one odd linear coefficient using
     // sum_x i^(kx+2xL) = (1+i^k) i^(-kL). Remaining even coefficients
-    // allow pairs to be eliminated by the binary Fourier identity.
-    void accumulate(Mask live,Coefficient& out) {
-        unsigned power=0;
-        bool odd=false;
+    // allow pairs to be eliminated by the binary Fourier identity. If
+    // x has only retained neighbours, it enforces a parity constraint.
+    template<class Pin>
+    bool reduce(M live,M keep,Pin pin,unsigned& power,bool& odd) {
         while (lo&live) {
-            int j=std::countr_zero(lo&live);
-            live^=Mask(1)<<j;
-            bool neg=(hi>>j)&1;
+            int j=first(lo&live);
+            live^=axis<M>(j);
+            bool neg=bool(hi&axis<M>(j));
             c+=unsigned(odd)-unsigned(neg);
             power+=odd;
             odd=!odd;
-            linear(a[j]&live,neg?1:3);
+            linear(a[j]&(live|keep),neg?1:3);
         }
         while (live) {
-            int j=std::countr_zero(live);
-            live&=live-1;
-            bool x=(hi>>j)&1;
-            Mask u=a[j]&live;
+            int j=take(live);
+            bool x=bool(hi&axis<M>(j));
             ++power;
-            if (!u) {
-                if (x) return;
+            if (!(a[j]&live)) {
+                if (!pin(a[j]&keep,x)) return false;
                 continue;
             }
-            int k=std::countr_zero(u);
-            live^=Mask(1)<<k;
-            u&=u-1;
-            Mask v=a[k]&live;
-            bool y=(hi>>k)&1;
+            int k=first(a[j]&live);
+            live^=axis<M>(k);
+            M u=a[j]&(live|keep),v=a[k]&(live|keep);
+            bool y=bool(hi&axis<M>(k));
             product(u,v);
             if (x) hi^=v;
             if (y) hi^=u;
             if (x && y) c+=2;
         }
+        return true;
+    }
+    void accumulate(M live,Coefficient& out) {
+        unsigned power=0;
+        bool odd=false;
+        if (!reduce(live,M{},[](M,bool x){return !x;},power,odd)) return;
         long s=1L<<power;
         out[c&1]+=c&2?-s:s;
         if (odd) out[(c+1)&1]+=(c+1)&2?-s:s;
     }
 };
+using Quadratic=Polynomial<Mask,64>;
+using FullPhase=Polynomial<Wide,512>;
 
 struct Term {
     Quadratic phase;
@@ -116,9 +169,14 @@ struct Term {
         key+=b.key;
         phase.add(b.phase);
     }
-    void subtract(const Term& b) {
-        key-=b.key;
-        phase.subtract(b.phase);
+    void advance(const Term& old,const Term& next) {
+        key+=next.key-old.key;
+        phase.c+=next.phase.c-old.phase.c;
+        auto delta=old.phase.lo^next.phase.lo;
+        phase.hi^=old.phase.hi^next.phase.hi^((phase.lo^old.phase.lo)&delta);
+        phase.lo^=delta;
+        for (unsigned j=0;j<phase.a.size();++j)
+            phase.a[j]^=old.phase.a[j]^next.phase.a[j];
     }
 };
 
@@ -140,8 +198,11 @@ struct Sum {
     const functional::Part& part;
     const Prices& prices;
     Basis outer;
+    Quadratic base;
     unsigned rank=0;
-    Rows affine,coordinates;
+    WideRows affine;
+    Wide free;
+    Rows coordinates;
     std::vector<bool> known;
     std::vector<Local> locals;
     std::vector<Class> classes;
@@ -155,74 +216,43 @@ struct Sum {
         : net(n),part(p),prices(w),affine(n.gates.size()),known(n.gates.size()) {}
 
     bool forms() {
-        constexpr unsigned constant=255;
         const auto n=unsigned(part.sources.size());
         need(sizeof(long)>=8 && n && n<=constant);
-        using Wide=std::bitset<constant+1>;
-        std::vector<Wide> raw(net.gates.size()),rows;
         for (unsigned i=0;i<n;++i) {
             int v=part.sources[i];
-            raw[v].set(i);
+            affine[v].add(i);
             known[v]=true;
         }
         for (int v:part.gates) {
             const auto& g=net.gates[v];
             bool ok=true;
             Wide x;
-            x[constant]=g.table&1;
-            Word table=x[constant]?~Word(0):0;
+            if (g.table&1) x.add(constant);
+            Word table=x?~Word(0):0;
             for (unsigned j=0;j<g.inputs.size();++j) {
                 if (((g.table>>(1u<<j))^g.table)&1) {
                     int u=g.inputs[j];
                     ok&=known[u];
                     table^=truth::variable(j);
-                    x^=raw[u];
+                    x^=affine[u];
                 }
             }
             known[v]=ok && g.table==(table&truth::valid(unsigned(g.inputs.size())));
-            raw[v]=x;
-        }
-        // Eliminate pins before packing coordinates. More raw sources
-        // can be handled whenever the free subspace fits one word.
-        need(size_t(n)*part.pins.size()<=16000000);
-        for (int x:part.pins) {
-            need(known[std::abs(x)]);
-            rows.push_back(raw[std::abs(x)]);
-            if (x>0) rows.back().flip(constant);
-        }
-        std::vector<unsigned> pivot_col,free;
-        for (unsigned j=0;j<n;++j) {
-            net.budget.add(rows.size()+1);
-            size_t k=pivot_col.size(),i=k;
-            while (i<rows.size() && !rows[i][j]) ++i;
-            if (i==rows.size()) {
-                free.push_back(j);
-                continue;
-            }
-            std::swap(rows[i],rows[k]);
-            for (size_t t=0;t<rows.size();++t)
-                if (t!=k && rows[t][j]) rows[t]^=rows[k];
-            pivot_col.push_back(j);
-        }
-        for (size_t i=pivot_col.size();i<rows.size();++i)
-            if (rows[i][constant]) return false;
-        rank=unsigned(free.size());
-        need(rank<=62);
-        auto compress=[&](const Wide& x) {
-            Word result=x[constant]?one:0;
-            for (unsigned j=0;j<rank;++j) if (x[free[j]]) result|=Word(1)<<j;
-            return result;
-        };
-        Rows replacement;
-        for (unsigned j=0;j<pivot_col.size();++j) replacement.push_back(compress(rows[j]));
-        auto store=[&](int v) {
-            Word x=compress(raw[v]);
-            for (unsigned j=0;j<pivot_col.size();++j)
-                if (raw[v][pivot_col[j]]) x^=replacement[j];
             affine[v]=x;
-        };
-        for (int v:part.sources) store(v);
-        for (int v:part.gates) if (known[v]) store(v);
+        }
+        FullBasis pins;
+        for (int x:part.pins) {
+            net.budget.add(n);
+            need(known[std::abs(x)]);
+            Wide row=affine[std::abs(x)];
+            if (x>0) row^=axis<Wide>(constant);
+            pins.add(row);
+        }
+        if (!pins.rows.empty() && first(pins.rows.back())==constant) return false;
+        for (unsigned j=0;j<n;++j) free.add(j);
+        for (auto& r:pins.rows) free.erase(first(r));
+        for (int v:part.sources) affine[v]=pins.reduce(affine[v]);
+        for (int v:part.gates) if (known[v]) affine[v]=pins.reduce(affine[v]);
         return true;
     }
 
@@ -278,10 +308,39 @@ struct Sum {
         locals.push_back(std::move(f));
     }
 
-    // A nonlinear sink is still a small table of linear forms. Combine
-    // prices on the same local span before testing their common symmetry.
+    // First sum directions that no exceptional price can see. A price
+    // whose table is a constant times i^q joins the global quadratic.
+    // These eliminations can force further parities on the exceptional
+    // coordinates, reducing both the subsequent inner and outer ranks.
     void collect() {
-        std::map<Rows,std::vector<Scalar>> grouped;
+        struct Easy { WideRows vars; Coefficients coeff; };
+        struct Hard { WideRows vars; std::vector<Scalar> table; };
+        std::vector<Easy> easy;
+        std::vector<Hard> hard;
+        FullBasis span;
+        auto classify=[&](const WideRows& rows,std::vector<Scalar> table) {
+            Scalar unit;
+            Coefficients coeff{};
+            bool uniform=true;
+            for (unsigned j=0;j<table.size();++j) {
+                Scalar z=table[j];
+                coeff[j]=normalize(z);
+                if (!j) unit=z;
+                else if (z!=unit) {uniform=false;break;}
+            }
+            if (uniform && quadratic(coeff,unsigned(rows.size()))) {
+                if (unit!=1) multiplier*=unit;
+                easy.push_back({rows,coeff});
+            } else {
+                for (auto& row:rows) span.add(row);
+                hard.push_back({rows,std::move(table)});
+            }
+        };
+        auto less=[](const WideRows& x,const WideRows& y) {
+            return std::lexicographical_compare(x.begin(),x.end(),y.begin(),y.end(),
+                         [](const Wide& a,const Wide& b){return a.data<b.data;});
+        };
+        std::map<WideRows,std::vector<Scalar>,decltype(less)> grouped(less);
         size_t cells=0;
         auto price=[&](int v) {
             const auto& w=prices[v-1];
@@ -290,26 +349,27 @@ struct Sum {
                 return;
             }
             const auto& g=net.gates[v];
-            Rows inputs;
+            WideRows inputs;
             if (known[v]) inputs.push_back(affine[v]);
             else for (int u:g.inputs) {
                 need(known[u]);
                 inputs.push_back(affine[u]);
             }
-            Basis b;
-            for (Word x:inputs) b.add(x&~one);
+            FullBasis b;
+            for (Wide x:inputs) { x.erase(constant); b.add(x); }
             unsigned size=1u<<b.rows.size();
             net.budget.add(size*(inputs.size()+1));
             cells+=size;
             need(cells<=250000);
             std::vector<Scalar> values;
             for (unsigned j=0;j<size;++j) {
-                Word assignment=b.representative(j)|one;
+                Wide assignment=b.representative(j);
+                assignment.add(constant);
                 unsigned k=0;
-                for (unsigned i=0;i<inputs.size();++i) k|=bit(inputs[i]&assignment)<<i;
+                for (unsigned i=0;i<inputs.size();++i) k|=((inputs[i]&assignment).size()&1)<<i;
                 values.push_back(w[known[v]?k:(g.table>>k)&1]);
             }
-            if (size<=2) factor(b.rows,std::move(values));
+            if (size<=2) classify(b.rows,std::move(values));
             else {
                 auto [it,inserted]=grouped.try_emplace(b.rows,std::move(values));
                 if (!inserted) for (unsigned j=0;j<size;++j) it->second[j]*=values[j];
@@ -317,13 +377,95 @@ struct Sum {
         };
         for (int v:part.sources) price(v);
         for (int v:part.observe) price(v);
-        for (auto& [rows,values]:grouped) factor(rows,std::move(values));
+        for (auto& [rows,values]:grouped) classify(rows,std::move(values));
+
+        // Coordinates are indexed by their pivots. A pivot value in the
+        // old basis is its new coordinate XOR the remaining nonpivots.
+        Wide keep;
+        for (auto& r:span.rows) keep.add(first(r));
+        auto convert=[&](Wide q) {
+            for (auto& r:span.rows) if (q.has(first(r))) {
+                q^=r;
+                q.add(first(r));
+            }
+            return q;
+        };
+        FullPhase phi;
+        for (auto& term:easy) {
+            for (auto& row:term.vars) row=convert(row);
+            phi.compose(term.coeff,unsigned(term.vars.size()),[&](unsigned j){return term.vars[j];});
+        }
+        FullBasis forced;
+        auto pin=[&](Wide row,bool rhs) {
+            if (rhs) row.add(constant);
+            forced.add(row);
+            return forced.rows.empty() || first(forced.rows.back())!=constant;
+        };
+        unsigned power=0;
+        bool odd=false;
+        if (!phi.reduce(free-keep,keep,pin,power,odd)) {
+            multiplier=0;
+            return;
+        }
+        multiplier.r<<=power;
+        multiplier.i<<=power;
+        if (odd) multiplier*=Scalar(1,1);
+        for (unsigned i=0;i<(phi.c&3);++i) multiplier*=Scalar(0,1);
+
+        Wide remaining=keep;
+        for (auto& row:forced.rows) remaining.erase(first(row));
+        rank=unsigned(remaining.size());
+        need(rank<=62);
+        Rows subst(constant+1);
+        unsigned next=0;
+        for (auto q=remaining;q;) subst[take(q)]=Word(1)<<next++;
+        subst[constant]=one;
+        auto packed=[&](Wide row) {
+            Word mask=0;
+            while (row) mask^=subst[take(row)];
+            return mask;
+        };
+        for (auto row:forced.rows) {
+            int v=take(row);
+            subst[v]=packed(row);
+        }
+        // Retain the residual phase as unary and binary local tables.
+        for (auto q=keep;q;) {
+            int i=take(q);
+            const unsigned k=phi.lo.has(i)+2*phi.hi.has(i);
+            unsigned a=bool(subst[i]&one);
+            if (k) locals.push_back({{subst[i]&~one},{a*k,(1-a)*k}});
+            for (auto edges=q&phi.a[i];edges;) {
+                int j=take(edges);
+                unsigned b=bool(subst[j]&one);
+                Local f{{subst[i]&~one,subst[j]&~one},std::vector<unsigned>(4)};
+                f.phase[3^a^(b<<1)]=2;
+                locals.push_back(std::move(f));
+            }
+        }
+        for (auto& term:hard) {
+            Rows vars;
+            Basis b;
+            for (auto x:term.vars) {
+                auto row=packed(convert(x));
+                vars.push_back(row);
+                b.add(row&~one);
+            }
+            std::vector<Scalar> values;
+            for (unsigned i=0;i<(1u<<b.rows.size());++i) {
+                Word x=b.representative(i)|one;
+                unsigned k=0;
+                for (unsigned j=0;j<vars.size();++j) k|=bit(vars[j]&x)<<j;
+                values.push_back(term.table[k]);
+            }
+            factor(b.rows,std::move(values));
+        }
         coordinates=outer.rows;
         m=unsigned(coordinates.size());
         Word active=(Word(1)<<rank)-1;
         for (auto x:outer.rows) active&=~pivot(x);
         d=std::popcount(active);
-        need(d && m<=27 && m+d==rank);
+        need(m<=30 && m+d==rank);
         for (;active;active&=active-1) coordinates.push_back(pivot(active));
     }
 
@@ -352,7 +494,7 @@ struct Sum {
     }
 
     void map_local(const Local& f) {
-        Rows inner,exterior;
+        Rows inner,exterior,full;
         Basis inner_image,outer_image;
         for (Word x:f.forms) {
             Word y=0;
@@ -361,9 +503,19 @@ struct Sum {
                 y|=Word(1)<<j;
             }
             need(!x);
+            full.push_back(y);
             inner.push_back(y>>m);
             exterior.push_back(y&((Word(1)<<m)-1));
             outer_image.add(exterior.back());
+        }
+        // Combine global quadratic terms once. An outer bit flip
+        // changes their restriction only by a sign and a linear form.
+        Coefficients complete{};
+        std::copy(f.phase.begin(),f.phase.end(),complete.begin());
+        bool simple=quadratic(complete,unsigned(full.size()));
+        if (simple) {
+            base.compose(complete,unsigned(full.size()),[&](unsigned j){return full[j];});
+            if (f.group<0) return;
         }
         for (unsigned i=0;i<d;++i) {
             Word col=0;
@@ -384,52 +536,69 @@ struct Sum {
                 unsigned row=x;
                 for (unsigned j=0;j<k;++j) if ((i>>j)&1) row^=unsigned(inner_image.rows[j]);
                 need(!(((f.high>>row)^(f.high>>x))&1));
-                coeff[i]=f.phase[row];
+                coeff[i]=simple?0:f.phase[row];
             }
-            // Exact finite differences prove degree <= 2 and even mixed
-            // coefficients in each fibre. Any violation declines this path.
-            for (unsigned j=0;j<k;++j)
-                for (unsigned i=0;i<(1u<<k);++i) if ((i>>j)&1)
-                    coeff[i]=(coeff[i]-coeff[i^(1u<<j)])&3;
-            auto& q=table[t].phase;
-            q.c+=coeff[0];
-            auto axis=[&](unsigned i){return Mask(inner[std::countr_zero(inner_image.rows[i])]);};
-            for (unsigned i=1;i<(1u<<k);++i) if (coeff[i]) {
-                unsigned j=std::countr_zero(i);
-                if (i==(1u<<j)) q.linear(axis(j),coeff[i]);
-                else {
-                    need(std::popcount(i)==2 && coeff[i]==2);
-                    q.product(axis(j),axis(std::countr_zero(i&(i-1))));
-                }
-            }
+            need(quadratic(coeff,k));
+            table[t].phase.compose(coeff,k,[&](unsigned j) {
+                return Mask(inner[std::countr_zero(inner_image.rows[j])]);
+            });
         }
     }
 
-    void enumerate() {
+    void enumerate(Deadline extended={}) {
         struct Change { std::vector<Term>* table; unsigned* current; unsigned mask; };
-        std::vector<std::vector<Change>> flips(m);
+        struct Step { unsigned axis; std::vector<Change> changes; };
+        std::vector<Step> flips(m);
+        for (unsigned j=0;j<m;++j) flips[j].axis=j;
         std::vector<unsigned> position(transitions.size());
         unsigned p=0;
         Term value;
+        value.phase.c=base.c;
+        value.phase.lo=base.lo>>m;
+        value.phase.hi=base.hi>>m;
+        for (unsigned j=0;j<d;++j) value.phase.a[j]=base.a[m+j]>>m;
         for (auto& [rows,table]:transitions) {
             value.add(table[0]);
             for (unsigned j=0;j<m;++j) {
                 unsigned mask=0;
                 for (unsigned i=0;i<rows.size();++i) mask|=((rows[i]>>j)&1)<<i;
-                if (mask) flips[j].push_back({&table,&position[p],mask});
+                if (mask) flips[j].changes.push_back({&table,&position[p],mask});
             }
             ++p;
         }
         // In reflected Gray order frequent flips should touch few factors.
-        std::stable_sort(flips.begin(),flips.end(),[](auto& a,auto& b){return a.size()<b.size();});
+        std::stable_sort(flips.begin(),flips.end(),
+                         [](auto& a,auto& b){return a.changes.size()<b.changes.size();});
         Mask live=(Mask(1)<<d)-1;
+        Word point=0;
+        using Clock=std::chrono::steady_clock;
+        const auto start=Clock::now();
+        constexpr unsigned pilot=1u<<20;
         for (unsigned i=0;i<(1u<<m);++i) {
             if (!(i&4095)) net.budget.check();
-            if (i) for (const auto& f:flips[std::countr_zero(i)]) {
-                auto& index=*f.current;
-                value.subtract((*f.table)[index]);
-                index^=f.mask;
-                value.add((*f.table)[index]);
+            // The maps, all finite differences and storage bounds have
+            // been certified. Estimate the exact number of Gray changes
+            // and quadratic row operations, then sample a full prefix.
+            if (i==pilot && extended>net.budget.deadline) {
+                Word work=(Word(1)<<m)*(d+1)*(d+1);
+                for (unsigned j=0;j<m;++j)
+                    work+=(Word(1)<<(m-1-j))*flips[j].changes.size()*64;
+                auto projected=(Clock::now()-start)*(double(1u<<m)/pilot);
+                if (work<=1500000000000ull && projected*1.35<extended-start)
+                    net.budget.deadline=extended;
+            }
+            if (i) {
+                const auto& step=flips[std::countr_zero(i)];
+                auto j=step.axis;
+                unsigned coeff=((base.lo>>j)&1)+2*((base.hi>>j)&1);
+                value.phase.c+=((point>>j)&1?-coeff:coeff)+2*bit(base.a[j]&point);
+                value.phase.hi^=base.a[j]>>m;
+                point^=Word(1)<<j;
+                for (auto& f:step.changes) {
+                    auto& state=*f.current;
+                    value.advance((*f.table)[state],(*f.table)[state^f.mask]);
+                    state^=f.mask;
+                }
             }
             auto q=value.phase;
             q.accumulate(live,hist[value.key]);
@@ -451,16 +620,22 @@ struct Sum {
     // If pin elimination leaves a very small space, the remaining gate
     // prices need no phase restrictions. Evaluate their unique extensions.
     Scalar small() {
-        Word free=(Word(1)<<rank)-1;
+        need(free.size()<=10);
+        Word all=(Word(1)<<free.size())-1;
         std::vector<bool> values(net.gates.size());
         Scalar sum;
-        for (Word choice=free;;choice=(choice-1)&free) {
+        for (Word choice=all;;--choice) {
             net.budget.check();
-            Word x=choice|one;
+            Wide x=axis<Wide>(constant);
+            unsigned pos=0;
+            for (auto q=free;q;) {
+                int j=take(q);
+                if ((choice>>pos++)&1) x.add(j);
+            }
             Scalar term=1;
             for (unsigned j=0;j<part.sources.size();++j) {
                 int v=part.sources[j];
-                values[v]=bit(x&affine[v]);
+                values[v]=(x&affine[v]).size()&1;
                 term*=prices[v-1][values[v]];
             }
             for (int v:part.gates) {
@@ -476,13 +651,14 @@ struct Sum {
         }
         return sum;
     }
-    Scalar run() {
+    Scalar run(Deadline extended={}) {
         if (!forms()) return 0;
-        if (rank<=10) return small();
+        if (free.size()<=10) return small();
         collect();
+        if (multiplier==0) return 0;
         prepare();
         for (auto& f:locals) map_local(f);
-        enumerate();
+        enumerate(extended);
         return multiplier*evaluate(classes.size(),0);
     }
 };

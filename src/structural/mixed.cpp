@@ -2,6 +2,7 @@
 #include "mixed.hpp"
 #include "affine/priced.hpp"
 #include "finite/weighted.hpp"
+#include "binary/solve.hpp"
 #include <arjun/arjun.h>
 #include <array>
 #include <type_traits>
@@ -139,6 +140,12 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
     }
 
     std::string info;
+    if (mode!=2 && opts.finite && input.width()<=2 && n<=4096) {
+        if (auto z=binary::priced(n,rows,show,weights,end,info,extended)) {
+            route=info;
+            return ExactPair{*z,0};
+        }
+    }
     if (full && mode == 1 && opts.finite && n <= 1024) {
         if (auto z = finite_weighted(n,rows,weights,end,info,extended)) {
             route = "weighted-finite " + info;
@@ -157,7 +164,7 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
             return ExactPair{*z,0};
     }
     if (full && mode && opts.circuit && input.width()<=truth::inputs_per_word+1) {
-        if (auto z=circuit::priced(n,rows,weights,imag,end,route))
+        if (auto z=circuit::priced(n,rows,weights,imag,end,route,extended))
             return ExactPair{(*z)[0],(*z)[1]};
     }
     if (!full && mode!=2 && opts.circuit) {

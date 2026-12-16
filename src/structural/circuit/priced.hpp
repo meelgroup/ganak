@@ -8,11 +8,13 @@
 // A zero-price branch can be forbidden before composing any selectors.
 namespace Structural::circuit {
 inline std::optional<std::array<mpq_class,2>> priced(unsigned n,const Clauses& clauses,
-    const WeightTable& weights,const WeightTable& imaginary,Deadline end,std::string& detail) try {
+    const WeightTable& weights,const WeightTable& imaginary,Deadline end,std::string& detail,
+    Deadline extended={}) try {
     using elimination::Gaussian;
     using ResultPair=std::array<mpq_class,2>;
     need(n && n<=65536 && !clauses.empty() && clauses.size()<=250000 && sizeof(long)>=8);
     need(weights.size()==n && (imaginary.empty() || imaginary.size()==n));
+    extended=std::min(extended,std::chrono::steady_clock::now()+std::chrono::seconds(600));
     Budget budget{end};
     budget.check();
     functional::Problem p{int(n),clauses,{},weights,imaginary.empty()?nullptr:&imaginary};
@@ -56,9 +58,13 @@ inline std::optional<std::array<mpq_class,2>> priced(unsigned n,const Clauses& c
             break;
         } catch (const elimination::Limit&) {
             budget.check();
+        } catch (const Miss&) {
+            budget.check();
         }
         if (!done) {
-            answer*=phase::Sum(net,part,w).run();
+            // Reserve any extra time for the final fully certified part.
+            auto last=(&part==&parts.back());
+            answer*=phase::Sum(net,part,w).run(last?extended:Deadline{});
             ++phase_count;
         }
         if (answer==0) return zero();

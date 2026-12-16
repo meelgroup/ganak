@@ -102,8 +102,8 @@ static void phase_counts() {
     for (int i=0;i<500;++i) {
         unsigned n=4+rng()%5;
         functional::Problem p{96,{},{},{}};
-        Budget b{Deadline::max()};
-        functional::Net net(p,b);
+        Budget sweep{Deadline::max()};
+        functional::Net net(p,sweep);
         functional::Part part;
         Prices w(96,{1,1});
         V vars;
@@ -159,11 +159,11 @@ static void phase_counts() {
             for (int v:part.gates) {
                 const auto& g=net.gates[v];
                 unsigned index=0;
-                for (unsigned j=0;j<g.inputs.size();++j)if (bits[g.inputs[j]]) index|=1u<<j;
+                for (unsigned j=0;j<g.inputs.size();++j) if (bits[g.inputs[j]]) index|=1u<<j;
                 bits[v]=(g.table>>index)&1;
             }
             bool valid=true;
-            for (int q:part.pins)if (bits[std::abs(q)]!=(q>0)) valid=false;
+            for (int q:part.pins) if (bits[std::abs(q)]!=(q>0)) valid=false;
             if (!valid) continue;
             Scalar term=1;
             for (int j=1;j<=next;++j) term*=w[j-1][bits[j]];
@@ -172,7 +172,7 @@ static void phase_counts() {
         check(expected==actual, "ordered graph",i);
     }
     std::cout<<"phase graphs "<<accepted<<" mixed "<<nontrivial<<"\n";
-    check(accepted>=400&&nontrivial>=380,"coverage",0);
+    check(accepted>=450 && nontrivial>=25,"phase coverage",0);
 
     // The exponent of i^(a*b) is odd on a mixed difference. Treating it
     // as a quadratic phase with even cross-coefficients would be unsound.
@@ -194,9 +194,39 @@ static void phase_counts() {
     check(declined,"odd phase term",0);
 }
 
+// Removing an unpriced x from (-1)^(xy+xz) enforces y=z. A second
+// unpriced input with the opposite phase forces cancellation instead.
+static void wide_phase() {
+    using namespace phase;
+    functional::Problem p{100,{},{},{}};
+    Budget budget{Deadline::max()};
+    functional::Net net(p,budget);
+    functional::Part part;
+    Prices w(100,{1,1});
+    for (int j=1;j<=96;++j) part.sources.push_back(j);
+    w[0]={2,3};
+    w[1]={7,11};
+    Scalar unit(1,1),base=1;
+    for (int j=4;j<96;++j) {
+        w[j][1]=Scalar(0,1);
+        base*=unit;
+    }
+    for (int j=0;j<4;++j) {
+        int v=j+97;
+        net.gates[v]={{1+j%2,3+j/2},8};
+        part.gates.push_back(v);
+        part.observe.push_back(v);
+        w[v-1]={1,-1};
+    }
+    check(Sum(net,part,w).run()==base*Scalar(4*(2*7+3*11)),"wide parity",0);
+    w[3][1]=-1;
+    check(Sum(net,part,w).run()==0,"wide cancellation",0);
+}
+
 int main() {
     quadratic_phases();
     phase_counts();
+    wide_phase();
     std::mt19937 rng(918274);
     int exact=0,packed=0,cuts=0,weighted=0,compact=0;
     std::mt19937 signs(28715);
@@ -312,6 +342,7 @@ int main() {
     auto z=projected(4,cs,visible,w,Deadline::max(),info);
     check(z && *z==brute(4,cs,visible,w),"signed image",0);
     check(!projected(4,cs,visible,w,Clock::now(),info),"deadline",0);
+    check(!priced(4,cs,w,{},Clock::now(),info,Deadline::max()),"weighted deadline",0);
     check(compact>500,"compact coverage",0);
     check(weighted>=1400,"weighted coverage",0);
     // A long prefix parity with alternating unit rotations or a

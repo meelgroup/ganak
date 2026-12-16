@@ -2,6 +2,7 @@
 // Recover binary finite-domain constraints by certifying the mapping from
 // assignments of a block of CNF variables to the values of one CSP variable.
 #include "weighted.hpp"
+#include "obligations.hpp"
 #include "relation.hpp"
 #include <algorithm>
 #include <array>
@@ -442,6 +443,7 @@ Graph prepare(unsigned nv,const Clauses& clauses,Clock& clock,
 Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail,
               Deadline extended) {
     detail.clear();
+    if (auto z=obligations::solve(nv,clauses,nullptr,deadline,detail)) return z->get_num();
     Clock clock{deadline};
     try {
         Graph g=prepare(nv,clauses,clock,detail);
@@ -500,6 +502,9 @@ static std::optional<mpq_class> price(
     detail.clear();
     Clock clock{end};
     if (weights.size()!=nv && !(show && weights.empty())) return {};
+    if (!show) {
+        if (auto z=obligations::solve(nv,clauses,&weights,end,detail)) return z;
+    }
     if (show) {
         if (show->size()!=nv || nv>1024) return {};
         const auto count=std::count(show->begin(),show->end(),true);

@@ -84,8 +84,13 @@ struct Small {
     using D=std::array<Mask,64>;
     std::array<Word,64> adj{};
     std::vector<std::vector<D>> forb;
-    explicit Small(const Graph& graph, Clock& c):g(graph),clock(c),forb(g.n) {
+    const relations::LabelWeights* weights;
+    Word weighted=0;
+    explicit Small(const Graph& graph, Clock& c, const relations::LabelWeights* costs)
+        :g(graph),clock(c),forb(g.n),weights(costs) {
         for(int i=0;i<g.n;++i) {
+            if (weights) for (Word labels=g.domain[i];labels;)
+                if ((*weights)[i][take(labels)]!=1) { weighted|=bit(i); break; }
             forb[i].resize(64);
             for (int j:g.adj[i]) {
                 adj[i]|=bit(j);
@@ -148,7 +153,18 @@ struct Small {
 
     Count solve(D& d, Word active, Word pending) {
         if ((++nodes&1023)==0) clock.check();
+        Word fixed=active&weighted;
         if (!propagate(d,active,pending)) return 0;
+        // A variable leaves active during propagation only as a singleton.
+        // Multiply its unique weight once, after all descendant conflicts.
+        fixed&=~active;
+        auto finish=[&](Count z) {
+            if (!z.zero()) for (Word w=fixed;w;) {
+                int i=take(w);
+                z.weight((*weights)[i][std::countr_zero(d[i])]);
+            }
+            return z;
+        };
         Count factor=1;
         int best=-1, degree=0, size=1;
         for (Word left=active;left;) {
@@ -156,13 +172,18 @@ struct Small {
             int k=std::popcount(d[u]);
             int e=std::popcount(adj[u]&active);
             if (!e) {
-                factor.multiply(k);
+                if (weighted&bit(u)) {
+                    mpz_class row=0;
+                    for (Word labels=d[u];labels;) row+=(*weights)[u][take(labels)];
+                    if (row==0) return 0;
+                    factor.weight(row);
+                } else factor.multiply(k);
                 active^=bit(u);
             } else if (e*size>degree*k) {
                 best=u; degree=e; size=k;
             }
         }
-        if (best<0) return factor;
+        if (best<0) return finish(std::move(factor));
         if (std::popcount(active)<=16) {
             Word comp=0, todo=bit(best);
             while (todo) {
@@ -187,7 +208,7 @@ struct Small {
             sum.add(solve(sub,active,bit(best)));
         }
         sum.multiply(factor);
-        return sum;
+        return finish(std::move(sum));
     }
     Count run() {
         D d{};
@@ -196,6 +217,28 @@ struct Small {
         return solve(d,low(g.n),low(g.n));
     }
 };
+
+mpz_class dense(const Graph& g,Clock& clock,std::string& detail,
+                const relations::LabelWeights* weights) {
+    auto count=[&](auto mask) {
+        Small<decltype(mask)> fast(g,clock,weights);
+        Count raw=fast.run();
+        detail+=" dense nodes="+std::to_string(fast.nodes);
+        return raw;
+    };
+    Count raw;
+#ifdef GANAK_DOMAIN_AVX512
+    if (g.n>=16 && __builtin_cpu_supports("avx512f") &&
+        __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("popcnt") &&
+        std::all_of(g.domain.begin(),g.domain.begin()+g.n,
+                    [](Word d){return d<=UINT32_MAX;})) {
+        detail+=" packed";
+        raw=count(uint32_t{});
+    } else
+#endif
+        raw=count(Word{});
+    return raw.integer();
+}
 
 struct Search {
     const Graph& g;
@@ -353,24 +396,7 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
             clock.check();
         }
         if (g.n<=64 && edges>=size_t(g.n*4)) {
-            auto count=[&](auto mask) {
-                Small<decltype(mask)> fast(g,clock);
-                Count raw=fast.run();
-                detail+=" dense nodes="+std::to_string(fast.nodes);
-                return raw;
-            };
-            Count raw;
-#ifdef GANAK_DOMAIN_AVX512
-            if (g.n>=16 && __builtin_cpu_supports("avx512f") &&
-                __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("popcnt") &&
-                std::all_of(g.domain.begin(),g.domain.begin()+g.n,
-                            [](Word d){return d<=UINT32_MAX;})) {
-                detail+=" packed";
-                raw=count(uint32_t{});
-            } else
-#endif
-                raw=count(Word{});
-            mpz_class answer=raw.integer();
+            mpz_class answer=dense(g,clock,detail,nullptr);
             answer*=multiplicity;
             answer<<=g.free_vars;
             clock.check();
@@ -424,12 +450,18 @@ std::optional<mpq_class> finite_weighted(
             else members[u].push_back(v);
         }
         if (!scale) return mpq_class(0);
+        const bool small=std::all_of(g.domain.begin(),g.domain.begin()+g.n,
+            [](Word d){return std::popcount(d)<=8;});
+        if (!small) {
+            size_t arcs=0;
+            for (const auto& neighbors:g.adj) arcs+=neighbors.size();
+            require(g.n<=64 && arcs>=size_t(g.n*4));
+        }
         relations::LabelWeights costs(g.n);
         bool weighted=false;
         size_t total_bits=0;
         for (int u=0;u<g.n;++u) {
             if (!g.domain[u]) return mpq_class(0);
-            require(std::popcount(g.domain[u])<=8);
             std::array<mpq_class,64> row;
             mpz_class denominator=1,common=0;
             for (Word labels=g.domain[u];labels;) {
@@ -464,10 +496,15 @@ std::optional<mpq_class> finite_weighted(
             clock.check();
         }
         std::string info;
-        auto z=relation_count(g.n,g.domain,g.row,g.adj,clock.end,info,weighted?&costs:nullptr);
-        if (!z) return {};
+        const auto* labels=weighted?&costs:nullptr;
+        if (small) {
+            auto z=relation_count(g.n,g.domain,g.row,g.adj,clock.end,info,labels);
+            if (!z) return {};
+            scale*=*z;
+        } else {
+            scale*=dense(g,clock,info,labels);
+        }
         detail+=" "+info+" bits="+std::to_string(total_bits);
-        scale*=*z;
         clock.check();
         return scale;
     } catch (const Stop&) {} catch (const Miss&) {} catch (const std::bad_alloc&) {}

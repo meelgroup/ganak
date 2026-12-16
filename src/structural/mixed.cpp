@@ -6,6 +6,7 @@
 #include <type_traits>
 #include "elimination.hpp"
 #include "equivalence.hpp"
+#include "circuit/witness.hpp"
 
 namespace Structural {
 using Pairs = std::vector<std::array<mpq_class,2>>;
@@ -160,6 +161,12 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
             route = "weighted-finite " + info;
             return ExactPair{*z,0};
         }
+    }
+    if (!full && mode!=2 && opts.circuit) {
+        Clauses reduced=rows;
+        propagate(n,reduced,end);
+        if (auto z=circuit::witnesses::solve(reduced,show,weights,end,route))
+            return ExactPair{*z,0};
     }
     if (!opts.guarded) return {};
     if (mode==2) return contract<Gaussian>(n,rows,show,weights,imag,end,route);

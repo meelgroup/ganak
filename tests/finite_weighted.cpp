@@ -140,5 +140,41 @@ int main() {
         }
         test(cs,w,expected);
     }
-    std::cout<<"500 signed rational truth tables and 3 weighted cycles passed\n";
+    // Three six-row cliques and one isolated row exercise forced,
+    // free, and disconnected factors with dense tables in both layouts.
+    for (int q:{9,11,17,33}) {
+        int n=19;
+        Clauses cs;
+        Weights w(n*q);
+        std::vector<std::vector<mpz_class>> row(n,std::vector<mpz_class>(q));
+        for (int i=0;i<n;++i) {
+            std::vector<int> group;
+            for (int a=0;a<q;++a) {
+                int v=i*q+a;
+                group.push_back(v+1);
+                for (int b=0;b<a;++b) cs.push_back({-v-1,-i*q-b-1});
+                int value=1+int(rnd()%13)*(a%3==0?-1:1);
+                if (i%6!=0 && a>=6) value=0;
+                w[v]={1,value};
+                row[i][a]=w[v][1].get_num();
+            }
+            cs.push_back(group);
+        }
+        // Compute each clique's reference independently by scanning its
+        // labels and remembering the subset of rows already assigned.
+        mpz_class answer=1;
+        for (int base=0;base<18;base+=6) {
+            for (int i=base;i<base+6;++i) for(int j=base;j<i;++j)
+                for(int a=0;a<q;++a)cs.push_back({-i*q-a-1,-j*q-a-1});
+            std::vector<mpz_class> dp(64);
+            dp[0]=1;
+            for (int a=0;a<q;++a)
+                for (int m=63;m>=0;--m) for(int i=0;i<6;++i)
+                    if (!(m&(1<<i)))dp[m|(1<<i)]+=dp[m]*row[base+i][a];
+            answer*=dp[63];
+        }
+        answer*=std::accumulate(row.back().begin(),row.back().end(),mpz_class(0));
+        test(cs,w,mpq_class(answer));
+    }
+    std::cout<<"500 signed rational truth tables, 3 weighted cycles and 4 dense products passed\n";
 }

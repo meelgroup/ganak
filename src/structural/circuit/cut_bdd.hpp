@@ -24,6 +24,7 @@ class Diagram {
     Budget& budget;
     std::unordered_map<Node, int, Hash> table;
     std::unordered_map<Word, int> cache;
+    unsigned node_limit=300000, cache_limit=850000;
     Vec positions;
     std::vector<Word> mass;
     std::vector<unsigned> stamp;
@@ -34,7 +35,7 @@ class Diagram {
         Node n{level, lo ^ flip, hi ^ flip};
         auto [it, new_node] = table.emplace(n, 2 * int(nodes.size()));
         if (new_node) {
-            need(nodes.size() < 300000);
+            need(nodes.size() < node_limit);
             nodes.push_back(n);
         }
         return it->second ^ flip;
@@ -76,6 +77,84 @@ public:
         for (int i = n; i-- > 0;) suffix[i] = suffix[i + 1] + (positions[i] == 0);
         need(suffix[0] <= 62 && n <= 192);
     }
+    // A pure Boolean diagram can have more levels than fit in the
+    // word-sized cut counter. Its caller supplies the summation domain.
+    Diagram(Budget& b, int levels, unsigned node_cap=300000, unsigned cache_cap=850000)
+        : budget(b), node_limit(node_cap), cache_limit(cache_cap) {
+        need(node_limit>0 && node_limit<=100000000);
+        need(levels>=0 && levels<=2048);
+        nodes.push_back({levels, 0, 0});
+    }
+    int exists(int edge,const std::vector<bool>& hidden) {
+        need(hidden.size()==size_t(nodes.front().level));
+        // Quantification does not commute with complementation. Cache each
+        // signed edge separately and use only IDs from the original DAG.
+        Vec memo(2*nodes.size(),-1);
+        auto visit=[&](auto&& self,int e)->int {
+            if (e<2) return e;
+            int& result=memo[e];
+            if (result>=0) return result;
+            budget.add();
+            const auto node=nodes[e/2];
+            int a=self(self,node.low^(e&1)), b=self(self,node.high^(e&1));
+            return result=hidden[node.level]?(land(a^1,b^1)^1):make(node.level,a,b);
+        };
+        return visit(visit,edge);
+    }
+    // Sum a projected diagram with exact signed literal weights. Call
+    // exists() first if the edge still depends on a hidden level. Each
+    // skipped visible level contributes w(false)+w(true), which can vanish
+    // even when both branches have nonzero weight.
+    mpq_class measure(int edge, const std::vector<bool>& hidden,
+                      const std::vector<std::array<mpq_class,2>>& weights) {
+        const int n=nodes.front().level;
+        need((hidden.empty() || hidden.size()==size_t(n)) &&
+             (weights.empty() || weights.size()==size_t(n)));
+        auto visible=[&](int i){return hidden.empty() || !hidden[i];};
+        Vec levels(n+1),zeros(n+1);
+        std::vector<mpq_class> prefix(n+1,1);
+        for (int i=0;i<n;++i) {
+            levels[i+1]=levels[i]+int(visible(i));
+            if (weights.empty()) continue;
+            mpq_class total=1;
+            if (visible(i)) total=weights[i][0]+weights[i][1];
+            zeros[i+1]=zeros[i]+(total==0);
+            prefix[i+1]=prefix[i];
+            if (total!=0) prefix[i+1]*=total;
+        }
+        auto skip=[&](int a,int b)->mpq_class {
+            if (a==b) return 1;
+            if (weights.empty()) return mpq_class(1)<<(levels[b]-levels[a]);
+            if (zeros[a]!=zeros[b]) return 0;
+            return prefix[b]/prefix[a];
+        };
+        std::vector<mpq_class> memo(nodes.size());
+        std::vector<bool> known(nodes.size());
+        size_t storage=0;
+        auto count=[&](auto&& self,int e,int start)->mpq_class {
+            budget.add();
+            if (!e) return 0;
+            if (e==1) return skip(start,n);
+            const int v=e/2;
+            const auto node=nodes[v];
+            int i=node.level;
+            need(visible(i) && i>=start);
+            if (!known[v]) {
+                mpq_class low=self(self,node.low,i+1);
+                mpq_class high=self(self,node.high,i+1);
+                if (weights.empty()) memo[v]=low+high;
+                else memo[v]=low*weights[i][0]+high*weights[i][1];
+                storage+=mpz_sizeinbase(memo[v].get_num_mpz_t(),2)
+                        +mpz_sizeinbase(memo[v].get_den_mpz_t(),2);
+                need(storage<=536870912);
+                known[v]=true;
+            }
+            mpq_class subtotal=skip(start,i)*memo[v];
+            if (e&1) return skip(start,n)-subtotal;
+            return subtotal;
+        };
+        return count(count,edge,0);
+    }
     int variable(int i) { return make(i, 0, 1); }
     int land(int a, int b) {
         budget.add();
@@ -89,7 +168,7 @@ public:
         int l = land(branch(a, at, false), branch(b, at, false));
         int h = land(branch(a, at, true), branch(b, at, true));
         int edge = make(at, l, h);
-        need(cache.size() < 850000);
+        need(cache.size() < cache_limit);
         cache.emplace(key, edge);
         return edge;
     }
@@ -98,6 +177,7 @@ public:
         return land(land(a, b ^ 1) ^ 1, land(a ^ 1, b) ^ 1) ^ 1;
     }
     Word models(int edge, const std::vector<Word>& values = {}, int lane = 0) {
+        need(!suffix.empty());
         if (mass.size() != nodes.size()) {
             stamp.resize(nodes.size());
             mass.resize(nodes.size());

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "mixed.hpp"
+#include "affine/priced.hpp"
 #include "finite/weighted.hpp"
 #include <arjun/arjun.h>
 #include <array>
@@ -142,6 +143,13 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
         if (auto z = finite_weighted(n,rows,weights,end,info)) {
             route = "weighted-finite " + info;
             return ExactPair{*z,0};
+        }
+    }
+    if (opts.affine && input.width()<=16 && input.literals()<=1000000) {
+        if (auto image=affine_image(n,rows,show,end)) {
+            auto z=mode==2 ? parity::priced<Gaussian>(*image,show,weights,imag,end,route)
+                           : parity::priced<mpz_class>(*image,show,weights,imag,end,route);
+            if (z) return z;
         }
     }
     if (mode!=2 && opts.circuit && input.width()<=truth::inputs_per_word+1) {

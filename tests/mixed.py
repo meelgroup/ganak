@@ -16,6 +16,7 @@ parser.add_argument('--seed',type=int,default=3219756)
 args=parser.parse_args()
 rng=random.Random(args.seed)
 hits=collections.Counter()
+affine_hits=collections.Counter()
 exe=args.binary.resolve()
 
 def multiply(a,b):
@@ -53,6 +54,8 @@ def check(task,n,cs,seen,weights,extra=()):
         raise AssertionError((formula,actual,expected,result.stdout[-800:]))
     route='[elimination] counted ' in result.stdout
     if extra: assert not route
+    if '[elimination] counted affine-image rank' in result.stdout:
+        affine_hits[task]+=1
     hits[task,route]+=1
 
 # Free witnesses, signed visible aliases, cancellation, multiple extensions,
@@ -78,6 +81,29 @@ for i in range(args.trials):
             for v in rng.sample(visible,rng.randint(1,len(visible))):
                 for x in (v,-v): prices[x]=(frac(),frac() if task=='amc-complex' else 0)
         check(task,n,cs,visible,prices)
+# Encode a full affine relation on each scope. Projection may leave
+# multiple dependent visible forms, with equal or complemented phases.
+def xor(scope,phase):
+    return [[-x if b else x for x,b in zip(scope,bits)]
+            for bits in itertools.product((0,1), repeat=len(scope)) if sum(bits)%2!=phase]
+for i in range(max(4,args.trials//2)):
+    n=rng.randrange(6,10)
+    vs=list(range(1,n+1))
+    cs=xor(vs[:6],i%2)
+    if i%4:
+        for j in range(rng.randrange(1,6)):
+            cs+=xor(rng.sample(vs,rng.randrange(1,6)),rng.randrange(2))
+    rng.shuffle(cs)
+    for task in ('pmc','wmc','pwmc','amc-complex'):
+        visible=vs[:-1] if task.startswith('p') else vs
+        w={}
+        if task!='pmc':
+            for v in visible:
+                for x in (v,-v): w[x]=(Q(rng.randrange(-5,6),3),Q(x,5) if task=='amc-complex' else 0)
+        check(task,n,cs,visible,w)
+for task in ('pmc','wmc','pwmc','amc-complex'):
+    assert affine_hits[task]>0,(task,affine_hits)
+print('affine-image noncontradictory',dict(affine_hits))
 for task in ('pmc','wmc','pwmc','amc-complex'):
     assert hits[task,True]>0
 print(hashlib.sha256(exe.read_bytes()).hexdigest(),args.seed,sum(hits.values()),dict(hits))

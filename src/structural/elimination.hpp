@@ -26,6 +26,7 @@ struct Gaussian {
     mpz_class r, i;
     Gaussian(int x=0):r(x) {}
     Gaussian(mpz_class a,mpz_class b):r(std::move(a)),i(std::move(b)) {}
+    bool operator==(const Gaussian&) const = default;
     bool operator==(int x) const { return i==0 && r==x; }
     Gaussian& operator*=(const Gaussian& b) {
         if (b.i==0) { r*=b.r; i*=b.r; }
@@ -171,6 +172,11 @@ template<class T> class Counter {
         std::vector<U> length(adj.size(),0), storage(adj.size(),0);
         U work=0,live=0;
         for (unsigned v:order) {
+            for (const auto& factor:bucket[v]) if (!factor.values.empty()) {
+                U extra=0;
+                for (const auto& x:factor.values) extra=std::max<U>(extra,bits(x));
+                length[v]+=extra;
+            }
             U cells=1u<<adj[v].size();
             work+=2*cells*(1+bucket[v].size()+arriving[v]);
             require(work<=budget.work);
@@ -262,6 +268,16 @@ public:
         :end(d),original(n),prices(w),hidden(hide),adj(n),budget(limits) {
         if (hidden.empty()) hidden.resize(n,false);
         require(hidden.size()==n && (prices.empty() || prices.size()==n) && budget.width<=21);
+    }
+    // A small truth table over priced axes. Used for direct parity
+    // prices and signed pair interactions after a Walsh transform.
+    void table(const Scope& vars,std::vector<T> values) {
+        require(!vars.empty() && vars.size()<=8 && values.size()==(1u<<vars.size()));
+        for (unsigned x:vars) {
+            require(x<original && !hidden[x]);
+            for (unsigned y:vars) if (x!=y) adj[x].insert(y);
+        }
+        initial.push_back({vars,0,std::move(values)});
     }
     // Input is normalized, with distinct in-range variables in each row.
     T run(const Clauses& clauses,unsigned threshold,std::string& detail) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "src/structural/circuit/projected.hpp"
+#include "src/structural/circuit/priced.hpp"
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -32,6 +32,32 @@ static mpq_class brute(int n,const Clauses& clauses,const std::vector<bool>& sho
     return count;
 }
 
+// Independent rational multiplication. Enumerate the original clause set,
+// without eliminating any coordinates or assuming that a gate was found.
+using Weight=std::array<mpq_class,2>;
+static Weight brute_complex(int n,const Clauses& clauses,const WeightTable& real,
+                            const WeightTable& imag) {
+    Weight answer{0,0};
+    for (unsigned a=0;a<(1u<<n);++a) {
+        bool ok=true;
+        for (const auto& c:clauses) {
+            bool sat=false;
+            for (int x:c) sat|=bool((a>>(std::abs(x)-1))&1)==(x>0);
+            if (!sat) {ok=false;break;}
+        }
+        if (!ok) continue;
+        Weight product{1,0};
+        for (int j=0;j<n;++j) {
+            unsigned bit=(a>>j)&1;
+            const auto& r=real[j][bit];
+            const auto& i=imag[j][bit];
+            product={product[0]*r-product[1]*i,product[1]*r+product[0]*i};
+        }
+        for (int j=0;j<2;++j) answer[j]+=product[j];
+    }
+    return answer;
+}
+
 // Any truth table, including an alias or a constant. Tseitin's implication
 // for each input tuple defines the output uniquely.
 static void define(Clauses& clauses,int output,const V& args,Word table) {
@@ -49,7 +75,8 @@ static void check(bool valid,const char* name,int trial) {
 
 int main() {
     std::mt19937 rng(918274);
-    int exact=0,packed=0,cuts=0;
+    int exact=0,packed=0,cuts=0,weighted=0;
+    std::mt19937 signs(28715);
     for (int trial=0;trial<800;++trial) {
         int n=4+int(rng()%7);
         int roots=2+int(rng()%(n-2));
@@ -75,6 +102,19 @@ int main() {
                 w=mpq_class(int(rng()%7)-3,1+int(rng()%5));
                 w.canonicalize();
             }
+        }
+        WeightTable imag(n);
+        for (auto& pair:imag) for (auto& w:pair) {
+            w=mpq_class(int(signs()%7)-3,1+int(signs()%5));
+            w.canonicalize();
+        }
+        for (int k=0;k<2;++k) {
+            std::string info;
+            auto z=priced(n,cs,weights,k?imag:WeightTable{},Deadline::max(),info);
+            if (!z) continue;
+            ++weighted;
+            Weight expected=k?brute_complex(n,cs,weights,imag):Weight{brute(n,cs,{},weights),0};
+            check(*z==expected,"priced",trial);
         }
         for (int mode=0;mode<4;++mode) {
             std::vector<bool> visible;
@@ -124,5 +164,37 @@ int main() {
     auto z=projected(4,cs,visible,w,Deadline::max(),info);
     check(z && *z==brute(4,cs,visible,w),"signed image",0);
     check(!projected(4,cs,visible,w,Clock::now(),info),"deadline",0);
-    std::cout << "functional "<<exact<<" packed "<<packed<<" cut "<<cuts<<"\n";
+    check(weighted>=1400,"weighted coverage",0);
+    // More than 18 distinct price classes forces sparse reduction. A
+    // 15-input XOR chain also crosses the packed simulator's prefix.
+    for (int sparse=0;sparse<=1;++sparse) {
+        constexpr int inputs=15,variables=inputs*2-1;
+        Clauses chain;
+        WeightTable r(variables,{1,1}),i(variables,{0,0});
+        for (int v=inputs+1;v<=variables;++v)
+            define(chain,v,{v==inputs+1?1:v-1,v-inputs+1},6);
+        for (int v=0;v<variables;++v) {
+            r[v][1]=sparse?v+2:0;
+            i[v][1]=sparse?0:(v&1?1:-1);
+        }
+        Weight expected{0,0};
+        for (unsigned a=0;a<(1u<<inputs);++a) {
+            unsigned values=a;
+            bool parity=a&1;
+            for (int j=1;j<inputs;++j) {
+                parity^=(a>>j)&1;
+                if (parity) values|=1u<<(inputs+j-1);
+            }
+            mpz_class coef=1;
+            int k=0;
+            for (int j=0;j<variables;++j) if ((values>>j)&1) {
+                if (sparse) coef*=j+2;
+                else k=(k+(j&1?1:3))&3;
+            }
+            expected[k&1]+=k&2?-coef:coef;
+        }
+        auto actual=priced(variables,chain,r,i,Deadline::max(),info);
+        check(actual && *actual==expected,"weighted prefix",sparse);
+    }
+    std::cout << "weighted "<<weighted<<" functional "<<exact<<" packed "<<packed<<" cut "<<cuts<<"\n";
 }

@@ -4,6 +4,7 @@
 #include "../truth_table.hpp"
 #include <limits>
 #include <queue>
+#include <type_traits>
 
 // These counters take an unmodified, normalized formula. Projected variables
 // and weights use zero-based vector indices, gate and literal IDs start at 1.
@@ -16,9 +17,11 @@ struct Problem {
     const Clauses& clauses;
     const std::vector<bool>& show;
     const WeightTable& weights;
+    const WeightTable* imaginary=nullptr;
     bool projected(int v) const { return v<=n && (show.empty() || show[v-1]); }
     bool asymmetric(int v) const {
-        return !weights.empty() && weights[v-1][0]!=weights[v-1][1];
+        return (!weights.empty() && weights[v-1][0]!=weights[v-1][1]) ||
+               (imaginary && (*imaginary)[v-1][0]!=(*imaginary)[v-1][1]);
     }
     mpq_class weight(int v, bool value) const {
         return weights.empty() || v>n?mpq_class(1):weights[v-1][value];
@@ -205,11 +208,12 @@ struct Net {
     // Internal projected gates depending only on visible sources are
     // determined by the counted tuple. A gate which can see a hidden input
     // needs a separate visible bit. So does one with unequal literal weights.
-    std::vector<Part> components(mpq_class& factor) {
+    template<class Constant,class Unconstrained>
+    std::vector<Part> components(Constant constant,Unconstrained unconstrained) {
         const int n=int(gates.size())-1;
         std::vector<bool> active(n+1),hidden(n+1),observe(n+1);
         for (int v=1;v<=problem.n;++v)
-            if (fixed[v] && problem.projected(v)) factor*=problem.weight(v,fixed[v]>0);
+            if (fixed[v] && problem.projected(v)) constant(v,fixed[v]>0);
         for (int v=1;v<=n;++v)
             hidden[v]=gates[v].inputs.empty() && !problem.projected(v);
         for (auto it=order.rbegin();it!=order.rend();++it) {
@@ -220,7 +224,7 @@ struct Net {
                 hidden[v]=false; // The observed bit itself is now visible.
                 observe[v]=true;
                 active[v]=true;
-            } else if (!problem.weights.empty()) factor*=problem.weight(v,false);
+            } else if (!problem.weights.empty()) constant(v,false);
         }
         for (int x:pins) active[std::abs(x)]=true;
         DisjointSets sets(n+1);
@@ -240,22 +244,27 @@ struct Net {
             }
             return parts[index];
         };
-        unsigned free=0;
         for (int v=1;v<=problem.n;++v) if (!fixed[v] && gates[v].inputs.empty()) {
             budget.add();
             if (active[v]) part(v).sources.push_back(v);
-            else if (problem.projected(v)) {
-                if (problem.weights.empty()) ++free;
-                else factor*=problem.weight(v,false)+problem.weight(v,true);
-            }
+            else if (problem.projected(v)) unconstrained(v);
         }
-        factor<<=free;
         for (auto it=order.rbegin();it!=order.rend();++it) {
             int v=*it;
             if (active[v]) part(v).gates.push_back(v);
             if (observe[v]) part(v).observe.push_back(v);
         }
         for (int x:pins) part(std::abs(x)).pins.push_back(x);
+        return parts;
+    }
+    std::vector<Part> components(mpq_class& factor) {
+        unsigned free=0;
+        auto parts=components([&](int v,bool b){factor*=problem.weight(v,b);},
+                              [&](int v) {
+                                  if (problem.weights.empty()) ++free;
+                                  else factor*=problem.weight(v,false)+problem.weight(v,true);
+                              });
+        factor<<=free;
         return parts;
     }
 };
@@ -543,6 +552,7 @@ struct Packed {
     const Part& part;
     const int width;
     int output=0;
+    V wires;
     Packed(const Net& model,const Part& p):net(model),part(p),width(int(p.sources.size())) {}
 
     // Wire 0 is false. A low-bit tag negates an edge. A generated wire is
@@ -574,11 +584,12 @@ struct Packed {
         b=gate(ops,width,e,b,false);
         return gate(ops,width,a^1,b^1,false)^1;
     }
-    void compile() {
-        need(width>=1 && width<=34 && part.observe.empty());
+    void compile(bool priced=false) {
+        need(width>=1 && width<=34 && (priced || part.observe.empty()));
         const auto& p=net.problem;
-        for (int v:part.sources) need(p.projected(v) && !p.asymmetric(v));
-        V wires(net.gates.size(),-1),usage(width);
+        for (int v:part.sources) need(p.projected(v) && (priced || !p.asymmetric(v)));
+        wires.assign(net.gates.size(),-1);
+        V usage(width);
         std::vector<Word> support(net.gates.size());
         for (int i=0;i<width;++i) support[part.sources[i]]=Word(1)<<i;
         for (int v:part.gates) {
@@ -620,8 +631,12 @@ struct Packed {
         }
     }
 
-    mpq_class run() {
-        compile();
+    // Evaluate each live block once. A weighted consumer can read any
+    // requested truth plane after the prefix simplifications.
+    template<class Visitor>
+    Word visit(Visitor emit) {
+        static constexpr bool priced=!std::is_same_v<Visitor,std::nullptr_t>;
+        compile(priced);
         static constexpr int k=std::countr_zero(std::tuple_size_v<Plane>)+6;
         int low=std::min(width,k);
         std::vector<Block> memory(1+low+ops.size());
@@ -642,16 +657,32 @@ struct Packed {
             for (const auto& op:ops)
                 index[++id]=gate(reduced,low,map(op.a),map(op.b),op.parity);
             int edge=map(output);
-            if (edge<2) {sum+=Word(edge)<<k;continue;}
+            if (!edge) continue;
+            if (!priced && edge==1) {sum+=Word(1)<<k;continue;}
             id=low;
             for (const auto& op:reduced) execute(op,memory,memory[++id].bits);
             const auto& plane=memory[edge/2].bits;
             Word mask=Word(0)-(edge&1);
-            for (Word v:plane) sum+=std::popcount(v^mask);
+            if constexpr (!priced) {
+                for (Word v:plane) sum+=std::popcount(v^mask);
+            } else {
+                const Word valid=low<6?truth::valid(low):~Word(0);
+                for (int j=0;j<(1<<std::max(0,low-6));++j) {
+                    Word lanes=(plane[j]^mask)&valid;
+                    if (!lanes) continue;
+                    emit(lanes,[&](int v) {
+                        int e=map(wires[v]);
+                        return memory[e/2].bits[j]^(Word(0)-(e&1));
+                    });
+                }
+            }
         }
         // Small formulas repeat equally in all the unused coordinates.
-        if (width<k) sum>>=k-width;
-        mpq_class result=mpz_class(static_cast<unsigned long>(sum));
+        return sum>>(k-low);
+    }
+
+    mpq_class run() {
+        mpq_class result=mpz_class(static_cast<unsigned long>(visit(nullptr)));
         for (int v:part.sources) result*=net.problem.weight(v,false);
         return result;
     }

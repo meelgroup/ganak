@@ -428,7 +428,7 @@ void add_ganak_options()
     add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for exact counting");
     add_arg("--structroot", structural_root, "Try structural counters at the root before simplification (0 disables root only)");
     add_arg("--structresms", structural_resms, "Additional total ms per counter for structural residuals on cache misses (0 disables)");
-    add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms including clause intake and set systems, 0 disables");
+    add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms, 0 disables. An explicit limit or --fast precludes the dense weighted extension");
     add_arg("--guardedcnt", structural_opts.guarded, "Count witness selections, comparison classes and sparse or dense clause systems");
     add_arg("--finitecnt", structural_opts.finite, "Count verified finite-domain constraints and list colorings");
     add_arg("--circuitcnt", structural_opts.circuit, "Try exact polynomial and shared linear-map circuit counting");
@@ -1183,6 +1183,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
 int main(int argc, char *argv[]) try {
   mpf_set_default_prec(256);
   const double start_time = cpu_time();
+  const auto wall_start = std::chrono::steady_clock::now();
 #if defined(__GNUC__) && defined(__linux__)
   feenableexcept(FE_INVALID   |
                  FE_DIVBYZERO |
@@ -1386,7 +1387,11 @@ int main(int argc, char *argv[]) try {
     }
     if (input && mixed_root && std::chrono::steady_clock::now()<deadline) {
       std::string route;
-      auto value=Structural::mixed(cnf,*input,opts,mode,deadline,route);
+      // Allow a longer search only after recognition of a dense system
+      // of small bijective domain constraints. A manual budget is strict.
+      const auto extended=(mode==1 && !program.is_used("--structms") && !program.is_used("--fast"))
+          ? wall_start+std::chrono::seconds(3510) : deadline;
+      auto value=Structural::mixed(cnf,*input,opts,mode,deadline,route,extended);
       if (value && (mode!=0 || value->real.get_den()==1)) {
         verb_print(1,"[elimination] counted " << route);
         Ganak counter(conf,fg);

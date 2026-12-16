@@ -6,5 +6,5 @@ namespace Structural {
 // The stored numerator and imaginary part exclude the input multiplier.
 struct ExactPair { mpq_class real, imag; };
 std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF&, const RootFormula&,
-                             const Options&, int mode, Deadline, std::string&);
+                             const Options&, int mode, Deadline, std::string&, Deadline extended={});
 }

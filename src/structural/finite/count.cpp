@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <bitset>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
@@ -71,6 +72,50 @@ struct Graph {
 };
 
 #include "lift.hpp"
+
+// This profile controls the time allowance only. The log estimate treats
+// different edges as independent, and is never used for counting or pruning.
+struct Profile {
+    int width=0,large=0,fixed=0,arcs=0;
+    double estimate=0;
+    bool bijective=true;
+    bool extended(int n) const {
+        return n>=60 && width>=3 && width<=5 && 10*large>=9*n &&
+            large+fixed==n && bijective && arcs>=n*(2*width-2) && estimate<=40;
+    }
+    Profile(const Graph& g,Clock& clock) {
+        for (int u=0;u<g.n;++u) {
+            const int size=std::popcount(g.domain[u]);
+            width=std::max(width,size);
+            fixed+=size==1;
+            arcs+=int(g.adj[u].size());
+        }
+        for (int u=0;u<g.n;++u) {
+            const int a=std::popcount(g.domain[u]);
+            large+=a>=3;
+            if (a!=1 && a!=width) bijective=false;
+            if (!a) { bijective=false; continue; }
+            estimate+=std::log2(double(a));
+            for (int v:g.adj[u]) if (v<u) {
+                clock.tick(a);
+                const int b=std::popcount(g.domain[v]);
+                int allowed=0;
+                Word used=0;
+                for (Word labels=g.domain[u];labels;) {
+                    Word banned=g.domain[v]&g.row[u][v][take(labels)];
+                    allowed+=b-std::popcount(banned);
+                    if (a==width && b==width &&
+                        (!std::has_single_bit(banned) || (used&banned))) bijective=false;
+                    used|=banned;
+                }
+                if (!allowed) { bijective=false; continue; }
+                estimate+=std::log2(double(allowed)/(a*b));
+            }
+        }
+        clock.check();
+    }
+};
+
 
 // Contiguous table rows for small, densely connected CSPs. Restrict
 // propagation to assignments and small domains, the cases where it can
@@ -426,7 +471,7 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
 std::optional<mpq_class> finite_weighted(
     unsigned nv, const Clauses& clauses,
     const std::vector<std::array<mpq_class,2>>& weights,
-    Deadline end,std::string& detail) {
+    Deadline end,std::string& detail,Deadline extended) {
     detail.clear();
     Clock clock{end};
     if (weights.size()!=nv) return {};
@@ -452,10 +497,13 @@ std::optional<mpq_class> finite_weighted(
         if (!scale) return mpq_class(0);
         const bool small=std::all_of(g.domain.begin(),g.domain.begin()+g.n,
             [](Word d){return std::popcount(d)<=8;});
-        if (!small) {
-            size_t arcs=0;
-            for (const auto& neighbors:g.adj) arcs+=neighbors.size();
-            require(g.n<=64 && arcs>=size_t(g.n*4));
+        if (!small || extended>end) {
+            const Profile profile(g,clock);
+            if (!small) require(g.n<=64 && profile.arcs>=g.n*4);
+            if (extended>end && profile.extended(g.n)) {
+                clock.end=extended;
+                detail+=" extended";
+            }
         }
         relations::LabelWeights costs(g.n);
         bool weighted=false;

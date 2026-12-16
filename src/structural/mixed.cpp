@@ -100,7 +100,7 @@ std::optional<ExactPair> contract(unsigned n, const Clauses& rows,
 } // namespace
 
 std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootFormula& input,
-                             const Options& opts, int mode, Deadline end, std::string& route) try {
+                             const Options& opts, int mode, Deadline end, std::string& route, Deadline extended) try {
     const unsigned n = input.variables();
     const auto& rows = input.rows();
     if (cnf.nVars() != n || !input.supports_sets() || mode < 0 || mode > 2) return {};
@@ -140,7 +140,7 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
 
     std::string info;
     if (full && mode == 1 && opts.finite && n <= 1024) {
-        if (auto z = finite_weighted(n,rows,weights,end,info)) {
+        if (auto z = finite_weighted(n,rows,weights,end,info,extended)) {
             route = "weighted-finite " + info;
             return ExactPair{*z,0};
         }

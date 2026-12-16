@@ -61,7 +61,7 @@ template<int K> struct alignas(32) Packed {
         return answer;
     }
     DomainMemo<K> memo{};
-    WeightTrail trail{};
+    WeightTrail trail{p};
     REL_TARGET Count recurse(State d,Vec active,unsigned mark=0) {
         unsigned used=mark;
         if(!(tick.nodes++&1023))tick.check();
@@ -90,13 +90,14 @@ template<int K> struct alignas(32) Packed {
             const auto& r=rows[v];
             for(int a=0;a<K;++a){
                 const auto mask=__mmask8(-int(any(d.col[a],r.self)));
-                if (!p.cost.empty() && mask) trail.items[used++]=&p.cost[v][a];
+                if (p.priced[v] && mask) trail.bind(v,a,used);
                 d.col[a]=_mm256_mask_andnot_epi64(d.col[a],mask,r.forbid[a]|r.self,d.col[a]);
             }
             active=active&~r.self;
         }
         auto compute=[&]() REL_TARGET {return branch(d,active,tight,used);};
-        Count z=(memo.enabled && (!p.cost.empty() || pop(active)<=64))?memo.evaluate(d,compute):compute();
+        const bool cache=memo.enabled && trail.cacheable(used) && (!p.cost.empty() || pop(active)<=64);
+        Count z=cache?memo.evaluate(d,compute):compute();
         return trail.finish(std::move(z),mark,used);
     }
     REL_TARGET Count branch(State d,Vec active,Vec tight,unsigned used) {
@@ -117,8 +118,10 @@ template<int K> struct alignas(32) Packed {
         active=active&~r.self;
         for(int k=0;k<num;++k) {
             int a=idx[k];Vec saved=d.col[a];d.col[a]=saved&~r.forbid[a];
-            Count part=recurse(d,active,used);
-            if (!p.cost.empty()) part.weight(p.cost[u][a]);
+            unsigned stop=used;
+            if (p.priced[u]) trail.bind(u,a,stop);
+            Count part=recurse(d,active,stop);
+            if (stop!=used) part=trail.finish(std::move(part),used,stop);
             d.col[a]=saved;
             total.add(part,mult[k]);
         }

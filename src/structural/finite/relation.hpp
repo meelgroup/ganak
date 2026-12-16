@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include <variant>
+#include <unordered_map>
 
 namespace Structural::relations {
 using bits::Word;
@@ -81,17 +82,6 @@ struct Record {
 using Labels=std::array<int,8>;
 using LabelWeights=std::vector<std::array<mpz_class,64>>;
 
-// Delay products until the child is known to be nonzero. A search path
-// fixes at most 256 distinct variables. Each recursive call uses its own
-// contiguous part of the trail, addressed by the caller's end position.
-struct WeightTrail {
-    std::array<const mpz_class*,256> items{};
-    Count finish(Count z, unsigned start, unsigned stop) const {
-        if (stop!=start && !z.zero())
-            for (unsigned i=start;i<stop;++i) z.weight(*items[i]);
-        return z;
-    }
-};
 struct Layer {
     Mask adjacent;
     // row[a][b] contains the variables losing value b when this one takes a.
@@ -104,6 +94,61 @@ struct Program {
     Mask active{};
     bool aligned=true;
     std::vector<std::array<mpz_class,8>> cost;
+    // If every global label permutation preserves the unweighted tables,
+    // a clique of k mutually incompatible equal-label choices can be fixed
+    // to labels 0,...,k-1. Retain one permutation per ordered image of those
+    // k labels. Each labelled solution has exactly one inverse image with
+    // the prescribed clique, even if some other labels are never used.
+    std::array<unsigned char,256> priced{};
+    std::vector<int> special;
+    bool symmetric=true,all_images=false;
+    using Action=std::array<unsigned char,5>;
+    std::vector<Action> actions;
+    void condition(Record& tick) {
+        if (cost.empty() || !symmetric || width<3 || width>5 || special.empty() ||
+            special.size()>10 || layer.size()<12) return;
+        for (int a=0;a<width;++a) if (!(initial[a]==active)) return;
+        // The size affects only work. Every selected pair has been checked.
+        std::vector<int> best;
+        unsigned best_score=0;
+        for (int u=0;u<int(layer.size());++u) {
+            tick.check();
+            std::vector<int> clique{u};
+            auto choices=layer[u].row[0][0];
+            unsigned score=choices.size();
+            while (choices && int(clique.size())<width-1) {
+                int next=-1,high=-1;
+                for (Mask c=choices;c;) {
+                    int v=c.first();c=c-flag[v];
+                    const auto& row=layer[v].row[0][0];
+                    int value=257*(row&choices).size()+row.size();
+                    if (value>high) { high=value; next=v; }
+                }
+                clique.push_back(next);
+                choices=choices&layer[next].row[0][0];
+                score+=layer[next].adjacent.size();
+            }
+            if (clique.size()>best.size() ||
+                (clique.size()==best.size() && score>best_score)) {
+                best=std::move(clique);best_score=score;
+            }
+        }
+        if (best.size()<2) return;
+        all_images=(int(best.size())==width-1);
+        Action perm{0,1,2,3,4};
+        do {
+            auto suffix=perm.begin()+best.size();
+            if (std::all_of(perm.begin(),suffix,[&](int a){return a<width;})
+                && std::is_sorted(suffix,perm.end())) actions.push_back(perm);
+        } while (std::next_permutation(perm.begin(),perm.end()));
+        for (int j=0;j<int(best.size());++j)
+            for (int a=0;a<width;++a) if (a!=j) initial[a]=initial[a]-flag[best[j]];
+        // An apparent local symmetry may change a price under a different
+        // global image. Wait until all priced domains have been fixed.
+        for (int a=0;a<width;++a) for(int b=a+1;b<width;++b)
+            for (int u:special) exception[a][b]=exception[a][b]|flag[u];
+    }
+
     std::vector<Layer> layer;
     std::array<Mask,256> flag{};
     // Contract a variable if every compatible assignment to its remaining
@@ -215,8 +260,12 @@ struct Program {
             auto& L=layer[u];
             for(int i=0;i<sizes[u];++i) {
                 int a=index[u][i];initial[a]=initial[a]|flag[u];
-                if (labels) cost[u][a]=(*labels)[u][values[u][i]];
+                if (labels) {
+                    cost[u][a]=(*labels)[u][values[u][i]];
+                    if (cost[u][a]!=1) priced[u]=1;
+                }
             }
+            if (priced[u]) special.push_back(u);
             for(int v:adj[u]) {
                 require(tab[v][u].size()>=size_t(std::bit_width(live[v])));
                 for(int i=0;i<sizes[u];++i) {
@@ -247,12 +296,68 @@ struct Program {
                     for(int i=0;i<width && !mismatch;++i) if(i!=a && i!=b)
                         mismatch=!(L.row[i][a]==L.row[i][b] && L.row[a][i]==L.row[b][i]);
                 }
+                // Test global structural symmetry before considering prices.
+                if (mismatch) symmetric=false;
                 // A permutation must preserve the weights of every still
                 // active label, including the value now being branched on.
                 if (labels && cost[u][a]!=cost[u][b]) mismatch=true;
                 if(mismatch)exception[a][b]=exception[a][b]|flag[u];
             }
         }
+    }
+};
+
+// Delay products until the child is known to be nonzero. A search path
+// fixes at most 256 distinct variables. Each recursive call uses its own
+// contiguous part of the trail, addressed by the caller's end position.
+struct WeightTrail {
+    const Program& p;
+    std::array<const mpz_class*,256> items{};
+    std::array<unsigned char,256> chosen{};
+    std::unordered_map<unsigned,mpz_class> totals;
+    explicit WeightTrail(const Program& program):p(program) {}
+
+    void bind(int u,int a,unsigned& used) {
+        if (p.actions.empty()) items[used]=&p.cost[u][a];
+        else chosen[u]=a;
+        ++used;
+    }
+    // With orbit sums, an unfinished product depends on upstream labels.
+    // Once completed it multiplies the unpriced remainder outside the cache.
+    bool cacheable(unsigned used) const {
+        return p.actions.empty() || !used || used==p.special.size();
+    }
+    mpz_class coefficient() {
+        unsigned key=0;
+        if (p.all_images) {
+            // Summing a full permutation group depends only on equality
+            // of the selected labels. Partial images keep the actual labels.
+            unsigned next=0,renamed[5]{};
+            for (int u:p.special) {
+                unsigned& id=renamed[chosen[u]];
+                if (!id) id=++next;
+                key=(key<<3)|id;
+            }
+        } else {
+            for (int u:p.special) key=(key<<3)|chosen[u];
+        }
+        auto it=totals.find(key);
+        if (it!=totals.end()) return it->second;
+        mpz_class total;
+        for (const auto& perm:p.actions) {
+            mpz_class prod=1;
+            for (int u:p.special) prod*=p.cost[u][perm[chosen[u]]];
+            total+=prod;
+        }
+        if (totals.size()<16384) totals.emplace(key,total);
+        return total;
+    }
+    Count finish(Count z,unsigned start,unsigned stop) {
+        if (stop==start || z.zero()) return z;
+        if (p.actions.empty()) {
+            for (unsigned i=start;i<stop;++i) z.weight(*items[i]);
+        } else if (stop==p.special.size()) z.weight(coefficient());
+        return z;
     }
 };
 
@@ -352,7 +457,7 @@ struct Run {
         return answer;
     }
     DomainMemo<K> memo{};
-    WeightTrail trail{};
+    WeightTrail trail{p};
     Count count(State d,Mask active,unsigned mark=0) {
         unsigned used=mark;
         if(!(tick.nodes++&1023))tick.check();
@@ -368,14 +473,15 @@ struct Run {
             Mask f=p.flag[v];
             int a=0;
             while(!(d[a]&f))++a;
-            if (!p.cost.empty()) trail.items[used++]=&p.cost[v][a];
+            if (p.priced[v]) trail.bind(v,a,used);
             d[a]=d[a]-f;active=active-f;
             apply(d,p.layer[v],a);
         }
         // The key describes only the surviving domains. Factors from
         // assigned variables always belong outside the shared result.
         auto compute=[&]{return branch(d,active,tight,used);};
-        Count z=(memo.enabled && (!p.cost.empty() || active.size()<=64))?memo.evaluate(d,compute):compute();
+        const bool cache=memo.enabled && trail.cacheable(used) && (!p.cost.empty() || active.size()<=64);
+        Count z=cache?memo.evaluate(d,compute):compute();
         return trail.finish(std::move(z),mark,used);
     }
     Count branch(State d,Mask active,Mask tight,unsigned used) {
@@ -392,7 +498,7 @@ struct Run {
                 // Even when a global transposition fails, equal projected
                 // children represent identical remaining assignments.
                 if constexpr(!Diagonal) {
-                    bool eq=p.cost.empty() || p.cost[v][a]==p.cost[v][b];
+                    bool eq=p.actions.empty() && (p.cost.empty() || p.cost[v][a]==p.cost[v][b]);
                     for(int j=0;j<K && eq;++j)
                         eq=(d[j]-p.layer[v].row[a][j])==(d[j]-p.layer[v].row[b][j]);
                     if(eq)break;
@@ -404,8 +510,10 @@ struct Run {
         Count total;
         for(int k=0;k<num;++k) {
             auto next=d;apply(next,p.layer[v],idx[k]);
-            Count part=count(next,active,used);
-            if (!p.cost.empty()) part.weight(p.cost[v][idx[k]]);
+            unsigned stop=used;
+            if (p.priced[v]) trail.bind(v,idx[k],stop);
+            Count part=count(next,active,stop);
+            if (stop!=used) part=trail.finish(std::move(part),used,stop);
             total.add(part,mult[k]);
         }
         return total;
@@ -446,12 +554,14 @@ inline Result relation_count(int n, const std::array<uint64_t,256>& active,
         Program p(n,active,t,adj,tick,weights);
         // Equal numbers of extensions may have different weight sums.
         const auto factor=weights?mpz_class(1):p.contract(tick);
+        p.condition(tick);
         // Keep a small number of compile-time layouts.
         detail="relations width="+std::to_string(p.width)+(p.aligned?" aligned":" full");
 #ifdef GANAK_RELATION_PACKED
         if(p.width<=5 && p.aligned && can_pack()) detail+=" packed";
 #endif
         detail+=" contracted="+std::to_string(n-p.active.size());
+        if (!p.actions.empty()) detail+=" images="+std::to_string(p.actions.size());
         if(!factor || !p.active)return factor;
         mpz_class z;
         if(p.width<=3) z=execute<3>(p,tick);

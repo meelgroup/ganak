@@ -55,7 +55,69 @@ static void overflow() {
     check(memo.evaluate(first,f).integer()==c.integer() && calls==3 && memo.hits==1);
 }
 
+static void image_sums() {
+    using namespace Structural::relations;
+    std::mt19937 rnd(681079);
+    for (int trial=0;trial<96;++trial) {
+        const int q=3+trial%3,n=12;
+        const bool mixed=trial>=72 && trial<84;
+        const bool asymmetric=trial>=84;
+        Tables f(n,std::vector<std::vector<Word>>(n));
+        Neighbors adj(n);
+        Domains d{};
+        LabelWeights costs(n);
+        std::vector<std::array<unsigned,5>> names(n);
+        for (int v=0;v<n;++v) for (int a=0;a<q;++a) {
+            unsigned k;
+            do {k=rnd()%64;} while (d[v]&bit(k));
+            names[v][a]=k;d[v]|=bit(k);
+            costs[v][k]=1;
+            if (v<=trial%9) costs[v][k]=(rnd()%2 ? 1 : -1)*int(1+rnd()%4);
+        }
+        for (int u=0;u<n;++u) for (int v=u+1;v<n;++v) {
+            // In the mixed/asymmetric cases let the first row establish
+            // names through a spanning star before adding another relation.
+            if (v!=u+1 && !(u==0 && (v==n-1 || mixed || asymmetric)) &&
+                !((mixed || asymmetric) && u==1 && v==3) && rnd()%3) continue;
+            f[u][v].resize(64); f[v][u].resize(64);
+            adj[u].push_back(v); adj[v].push_back(u);
+            for (int a=0;a<q;++a) {
+                f[u][v][names[u][a]]=bit(names[v][a]);
+                f[v][u][names[v][a]]=bit(names[u][a]);
+                if (mixed && u==1 && v==3) {
+                    f[u][v][names[u][a]]^=d[v];
+                    f[v][u][names[v][a]]^=d[u];
+                }
+            }
+            if (asymmetric && u==1 && v==3) {
+                f[u][v][names[u][0]]|=bit(names[v][1]);
+                f[v][u][names[v][1]]|=bit(names[u][0]);
+            }
+        }
+        std::vector<int> chosen(n);
+        auto reference=[&](auto& self,int v)->int64_t {
+            if (v==n) return 1;
+            int64_t total=0;
+            for (int a=0;a<q;++a) {
+                bool allowed=true;
+                for (int u:adj[v]) if (u<v) {
+                    if (f[u][v][names[u][chosen[u]]]&bit(names[v][a])) {allowed=false;break;}
+                }
+                if (!allowed) continue;
+                chosen[v]=a;
+                total+=costs[v][names[v][a]].get_si()*self(self,v+1);
+            }
+            return total;
+        };
+        std::string info;
+        auto found=relation_count(n,d,f,adj,steady_clock::now()+seconds(5),info,&costs);
+        check(found && found->get_str()==std::to_string(reference(reference,0)));
+        check((info.find("images=")!=std::string::npos)==!asymmetric);
+    }
+}
+
 int main() {
+    image_sums();
     overflow();
     std::mt19937 rnd(520136);
     auto test=[&](const Clauses& clauses,const Weights& w,const mpq_class& expected) {
@@ -67,6 +129,19 @@ int main() {
             check(false);
         }
     };
+    // Two entries from the first row jointly exclude every possible
+    // witness of the second. Another pair can still both be true.
+    {
+        Clauses cs{{1,2,3,4,5,6},{7,8,9,10,11,12}};
+        for (int u=1;u<=12;++u) for (int v=u+1;v<=12;++v)
+            if ((u-1)/6==(v-1)/6 && !(u<3 && v==u+1)) cs.push_back({-u,-v});
+        for (int v=7;v<=12;++v) cs.push_back({v<=9?-1:-2,-v});
+        Weights w(12,{1,1});
+        w[0]={-2,3};w[1]={3,-1};w[2]={2,1};
+        std::string info;
+        auto found=finite_weighted(12,cs,w,steady_clock::now()+seconds(1),info);
+        check(found && *found==brute(cs,w) && info.find("exclusions=")!=std::string::npos);
+    }
     // Vary the signs, label compatibility, and exact rational factors of
     // triangles and cycles. Add one inferred bit and one free bit.
     for (int trial=0;trial<500;++trial) {
@@ -176,5 +251,5 @@ int main() {
         answer*=std::accumulate(row.back().begin(),row.back().end(),mpz_class(0));
         test(cs,w,mpq_class(answer));
     }
-    std::cout<<"500 signed rational truth tables, 3 weighted cycles and 4 dense products passed\n";
+    std::cout<<"500 signed rational truth tables, 3 weighted cycles, 4 dense products and 96 label symmetry checks passed\n";
 }

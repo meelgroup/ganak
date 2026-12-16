@@ -17,7 +17,6 @@
 #include "conditional.hpp"
 #include "closure.hpp"
 #include "circuit/count.hpp"
-#include "circuit/projected.hpp"
 #include "../petri/gates.hpp"
 #include "../petri/count.hpp"
 #include <algorithm>

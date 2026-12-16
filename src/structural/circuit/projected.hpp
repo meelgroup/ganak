@@ -657,26 +657,16 @@ struct Packed {
     }
 };
 
-inline std::optional<mpq_class> solve(const Problem& p,Deadline end,std::string& detail) try {
-    need(p.n>0 && p.n<=65536 && !p.clauses.empty() && p.clauses.size()<=250000);
-    need((p.show.empty() || p.show.size()==size_t(p.n)) &&
-         (p.weights.empty() || p.weights.size()==size_t(p.n)));
-    Budget budget{end};
-    budget.check();
-    size_t bits=0;
-    for (const auto& pair:p.weights) for (const auto& q:pair) {
-        if (q==1) continue;
-        bits+=mpz_sizeinbase(q.get_num_mpz_t(),2)+mpz_sizeinbase(q.get_den_mpz_t(),2);
-        need(bits<=131072);
-    }
-    Net net(p,budget);
-    net.peel();
+inline mpq_class count(Net& net,std::string& detail,bool allow_packed) {
+    auto& budget=net.budget;
+    const auto& p=net.problem;
     if (!net.split()) {
         detail="inconsistent gate pins";
         return mpq_class(0);
     }
     mpq_class answer=1;
     auto parts=net.components(answer);
+    need(parts.size()*net.gates.size()<=100000000);
     int packed=0,cuts=0;
     for (const auto& part:parts) {
         if (answer==0) break;
@@ -694,6 +684,7 @@ inline std::optional<mpq_class> solve(const Problem& p,Deadline end,std::string&
                 answer*=Boundary(net,part).run();
                 ++cuts;
             } catch (const Miss&) {
+                need(allow_packed);
                 answer*=Packed(net,part).run();
                 ++packed;
             }
@@ -703,10 +694,61 @@ inline std::optional<mpq_class> solve(const Problem& p,Deadline end,std::string&
     detail="functional gates="+std::to_string(net.order.size())+
            " parts="+std::to_string(parts.size())+" packed="+std::to_string(packed)+" cuts="+std::to_string(cuts);
     return answer;
+}
+
+inline std::optional<mpq_class> solve(const Problem& p,Deadline end,std::string& detail) try {
+    need(p.n>0 && p.n<=65536 && !p.clauses.empty() && p.clauses.size()<=250000);
+    need((p.show.empty() || p.show.size()==size_t(p.n)) &&
+         (p.weights.empty() || p.weights.size()==size_t(p.n)));
+    Budget budget{end};
+    budget.check();
+    size_t bits=0;
+    for (const auto& pair:p.weights) for (const auto& q:pair) {
+        if (q==1) continue;
+        bits+=mpz_sizeinbase(q.get_num_mpz_t(),2)+mpz_sizeinbase(q.get_den_mpz_t(),2);
+        need(bits<=131072);
+    }
+    Net net(p,budget);
+    net.peel();
+    return count(net,detail,true);
 } catch (const Miss&) {return {};}
   catch (const Limit&) {return {};}
   catch (const std::bad_alloc&) {return {};}
 } // namespace functional
+
+// The exact AND/XOR recognizer can find a different acyclic orientation
+// from sink peeling. Translate its signed definitions once and share all
+// subsequent propagation, decomposition and counting.
+namespace cut {
+inline Result solve(const Network& input,Deadline end,std::string& detail) try {
+    if (sizeof(unsigned long)<8 || input.other.empty() || input.n>16000 ||
+        input.gates.size()+input.xors.size()+128<size_t(input.n)) return {};
+    Budget budget{std::min(end,std::chrono::steady_clock::now()+std::chrono::seconds(20)),
+                  320000000};
+    budget.check();
+    Circuit model(input.n,budget);
+    model.parse(input);
+    functional::Problem p{input.n,{},{},{}};
+    functional::Net net(p,budget);
+    net.pins=std::move(model.pins);
+    for (auto it=model.order.rbegin();it!=model.order.rend();++it) {
+        int v=*it;
+        auto [a,b,x,f]=model.gate[v];
+        if (!a) continue;
+        Word u=truth::variable(0)^(a<0?~Word(0):0);
+        Word w=truth::variable(1)^(b<0?~Word(0):0);
+        Word table=(x?u^w:u&w)^(f?~Word(0):0);
+        net.gates[v]={{std::abs(a),std::abs(b)},table&truth::valid(2)};
+        net.order.push_back(v);
+    }
+    mpq_class z=functional::count(net,detail,false);
+    need(z.get_den()==1 && z>=0 && z<=(mpz_class(1)<<input.n));
+    detail="oriented "+detail;
+    return z.get_num();
+} catch (const Miss&) {return {};}
+  catch (const Limit&) {return {};}
+  catch (const std::bad_alloc&) {return {};}
+} // namespace cut
 
 inline std::optional<mpq_class> projected(unsigned n,const Clauses& clauses,
     const std::vector<bool>& show,const WeightTable& weights,Deadline end,std::string& detail) {

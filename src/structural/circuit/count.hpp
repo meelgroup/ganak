@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "walsh.hpp"
-#include "cut_bdd.hpp"
+#include "projected.hpp"
 namespace Structural::circuit {
 // Walsh character sum of a quadratic Boolean polynomial, using
 // sum_{x,y} (-1)^(xy+xA+yB+C) = 2 (-1)^(AB+C).

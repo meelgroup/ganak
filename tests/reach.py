@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 
-def network(size, edges, positive):
+def network(size, edges, positive, disconnected=False):
     # A Boolean recurrence plus a certificate of progress. Build both
     # comparisons directly as disjunctions of first-difference terms.
     width = (size - 1).bit_length()
@@ -36,9 +36,17 @@ def network(size, edges, positive):
     rank = [[fresh() for _ in range(width)] for _ in r]
     for i, x in enumerate(rank):
         seed = i + 1
-        support = [seed]
+        # No seeds in the first component. Its switches still contribute
+        # multiplicity even though it cannot affect the reachability query.
+        if disconnected and i<2:
+            rows.append([-seed])
+            support = []
+        else:
+            support = [seed]
         witness = []
-        for u, t in enumerate(x):
+        # A redundant copy tests orientation independently of wire numbers.
+        conjunction([x[0]])
+        for t in x:
             rows.extend([[-t, r[i]], [-t, -r[i], -seed]])
         for label, (a, b) in enumerate(edges, size + 1):
             if i not in (a, b):
@@ -69,9 +77,11 @@ def network(size, edges, positive):
     return top, rows
 
 
-def expected(size, edges, positive, observed, weights):
+def expected(size, edges, positive, observed, weights, disconnected):
     answers = set()
     for values in product([False, True], repeat=size + len(edges)):
+        if disconnected and any(values[:2]):
+            continue
         seen = {i for i in range(size) if values[i]}
         old = -1
         while old != len(seen):
@@ -91,7 +101,10 @@ def trial(exe, seed):
     if seed % 3:
         edges.append((size-1, 0))
     positive = bool(seed & 1)
-    n, rows = network(size, edges, positive)
+    disconnected = seed>=8 and size>=4 and seed%5==0
+    if disconnected:
+        edges = [(0,1)] + [(i,i+1) for i in range(2,size-1)]
+    n, rows = network(size, edges, positive, disconnected)
     switches = list(range(1, size + len(edges) + 1))
     projected = bool(seed & 2)
     observed = rng.sample(switches, len(switches)//2) if projected else switches
@@ -101,7 +114,7 @@ def trial(exe, seed):
         for i in observed:
             for x in (i, -i):
                 weights[x] = rng.choice(['0', '0.125', '0.75', '1', '1.5'])
-    answer = expected(size, edges, positive, observed, weights)
+    answer = expected(size, edges, positive, observed, weights, disconnected)
     perm = [0] + [v * rng.choice([-1, 1]) for v in rng.sample(range(1, n+1), n)]
 
     def rename(x):
@@ -126,7 +139,7 @@ def trial(exe, seed):
     assert hit and value == answer, (seed, hit, answer, value)
     if seed < 2:
         # A spurious restriction or extra freedom must not be ignored.
-        for modified in (rows + [[-1, -2]], rows[1:], rows + [[-1], [1]]):
+        for modified in (rows + [[-1, -2]], rows[:2] + rows[3:], rows + [[-1], [1]]):
             _, hit = solve(modified)
             assert not hit, seed
 

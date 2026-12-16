@@ -17,6 +17,7 @@
 #include "conditional.hpp"
 #include "closure.hpp"
 #include "circuit/count.hpp"
+#include "circuit/projected.hpp"
 #include "../petri/gates.hpp"
 #include "../petri/count.hpp"
 #include <algorithm>
@@ -108,6 +109,11 @@ struct Run {
         // if ordinary propagation would destroy useful output definitions.
         if (opts.circuit && b.nv>=24)
             if (auto z=call(circuit::solve,"circuit")) return z;
+        // A pin can constrain a complete functional network even when
+        // its gates are not standard AND or parity clause families.
+        if (opts.circuit && opts.milliseconds>=100 && b.nv>=16 &&
+            shape.min_width==1 && shape.max_width<=truth::inputs_per_word+1)
+            if (auto z=call(circuit::functional_count,"circuit")) return z;
         // A certified partition can have very few orbits even when a
         // variable-by-variable decomposition would build huge tables.
         if (opts.finite && b.nv<=1024)

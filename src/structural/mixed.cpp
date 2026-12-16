@@ -7,6 +7,7 @@
 #include "elimination.hpp"
 #include "equivalence.hpp"
 #include "circuit/witness.hpp"
+#include "circuit/projected.hpp"
 
 namespace Structural {
 using Pairs = std::vector<std::array<mpq_class,2>>;
@@ -161,6 +162,10 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
             route = "weighted-finite " + info;
             return ExactPair{*z,0};
         }
+    }
+    if (mode!=2 && opts.circuit && input.width()<=truth::inputs_per_word+1) {
+        if (auto z=circuit::projected(n,rows,show,weights,end,route))
+            return ExactPair{*z,0};
     }
     if (!full && mode!=2 && opts.circuit) {
         Clauses reduced=rows;

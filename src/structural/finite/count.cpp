@@ -130,10 +130,13 @@ struct Small {
     std::array<Word,64> adj{};
     std::vector<std::vector<D>> forb;
     const relations::LabelWeights* weights;
-    Word weighted=0;
-    explicit Small(const Graph& graph, Clock& c, const relations::LabelWeights* costs)
-        :g(graph),clock(c),forb(g.n),weights(costs) {
+    relations::Projection* output;
+    Word weighted=0,visible=0;
+    explicit Small(const Graph& graph, Clock& c, const relations::LabelWeights* costs,
+                   relations::Projection* emit)
+        :g(graph),clock(c),forb(g.n),weights(costs),output(emit) {
         for(int i=0;i<g.n;++i) {
+            if (output && output->visible[i]) visible|=bit(i);
             if (weights) for (Word labels=g.domain[i];labels;)
                 if ((*weights)[i][take(labels)]!=1) { weighted|=bit(i); break; }
             forb[i].resize(64);
@@ -216,6 +219,8 @@ struct Small {
             int u=take(left);
             int k=std::popcount(d[u]);
             int e=std::popcount(adj[u]&active);
+            // Isolated visible rows must still enumerate their signatures.
+            if (!e && (visible&bit(u))) e=1;
             if (!e) {
                 if (weighted&bit(u)) {
                     mpz_class row=0;
@@ -228,8 +233,21 @@ struct Small {
                 best=u; degree=e; size=k;
             }
         }
-        if (best<0) return finish(std::move(factor));
-        if (std::popcount(active)<=16) {
+        if (best<0) {
+            if (output) {
+                relations::Choice chosen{};
+                for (Word vars=visible;vars;) {
+                    int u=take(vars);
+                    require(std::has_single_bit(d[u]));
+                    chosen[u]=std::countr_zero(d[u]);
+                }
+                output->emit(chosen);
+                return 1;
+            }
+            return finish(std::move(factor));
+        }
+        // Separate components would require a Cartesian product of keys.
+        if (!output && std::popcount(active)<=16) {
             Word comp=0, todo=bit(best);
             while (todo) {
                 int u=take(todo);
@@ -251,6 +269,7 @@ struct Small {
             else std::copy_n(d.begin(),g.n,sub.begin());
             sub[best]=bit(a);
             sum.add(solve(sub,active,bit(best)));
+            if (output && !(active&visible) && !sum.zero()) return 1;
         }
         sum.multiply(factor);
         return finish(std::move(sum));
@@ -264,9 +283,10 @@ struct Small {
 };
 
 mpz_class dense(const Graph& g,Clock& clock,std::string& detail,
-                const relations::LabelWeights* weights) {
+                const relations::LabelWeights* weights,
+                relations::Projection* output=nullptr) {
     auto count=[&](auto mask) {
-        Small<decltype(mask)> fast(g,clock,weights);
+        Small<decltype(mask)> fast(g,clock,weights,output);
         Count raw=fast.run();
         detail+=" dense nodes="+std::to_string(fast.nodes);
         return raw;
@@ -419,11 +439,16 @@ Graph prepare(unsigned nv,const Clauses& clauses,Clock& clock,
 }
 }
 
-Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail) {
+Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail,
+              Deadline extended) {
     detail.clear();
     Clock clock{deadline};
     try {
         Graph g=prepare(nv,clauses,clock,detail);
+        if (extended>deadline && g.n>=60 && Profile(g,clock).extended(g.n)) {
+            clock.end=extended;
+            detail+=" extended";
+        }
         mpz_class multiplicity=order_orbits(g,clock,detail);
         size_t edges=0;
         for (const auto& neighbors:g.adj) edges+=neighbors.size();
@@ -468,13 +493,19 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
 // tuple and never acquire a literal weight. For each table, take the LCM
 // of its rational denominators, remove the integer gcd and keep one global
 // rational scale. No division by a literal weight is required.
-std::optional<mpq_class> finite_weighted(
-    unsigned nv, const Clauses& clauses,
+static std::optional<mpq_class> price(
+    unsigned nv, const Clauses& clauses,const std::vector<bool>* show,
     const std::vector<std::array<mpq_class,2>>& weights,
     Deadline end,std::string& detail,Deadline extended) {
     detail.clear();
     Clock clock{end};
-    if (weights.size()!=nv) return {};
+    if (weights.size()!=nv && !(show && weights.empty())) return {};
+    if (show) {
+        if (show->size()!=nv || nv>1024) return {};
+        const auto count=std::count(show->begin(),show->end(),true);
+        if (count<16 || count>256 || count==nv) return {};
+    }
+    const std::array<mpq_class,2> one{1,1};
     try {
         AssignmentMap map;
         Graph g=prepare(nv,clauses,clock,detail,&map);
@@ -484,7 +515,8 @@ std::optional<mpq_class> finite_weighted(
         auto bits=[](const mpz_class& v){return mpz_sizeinbase(v.get_mpz_t(),2);};
         for (unsigned v=1;v<=nv;++v) {
             clock.tick();
-            const auto& w=weights[v-1];
+            if (show && !(*show)[v-1]) continue;
+            const auto& w=weights.empty()?one:weights[v-1];
             for (const auto& a:w) {
                 require(a.get_den()>0);
                 volume+=bits(a.get_num())+bits(a.get_den());
@@ -497,9 +529,15 @@ std::optional<mpq_class> finite_weighted(
         if (!scale) return mpq_class(0);
         const bool small=std::all_of(g.domain.begin(),g.domain.begin()+g.n,
             [](Word d){return std::popcount(d)<=8;});
-        if (!small || extended>end) {
+        if (!small || show || extended>end) {
             const Profile profile(g,clock);
             if (!small) require(g.n<=64 && profile.arcs>=g.n*4);
+            if (show) {
+                int observed=0;
+                for (const auto& member:members) observed+=!member.empty();
+                require(2*profile.large>=g.n && observed>=8 &&
+                        profile.arcs>=g.n*4 && profile.estimate<=40);
+            }
             if (extended>end && profile.extended(g.n)) {
                 clock.end=extended;
                 detail+=" extended";
@@ -517,7 +555,7 @@ std::optional<mpq_class> finite_weighted(
                 row[a]=1;
                 for (int v:members[u]) {
                     clock.tick();
-                    row[a]*=weights[v-1][bool(map.positive[v]&bit(a))];
+                    if (!weights.empty()) row[a]*=weights[v-1][bool(map.positive[v]&bit(a))];
                 }
                 if (!row[a]) { g.domain[u]&=~bit(a); continue; }
                 mpz_lcm(denominator.get_mpz_t(),denominator.get_mpz_t(),row[a].get_den_mpz_t());
@@ -544,18 +582,42 @@ std::optional<mpq_class> finite_weighted(
             clock.check();
         }
         std::string info;
-        const auto* labels=weighted?&costs:nullptr;
+        std::optional<relations::Projection> keys;
+        if (show) {
+            keys.emplace(costs,clock.end);
+            for (int u=0;u<g.n;++u)
+                for (int v:members[u]) keys->add(u,map.positive[v]);
+        }
+        auto* output=keys?&*keys:nullptr;
+        const auto* labels=weighted && !show?&costs:nullptr;
         if (small) {
-            auto z=relation_count(g.n,g.domain,g.row,g.adj,clock.end,info,labels);
+            auto z=relation_count(g.n,g.domain,g.row,g.adj,clock.end,info,labels,output);
             if (!z) return {};
-            scale*=*z;
+            if (!show) scale*=*z;
         } else {
-            scale*=dense(g,clock,info,labels);
+            auto z=dense(g,clock,info,labels,output);
+            if (!show) scale*=z;
+        }
+        if (keys) {
+            scale*=keys->answer;
+            info+=" projections="+std::to_string(keys->seen.size());
         }
         detail+=" "+info+" bits="+std::to_string(total_bits);
         clock.check();
         return scale;
-    } catch (const Stop&) {} catch (const Miss&) {} catch (const std::bad_alloc&) {}
+    } catch (const Stop&) {} catch (const Miss&) {} catch (const relations::Miss&) {}
+      catch (const std::bad_alloc&) {}
     return {};
+}
+
+std::optional<mpq_class> finite_weighted(
+    unsigned nv,const Clauses& clauses,const std::vector<std::array<mpq_class,2>>& weights,
+    Deadline end,std::string& detail,Deadline extended) {
+    return price(nv,clauses,nullptr,weights,end,detail,extended);
+}
+std::optional<mpq_class> finite_projected(
+    unsigned nv,const Clauses& clauses,const std::vector<bool>& show,
+    const std::vector<std::array<mpq_class,2>>& weights,Deadline end,std::string& detail,Deadline extended) {
+    return price(nv,clauses,&show,weights,end,detail,extended);
 }
 } // namespace Structural

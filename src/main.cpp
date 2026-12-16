@@ -428,7 +428,7 @@ void add_ganak_options()
     add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for exact counting");
     add_arg("--structroot", structural_root, "Try structural counters at the root before simplification (0 disables root only)");
     add_arg("--structresms", structural_resms, "Additional total ms per counter for structural residuals on cache misses (0 disables)");
-    add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms, 0 disables. An explicit limit or --fast precludes the dense weighted extension");
+    add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms, 0 disables. An explicit limit or --fast precludes the dense domain extension");
     add_arg("--guardedcnt", structural_opts.guarded, "Count witness selections, comparison classes and sparse or dense clause systems");
     add_arg("--finitecnt", structural_opts.finite, "Count verified finite-domain constraints and list colorings");
     add_arg("--circuitcnt", structural_opts.circuit, "Try exact polynomial and shared linear-map circuit counting");
@@ -1340,6 +1340,11 @@ int main(int argc, char *argv[]) try {
           (cnf.get_projected() || cnf.get_sampl_vars().size()<cnf.nVars())) || mode==1 || mode==2);
   if (sets || mixed_root || (structural && structural_root)) {
     const auto start=std::chrono::steady_clock::now();
+    // A longer allowance is available only after structural certification
+    // of dense small-domain constraints. Explicit budgets remain strict.
+    // Residual callbacks and short retries keep their own deadlines.
+    if (!program.is_used("--structms") && !program.is_used("--fast"))
+      opts.dense_end=wall_start+std::chrono::seconds(3510);
     const auto deadline=start+std::chrono::milliseconds(opts.milliseconds);
     if (structural_cnt && structural_root && opts.circuit && !cnf.get_num_no_touch() &&
         (whole_unweighted_cnf || (mixed_root && mode<2))) {
@@ -1387,11 +1392,7 @@ int main(int argc, char *argv[]) try {
     }
     if (input && mixed_root && std::chrono::steady_clock::now()<deadline) {
       std::string route;
-      // Allow a longer search only after recognition of a dense system
-      // of small bijective domain constraints. A manual budget is strict.
-      const auto extended=(mode==1 && !program.is_used("--structms") && !program.is_used("--fast"))
-          ? wall_start+std::chrono::seconds(3510) : deadline;
-      auto value=Structural::mixed(cnf,*input,opts,mode,deadline,route,extended);
+      auto value=Structural::mixed(cnf,*input,opts,mode,deadline,route,opts.dense_end);
       if (value && (mode!=0 || value->real.get_den()==1)) {
         verb_print(1,"[elimination] counted " << route);
         Ganak counter(conf,fg);

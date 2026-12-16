@@ -123,6 +123,7 @@ template<int K> struct alignas(32) Packed {
             Count part=recurse(d,active,stop);
             if (stop!=used) part=trail.finish(std::move(part),used,stop);
             d.col[a]=saved;
+            if (trail.hidden(used) && !part.zero()) return 1;
             total.add(part,mult[k]);
         }
         return total;

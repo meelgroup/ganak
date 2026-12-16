@@ -11,6 +11,7 @@ struct Options {
     int affine = 1;
     int circuit = 1;
     bool sets = false;
+    Deadline dense_end{};
 };
 // Valid only for a partition of the original unconditioned formula.
 // Each clause in the remaining problem uses dense 1-based signed indices.

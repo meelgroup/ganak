@@ -4,6 +4,7 @@
 #include "src/structural/finite/relation.hpp"
 #include <iostream>
 #include <random>
+#include <set>
 #include <stdexcept>
 
 using namespace Structural;
@@ -116,7 +117,101 @@ static void image_sums() {
     }
 }
 
+static void projected() {
+    // Enumerate labelled tuples without using the lifted representation.
+    // Random one-hot polarities, one implied alias, and one free bit each
+    // inside and outside the support exercise the complete projection.
+    std::mt19937 rnd(28711);
+    for (int trial=0;trial<27;++trial) {
+        const int q=trial<24 ? 3+trial%3 : (trial==24 ? 9 : trial==25 ? 17 : 33);
+        const int n=q<=5?12:16, nv=n*q+3;
+        std::vector<int> perm(nv);
+        std::iota(perm.begin(),perm.end(),1);
+        std::shuffle(perm.begin(),perm.end(),rnd);
+        for (int& x:perm) if (rnd()&1) x=-x;
+        auto lit=[&](int v,int a){return perm[v*q+a];};
+        auto adjacent=[&](int u,int v) {
+            if (q>=9) return v-u<=3;
+            return (v-u<=2 || n-v+u<=2 || (q==5 && (v-u==3 || v-u==n-3)));
+        };
+        auto allowed=[&](int u,int a,int v,int b) {
+            if (q>=9) return (a+v-u)%q==b || (a+2*(v-u))%q==b;
+            return a!=b;
+        };
+        Clauses cs;
+        std::vector<bool> show(nv);
+        for (int v=0;v<n;++v) {
+            std::vector<int> group;
+            for (int a=0;a<q;++a) {
+                int x=lit(v,a);group.push_back(x);
+                for (int b=0;b<a;++b) cs.push_back({-x,-lit(v,b)});
+                if ((v<8 && a<2) || (q>=9 && a<15)) show[std::abs(x)-1]=true;
+                for (int u=0;u<v;++u) if (adjacent(u,v)) {
+                    for (int b=0;b<q;++b) if (!allowed(u,b,v,a))
+                        cs.push_back({-x,-lit(u,b)});
+                }
+            }
+            cs.push_back(group);
+        }
+        cs.push_back({lit(0,0),-perm[n*q]});
+        cs.push_back({-lit(0,0),perm[n*q]});
+        show[std::abs(perm[n*q])-1]=show[std::abs(perm[n*q+1])-1]=true;
+        std::shuffle(cs.begin(),cs.end(),rnd);
+        Weights w(nv,{1,1});
+        for (int i=0;i<nv;++i) {
+            if (!show[i]) w[i]={0,-33};
+            else if (rnd()%3==0 || i==std::abs(perm[n*q+1])-1) {
+                for (auto& f:w[i]) {
+                    int num=int(rnd()%13)-6;
+                    if (!num && trial%3) num=1;
+                    f=mpq_class(num,1+rnd()%11); f.canonicalize();
+                }
+            }
+        }
+        std::set<std::vector<bool>> observed;
+        mpq_class expected;
+        std::vector<int> value(n);
+        auto visit=[&](auto& self,int v)->void {
+            if (v==n) {
+                for (int free=0;free<2;++free) {
+                    std::vector<bool> key(nv);
+                    for (int j=0;j<nv-1;++j) {
+                        int id=std::abs(perm[j])-1;
+                        if (!show[id]) continue;
+                        const bool set=j<n*q ? value[j/q]==j%q : j==n*q ? value[0]==0 : bool(free);
+                        key[id]=(perm[j]>0)==set;
+                    }
+                    if (!observed.insert(key).second) continue;
+                    mpq_class term=1;
+                    for (int i=0;i<nv;++i) if (show[i]) term*=w[i][key[i]];
+                    expected+=term;
+                }
+                return;
+            }
+            for (int a=0;a<q;++a) {
+                bool ok=true;
+                for (int u=0;u<v;++u) if (adjacent(u,v) && !allowed(u,value[u],v,a)) {ok=false;break;}
+                if (ok) {value[v]=a;self(self,v+1);}
+            }
+        };
+        visit(visit,0);
+        std::string info;
+        auto solve=[&](const Weights& weights,const mpq_class& result) {
+            auto f=finite_projected(nv,cs,show,weights,steady_clock::now()+seconds(5),info);
+            if (!f || *f!=result) {
+                std::cerr<<"projection "<<trial<<" "<<info<<" expected "<<result
+                         <<" got "<<(f?f->get_str():"declined")<<"\n";
+                check(false);
+            }
+        };
+        solve(w,expected);
+        solve({},mpq_class(unsigned(observed.size())));
+        if (q<=5) check(info.find("images=")!=std::string::npos);
+    }
+}
+
 int main() {
+    projected();
     image_sums();
     overflow();
     std::mt19937 rnd(520136);
@@ -251,5 +346,5 @@ int main() {
         answer*=std::accumulate(row.back().begin(),row.back().end(),mpz_class(0));
         test(cs,w,mpq_class(answer));
     }
-    std::cout<<"500 signed rational truth tables, 3 weighted cycles, 4 dense products and 96 label symmetry checks passed\n";
+    std::cout<<"500 signed rational truth tables, 3 weighted cycles, 4 dense products 96 label symmetry checks and 54 projections passed\n";
 }

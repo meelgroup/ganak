@@ -166,6 +166,12 @@ std::optional<ExactPair> mixed(const ArjunNS::SimplifiedCNF& cnf, const RootForm
         if (auto z=circuit::witnesses::solve(reduced,show,weights,end,route))
             return ExactPair{*z,0};
     }
+    if (!full && mode!=2 && opts.finite && n<=1024 && Clock::now()<end) {
+        if (auto z=finite_projected(n,rows,show,weights,end,info,extended)) {
+            route="projected-finite "+info;
+            return ExactPair{*z,0};
+        }
+    }
     if (!opts.guarded) return {};
     if (mode==2) return contract<Gaussian>(n,rows,show,weights,imag,end,route);
     return contract<mpz_class>(n,rows,show,weights,imag,end,route);

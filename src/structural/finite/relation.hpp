@@ -14,6 +14,7 @@
 #include <vector>
 #include <variant>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Structural::relations {
 using bits::Word;
@@ -82,6 +83,8 @@ struct Record {
 using Labels=std::array<int,8>;
 using LabelWeights=std::vector<std::array<mpz_class,64>>;
 
+#include "projection.hpp"
+
 struct Layer {
     Mask adjacent;
     // row[a][b] contains the variables losing value b when this one takes a.
@@ -102,11 +105,11 @@ struct Program {
     std::array<unsigned char,256> priced{};
     std::vector<int> special;
     bool symmetric=true,all_images=false;
-    using Action=std::array<unsigned char,5>;
+    Projection* projection;
     std::vector<Action> actions;
     void condition(Record& tick) {
-        if (cost.empty() || !symmetric || width<3 || width>5 || special.empty() ||
-            special.size()>10 || layer.size()<12) return;
+        if ((!projection && (cost.empty() || special.size()>10)) || !symmetric ||
+            width<3 || width>5 || special.empty() || layer.size()<12) return;
         for (int a=0;a<width;++a) if (!(initial[a]==active)) return;
         // The size affects only work. Every selected pair has been checked.
         std::vector<int> best;
@@ -135,12 +138,22 @@ struct Program {
         }
         if (best.size()<2) return;
         all_images=(int(best.size())==width-1);
-        Action perm{0,1,2,3,4};
-        do {
-            auto suffix=perm.begin()+best.size();
-            if (std::all_of(perm.begin(),suffix,[&](int a){return a<width;})
-                && std::is_sorted(suffix,perm.end())) actions.push_back(perm);
-        } while (std::next_permutation(perm.begin(),perm.end()));
+        Action perm{};
+        auto images=[&](auto& self,unsigned pos,Word free)->void {
+            if (pos==best.size()) {
+                // The image of the clique is fixed. Complete the bijection
+                // deterministically to avoid counting the same image twice.
+                while (free) perm[pos++]=take(free);
+                actions.push_back(perm);
+                return;
+            }
+            for (Word labels=free;labels;) {
+                int a=take(labels);
+                perm[pos]=a;
+                self(self,pos+1,free^bit(a));
+            }
+        };
+        images(images,0,bit(width)-1);
         for (int j=0;j<int(best.size());++j)
             for (int a=0;a<width;++a) if (a!=j) initial[a]=initial[a]-flag[best[j]];
         // An apparent local symmetry may change a price under a different
@@ -198,7 +211,9 @@ struct Program {
         return multiplier;
     }
     Program(int n, const Domains& live, const Tables& tab,
-            const Neighbors& adj, Record& tick, const LabelWeights* labels=nullptr) : layer(n) {
+            const Neighbors& adj, Record& tick, const LabelWeights* labels=nullptr,
+            Projection* output=nullptr) : projection(output),layer(n) {
+        require(!projection || (!labels && projection->original.size()==size_t(n)));
         if (labels) {
             require(int(labels->size())==n);
             cost.resize(n);
@@ -260,6 +275,10 @@ struct Program {
             auto& L=layer[u];
             for(int i=0;i<sizes[u];++i) {
                 int a=index[u][i];initial[a]=initial[a]|flag[u];
+                if (projection) {
+                    projection->original[u][a]=values[u][i];
+                    priced[u]=projection->visible[u];
+                }
                 if (labels) {
                     cost[u][a]=(*labels)[u][values[u][i]];
                     if (cost[u][a]!=1) priced[u]=1;
@@ -301,6 +320,7 @@ struct Program {
                 // A permutation must preserve the weights of every still
                 // active label, including the value now being branched on.
                 if (labels && cost[u][a]!=cost[u][b]) mismatch=true;
+                if (projection && priced[u]) mismatch=true;
                 if(mismatch)exception[a][b]=exception[a][b]|flag[u];
             }
         }
@@ -313,19 +333,23 @@ struct Program {
 struct WeightTrail {
     const Program& p;
     std::array<const mpz_class*,256> items{};
-    std::array<unsigned char,256> chosen{};
+    Choice chosen{};
     std::unordered_map<unsigned,mpz_class> totals;
     explicit WeightTrail(const Program& program):p(program) {}
 
     void bind(int u,int a,unsigned& used) {
-        if (p.actions.empty()) items[used]=&p.cost[u][a];
+        if (!p.projection && p.actions.empty()) items[used]=&p.cost[u][a];
         else chosen[u]=a;
         ++used;
     }
     // With orbit sums, an unfinished product depends on upstream labels.
     // Once completed it multiplies the unpriced remainder outside the cache.
     bool cacheable(unsigned used) const {
+        if (p.projection) return used==p.special.size();
         return p.actions.empty() || !used || used==p.special.size();
+    }
+    bool hidden(unsigned used) const {
+        return p.projection && used==p.special.size();
     }
     mpz_class coefficient() {
         unsigned key=0;
@@ -354,6 +378,13 @@ struct WeightTrail {
     }
     Count finish(Count z,unsigned start,unsigned stop) {
         if (stop==start || z.zero()) return z;
+        if (p.projection) {
+            if (stop==p.special.size()) {
+                if (p.actions.empty()) p.projection->emit(chosen);
+                else for (const auto& action:p.actions) p.projection->emit(chosen,&action);
+            }
+            return 1;
+        }
         if (p.actions.empty()) {
             for (unsigned i=start;i<stop;++i) z.weight(*items[i]);
         } else if (stop==p.special.size()) z.weight(coefficient());
@@ -498,7 +529,7 @@ struct Run {
                 // Even when a global transposition fails, equal projected
                 // children represent identical remaining assignments.
                 if constexpr(!Diagonal) {
-                    bool eq=p.actions.empty() && (p.cost.empty() || p.cost[v][a]==p.cost[v][b]);
+                    bool eq=!p.projection && p.actions.empty() && (p.cost.empty() || p.cost[v][a]==p.cost[v][b]);
                     for(int j=0;j<K && eq;++j)
                         eq=(d[j]-p.layer[v].row[a][j])==(d[j]-p.layer[v].row[b][j]);
                     if(eq)break;
@@ -514,6 +545,7 @@ struct Run {
             if (p.priced[v]) trail.bind(v,idx[k],stop);
             Count part=count(next,active,stop);
             if (stop!=used) part=trail.finish(std::move(part),used,stop);
+            if (trail.hidden(used) && !part.zero()) return 1;
             total.add(part,mult[k]);
         }
         return total;
@@ -541,7 +573,8 @@ inline mpz_class execute(const Program& p, Record& tick) {
 namespace Structural {
 inline Result relation_count(int n, const std::array<uint64_t,256>& active,
     const relations::Tables& t, const relations::Neighbors& adj,
-    Deadline end,std::string& detail,const relations::LabelWeights* weights=nullptr) {
+    Deadline end,std::string& detail,const relations::LabelWeights* weights=nullptr,
+    relations::Projection* projection=nullptr) {
     using namespace relations;
     if(n<=0 || n>256 || int(t.size())!=n || int(adj.size())!=n)return {};
     try {
@@ -551,9 +584,9 @@ inline Result relation_count(int n, const std::array<uint64_t,256>& active,
             if(std::popcount(active[u])>8)return {};
         }
         Record tick{end};
-        Program p(n,active,t,adj,tick,weights);
+        Program p(n,active,t,adj,tick,weights,projection);
         // Equal numbers of extensions may have different weight sums.
-        const auto factor=weights?mpz_class(1):p.contract(tick);
+        const auto factor=(weights || projection)?mpz_class(1):p.contract(tick);
         p.condition(tick);
         // Keep a small number of compile-time layouts.
         detail="relations width="+std::to_string(p.width)+(p.aligned?" aligned":" full");

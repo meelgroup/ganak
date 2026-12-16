@@ -12,4 +12,9 @@ std::optional<mpq_class> finite_weighted(
     unsigned nv, const Clauses& clauses,
     const std::vector<std::array<mpq_class,2>>& weights,
     Deadline end, std::string& detail,Deadline extended={});
+// Count each extendible assignment to show exactly once, with prices
+// only on those variables. An empty prices vector means all unit prices.
+std::optional<mpq_class> finite_projected(
+    unsigned nv,const Clauses& clauses,const std::vector<bool>& show,
+    const std::vector<std::array<mpq_class,2>>& weights,Deadline end,std::string& detail,Deadline extended={});
 }

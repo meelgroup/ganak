@@ -56,6 +56,8 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
 | `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
+| `src/structural/`, `Counter::try_structural` | `python3 tests/structural.py build/ganak --trials 400`, `python3 tests/structural_transfer.py build/ganak` | prints the failing case |
+| `src/petri/` | `python3 scripts/fuzz_petri.py build/ganak > fuzz-petri.jsonl`, `python3 tests/petri.py build/ganak` | prints the failing case |
 
 count_fuzzer never generates graph colorings, Sudoku/Latin-square exact covers
 or table-counter-shaped CNFs, hence the dedicated fuzzers.

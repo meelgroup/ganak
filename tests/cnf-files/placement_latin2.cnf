@@ -1,7 +1,9 @@
 c c 2x2 Latin square; bigger shapes are covered by scripts/fuzz_placement.py
-c c RUN: %solver %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --placementbudget 0 --groupedsweep 1 %s | %OutputCheck %s --check-prefix=GROUPED
-c c RUN: %solver --placementcnt 0 --colorcnt 0 --groupedsweep 0 --frontierstates 0 %s | %OutputCheck %s --check-prefix=NORMAL
+c c RUN: %solver %s | %OutputCheck %s --check-prefix=EXACT
+c c EXACT: ^c s exact arb int 2$
+c c RUN: %if legacy_decoders %{ %solver --structural 0 --petri 0 %s | %OutputCheck %s --check-prefix=DIRECT %}
+c c RUN: %if legacy_decoders %{ %solver --structural 0 --petri 0 --placementbudget 0 --groupedsweep 1 %s | %OutputCheck %s --check-prefix=GROUPED %}
+c c RUN: %solver --structural 0 --petri 0 --placementcnt 0 --colorcnt 0 --groupedsweep 0 --frontierstates 0 %s | %OutputCheck %s --check-prefix=NORMAL
 c c DIRECT: \[placement\].*counted
 c c DIRECT: ^c s exact arb int 2$
 c c GROUPED: over budget, counting normally

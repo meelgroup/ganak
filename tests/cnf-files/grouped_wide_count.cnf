@@ -1,4 +1,6 @@
-c c RUN: %solver --groupedsweep 1 %s | %OutputCheck %s
+c c RUN: %solver %s | %OutputCheck %s --check-prefix=EXACT
+c c EXACT: ^c s exact arb int 1020847100762815390390123822295304634368$
+c c RUN: %solver --structural 0 --petri 0 --groupedsweep 1 %s | %OutputCheck %s
 c c CHECK: ^c o \[sweep\] grouped root scopes 1$
 c c CHECK: ^c s exact arb int 1020847100762815390390123822295304634368$
 p cnf 130 1

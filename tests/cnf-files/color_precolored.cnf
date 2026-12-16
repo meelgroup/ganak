@@ -1,7 +1,9 @@
 c c Five colors, K4 plus one isolated vertex. Three fixed colors leave 2*5 models.
-c c RUN: %solver --colorprecolored 1 %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --colorprecolored 1 --colordomnodes 1 %s | %OutputCheck %s --check-prefix=FALLBACK
-c c RUN: %solver %s | %OutputCheck %s --check-prefix=DEFAULT
+c c RUN: %solver %s | %OutputCheck %s --check-prefix=EXACT
+c c EXACT: ^c s exact arb int 10$
+c c RUN: %if legacy_decoders %{ %solver --structural 0 --petri 0 --colorprecolored 1 %s | %OutputCheck %s --check-prefix=DIRECT %}
+c c RUN: %if legacy_decoders %{ %solver --structural 0 --petri 0 --colorprecolored 1 --colordomnodes 1 %s | %OutputCheck %s --check-prefix=FALLBACK %}
+c c RUN: %solver --structural 0 --petri 0 %s | %OutputCheck %s --check-prefix=DEFAULT
 p cnf 15 54
 -1 0
 -6 0

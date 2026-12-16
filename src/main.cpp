@@ -20,6 +20,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
+#include <numeric>
 #include <cryptominisat5/cryptominisat.h>
 #include <cryptominisat5/dimacsparser.h>
 #include <cryptominisat5/streambuffer.h>
@@ -53,10 +54,14 @@ THE SOFTWARE.
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
+#include "petri/count.hpp"
+#include "structural/dispatch.hpp"
+#include "grouped_sweep.hpp"
+#ifndef GANAK_GENERIC_ONLY
 #include "color_count.hpp"
 #include "placement_count.hpp"
-#include "grouped_sweep.hpp"
 #include "selector_sweep.hpp"
+#endif
 
 static constexpr uint32_t max_digit_precision = 1e6;
 
@@ -148,6 +153,16 @@ int arjun_extend_ccnr = 0;
 int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
+int petri_cnt = 1;
+int structural_cnt = 1;
+int structural_root = 1;
+int structural_factor = 1;
+int structural_resms = 250;
+Structural::Options structural_opts;
+#ifdef GANAK_GENERIC_ONLY
+int color_cnt = 0;
+int placement_cnt = 0;
+#else
 int color_cnt = 1;
 int color_precolored = 0;
 uint64_t color_nodes = 250000;
@@ -155,6 +170,7 @@ uint64_t color_dom_nodes = 180000000;
 int placement_cnt = 1;
 uint64_t placement_budget = 30000000000;
 uint64_t placement_max_domain = 200000;
+#endif
 uint32_t shuffle_vars_seed = 0;
 FG fg = nullptr;
 
@@ -405,6 +421,20 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
+    add_arg("--structural", structural_cnt, "Try bounded structural counters on full ordinary MC. The set counter has its own switch");
+    add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for ordinary MC");
+    add_arg("--structroot", structural_root, "Try structural counters at the root before simplification (0 disables root only)");
+    add_arg("--structresms", structural_resms, "Additional total ms per counter for structural residuals on cache misses (0 disables)");
+    add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms including clause intake and set systems, 0 disables");
+    add_arg("--guardedcnt", structural_opts.guarded, "Count witness selections, comparison classes and sparse or dense clause systems");
+    add_arg("--finitecnt", structural_opts.finite, "Count verified finite-domain constraints and list colorings");
+    add_arg("--circuitcnt", structural_opts.circuit, "Try exact polynomial and shared linear-map circuit counting");
+    add_arg("--affinecnt", structural_opts.affine, "Count parity systems with bounded nonlinear residuals");
+    add_arg("--petri", petri_cnt, "Count certified set systems and weighted narrow clause frontiers (0 disables)");
+#ifdef GANAK_GENERIC_ONLY
+    add_arg("--colorcnt", color_cnt, "Legacy route unavailable in a generic build. Accepts 0 for compatibility");
+    add_arg("--placementcnt", placement_cnt, "Legacy route unavailable in a generic build. Accepts 0 for compatibility");
+#else
     add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
     add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
     add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
@@ -412,6 +442,7 @@ void add_ganak_options()
     add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
     add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
     add_arg("--placementdomain", placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
+#endif
     add_arg("--shufflevars", shuffle_vars_seed, "After Arjun, randomly renumber vars (within the no-touch/indep/opt-indep/rest blocks) and shuffle clause order, with this seed. The count is unchanged: measures how much solve time depends on presentation. 0 = off");
 
     // Analyze candidates options
@@ -527,6 +558,58 @@ void parse_supported_options(int argc, char** argv) {
 void print_vars(vector<uint32_t> vars) {
   std::sort(vars.begin(), vars.end());
   for(const auto& v: vars) cout << v+1 << " ";
+}
+
+// These transformations preserve counts, including the global factor.
+// They intentionally bypass all modes needing original variable identities.
+static bool full_count_input(const ArjunNS::SimplifiedCNF& f) {
+  return conf.compile_fname.empty() && debug_arjun_cnf.empty() &&
+      !f.get_projected() && !f.get_num_quant_blocks() && f.get_red_clauses().empty() &&
+      f.get_sampl_vars().size()==f.nVars() && f.get_opt_sampl_vars().size()==f.nVars();
+}
+
+static bool can_factor_input(const ArjunNS::SimplifiedCNF& f) {
+  return structural_cnt && structural_root && structural_factor && structural_opts.milliseconds>0 &&
+      mode==0 && !f.get_weighted() && !f.get_num_no_touch() && full_count_input(f);
+}
+
+static void compact_unused(ArjunNS::SimplifiedCNF& f) {
+  const uint32_t n=f.nVars();
+  // Small formulas already recover their free variables in the dispatcher.
+  if (n<4096 || f.get_clauses().empty() || !can_factor_input(f)) return;
+  std::vector<uint32_t> remap(n,UINT32_MAX);
+  for (const auto& c:f.get_clauses()) for (auto x:c) remap[x.var()]=0;
+  uint32_t used=0;
+  for (auto& x:remap) if (x==0) x=used++;
+  if (!used || n-used < n/16) return;
+  std::vector<uint32_t> vars;
+  vars.reserve(used);
+  for (uint32_t i=0;i<n;++i) if (remap[i]!=UINT32_MAX) vars.push_back(i);
+  mpz_class extra=mpz_class(1)<<(n-used);
+  f.set_sampl_vars(vars,true);
+  f.set_opt_sampl_vars(vars);
+  f.renumber_vars(remap,used);
+  *f.get_multiplier_weight()*=ArjunNS::FMpz(extra);
+  verb_print(1,"[compact] removed " << (n-used) << " unused variables, active " << used);
+}
+
+static void install_remainder(ArjunNS::SimplifiedCNF& f, const Structural::Remainder& r) {
+  ArjunNS::SimplifiedCNF fresh(f.fg);
+  fresh.new_vars(r.nv);
+  std::vector<uint32_t> vars(r.nv);
+  std::iota(vars.begin(),vars.end(),0);
+  fresh.set_sampl_vars(vars);
+  std::vector<CMSat::Lit> row;
+  for (const auto& c:r.clauses) {
+    row.clear();
+    for (int x:c) row.emplace_back(unsigned(std::abs(x)-1),x<0);
+    fresh.add_clause(row);
+  }
+  fresh.set_multiplier_weight(f.get_multiplier_weight());
+  *fresh.get_multiplier_weight()*=ArjunNS::FMpz(r.multiplier);
+  fresh.check_cnf_sampl_sanity();
+  f=fresh;
+  verb_print(1,"[structural] factored " << r.completed << " components remaining " << r.nv << " variables via " << r.routes);
 }
 
 // Ganak expects no-touch vars, then indep, then opt-indep, then the rest: permute within each
@@ -957,9 +1040,10 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
 }
 
 void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time,
-    const mpz_class* precomputed = nullptr) {
+    const mpz_class* precomputed = nullptr, const mpq_class* rational = nullptr) {
     FF cnt = cnf.get_multiplier_weight()->dup();
-    if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
+    if (rational) *cnt *= ArjunNS::FMpq(*rational);
+    else if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
     // --compile writes the circuit as a side effect of counting: count even when
     // the weights already make the result zero.
     else if (!cnt->is_zero() || !conf.compile_fname.empty())
@@ -1182,6 +1266,7 @@ int main(int argc, char *argv[]) try {
   }
   cnf.clean_idiotic_mccomp_weights();
   cnf.check_cnf_sampl_sanity();
+  compact_unused(cnf);
   cnf.check_cnf_vars();
   verb_print(1, "CNF projection set size: " << cnf.get_sampl_vars().size());
   if (!conf.compile_fname.empty() && cnf.get_sampl_vars().size() < cnf.nVars()) {
@@ -1189,9 +1274,80 @@ int main(int argc, char *argv[]) try {
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
   }
 
-  const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
-      && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
-      && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+#ifdef GANAK_GENERIC_ONLY
+  if (color_cnt || placement_cnt) {
+    std::cerr << "Legacy whole-input decoders require a build with GANAK_GENERIC_ONLY=OFF." << std::endl;
+    return 1;
+  }
+#endif
+  // Convert the parser's literal format once. Keep the original CNF intact
+  // until a full solution or an exact independent factor has been proved.
+  const bool full=full_count_input(cnf);
+  const bool whole_unweighted_cnf=full && mode==0 && !cnf.get_weighted();
+  const bool sets=petri_cnt && structural_opts.milliseconds>0 && (whole_unweighted_cnf || (full && mode==1 && cnf.get_weighted()));
+  auto opts=structural_opts;
+  opts.sets=sets;
+  const bool structural=whole_unweighted_cnf && structural_cnt && opts.milliseconds>0 &&
+      (opts.finite || opts.affine || opts.guarded || opts.circuit);
+  if (structural && structural_resms>0) {
+    conf.residual_ms=structural_resms;
+    conf.residual_counter=[opts](unsigned n, Structural::Clauses&& rows,
+                                 int ms, std::string& route) {
+      auto cfg=opts;
+      cfg.milliseconds=ms;
+      cfg.sets=false; // no unmetered set search in a short residual callback
+      auto z=Structural::snapshot(n,std::move(rows),cfg,route);
+      return z ? z->get_str() : std::string{};
+    };
+  }
+  if (sets || (structural && structural_root)) {
+    const auto start=std::chrono::steady_clock::now();
+    const auto deadline=start+std::chrono::milliseconds(opts.milliseconds);
+    auto input=Structural::RootFormula::read(cnf,sets,structural && structural_root,deadline);
+    if (input && sets) {
+      Petri::Stats stats;
+      auto exact=Petri::try_count(cnf,*input,stats,deadline);
+      if (exact) {
+        if (stats.method=="weighted-incidence") {
+          verb_print(1,"[structural] counted weighted-incidence " << stats.layout);
+        } else if (stats.method=="frontier") {
+          verb_print(1,"[frontier] counted frontier " << stats.layout);
+        } else {
+          verb_print(1,"[petri] counted " << stats.method << " layout " << stats.layout
+              << " places " << stats.rows << " labels " << stats.labels << " gates " << stats.folded);
+        }
+        Ganak counter(conf,fg);
+        if (mode==0) {
+          assert(exact->get_den()==1);
+          run_weighted_counter(counter,cnf,start_time,&exact->get_num());
+        } else run_weighted_counter(counter,cnf,start_time,nullptr,&*exact);
+        return 0;
+      }
+      if (stats.rows) verb_print(1,"[petri] recognized, over budget, counting normally");
+    }
+    const auto after_sets=std::chrono::steady_clock::now();
+    if (input && structural && structural_root && after_sets<deadline) {
+      // Only the remainder of the shared root allowance may be consumed.
+      opts.milliseconds=int(std::chrono::duration_cast<std::chrono::milliseconds>(
+          deadline-after_sets).count());
+      std::string report;
+      Structural::Remainder rest;
+      auto exact=Structural::try_count(std::move(*input),opts,report,
+          can_factor_input(cnf) ? &rest : nullptr);
+      if (!report.empty()) verb_print(1,"[structural] " << report);
+      if (exact) {
+        Ganak counter(conf,fg);
+        run_weighted_counter(counter,cnf,start_time,&*exact);
+        return 0;
+      }
+      if (rest.nv) install_remainder(cnf,rest);
+    }
+    using Time=std::chrono::duration<double>;
+    verb_print(2,"[root-time] intake and set search " << Time(after_sets-start).count()
+        << " structural " << Time(std::chrono::steady_clock::now()-after_sets).count());
+  }
+
+#ifndef GANAK_GENERIC_ONLY
   if (color_cnt && whole_unweighted_cnf) {
     if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
       const double t = cpu_time();
@@ -1232,32 +1388,41 @@ int main(int argc, char *argv[]) try {
     } else verb_print(2, "[placement] not a labeled exact cover T: " << (cpu_time()-t));
   }
 
+#endif
+
   // Grouped root count: needs the original clause scopes, before preprocessing
-  if (conf.grouped_sweep && mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
-      && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
-      && cnf.nVars() <= 200000 && conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+  if (conf.grouped_sweep && whole_unweighted_cnf && cnf.nVars()<=200000) {
     const double t = cpu_time();
     GanakInt::grouped::Factors groups;
     bool eligible = true;
+    std::optional<mpz_class> result;
+#ifndef GANAK_GENERIC_ONLY
     std::optional<GanakInt::selector::Encoding> selectors;
     if (GanakInt::selector::Encoding::fits(cnf.nVars(), cnf.get_clauses().size()))
       selectors.emplace(cnf.nVars());
+#endif
     for (const auto &cl : cnf.get_clauses()) {
       std::vector<int> lits;
       for (auto l : cl) lits.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
-      if (selectors && !selectors->add(lits)) selectors.reset();
       if (eligible) eligible = groups.add(lits);
-      if (!eligible && !selectors) break;
+#ifndef GANAK_GENERIC_ONLY
+      if (selectors && !selectors->add(lits)) selectors.reset();
+      if (!selectors && !eligible) break;
+#else
+      if (!eligible) break;
+#endif
     }
+#ifndef GANAK_GENERIC_ONLY
     GanakInt::selector::RootStats selector_stats;
-    auto result = selectors ? selectors->solve(&selector_stats) : std::nullopt;
+    if (selectors) result = selectors->solve(&selector_stats);
     if (result)
       verb_print(1, "[sweep] grouped root selector blocks " << selector_stats.blocks
            << " pairs-per-block " << selector_stats.pairs_per_block
            << " rows " << selector_stats.rows
-           << " method " << (selector_stats.witness_search ? "witness-search" : "subset-transform")
+           << " method " << selector_stats.method
            << " work " << selector_stats.work);
-    else if (eligible) {
+#endif
+    if (!result && eligible) {
       result = GanakInt::grouped::solve(groups, cnf.nVars());
       if (result) verb_print(1, "[sweep] grouped root scopes " << groups.factors.size());
     }

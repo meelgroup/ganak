@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: MIT
+// A bit-sliced binary CSP engine. Compile every local value to its full effect
+// on every neighbouring domain. A shared column number is a choice of storage,
+// never a claim that two distinct local values are interchangeable.
+#pragma once
+#include "../api.hpp"
+#include "../bit_sets.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <numeric>
+#include <string>
+#include <vector>
+
+namespace Structural::relations {
+using bits::Word;
+using Mask=bits::Set<4>;
+using Domains=std::array<Word,256>;
+using Tables=std::vector<std::vector<std::vector<Word>>>;
+using Neighbors=std::vector<std::vector<int>>;
+struct Miss {};
+struct Overflow {};
+inline void require(bool b) { if (!b) throw Miss{}; }
+inline int take(Word& b) { int i=std::countr_zero(b); b&=b-1; return i; }
+inline Word bit(int i) { return Word(1)<<i; }
+struct Record {
+    Deadline end;
+    Word nodes=0;
+    void check() const {
+        if (std::chrono::steady_clock::now()>=end) throw Miss{};
+    }
+};
+using Labels=std::array<int,8>;
+struct Layer {
+    Mask adjacent;
+    // row[a][b] contains the variables losing value b when this one takes a.
+    std::array<std::array<Mask,8>,8> row{};
+    std::array<unsigned char,8> targets{};
+};
+struct Program {
+    int width=0;
+    std::array<Mask,8> initial{}, exception[8]{};
+    Mask active{};
+    bool aligned=true;
+    std::vector<Layer> layer;
+    std::array<Mask,256> flag{};
+    // Contract a variable if every compatible assignment to its remaining
+    // neighbours has exactly the same number of extensions. No equality of
+    // local labels or completeness of a neighbourhood is assumed.
+    int constant_extensions(int u,Mask boundary) const {
+        int extensions=-1;
+        auto visit=[&](auto& self,Mask left, const std::array<Mask,8>& domains)->bool {
+            if(!left) {
+                int count=0;
+                for(int a=0;a<width;++a) count+=bool(domains[a]&flag[u]);
+                if(extensions<0) extensions=count;
+                return extensions==count;
+            }
+            const int v=left.first();
+            left=left-flag[v];
+            for(int a=0;a<width;++a) if(domains[a]&flag[v]) {
+                auto child=domains;
+                for(Word cols=layer[v].targets[a];cols;) {
+                    int b=take(cols);
+                    child[b]=child[b]-layer[v].row[a][b];
+                }
+                if(!self(self,left,child))return false;
+            }
+            return true;
+        };
+        // If the boundary is inconsistent there are no global solutions.
+        return visit(visit,boundary,initial)?std::max(extensions,0):-1;
+    }
+    mpz_class contract(Record& tick) {
+        mpz_class multiplier=1;
+        Mask pending=active;
+        while(pending) {
+            const int u=pending.first();
+            pending=pending-flag[u];
+            const auto boundary=layer[u].adjacent&active;
+            if(boundary.size()>3)continue;
+            tick.check();
+            const int factor=constant_extensions(u,boundary);
+            if(factor<0)continue;
+            if(!factor)return 0;
+            multiplier*=factor;
+            active=active-flag[u];
+            for(auto& col:initial)col=col-flag[u];
+            pending=pending|boundary;
+        }
+        return multiplier;
+    }
+    Program(int n, const Domains& live, const Tables& tab,
+            const Neighbors& adj, Record& tick) : layer(n) {
+        std::vector<Labels> values(n), index(n);
+        std::vector<int> sizes(n);
+        for (int u=0;u<n;++u) {
+            require(live[u] && std::popcount(live[u])<=8);
+            for (Word x=live[u];x;) values[u][sizes[u]++]=take(x);
+            width=std::max(width,sizes[u]);
+            flag[u].add(u);
+            active=active|flag[u];
+        }
+        // A missing reverse arc would invalidate order-independent search.
+        // Validate incidence even when called outside the usual compiler.
+        std::vector<Mask> arcs(n);
+        for (int u=0;u<n;++u) {
+            require(int(tab[u].size())==n);
+            for (int v:adj[u]) {
+                require(v>=0 && v<n && u!=v);
+                arcs[u]=arcs[u]|flag[v];
+            }
+        }
+        for (int u=0;u<n;++u) for (int v:adj[u]) require(bool(arcs[v]&flag[u]));
+        // Traverse a spanning forest. Align as many forbidden pairs as
+        // possible. Unmatched and conflicting pairs remain explicit.
+        std::vector<unsigned char> seen(n);
+        for(int pass=width;pass>=1;--pass)for(int root=0;root<n;++root) {
+            if(seen[root] || sizes[root]!=pass)continue;
+            std::iota(index[root].begin(),index[root].end(),0);
+            std::vector<int> q{root};seen[root]=1;
+            for(size_t j=0;j<q.size();++j) {
+                int u=q[j];
+                tick.check();
+                require(int(tab[u].size())==n);
+                for(int v:adj[u]) {
+                    require(v>=0 && v<n && u!=v);
+                    require(tab[u][v].size()>=size_t(std::bit_width(live[u])));
+                    if(seen[v])continue;
+                    seen[v]=1;q.push_back(v);
+                    unsigned avail=(1u<<width)-1;
+                    index[v].fill(-1);
+                    for(int i=0;i<sizes[u];++i) {
+                        auto ban=tab[u][v][values[u][i]]&live[v];
+                        if(!std::has_single_bit(ban))continue;
+                        int k=std::popcount(live[v]&(ban-1));
+                        int a=index[u][i];
+                        if(index[v][k]>=0)continue;
+                        index[v][k]=a;avail&=~(1u<<a);
+                    }
+                    for(int k=0;k<sizes[v];++k)if(index[v][k]<0) {
+                        index[v][k]=std::countr_zero(avail);avail&=avail-1;
+                    }
+                }
+            }
+        }
+        for(int u=0;u<n;++u) {
+            tick.check();
+            auto& L=layer[u];
+            for(int i=0;i<sizes[u];++i) {
+                int a=index[u][i];initial[a]=initial[a]|flag[u];
+            }
+            for(int v:adj[u]) {
+                require(tab[v][u].size()>=size_t(std::bit_width(live[v])));
+                for(int i=0;i<sizes[u];++i) {
+                    int a=index[u][i];
+                    Word ban=tab[u][v][values[u][i]]&live[v];
+                    for(int j=0;j<sizes[v];++j) {
+                        int b=index[v][j];
+                        bool forward=ban&bit(values[v][j]);
+                        bool reverse=tab[v][u][values[v][j]]&bit(values[u][i]);
+                        require(forward==reverse);
+                        if(!forward)continue;
+                        L.adjacent=L.adjacent|flag[v];
+                        L.row[a][b]=L.row[a][b]|flag[v];
+                        L.targets[a]|=uint8_t(1u<<b);
+                        if(a!=b)aligned=false;
+                    }
+                }
+            }
+        }
+        // A transposition can be used only where both transposed columns
+        // agree and the binary tables are unchanged by that permutation.
+        for(int u=0;u<n;++u) {
+            auto& L=layer[u];
+            for(int a=0;a<width;a++)for(int b=a+1;b<width;b++) {
+                bool mismatch=!(L.row[a][a]==L.row[b][b]);
+                if(!aligned){
+                    mismatch|=!(L.row[a][b]==L.row[b][a]);
+                    for(int i=0;i<width && !mismatch;++i) if(i!=a && i!=b)
+                        mismatch=!(L.row[i][a]==L.row[i][b] && L.row[a][i]==L.row[b][i]);
+                }
+                if(mismatch)exception[a][b]=exception[a][b]|flag[u];
+            }
+        }
+    }
+};
+
+// Once enough satisfying leaves have been seen, test whether recursive
+// subproblems recur. A fixed solver call owns the table. After propagation
+// the union of live columns is the active set and the compiled relations
+// are immutable. Column order is retained, even for asymmetric relations.
+template<int K> struct DomainMemo {
+    using Key = std::array<Word,4*K>;
+    static constexpr unsigned slot_bits = 15;
+    struct Entry { Key key{}; Word count = 0; };
+    std::vector<Entry> table;
+    unsigned leaves = 0;
+    Word queries = 0, hits = 0;
+    bool enabled = false;
+
+    Word leaf() {
+        if(leaves<64 && ++leaves==64) enabled=true;
+        return 1;
+    }
+    template<class State, class Compute> Word evaluate(const State& d, Compute compute) {
+        if(table.empty()) table.resize(1u<<slot_bits);
+        const auto key=std::bit_cast<Key>(d);
+        Word h=0;
+        for(Word v:key) h=std::rotl(h^v,25)*0x9e3779b97f4a7c15ULL;
+        auto& e=table[h>>(64-slot_bits)];
+        if(++queries==16384 && hits<queries/100) enabled=false;
+        // An empty slot has an all-zero key. Empty states return at leaf().
+        if(e.key==key) { ++hits; return e.count; }
+        Word value=compute();
+        // Descendants may have reused this slot. Replace the entire entry.
+        e={key,value};
+        return value;
+    }
+};
+
+template<int K, bool Diagonal, class Integer>
+struct Run {
+    using State=std::array<Mask,K>;
+    const Program& p;
+    Record& tick;
+    static void classify(const State& d, Mask& any, Mask& two, Mask& three) {
+        if constexpr(K==3) {
+            Mask x=d[0]|d[1],y=d[0]&d[1];
+            any=x|d[2];two=y|(x&d[2]);three=y&d[2];
+        } else if constexpr(K==4) {
+            Mask t=d[0]|d[1],a=d[0]&d[1],s=d[2]|d[3],b=d[2]&d[3];
+            any=t|s;two=a|b|(t&s);three=(a&s)|(b&t);
+        } else {
+            any=two=three=Mask{};
+            for(auto col:d) {
+                three=three|(two&col);two=two|(any&col);any=any|col;
+            }
+        }
+    }
+    static void apply(State& d,const Layer& l,int a) {
+        if constexpr(Diagonal) d[a]=d[a]-l.row[a][a];
+        else for(Word cols=l.targets[a];cols;) {
+            int b=take(cols);d[b]=d[b]-l.row[a][b];
+        }
+    }
+    static Mask fewest(const State& d,Mask active) {
+        if constexpr(K<=3)return active;
+        if constexpr(K==4) {
+            Mask x=active-(d[0]&d[1]&d[2]&d[3]);
+            return x?x:active;
+        }
+        std::array<Mask,K> levels{};
+        for(int i=0;i<K;++i) {
+            for(int j=i;j;--j)levels[j]=levels[j]|(levels[j-1]&d[i]);
+            levels[0]=levels[0]|d[i];
+        }
+        for(int i=3;i<K;++i)if(auto x=active-levels[i])return x;
+        return active;
+    }
+    int choose(const State& d,Mask active,Mask tight) const {
+        const auto candidate=tight?tight:fewest(d,active);
+        int score=-1,answer=-1;
+        for(int w=0;w<4;++w)for(Word avail=candidate.data[w];avail;) {
+            int u=64*w+take(avail);
+            const Layer& l=p.layer[u];
+            int value=(l.adjacent&active).size();
+            if(tight && (l.adjacent&tight)) {
+                int total=0,peak=0;
+                for(int a=0;a<K;++a)if(d[a]&p.flag[u]) {
+                    int hits=0;
+                    if constexpr(Diagonal)hits=(l.row[a][a]&tight&d[a]).size();
+                    else for(Word cols=l.targets[a];cols;) {
+                        int b=take(cols);hits+=(l.row[a][b]&tight&d[b]).size();
+                    }
+                    total+=hits;peak=std::max(peak,hits);
+                }
+                value+=6*total-4*peak;
+            }
+            if(value>score){answer=u;score=value;}
+        }
+        return answer;
+    }
+    static void add(Integer& total,const Integer& val,unsigned copies) {
+        if constexpr(std::is_same_v<Integer,Word>){
+            if(copies>1 && val>(~Word(0))/copies)throw Overflow{};
+            Word next=total+val*copies;
+            if(next<total)throw Overflow{};
+            total=next;
+        }else total+=val*copies;
+    }
+    DomainMemo<K> memo{};
+    Integer count(State d,Mask active) {
+        if(!(tick.nodes++&1023))tick.check();
+        Mask tight;
+        for(;;) {
+            if(!active)return memo.leaf();
+            Mask any,two,three;
+            classify(d,any,two,three);
+            if(!(any==active))return 0;
+            Mask forced=active-two;
+            if(!forced){tight=active-three;break;}
+            int v=forced.first();
+            Mask f=p.flag[v];
+            int a=0;
+            while(!(d[a]&f))++a;
+            d[a]=d[a]-f;active=active-f;
+            apply(d,p.layer[v],a);
+        }
+        if constexpr(std::is_same_v<Integer,Word>) {
+            if(memo.enabled && active.size()<=64)
+                return memo.evaluate(d,[&]{return branch(d,active,tight);});
+        }
+        return branch(d,active,tight);
+    }
+    Integer branch(State d,Mask active,Mask tight) {
+        int v=choose(d,active,tight);
+        Mask f=p.flag[v];
+        active=active-f;
+        int idx[K],mult[K],num=0;
+        for(int a=0;a<K;++a)if(d[a]&f) {
+            d[a]=d[a]-f;
+            int k=0;
+            for(;k<num;++k) {
+                int b=idx[k];
+                if(d[a]==d[b] && !(p.exception[b][a] & (active|f)))break;
+                // Even when a global transposition fails, equal projected
+                // children represent identical remaining assignments.
+                if constexpr(!Diagonal) {
+                    bool eq=true;
+                    for(int j=0;j<K && eq;++j)
+                        eq=(d[j]-p.layer[v].row[a][j])==(d[j]-p.layer[v].row[b][j]);
+                    if(eq)break;
+                }
+            }
+            if(k==num){idx[k]=a;mult[k]=0;++num;}
+            ++mult[k];
+        }
+        Integer total=0;
+        for(int k=0;k<num;++k) {
+            auto next=d;apply(next,p.layer[v],idx[k]);
+            add(total,count(next,active),mult[k]);
+        }
+        return total;
+    }
+    Integer start() {
+        State d;
+        std::copy_n(p.initial.begin(),K,d.begin());
+        return count(d,p.active);
+    }
+};
+} // namespace Structural::relations
+#include "packed.hpp"
+namespace Structural::relations {
+template<int K>
+inline mpz_class execute(const Program& p, Record& tick) {
+    try {
+        Word z;
+#ifdef GANAK_RELATION_PACKED
+        if constexpr(K<=5) {
+            if(p.aligned && can_pack()) z=Packed<K>{p,tick,{}}.start();
+            else z=p.aligned?Run<K,true,Word>{p,tick}.start():Run<K,false,Word>{p,tick}.start();
+        } else
+#endif
+            z=p.aligned?Run<K,true,Word>{p,tick}.start():Run<K,false,Word>{p,tick}.start();
+        return bits::as_integer(z);
+    } catch (const Overflow&) {
+        return Run<K,false,mpz_class>{p,tick}.start();
+    }
+}
+} // namespace Structural::relations
+namespace Structural {
+inline Result relation_count(int n, const std::array<uint64_t,256>& active,
+    const relations::Tables& t, const relations::Neighbors& adj,
+    Deadline end,std::string& detail) {
+    using namespace relations;
+    if(n<=0 || n>256 || int(t.size())!=n || int(adj.size())!=n)return {};
+    try {
+        if(std::chrono::steady_clock::now()>=end)return {};
+        int edges=0;
+        for(int u=0;u<n;++u) {
+            if(!active[u])return mpz_class(0);
+            if(std::popcount(active[u])>8)return {};
+            edges+=int(adj[u].size());
+        }
+        if(edges<2*n)return {}; // sparse problems have a better tree fallback
+        Record tick{end};
+        Program p(n,active,t,adj,tick);
+        const auto factor=p.contract(tick);
+        // Keep a small number of compile-time layouts.
+        detail="relations width="+std::to_string(p.width)+(p.aligned?" aligned":" full");
+#ifdef GANAK_RELATION_PACKED
+        if(p.width<=5 && p.aligned && can_pack()) detail+=" packed";
+#endif
+        detail+=" contracted="+std::to_string(n-p.active.size());
+        if(!factor || !p.active)return factor;
+        mpz_class z;
+        if(p.width<=3) z=execute<3>(p,tick);
+        else if(p.width==4)z=execute<4>(p,tick);
+        else if(p.width==5)z=execute<5>(p,tick);
+        else z=execute<8>(p,tick);
+        tick.check();
+        detail+=" nodes="+std::to_string(tick.nodes);
+        return z*factor;
+    }catch(const Miss&){return {};}
+     catch(const std::bad_alloc&){return {};}
+}
+}

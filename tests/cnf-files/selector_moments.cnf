@@ -1,0 +1,48 @@
+c c RUN: %solver %s | %OutputCheck %s --check-prefix=EXACT
+c c EXACT: ^c s exact arb int 10217078884$
+c c RUN: %if legacy_decoders %{ %solver --structural 0 --petri 0 %s | %OutputCheck %s %}
+c c RUN: %solver --structural 0 --petri 0 --groupedsweep 0 %s | %OutputCheck %s --check-prefix=OFF
+c c CHECK: ^c o \[sweep\] grouped root selector blocks 9 pairs-per-block 2 rows 1 method moments work [0-9]+$
+c c CHECK: ^c s exact arb int 10217078884$
+c c OFF-NOT: grouped root selector blocks
+c c OFF: ^c s exact arb int 10217078884$
+c Each block has 9 subcubes with its selector false and 4 with it true.
+c The final clause excludes the all-false case, giving 13^9 - 9^9.
+p cnf 45 37
+1 2 0
+3 4 0
+1 -37 0
+3 -37 0
+5 6 0
+7 8 0
+5 -38 0
+7 -38 0
+9 10 0
+11 12 0
+9 -39 0
+11 -39 0
+13 14 0
+15 16 0
+13 -40 0
+15 -40 0
+17 18 0
+19 20 0
+17 -41 0
+19 -41 0
+21 22 0
+23 24 0
+21 -42 0
+23 -42 0
+25 26 0
+27 28 0
+25 -43 0
+27 -43 0
+29 30 0
+31 32 0
+29 -44 0
+31 -44 0
+33 34 0
+35 36 0
+33 -45 0
+35 -45 0
+37 38 39 40 41 42 43 44 45 0

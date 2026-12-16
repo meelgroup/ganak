@@ -1,5 +1,7 @@
 c c Vertex-major four-color prism with the same eleven extensions.
-c c RUN: %solver --colorprecolored 1 %s | %OutputCheck %s
+c c RUN: %solver %s | %OutputCheck %s --check-prefix=EXACT
+c c EXACT: ^c s exact arb int 11$
+c c RUN: %if legacy_decoders %{ %solver --structural 0 --petri 0 --colorprecolored 1 %s | %OutputCheck %s %}
 c c CHECK: recognized precolored triangle
 c c CHECK: edges: counted
 c c CHECK: ^c s exact arb int 11$

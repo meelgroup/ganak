@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <chrono>
+#include <cstdint>
 #include <gmpxx.h>
 #include <optional>
 #include <string>
@@ -10,7 +10,6 @@
 namespace GanakInt::finite_domain {
 
 using Clauses = std::vector<std::vector<int>>;
-using Deadline = std::chrono::steady_clock::time_point;
 using Result = std::optional<mpz_class>;
 
 // Larger inputs are declined before any work. Works for any container of
@@ -31,6 +30,8 @@ template <class ClauseList> bool within_limits(unsigned variables, const ClauseL
 
 // Every Boolean variable, including unconstrained ones, contributes to the
 // count. Literals are signed and one-based. Declining leaves the input intact.
-Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::string &detail);
+// work_limit bounds the work in deterministic units (about 10 ns each, see
+// README.md), so whether an input is counted does not depend on the machine.
+Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::string &detail);
 
 } // namespace GanakInt::finite_domain

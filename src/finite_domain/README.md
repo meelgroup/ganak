@@ -24,23 +24,35 @@ constraint problems over small domains all go through the same path.
 ## When it runs
 
 It runs once, on the whole input, before Arjun preprocessing and before
-the main search. `--finitems` (default 900000, i.e. 15 minutes) is the
-wall-clock budget in milliseconds; 0 turns it off. The grouped sweep and
-the placement counter run first.
+the main search, after the grouped sweep and the placement counter.
+`--finitework` (default 10^11) is the budget in work units; 0 turns it
+off.
+
+**The budget is deterministic.** It never reads the clock. Every step of
+recognition and search charges units roughly in proportion to its running
+time, so the same input and options give the same outcome, counted or
+declined, on any machine and under any load. On one core of the
+development machine a unit took 7–16 ns, typically 9 ns, so the default
+allows about 15 minutes. In the small-domain search a node charges ten
+units per label plus one per active domain, which matches the measured
+cost of a node within 25%.
+
 When the recognized problem still contains single Boolean variables or
-constraints over three or more domains, it is a weak match, and the
-recognizer cuts its own budget to 20 ms or 250 ms so that it does not
-spend the full budget on what is mostly a Boolean formula. Recognition fails quickly on most
-other inputs. On the 700 MC2023–2026 Track 1 inputs, half of the rejections
-took under 0.05 s and 90% under 0.25 s. Only a few dozen inputs spent the
-whole budget. The default is long because the searches that succeed are
-long. With 15 minutes the general recognizer counted 21 of the 33 inputs
-that exhausted a 5 s budget, 10 of them in over a minute. Of the 12 others,
-one was solved by normal search in 41 s. The other 11 are not solved by
-develop within the time we have data for: 2 h on Trillium for MC2023 and
-MC2024, and 60 s locally for the three MC2025 and MC2026 inputs. So the
-longer budget cost nothing on this set. On a short benchmark, lower
-`--finitems` accordingly.
+constraints over three or more domains, it is a weak match. The
+recognizer then caps the remaining work at 2.5·10^7 units (about 250 ms),
+or at 2·10^6 units (about 20 ms) if the match is mostly Boolean, so that
+it does not spend the full budget on what is mostly a Boolean formula.
+
+**Cost and gain on Track 1.** On the 700 MC2023–2026 Track 1 inputs,
+recognition fails quickly on most of the ones it cannot count: 570
+declined within 0.13 s, half of them within 0.005 s. 36 inputs needed more
+than 3·10^9 units (about 30 s) without a weak match. With the default
+budget it counted 20 of them, 17 in more than 100 s and the slowest in
+818 s. The other 16 spent the whole budget, 12–27 minutes. Develop does
+not solve any of those 16 within the time we have data for: 2 h on
+Trillium for MC2023 and MC2024, and 60 s locally for MC2025 and MC2026.
+So the long default costs nothing on this set. On a short benchmark,
+lower `--finitework` accordingly.
 
 **Modes.** It supports unweighted, unprojected model counting in the
 default integer mode (`--mode 0`) only. It does not run on weighted inputs,
@@ -63,9 +75,10 @@ family. It applies whenever the whole CNF can be partitioned into groups of
 variables with few feasible assignments, and every clause is expressible as
 forbidden combinations of those labels. That covers graph and list
 coloring, binary CSPs with small domains, and permutation-like problems
-with all-different constraints. With a 5 s budget it counted 18 of the 700
-MC2023–2026 Track 1 inputs, from all four years. Develop did not solve 13
-of them within 60 s. When the recognizer declines, the usual reason is
+with all-different constraints. With about 5 s of work it counted 18 of
+the 700 MC2023–2026 Track 1 inputs, from all four years, and with the
+default budget 88, some of which the grouped sweep or the placement
+counter counts first. Develop did not solve 13 of the 18 within 60 s. When the recognizer declines, the usual reason is
 that a domain or relation is too large for the tables, or that part of
 the formula does not decompose into domains.
 
@@ -135,9 +148,10 @@ become a domain with the three labels 100, 010 and 001.
    the helpers do not change the count.
 6. **Cap weak matches.** If any one-bit domains or helper domains for
    clauses over three or more domains remain, the match is weak. The
-   search budget is then cut to 250 ms. It is cut to 20 ms if fewer
-   than half of the variables are in probed scopes, or if one-bit
-   domains outnumber probed scopes four to one.
+   remaining budget is then cut to 2.5·10^7 units (about 250 ms). It is
+   cut to 2·10^6 units (about 20 ms) if fewer than half of the variables
+   are in probed scopes, or if one-bit domains outnumber probed scopes
+   four to one.
 
 Steps 1–4 only decide the grouping. Correctness comes from step 5, which
 uses every clause of the input. A poor grouping makes the problem larger
@@ -185,12 +199,12 @@ discards the whole attempt, so a partial count is never reported.
 **Fixed values.** A unit clause simply removes labels from a domain, so a
 problem with some variables fixed in advance, such as a coloring with a
 precolored triangle, is an ordinary finite-domain problem for the general
-recognizer. The MC2024 Track 1 inputs 043–050
-are 4-colorings with a precolored triangle. The general recognizer counts
-043, 045, 046 and 048–050 in 155–720 s on one core. Develop's earlier
-precolored decoder needed 166–522 s for those other than 049 and did not
-finish 049 in 600 s. Develop's normal search times out on 043, 045 and 048–050
-at 2 h.
+recognizer. The MC2024 Track 1 inputs 043–050 are 4-colorings with a
+precolored triangle. The recognizer counts all eight within the default
+budget: 044 and 047 in under 40 s, the others in 165–722 s on one core.
+Develop's earlier precolored decoder needed 166–522 s for those other
+than 049 and did not finish 049 in 600 s. Develop's normal search times
+out on 043, 045 and 048–050 at 2 h.
 
 ## Implementation and tests
 
@@ -204,8 +218,9 @@ coloring, the key is sorted so that states differing only by a renaming
 of the labels share one entry. `count.cpp` provides
 the entry point, dense row propagation for larger domains, and
 sum-product messages and branching on sparse components. Subtotals promote
-to GMP before overflow. A deadline or search refusal discards the entire
-attempt.
+to GMP before overflow. An exhausted budget or a search refusal discards
+the entire attempt. `Budget` (`problem.hpp`) adds up the work each step
+charges and never reads the clock.
 
 Run `ctest -R 'finite_domain_counts|CNF'` from the build directory. The kernel
 suite compares the result with Boolean enumeration and, for one-hot

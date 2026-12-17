@@ -3,9 +3,11 @@
 
 #include "count.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <bitset>
+#include <cstdint>
 
 namespace GanakInt::finite_domain {
 
@@ -34,27 +36,26 @@ inline int take(Word &mask) {
     return first;
 }
 
+// A work budget, not a clock: every step charges a cost roughly
+// proportional to its running time, so the same input and limit always give
+// the same outcome, on any machine and under any load.
 struct Budget {
-    Deadline end;
-    unsigned work = 0;
+    uint64_t limit;
+    uint64_t used = 0;
 
-    void check() const {
-        if (std::chrono::steady_clock::now() >= end)
+    void tick(uint64_t amount = 1) {
+        used += amount;
+        if (used > limit)
             throw BudgetExceeded{};
     }
 
-    void tick(unsigned amount = 1) {
-        work += amount;
-        if (work >= 8192) {
-            work = 0;
-            check();
-        }
+    void visit(uint64_t &nodes, uint64_t cost) {
+        ++nodes;
+        tick(cost);
     }
 
-    void visit(uint64_t &nodes) {
-        if ((++nodes & 255) == 0)
-            check();
-    }
+    // Allow at most this much further work.
+    void cap(uint64_t remaining) { limit = std::min(limit, used + remaining); }
 };
 
 inline mpz_class as_integer(Word value) {

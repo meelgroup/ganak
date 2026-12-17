@@ -243,6 +243,8 @@ class Lifter {
     static constexpr int max_word_bits = 6;
     // Beyond this many constraints over three or more domains, decline.
     static constexpr size_t max_wide_constraints = 20000;
+    // Further work allowed after a weak match (see run()), in budget units.
+    static constexpr uint64_t weak_boolean = 2000000, weak_match = 25000000;
 
     const int nv;
     const Clauses &cs;
@@ -489,12 +491,12 @@ class Lifter {
                  " singles=" + std::to_string(singles) + " joins=" + std::to_string(factor.pairs.size()) +
                  " first=" + std::to_string(factor.witnesses);
         // A weak match should not consume the whole budget on what is mostly
-        // a Boolean formula: cap the search at 20 ms when under half of the
-        // variables are in probed domains or single bits dominate, else 250 ms.
+        // a Boolean formula: cap the further work at weak_boolean when under
+        // half of the variables are in probed domains or single bits
+        // dominate, else at weak_match.
         if (singles || !wide.empty()) {
             const bool mostly_boolean = assigned * 2 < nv || singles * 4 > probed;
-            budget.end = std::min(budget.end, std::chrono::steady_clock::now() +
-                                                  std::chrono::milliseconds(mostly_boolean ? 20 : 250));
+            budget.cap(mostly_boolean ? weak_boolean : weak_match);
         }
         return std::move(g);
     }

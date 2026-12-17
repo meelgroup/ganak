@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Fuzz the finite-domain counter (--finitems) against normal counting.
+# Fuzz the finite-domain counter (--finitework) against normal counting.
 # Usage: scripts/fuzz_finite.py [--num N] [--ganak build/ganak] [-j 16]
 #
 # Generators build CNFs with exactly-one groups, binary words, implication
@@ -124,9 +124,10 @@ def one(args):
         f.write(f"p cnf {nv} {len(cls)}\n")
         for c in cls:
             f.write(" ".join(map(str, c)) + " 0\n")
-    opts = ["--finitems", str(rng.choice([1, 50, 3000, 3000])), "--placementcnt", "0", "--groupedsweep", "0"]
+    opts = ["--finitework", str(rng.choice([300, 30000, 1500000, 100000000, 100000000])),
+            "--placementcnt", "0", "--groupedsweep", "0"]
     got, out = run(ganak, opts, fname, timeout)
-    ref, _ = run(ganak, ["--finitems", "0"], fname, timeout)
+    ref, _ = run(ganak, ["--finitework", "0"], fname, timeout)
     counted = bool(re.search(r"\[finite-domain\] counted", out))
     msg = None
     if got == "NOCOUNT" or ref == "NOCOUNT":

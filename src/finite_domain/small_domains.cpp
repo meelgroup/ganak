@@ -53,7 +53,7 @@ using Neighbors = std::vector<std::vector<int>>;
 struct SearchState {
     Budget &budget;
     uint64_t nodes = 0;
-    void check() const { budget.check(); }
+    void charge(uint64_t amount) { budget.tick(amount); }
 };
 
 using Labels = std::array<int, 8>;
@@ -114,7 +114,8 @@ struct Program {
             const auto boundary = layer[u].adjacent & active;
             if (boundary.size() > 3)
                 continue;
-            tick.check();
+            // constant_extensions tries every boundary assignment.
+            tick.charge(uint64_t(1) << (3 * boundary.size()));
             const int factor = constant_extensions(u, boundary);
             if (factor < 0)
                 continue;
@@ -165,7 +166,7 @@ struct Program {
                 seen[root] = 1;
                 for (size_t j = 0; j < q.size(); ++j) {
                     int u = q[j];
-                    tick.check();
+                    tick.charge(1 + adj[u].size());
                     require(int(tab[u].size()) == n);
                     for (int v : adj[u]) {
                         require(v >= 0 && v < n && u != v);
@@ -196,7 +197,7 @@ struct Program {
                 }
             }
         for (int u = 0; u < n; ++u) {
-            tick.check();
+            tick.charge(1 + adj[u].size());
             auto &L = layer[u];
             for (int i = 0; i < sizes[u]; ++i) {
                 int a = index[u][i];
@@ -381,7 +382,11 @@ template <int K, bool Diagonal> struct Run {
     }
     DomainMemo<K> memo{};
     Subtotal count(State d, Mask active) {
-        tick.budget.visit(tick.nodes);
+        // A node classifies the labels, looks up the memo, may split
+        // components and scans the active domains for a branching choice.
+        // Measured on Track 1 inputs: about ten units per label plus one
+        // per active domain.
+        tick.budget.visit(tick.nodes, 10 * K + active.size());
         Mask tight;
         for (;;) {
             if (!active)
@@ -519,7 +524,6 @@ mpz_class count_small_domains(const Problem &problem, Budget &budget, std::strin
         count = execute<5>(program, state);
     else
         count = execute<8>(program, state);
-    budget.check();
     detail += " nodes=" + std::to_string(state.nodes);
     return mpz_class(count * factor);
 }

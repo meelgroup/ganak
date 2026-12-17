@@ -148,7 +148,7 @@ int arjun_extend_ccnr = 0;
 int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
-int finite_ms = 900000;
+uint64_t finite_work = 100000000000;
 int placement_cnt = 1;
 uint64_t placement_budget = 30000000000;
 uint64_t placement_max_domain = 200000;
@@ -402,7 +402,7 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
-    add_arg("--finitems", finite_ms, "Time budget in milliseconds for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, 0 = off. Over budget: fall back to normal counting");
+    add_arg("--finitework", finite_work, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
     add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
     add_arg("--placementdomain", placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
@@ -1247,9 +1247,10 @@ int main(int argc, char *argv[]) try {
     }
   }
 
-  if (finite_ms > 0 && whole_unweighted_cnf) {
+  if (finite_work > 0 && whole_unweighted_cnf) {
     namespace fd = GanakInt::finite_domain;
     const auto& clauses = cnf.get_clauses();
+    const double t = cpu_time();
     std::string detail;
     std::optional<mpz_class> answer;
     if (fd::within_limits(cnf.nVars(), clauses)) {
@@ -1260,17 +1261,16 @@ int main(int argc, char *argv[]) try {
           auto& row = rows.emplace_back();
           for (const auto lit : clause) row.push_back((lit.sign() ? -1 : 1) * int(lit.var() + 1));
         }
-        answer = fd::count_cnf(cnf.nVars(), std::move(rows),
-                               std::chrono::steady_clock::now() + std::chrono::milliseconds(finite_ms), detail);
+        answer = fd::count_cnf(cnf.nVars(), std::move(rows), finite_work, detail);
       } catch (const std::bad_alloc&) {}
     }
     if (answer) {
-      verb_print(1, "[finite-domain] counted " << detail);
+      verb_print(1, "[finite-domain] counted " << detail << " T: " << (cpu_time() - t));
       Ganak counter(conf, fg);
       run_weighted_counter(counter, cnf, start_time, &*answer);
       return 0;
     }
-    verb_print(2, "[finite-domain] declined " << detail);
+    verb_print(2, "[finite-domain] declined " << detail << " T: " << (cpu_time() - t));
   }
 
   vector<vector<CMSat::Lit>> compile_orig_cls;

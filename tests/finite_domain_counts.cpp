@@ -2,14 +2,12 @@
 #include "src/finite_domain/count.hpp"
 #include "src/finite_domain/subtotal.hpp"
 #include <algorithm>
-#include <chrono>
 #include <iostream>
 #include <numeric>
 #include <random>
 #include <stdexcept>
 
 namespace fd = GanakInt::finite_domain;
-using Clock = std::chrono::steady_clock;
 
 namespace {
 
@@ -33,7 +31,7 @@ unsigned brute(unsigned n, const fd::Clauses &clauses) {
 
 fd::Result try_count(unsigned n, const fd::Clauses &clauses) {
     std::string detail;
-    return fd::count_cnf(n, clauses, Clock::now() + std::chrono::seconds(2), detail);
+    return fd::count_cnf(n, clauses, 1000000000, detail);
 }
 
 void random_lifts() {
@@ -136,7 +134,7 @@ void coloring() {
     const mpz_class expected = mpz_class(1) << 400;
     check(try_count(800, independent) == expected, "wide coloring count was narrowed");
     std::string ignored;
-    check(!fd::count_cnf(800, independent, Clock::now(), ignored), "expired deadline returned a count");
+    check(!fd::count_cnf(800, independent, 100, ignored), "exhausted budget returned a count");
 }
 
 void subtotals() {
@@ -171,7 +169,7 @@ int main() try {
     check(try_count(0, {}) == 1, "empty formula miscounted");
     check(!try_count(2, {{3}}), "out-of-range literal accepted");
     std::string ignored;
-    check(!fd::count_cnf(97, two_rows, Clock::now(), ignored), "deadline ignored");
+    check(!fd::count_cnf(97, two_rows, 0, ignored), "budget ignored");
     std::cout << "Finite-domain and coloring counts match exhaustive checks\n";
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

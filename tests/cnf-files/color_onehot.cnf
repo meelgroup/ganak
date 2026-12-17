@@ -1,7 +1,7 @@
 c c One-hot 3-coloring of the 5-cycle: (k-1)^n + (-1)^n (k-1) = 30.
 c c The finite-domain recognizer counts it; the grouped sweep would count it first.
 c c RUN: %solver --groupedsweep 0 %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --groupedsweep 0 --finitems 0 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c RUN: %solver --groupedsweep 0 --finitework 0 %s | %OutputCheck %s --check-prefix=FALLBACK
 p cnf 15 35
 1 2 3 0
 -2 -1 0

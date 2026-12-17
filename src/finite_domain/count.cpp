@@ -34,6 +34,7 @@ struct DenseSearch {
         while (pending) {
             const int u = take(pending);
             Word vs = adj[u] & active;
+            budget.tick(1 + std::popcount(vs) * std::popcount(d[u]));
             Word s = d[u];
             if (!s)
                 return false;
@@ -73,7 +74,7 @@ struct DenseSearch {
     }
 
     Subtotal solve(D &d, Word active, Word pending) {
-        budget.visit(nodes);
+        budget.visit(nodes, 1 + std::popcount(active));
         if (!propagate(d, active, pending))
             return 0;
         Subtotal factor = 1;
@@ -204,7 +205,7 @@ struct SparseSearch {
     }
 
     mpz_class solve(Domains d, Set active, int seed) {
-        budget.visit(nodes);
+        budget.visit(nodes, 1);
         if (!propagate(d, active, seed))
             return 0;
         if (active.none())
@@ -287,7 +288,6 @@ struct SparseSearch {
     }
 };
 mpz_class solve_problem(const Problem &problem, Budget &budget, std::string &detail) {
-    budget.check();
     unsigned arcs = 0;
     bool small_domains = true;
     for (int v = 0; v < problem.n; ++v) {
@@ -345,11 +345,10 @@ void normalize(unsigned variables, Clauses &clauses, Budget &budget) {
 
 } // namespace
 
-Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::string &detail) {
+Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::string &detail) {
     detail.clear();
-    Budget budget{deadline};
+    Budget budget{work_limit};
     try {
-        budget.check();
         normalize(variables, clauses, budget);
         if (std::any_of(clauses.begin(), clauses.end(), [](const auto &row) { return row.empty(); }))
             return mpz_class(0);
@@ -364,10 +363,10 @@ Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::st
         mpz_class answer = solve_problem(problem, budget, detail);
         answer *= orbit_size;
         answer <<= problem.free_vars;
-        budget.check();
+        detail += " work=" + std::to_string(budget.used);
         return answer;
     } catch (const BudgetExceeded &) {
-        detail += " budget exhausted";
+        detail += " budget exhausted work=" + std::to_string(budget.used);
     } catch (const Unsupported &) {
     } catch (const std::bad_alloc &) {
     }

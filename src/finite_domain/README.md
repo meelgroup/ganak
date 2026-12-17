@@ -92,33 +92,105 @@ include different cardinality encodings (sequential counters, binary or
 log encodings of a value) and constraints that link many domains at once.
 A decline costs at most the budget and never changes the count.
 
-## Why the reduction preserves the count
+## How detection works
 
-1. **Find disjoint scopes.** The compiler proposes scopes from clause
-   supports and implication chains. It enumerates distinct assignments on
-   each scope and uses implied literals to rule out impossible patterns. A
-   variable outside a scope can share its labels only when propagation
-   determines that variable for every label. Other variables keep all
-   possible bit patterns.
-2. **Preserve every clause.** Each domain label records the truth values of its
-   Boolean variables. Project all original clauses into the resulting domains.
-   Each clause forbids exactly the product of local values that falsify it.
-   A clause involving several domains can introduce a helper for a pair of
-   values or for the first true term. In either case a satisfying choice of
-   original labels determines the helper uniquely.
-3. **Restore multiplicities.** Unmentioned variables contribute a power of
-   two. A verified interchangeable set of domains can be ordered when its
-   members must take distinct labels. Every such orbit has a known factorial
-   size. The search multiplies by it exactly once.
+Detection turns the CNF into a *problem*: a list of domains, each with up
+to 64 labels, plus tables of forbidden label pairs. Every Boolean variable
+ends up in exactly one domain, and a label stands for one assignment of
+its domain's variables. Take a one-hot 3-coloring, where vertex *v* has
+variables `x_v1 x_v2 x_v3`, the clauses `x_v1 ∨ x_v2 ∨ x_v3` and
+`¬x_vi ∨ ¬x_vj`, and `¬x_ui ∨ ¬x_vi` for every edge *uv*. Each vertex should
+become a domain with the three labels 100, 010 and 001.
+`lift.cpp` finds the domains in phases:
 
-The decoder for existing graph colorings checks a more direct correspondence
-between CNF assignments and proper labelled colorings. It feeds the same
-search engines a graph with one domain per vertex and equal-label exclusions
-on every edge. Fixing a verified clique to distinct colors leaves equally
-many extensions for each injective assignment of its colors. For an input
-with a precolored triangle the multiplier restores the count relative to
-the already fixed triangle. `--colorcnt` and `--colorprecolored` control
-the decoder.
+1. **Propose scopes.** A clause wider than two whose literals take part in
+   binary implications is a candidate scope, like `x_v1 ∨ x_v2 ∨ x_v3`
+   above. So is a path of binary implications. A chain `a → b → c → …`
+   is how order or "at least *i*" variables are often encoded.
+   Candidates backed by implications on every literal are tried first,
+   then larger scopes before smaller ones.
+2. **Probe each scope.** The recognizer enumerates the assignments of the
+   scope's variables, applying unit propagation over the binary clauses
+   and the short clauses after every choice. An assignment survives if it
+   satisfies the scope clause and propagation finds no conflict. The
+   survivors are the labels. In the example only 100, 010 and 001
+   survive, because `¬x_vi ∨ ¬x_vj` rules out the rest. A scope is
+   accepted if at most 64 labels survive and, for scopes of up to six
+   variables, propagation pruned at least half of the assignments.
+   Otherwise plain bits would be just as good.
+3. **Attach determined variables.** A variable outside the scope whose
+   value propagation fixes in every label, for example an auxiliary
+   defined from the scope, joins that domain.
+4. **Group the rest.** Variables that occur in exactly the same set of
+   wider clauses are grouped into *words* of up to six bits, with all bit
+   patterns as labels. A binary or log encoding of a value usually looks
+   like this. Variables that occur in no clause are free and contribute
+   a factor of two each. Anything left is a one-bit domain.
+5. **Project every clause.** For each original clause, the recognizer
+   computes per domain the labels that make the clause's literals on that
+   domain false. A clause is violated exactly when every touched domain
+   takes such a label. On one domain this removes labels. On two domains
+   it adds forbidden pairs to a table. A clause over three or more domains
+   is rewritten with helper domains, each fully determined by the
+   original labels. One kind encodes the joint label of a small pair of
+   domains. The other records which literal is the first true one. So
+   the helpers do not change the count.
+6. **Cap weak matches.** If any one-bit domains or helper domains for
+   clauses over three or more domains remain, the match is weak. The
+   search budget is then cut to 250 ms. It is cut to 20 ms if fewer
+   than half of the variables are in probed scopes, or if one-bit
+   domains outnumber probed scopes four to one.
+
+Steps 1–4 only decide the grouping. Correctness comes from step 5, which
+uses every clause of the input. A poor grouping makes the problem larger
+or slower but never changes the count. If it fails, the recognizer
+declines.
+
+## How counting works
+
+The count of the problem is the number of label choices, one per domain,
+that avoid every forbidden pair. By construction it equals the model
+count of the CNF, times two for each free variable. `count.cpp` chooses
+one of three searches:
+
+- **Small domains** (`small_domains.cpp`) is used when every domain has at
+  most eight labels and there are at least as many constraints as
+  domains. This is the common case, colorings included. The state is one
+  bit set per label: the domains that still allow that label. Choosing a
+  label for a domain removes it from the neighbours it conflicts with,
+  using whole-word operations. A domain left with one label is assigned
+  immediately, and one left with none ends the branch. Below 36 open
+  domains, the search splits into independent components and multiplies
+  their counts. States are memoized. When the tables are unchanged by any
+  renaming of the labels, as in a coloring, the memo key is sorted, so
+  states that differ only by a renaming share one entry. Two labels with
+  the same effect on the remaining problem are branched on once and
+  counted twice.
+- **Dense search** is used for up to 64 domains with many constraints and
+  larger domains. It works like the small-domain search but stores
+  forbidden labels per domain.
+- **Sparse search** covers the rest. It propagates supports, splits into
+  connected components, counts tree-shaped components exactly by passing
+  per-label subtotals from the leaves to the root, and branches on the
+  most constrained domain elsewhere.
+
+Before the search, interchangeable domains are found and ordered.
+Interchangeable means the same neighbours, the same tables up to a
+relabeling, and all different from each other. For example, these can
+be the members of a clique in a coloring. If *m* domains are
+interchangeable, exactly one of every *m!* solutions lists them in
+increasing label order. The search counts only those solutions and
+multiplies by *m!*. Counts stay in machine words and switch to GMP
+before they would overflow. A budget overrun or an unsupported case
+discards the whole attempt, so a partial count is never reported.
+
+The coloring decoder builds the same kind of problem directly from a
+verified graph coloring: one domain per vertex, and equal labels
+forbidden on each edge. It then fixes a clique to distinct colors. In a
+coloring every assignment of distinct colors to the clique has the same
+number of extensions, so the count is multiplied by the number of such
+assignments, *k*(*k*−1)⋯. For an input whose CNF already fixes a triangle
+to three colors, only the ratio for a fourth clique vertex is restored.
 
 ## Implementation and tests
 

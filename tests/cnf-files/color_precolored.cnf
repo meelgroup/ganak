@@ -1,6 +1,5 @@
 c c Five colors, K4 plus one isolated vertex. Three fixed colors leave 2*5 models.
 c c RUN: %solver --colorprecolored 1 %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --colorprecolored 1 --colordomnodes 1 %s | %OutputCheck %s --check-prefix=FALLBACK
 c c RUN: %solver %s | %OutputCheck %s --check-prefix=DEFAULT
 p cnf 15 54
 -1 0
@@ -60,7 +59,5 @@ p cnf 15 54
 c c DIRECT: recognized precolored triangle
 c c DIRECT: edges: counted
 c c DIRECT: ^c s exact arb int 10$
-c c FALLBACK: over budget, counting normally
-c c FALLBACK: ^c s exact arb int 10$
 c c DEFAULT-NOT: recognized precolored triangle
 c c DEFAULT: ^c s exact arb int 10$

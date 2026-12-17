@@ -617,6 +617,11 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
+  add_executable(finite-domain-test tests/finite_domain_counts.cpp
+    src/finite_domain/count.cpp src/finite_domain/lift.cpp src/finite_domain/small_domains.cpp)
+  target_include_directories(finite-domain-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(finite-domain-test PRIVATE PkgConfig::GMP)
+  add_test(NAME finite_domain_counts COMMAND finite-domain-test)
 
 endif()
 

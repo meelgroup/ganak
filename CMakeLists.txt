@@ -622,6 +622,12 @@ if(ENABLE_TESTING)
   target_include_directories(finite-domain-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(finite-domain-test PRIVATE PkgConfig::GMP)
   add_test(NAME finite_domain_counts COMMAND finite-domain-test)
+  add_executable(circuit-count-test tests/circuit_counts.cpp
+    src/circuit/affine.cpp src/circuit/circuit.cpp src/circuit/count.cpp
+    src/circuit/gates.cpp src/circuit/simplify.cpp)
+  target_include_directories(circuit-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(circuit-count-test PRIVATE PkgConfig::GMP)
+  add_test(NAME circuit_counts COMMAND circuit-count-test)
 
 endif()
 

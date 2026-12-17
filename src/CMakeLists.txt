@@ -119,6 +119,11 @@ if(WIN32)
 endif()
 
 add_executable(ganak-bin main.cpp
+    circuit/affine.cpp
+    circuit/circuit.cpp
+    circuit/count.cpp
+    circuit/gates.cpp
+    circuit/simplify.cpp
     finite_domain/count.cpp
     finite_domain/lift.cpp
     finite_domain/small_domains.cpp)

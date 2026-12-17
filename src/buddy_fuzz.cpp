@@ -685,7 +685,7 @@ int main(int argc, char** argv) {
     }
     // the plainest search: what is fuzzed here must not count the reference
     for (const char* o : {"--arjun", "--buddy", "--vivif", "--frontierstates", "--groupedsweep",
-                          "--colorcnt", "--placementcnt", "--bce"})
+                          "--finitework", "--placementcnt", "--bce"})
       if (help.find(std::string(o) + " ") != std::string::npos) ganak_opts += std::string(" ") + o + " 0";
   }
   tmp_cnf = (std::filesystem::temp_directory_path() /

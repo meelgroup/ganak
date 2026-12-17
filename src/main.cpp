@@ -56,6 +56,9 @@ THE SOFTWARE.
 #include "file_read_helper.h"
 #include "petri/count.hpp"
 #include "structural/dispatch.hpp"
+#include "structural/mixed.hpp"
+#include "structural/reach.hpp"
+#include "structural/projected_domains.hpp"
 #include "grouped_sweep.hpp"
 #ifndef GANAK_GENERIC_ONLY
 #include "color_count.hpp"
@@ -421,11 +424,11 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
-    add_arg("--structural", structural_cnt, "Try bounded structural counters on full ordinary MC. The set counter has its own switch");
-    add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for ordinary MC");
+    add_arg("--structural", structural_cnt, "Try bounded structural counters in exact integer, rational and complex modes. The set counter has its own switch");
+    add_arg("--structfactor", structural_factor, "Keep exact counts from independent components and compact unused variables for exact counting");
     add_arg("--structroot", structural_root, "Try structural counters at the root before simplification (0 disables root only)");
     add_arg("--structresms", structural_resms, "Additional total ms per counter for structural residuals on cache misses (0 disables)");
-    add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms including clause intake and set systems, 0 disables");
+    add_arg("--structms", structural_opts.milliseconds, "Shared root budget in ms, 0 disables. An explicit limit or --fast precludes the dense domain extension");
     add_arg("--guardedcnt", structural_opts.guarded, "Count witness selections, comparison classes and sparse or dense clause systems");
     add_arg("--finitecnt", structural_opts.finite, "Count verified finite-domain constraints and list colorings");
     add_arg("--circuitcnt", structural_opts.circuit, "Try exact polynomial and shared linear-map circuit counting");
@@ -576,20 +579,47 @@ static bool can_factor_input(const ArjunNS::SimplifiedCNF& f) {
 static void compact_unused(ArjunNS::SimplifiedCNF& f) {
   const uint32_t n=f.nVars();
   // Small formulas already recover their free variables in the dispatcher.
-  if (n<4096 || f.get_clauses().empty() || !can_factor_input(f)) return;
+  if (n<4096 || f.get_clauses().empty() || !structural_cnt || !structural_root ||
+      !structural_factor || structural_opts.milliseconds<=0 || mode<0 || mode>2 ||
+      (mode==0 && f.get_weighted()) || !conf.compile_fname.empty() ||
+      !debug_arjun_cnf.empty() || f.get_num_no_touch() || f.get_num_quant_blocks() ||
+      !f.get_red_clauses().empty()) return;
   std::vector<uint32_t> remap(n,UINT32_MAX);
   for (const auto& c:f.get_clauses()) for (auto x:c) remap[x.var()]=0;
   uint32_t used=0;
   for (auto& x:remap) if (x==0) x=used++;
   if (!used || n-used < n/16) return;
-  std::vector<uint32_t> vars;
-  vars.reserve(used);
-  for (uint32_t i=0;i<n;++i) if (remap[i]!=UINT32_MAX) vars.push_back(i);
-  mpz_class extra=mpz_class(1)<<(n-used);
+  std::vector<uint32_t> vars,opt,erase;
+  vars.reserve(std::min<size_t>(used,f.get_sampl_vars().size()));
+  uint32_t unpriced=0;
+  auto extra=f.get_multiplier_weight()->dup();
+  for (uint32_t v:f.get_sampl_vars()) {
+    if (remap[v]!=UINT32_MAX) { vars.push_back(v); continue; }
+    // A visible free variable contributes the sum of its literal prices.
+    // A hidden free variable has a witness for either value and costs 1.
+    const auto it=f.get_weights().find(v);
+    if (it==f.get_weights().end()) { ++unpriced; continue; }
+    auto sum=it->second.pos->dup();
+    *sum+=*it->second.neg;
+    *extra*=*sum;
+    erase.push_back(v);
+  }
+  for (uint32_t v:f.get_opt_sampl_vars()) if (remap[v]!=UINT32_MAX) opt.push_back(v);
+  // A separately priced optional variable has a different contract.
+  size_t unused_weights=0;
+  for (const auto& w:f.get_weights()) unused_weights+=remap[w.first]==UINT32_MAX;
+  if (unused_weights!=erase.size()) return;
+  if (unpriced) {
+    mpz_class power=mpz_class(1)<<unpriced;
+    if (mode==0) *extra*=ArjunNS::FMpz(power);
+    else if (mode==1) *extra*=ArjunNS::FMpq(power);
+    else *extra*=ArjunNS::FComplex(mpq_class(power),mpq_class(0));
+  }
+  for (auto v:erase) f.unset_var_weight(v);
   f.set_sampl_vars(vars,true);
-  f.set_opt_sampl_vars(vars);
+  f.set_opt_sampl_vars(opt);
   f.renumber_vars(remap,used);
-  *f.get_multiplier_weight()*=ArjunNS::FMpz(extra);
+  f.set_multiplier_weight(extra);
   verb_print(1,"[compact] removed " << (n-used) << " unused variables, active " << used);
 }
 
@@ -657,7 +687,13 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_cms_glob_mult(arjun_cms_glob_mult);
   arjun.set_cms_abs_budget(arjun_cms_abs_budget);
   arjun.set_cms_sweep(arjun_cms_sweep);
-  arjun.set_cms_oracle_dump(arjun_cms_oracle_dump);
+  // Support the Arjun revision in this checkout's flake.lock, too.
+  [](auto& solver) {
+    if constexpr (requires { solver.set_cms_oracle_dump(arjun_cms_oracle_dump); })
+      solver.set_cms_oracle_dump(arjun_cms_oracle_dump);
+    else if (!arjun_cms_oracle_dump.empty())
+      throw std::invalid_argument("--arjunoracledump needs newer Arjun");
+  }(arjun);
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   arjun.standalone_minimize_indep(cnf, iconf, etof_conf.all_indep);
   arjun.set_extend_ccnr(arjun_extend_ccnr);
@@ -984,7 +1020,7 @@ void print_log(const mpfr_t& cnt, string extra = "") {
     mpfr_log10(log10_val, log10_val, MPFR_RNDN);
 
     char* tmp = nullptr;
-    mpfr_asprintf(&tmp, "%.8Re", log10_val);
+    mpfr_asprintf(&tmp, "%.15Re", log10_val);
     cout << tmp << endl;
     mpfr_free_str(tmp);
     mpfr_clear(log10_val);
@@ -1004,7 +1040,7 @@ void print_log(const mpz_class& cnt, string extra = "") {
     mpfr_log10(log10_val, log10_val, MPFR_RNDN);
 
     char* tmp = nullptr;
-    mpfr_asprintf(&tmp, "%.8Re", log10_val);
+    mpfr_asprintf(&tmp, "%.15Re", log10_val);
     cout << tmp << endl;
     mpfr_free_str(tmp);
     mpfr_clear(log10_val);
@@ -1039,10 +1075,64 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
     mpfr_clear(e);
 }
 
+// A zero signed or complex sum can have satisfying assignments. A SAT
+// check needs the input clauses before any pricing-dependent simplification.
+// Only keep a bounded copy for the fallback path, and query it only on zero.
+struct ZeroStatus {
+    using Rows=std::vector<std::vector<CMSat::Lit>>;
+    bool ambiguous=false, available=false;
+    unsigned n=0;
+    Rows rows;
+    explicit ZeroStatus(const ArjunNS::SimplifiedCNF& f) : n(f.nVars()) {
+        if (mode!=1 && mode!=2) return;
+        ambiguous=f.get_multiplier_weight()->is_zero();
+        for (const auto& entry:f.get_weights()) {
+            if (ambiguous) break;
+            const auto& w=entry.second;
+            if (mode==2) { ambiguous=true; break; }
+            const auto* a=dynamic_cast<const ArjunNS::FMpq*>(w.pos.get());
+            const auto* b=dynamic_cast<const ArjunNS::FMpq*>(w.neg.get());
+            // With a fixed nonzero sign per variable no cancellation
+            // is possible, even if some signs are negative.
+            ambiguous=!a || !b || sgn(a->val)*sgn(b->val)!=1;
+        }
+        if (!ambiguous || n>100000 || f.get_clauses().size()>300000 ||
+            f.get_num_quant_blocks()) return;
+        size_t volume=0;
+        for (const auto& c:f.get_clauses()) if ((volume+=c.size())>1500000) return;
+        try {
+            rows=f.get_clauses();
+            available=true;
+        } catch (const std::bad_alloc&) {
+            // The exact count is still available even if a separate
+            // satisfiability check will have to report unknown.
+            Rows{}.swap(rows);
+        }
+    }
+    const char* decide() const try {
+        if (!ambiguous) return "UNSATISFIABLE";
+        if (!available) return "UNKNOWN";
+        CMSat::SATSolver solver;
+        solver.set_verbosity(0);
+        solver.new_vars(n);
+        for (const auto& c:rows) if (!solver.add_clause(c)) return "UNSATISFIABLE";
+        solver.set_max_time(2.0);
+        solver.set_max_confl(20000);
+        const auto sat=solver.solve();
+        if (sat==CMSat::l_True) return "SATISFIABLE";
+        if (sat==CMSat::l_False) return "UNSATISFIABLE";
+        return "UNKNOWN";
+    } catch (const std::bad_alloc&) {
+        return "UNKNOWN";
+    }
+};
+
 void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time,
-    const mpz_class* precomputed = nullptr, const mpq_class* rational = nullptr) {
+    const mpz_class* precomputed = nullptr, const mpq_class* rational = nullptr,
+    const Structural::ExactPair* complex_value = nullptr, const ZeroStatus* saved = nullptr) {
     FF cnt = cnf.get_multiplier_weight()->dup();
-    if (rational) *cnt *= ArjunNS::FMpq(*rational);
+    if (complex_value) *cnt *= ArjunNS::FComplex(complex_value->real,complex_value->imag);
+    else if (rational) *cnt *= ArjunNS::FMpq(*rational);
     else if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
     // --compile writes the circuit as a side effect of counting: count even when
     // the weights already make the result zero.
@@ -1057,7 +1147,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
     else out += "mc";
 
     if (!cnt->is_zero()) cout << "s SATISFIABLE" << endl;
-    else cout << "s UNSATISFIABLE" << endl;
+    else cout << "s " << (saved ? saved->decide() : ZeroStatus(cnf).decide()) << endl;
     if (mode == 0 || mode == 1 || mode == 2 || mode == 6 || mode == 7) {
       std::stringstream ss;
       ss << std::scientific << setprecision(40);
@@ -1151,6 +1241,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
 int main(int argc, char *argv[]) try {
   mpf_set_default_prec(256);
   const double start_time = cpu_time();
+  const auto wall_start = std::chrono::steady_clock::now();
 #if defined(__GNUC__) && defined(__linux__)
   feenableexcept(FE_INVALID   |
                  FE_DIVBYZERO |
@@ -1300,10 +1391,42 @@ int main(int argc, char *argv[]) try {
       return z ? z->get_str() : std::string{};
     };
   }
-  if (sets || (structural && structural_root)) {
+  const bool mixed_root=structural_cnt && structural_root && opts.milliseconds>0 &&
+      conf.compile_fname.empty() && debug_arjun_cnf.empty() && !cnf.get_num_quant_blocks() &&
+      !cnf.get_num_no_touch() && cnf.get_red_clauses().empty() &&
+      ((mode==0 && !cnf.get_weighted() &&
+          (cnf.get_projected() || cnf.get_sampl_vars().size()<cnf.nVars())) || mode==1 || mode==2);
+  if (sets || mixed_root || (structural && structural_root)) {
     const auto start=std::chrono::steady_clock::now();
+    // A longer allowance is available only after structural certification
+    // of dense small-domain constraints. Explicit budgets remain strict.
+    // Residual callbacks and short retries keep their own deadlines.
+    if (!program.is_used("--structms") && !program.is_used("--fast"))
+      opts.dense_end=wall_start+std::chrono::seconds(3510);
     const auto deadline=start+std::chrono::milliseconds(opts.milliseconds);
-    auto input=Structural::RootFormula::read(cnf,sets,structural && structural_root,deadline);
+    if (structural_cnt && structural_root && opts.circuit && !cnf.get_num_no_touch() &&
+        (whole_unweighted_cnf || (mixed_root && mode<2))) {
+      std::string report;
+      if (auto z=Structural::reach::solve(cnf,deadline,report); z && (mode || z->get_den()==1)) {
+        verb_print(1,"[structural] counted reachability " << report);
+        Ganak counter(conf,fg);
+        if (mode==0) run_weighted_counter(counter,cnf,start_time,&z->get_num());
+        else run_weighted_counter(counter,cnf,start_time,nullptr,&*z);
+        return 0;
+      }
+    }
+    if (mixed_root && mode<2 && opts.finite && std::chrono::steady_clock::now()<deadline) {
+      std::string report;
+      if (auto z=Structural::projected_domains::solve(cnf,deadline,report);
+          z && (mode || z->get_den()==1)) {
+        verb_print(1,"[structural] counted projected domains " << report);
+        Ganak counter(conf,fg);
+        if (mode==0) run_weighted_counter(counter,cnf,start_time,&z->get_num());
+        else run_weighted_counter(counter,cnf,start_time,nullptr,&*z);
+        return 0;
+      }
+    }
+    auto input=Structural::RootFormula::read(cnf,sets || mixed_root,structural && structural_root,deadline);
     if (input && sets) {
       Petri::Stats stats;
       auto exact=Petri::try_count(cnf,*input,stats,deadline);
@@ -1324,6 +1447,18 @@ int main(int argc, char *argv[]) try {
         return 0;
       }
       if (stats.rows) verb_print(1,"[petri] recognized, over budget, counting normally");
+    }
+    if (input && mixed_root && std::chrono::steady_clock::now()<deadline) {
+      std::string route;
+      auto value=Structural::mixed(cnf,*input,opts,mode,deadline,route,opts.dense_end);
+      if (value && (mode!=0 || value->real.get_den()==1)) {
+        verb_print(1,"[elimination] counted " << route);
+        Ganak counter(conf,fg);
+        if (mode==0) run_weighted_counter(counter,cnf,start_time,&value->real.get_num());
+        else if (mode==1) run_weighted_counter(counter,cnf,start_time,nullptr,&value->real);
+        else run_weighted_counter(counter,cnf,start_time,nullptr,nullptr,&*value);
+        return 0;
+      }
     }
     const auto after_sets=std::chrono::steady_clock::now();
     if (input && structural && structural_root && after_sets<deadline) {
@@ -1434,6 +1569,7 @@ int main(int argc, char *argv[]) try {
     }
   }
 
+  ZeroStatus status(cnf);
   vector<vector<CMSat::Lit>> compile_orig_cls;
   if (compile_check_thorough && !conf.compile_fname.empty()) compile_orig_cls = cnf.get_clauses();
   // Run Arjun
@@ -1491,7 +1627,7 @@ int main(int argc, char *argv[]) try {
   }
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
-  run_weighted_counter(counter, cnf, start_time);
+  run_weighted_counter(counter, cnf, start_time, nullptr, nullptr, nullptr, &status);
   mpfr_free_cache();
   return 0;
 } catch (const std::bad_alloc&) {

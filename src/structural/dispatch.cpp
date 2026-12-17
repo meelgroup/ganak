@@ -72,6 +72,7 @@ struct Run {
     const Options& opts;
     Deadline deadline;
     std::string recognized;
+    Deadline dense_end{};
     void check() const {
         if (Clock::now()>=deadline) throw BudgetExceeded{};
     }
@@ -89,10 +90,10 @@ struct Run {
             return mpz_class(1);
         }
         const Shape shape(b.clauses);
-        auto call=[&](auto fn,const char* family) -> Result {
+        auto call=[&](auto fn,const char* family, Deadline stop=Deadline::max()) -> Result {
             check();
             std::string info;
-            auto z=fn(b.nv,b.clauses,deadline,info);
+            auto z=fn(b.nv,b.clauses,std::min(stop,deadline),info);
             if (!info.empty() || z) {
                 recognized=std::string(family)+" "+info;
                 if (z) method=recognized;
@@ -108,6 +109,11 @@ struct Run {
         // if ordinary propagation would destroy useful output definitions.
         if (opts.circuit && b.nv>=24)
             if (auto z=call(circuit::solve,"circuit")) return z;
+        // A pin can constrain a complete functional network even when
+        // its gates are not standard AND or parity clause families.
+        if (opts.circuit && opts.milliseconds>=100 && b.nv>=16 &&
+            shape.min_width==1 && shape.max_width<=truth::inputs_per_word+1)
+            if (auto z=call(circuit::functional_count,"circuit")) return z;
         // A certified partition can have very few orbits even when a
         // variable-by-variable decomposition would build huge tables.
         if (opts.finite && b.nv<=1024)
@@ -122,8 +128,17 @@ struct Run {
             if (auto z=call(sequence::spanning::solve,"sequence")) return z;
         if (opts.finite && opts.milliseconds>=100 && b.nv>=4 && shape.min_width==1)
             if (auto z=call(sequence::solve,"sequence")) return z;
-        if (opts.finite)
-            if (auto z=call(finite,"finite")) return z;
+        if (opts.finite) {
+            // Only a whole, certified system can claim the longer window.
+            // A decline never changes the deadline of another method.
+            auto count=[&](unsigned n, const Clauses& cs, Deadline end, std::string& info) {
+                auto limit=independent ? end : std::max(end,dense_end);
+                auto z=finite(n,cs,end,info,limit);
+                if (z && Clock::now()>=end) deadline=limit;
+                return z;
+            };
+            if (auto z=call(count,"finite")) return z;
+        }
         if (opts.finite && opts.milliseconds>=100 && b.nv<=1024 &&
             b.clauses.size()<=200000 && shape.binary>=b.nv && shape.ternary)
             if (auto z=call(conditional::solve,"conditional")) return z;
@@ -154,8 +169,14 @@ struct Run {
             // Width-three fallback for clauses that do not yield a cheap
             // separator. Keep binary-only blocks on the implication route.
             if (opts.guarded && b.nv>=16 && b.nv<=127 && b.clauses.size()<=320 &&
-                shape.max_width==3)
-                if (auto z=call(ternary::solve,"ternary")) return z;
+                shape.max_width==3) {
+                // Above the separator range, give pure triples a bounded
+                // probe. On decline, ordinary search can use exact tables
+                // on smaller residuals. Other counters keep their budgets.
+                const bool probe=shape.uniform(3) && b.clauses.size()>2*b.nv;
+                const auto stop=probe ? Clock::now()+std::chrono::milliseconds(1200) : deadline;
+                if (auto z=call(ternary::solve,"ternary",stop)) return z;
+            }
         }
         // A single small unrecognized component must not needlessly
         // invalidate a product containing large certified components.
@@ -521,7 +542,7 @@ static Result count_snapshot(RootFormula&& input,const Options& opts,std::string
                              Remainder* partial) {
     report.clear();
     if (opts.milliseconds<=0 || !(opts.finite || opts.affine || opts.guarded || opts.circuit)) return {};
-    Run run{opts,Clock::now()+std::chrono::milliseconds(opts.milliseconds),{}};
+    Run run{opts,Clock::now()+std::chrono::milliseconds(opts.milliseconds),{},opts.dense_end};
     try {
         auto n=input.variables();
         size_t volume=input.literals();

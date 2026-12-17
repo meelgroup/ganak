@@ -133,4 +133,28 @@ for _ in range(8):
     n,g=guard()
     shifted=[[x+n if x>0 else x-n for x in c] for c in f]
     case('product',n+5+1+200,g+shifted+[[n+6]],brute(n,g)*brute(5,f)*(1<<200))
+
+def wide_domains(q, left, right, copies):
+    # A universal vertex joins otherwise independent bipartite components.
+    # Fix its colour. Each tuple on the left excludes precisely its distinct
+    # colours at every right vertex. No colour quotient enters the count.
+    local = sum((q - 1 - len(set(t))) ** right
+                for t in itertools.product(range(q - 1), repeat=left))
+    expected = q * local ** copies
+    assert expected >= 2**64
+    size = left + right
+    n = 1 + copies * size
+    groups = [list(range(q*i + 1, q*i + q + 1)) for i in range(n)]
+    clauses = list(groups)
+    for group in groups:
+        clauses.extend([-a, -b] for a, b in itertools.combinations(group, 2))
+    edges = [(0, i) for i in range(1, n)]
+    for i in range(1, n, size):
+        edges.extend(itertools.product(range(i, i + left), range(i + left, i + size)))
+    for u, v in edges:
+        clauses.extend([-a, -b] for a, b in zip(groups[u], groups[v]))
+    case('wide-domains', n*q, clauses, expected)
+
+wide_domains(5, 4, 4, 8)
+wide_domains(10, 2, 61, 1)
 print(json.dumps(dict(binary_sha256=hashlib.sha256(a.binary.read_bytes()).hexdigest(),seed=a.seed,tests=sum(stats.values()),groups=stats),indent=2,sort_keys=True))

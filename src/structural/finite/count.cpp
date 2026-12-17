@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Recover binary finite-domain constraints by certifying the mapping from
 // assignments of a block of CNF variables to the values of one CSP variable.
-#include "../api.hpp"
+#include "weighted.hpp"
+#include "obligations.hpp"
+#include "positions.hpp"
 #include "relation.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <bitset>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
@@ -72,10 +75,54 @@ struct Graph {
 
 #include "lift.hpp"
 
+// This profile controls the time allowance only. The log estimate treats
+// different edges as independent, and is never used for counting or pruning.
+struct Profile {
+    int width=0,large=0,fixed=0,arcs=0;
+    double estimate=0;
+    bool bijective=true;
+    bool extended(int n) const {
+        return n>=60 && width>=3 && width<=5 && 10*large>=9*n &&
+            large+fixed==n && bijective && arcs>=n*(2*width-2) && estimate<=40;
+    }
+    Profile(const Graph& g,Clock& clock) {
+        for (int u=0;u<g.n;++u) {
+            const int size=std::popcount(g.domain[u]);
+            width=std::max(width,size);
+            fixed+=size==1;
+            arcs+=int(g.adj[u].size());
+        }
+        for (int u=0;u<g.n;++u) {
+            const int a=std::popcount(g.domain[u]);
+            large+=a>=3;
+            if (a!=1 && a!=width) bijective=false;
+            if (!a) { bijective=false; continue; }
+            estimate+=std::log2(double(a));
+            for (int v:g.adj[u]) if (v<u) {
+                clock.tick(a);
+                const int b=std::popcount(g.domain[v]);
+                int allowed=0;
+                Word used=0;
+                for (Word labels=g.domain[u];labels;) {
+                    Word banned=g.domain[v]&g.row[u][v][take(labels)];
+                    allowed+=b-std::popcount(banned);
+                    if (a==width && b==width &&
+                        (!std::has_single_bit(banned) || (used&banned))) bijective=false;
+                    used|=banned;
+                }
+                if (!allowed) { bijective=false; continue; }
+                estimate+=std::log2(double(allowed)/(a*b));
+            }
+        }
+        clock.check();
+    }
+};
+
+
 // Contiguous table rows for small, densely connected CSPs. Restrict
 // propagation to assignments and small domains, the cases where it can
 // discard values most cheaply. Full propagation is just a pruning choice.
-struct Large {};
+using relations::Count;
 template<class Mask=Word>
 struct Small {
     const Graph& g;
@@ -84,8 +131,16 @@ struct Small {
     using D=std::array<Mask,64>;
     std::array<Word,64> adj{};
     std::vector<std::vector<D>> forb;
-    explicit Small(const Graph& graph, Clock& c):g(graph),clock(c),forb(g.n) {
+    const relations::LabelWeights* weights;
+    relations::Projection* output;
+    Word weighted=0,visible=0;
+    explicit Small(const Graph& graph, Clock& c, const relations::LabelWeights* costs,
+                   relations::Projection* emit)
+        :g(graph),clock(c),forb(g.n),weights(costs),output(emit) {
         for(int i=0;i<g.n;++i) {
+            if (output && output->visible[i]) visible|=bit(i);
+            if (weights) for (Word labels=g.domain[i];labels;)
+                if ((*weights)[i][take(labels)]!=1) { weighted|=bit(i); break; }
             forb[i].resize(64);
             for (int j:g.adj[i]) {
                 adj[i]|=bit(j);
@@ -146,29 +201,55 @@ struct Small {
         return true;
     }
 
-    // Overflow abandons this optimization and replays the general GMP path.
-    Word product(Word a,Word b) {
-        if (b && a>~Word(0)/b) throw Large{};
-        return a*b;
-    }
-    Word solve(D& d, Word active, Word pending) {
+    Count solve(D& d, Word active, Word pending) {
         if ((++nodes&1023)==0) clock.check();
+        Word fixed=active&weighted;
         if (!propagate(d,active,pending)) return 0;
-        Word factor=1;
+        // A variable leaves active during propagation only as a singleton.
+        // Multiply its unique weight once, after all descendant conflicts.
+        fixed&=~active;
+        auto finish=[&](Count z) {
+            if (!z.zero()) for (Word w=fixed;w;) {
+                int i=take(w);
+                z.weight((*weights)[i][std::countr_zero(d[i])]);
+            }
+            return z;
+        };
+        Count factor=1;
         int best=-1, degree=0, size=1;
         for (Word left=active;left;) {
             int u=take(left);
             int k=std::popcount(d[u]);
             int e=std::popcount(adj[u]&active);
+            // Isolated visible rows must still enumerate their signatures.
+            if (!e && (visible&bit(u))) e=1;
             if (!e) {
-                factor=product(factor,k);
+                if (weighted&bit(u)) {
+                    mpz_class row=0;
+                    for (Word labels=d[u];labels;) row+=(*weights)[u][take(labels)];
+                    if (row==0) return 0;
+                    factor.weight(row);
+                } else factor.multiply(k);
                 active^=bit(u);
             } else if (e*size>degree*k) {
                 best=u; degree=e; size=k;
             }
         }
-        if (best<0) return factor;
-        if (std::popcount(active)<=16) {
+        if (best<0) {
+            if (output) {
+                relations::Choice chosen{};
+                for (Word vars=visible;vars;) {
+                    int u=take(vars);
+                    require(std::has_single_bit(d[u]));
+                    chosen[u]=std::countr_zero(d[u]);
+                }
+                output->emit(chosen);
+                return 1;
+            }
+            return finish(std::move(factor));
+        }
+        // Separate components would require a Cartesian product of keys.
+        if (!output && std::popcount(active)<=16) {
             Word comp=0, todo=bit(best);
             while (todo) {
                 int u=take(todo);
@@ -176,31 +257,55 @@ struct Small {
                 todo|=active&adj[u]&~comp;
             }
             if (comp!=active) {
-                Word other=solve(d,active^comp,0);
-                if (!other) return 0;
-                factor=product(factor,other);
+                Count other=solve(d,active^comp,0);
+                if (other.zero()) return 0;
+                factor.multiply(other);
                 active=comp;
             }
         }
-        Word sum=0;
+        Count sum;
         for (Word lab=d[best];lab;) {
             int a=take(lab);
             D sub;
             if constexpr (sizeof(Mask)==4) sub=d;
             else std::copy_n(d.begin(),g.n,sub.begin());
             sub[best]=bit(a);
-            Word val=solve(sub,active,bit(best));
-            if ((sum+=val)<val) throw Large{};
+            sum.add(solve(sub,active,bit(best)));
+            if (output && !(active&visible) && !sum.zero()) return 1;
         }
-        return product(sum,factor);
+        sum.multiply(factor);
+        return finish(std::move(sum));
     }
-    Word run() {
+    Count run() {
         D d{};
         std::copy_n(g.domain.begin(),g.n,d.begin());
         for (int u=0;u<g.n;++u) if(!d[u]) return 0;
         return solve(d,low(g.n),low(g.n));
     }
 };
+
+mpz_class dense(const Graph& g,Clock& clock,std::string& detail,
+                const relations::LabelWeights* weights,
+                relations::Projection* output=nullptr) {
+    auto count=[&](auto mask) {
+        Small<decltype(mask)> fast(g,clock,weights,output);
+        Count raw=fast.run();
+        detail+=" dense nodes="+std::to_string(fast.nodes);
+        return raw;
+    };
+    Count raw;
+#ifdef GANAK_DOMAIN_AVX512
+    if (g.n>=16 && __builtin_cpu_supports("avx512f") &&
+        __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("popcnt") &&
+        std::all_of(g.domain.begin(),g.domain.begin()+g.n,
+                    [](Word d){return d<=UINT32_MAX;})) {
+        detail+=" packed";
+        raw=count(uint32_t{});
+    } else
+#endif
+        raw=count(Word{});
+    return raw.integer();
+}
 
 struct Search {
     const Graph& g;
@@ -318,24 +423,36 @@ struct Search {
         return answer;
     }
 };
+
+Graph prepare(unsigned nv,const Clauses& clauses,Clock& clock,
+              std::string& detail,AssignmentMap* map=nullptr) {
+    clock.check();
+    require(nv && nv<=32768 && !clauses.empty() && clauses.size()<=1000000);
+    bool long_clause=false;
+    size_t used=0;
+    for (const auto& c:clauses) {
+        clock.tick();
+        require(!c.empty() && c.size()<=128 && (used+=c.size())<=3000000);
+        long_clause|=c.size()>2;
+        for (int x:c) require(x && x>=-int(nv) && x<=int(nv));
+    }
+    require(long_clause || (nv<=4096 && clauses.size()<=60000));
+    return lift(int(nv),clauses,clock,detail,map);
+}
 }
 
-Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail) {
+Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail,
+              Deadline extended) {
     detail.clear();
+    if (auto z=positions::Assignment::solve(nv,clauses,nullptr,deadline,detail)) return z->get_num();
+    if (auto z=obligations::solve(nv,clauses,nullptr,deadline,detail)) return z->get_num();
     Clock clock{deadline};
-    if (!nv || nv>32768 || clauses.empty() || clauses.size()>1000000) return {};
     try {
-        clock.check();
-        bool long_clause=false;
-        size_t used=0;
-        for (const auto& c:clauses) {
-            clock.tick();
-            if (c.empty() || c.size()>128 || (used+=c.size())>3000000) return {};
-            long_clause|=c.size()>2;
-            for (int x:c) require(x && x>=-int(nv) && x<=int(nv));
+        Graph g=prepare(nv,clauses,clock,detail);
+        if (extended>deadline && g.n>=60 && Profile(g,clock).extended(g.n)) {
+            clock.end=extended;
+            detail+=" extended";
         }
-        if (!long_clause && (nv>4096 || clauses.size()>60000)) return {};
-        Graph g=lift(int(nv),clauses,clock,detail);
         mpz_class multiplicity=order_orbits(g,clock,detail);
         size_t edges=0;
         for (const auto& neighbors:g.adj) edges+=neighbors.size();
@@ -353,31 +470,11 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
             clock.check();
         }
         if (g.n<=64 && edges>=size_t(g.n*4)) {
-            try {
-                auto count=[&](auto mask) {
-                    Small<decltype(mask)> fast(g,clock);
-                    Word raw=fast.run();
-                    detail+=" dense nodes="+std::to_string(fast.nodes);
-                    return raw;
-                };
-                Word raw;
-#ifdef GANAK_DOMAIN_AVX512
-                if (g.n>=16 && __builtin_cpu_supports("avx512f") &&
-                    __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("popcnt") &&
-                    std::all_of(g.domain.begin(),g.domain.begin()+g.n,
-                                [](Word d){return d<=UINT32_MAX;})) {
-                    detail+=" packed";
-                    raw=count(uint32_t{});
-                } else
-#endif
-                    raw=count(Word{});
-                mpz_class answer;
-                mpz_import(answer.get_mpz_t(),1,1,sizeof(raw),0,0,&raw);
-                answer*=multiplicity;
-                answer<<=g.free_vars;
-                clock.check();
-                return answer;
-            } catch (const Large&) {}
+            mpz_class answer=dense(g,clock,detail,nullptr);
+            answer*=multiplicity;
+            answer<<=g.free_vars;
+            clock.check();
+            return answer;
         }
         Set all;
         for (int i=0;i<g.n;++i) all.set(i);
@@ -393,5 +490,142 @@ Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::strin
     } catch (const Miss&) {}
       catch (const std::bad_alloc&) {}
     return {};
+}
+
+// Each original Boolean variable belongs to exactly one label table, or
+// is free. Helpers added by Factor have a unique value for each satisfying
+// tuple and never acquire a literal weight. For each table, take the LCM
+// of its rational denominators, remove the integer gcd and keep one global
+// rational scale. No division by a literal weight is required.
+static std::optional<mpq_class> price(
+    unsigned nv, const Clauses& clauses,const std::vector<bool>* show,
+    const std::vector<std::array<mpq_class,2>>& weights,
+    Deadline end,std::string& detail,Deadline extended) {
+    detail.clear();
+    Clock clock{end};
+    if (weights.size()!=nv && !(show && weights.empty())) return {};
+    if (!show) {
+        if (auto z=positions::Assignment::solve(nv,clauses,&weights,end,detail)) return z;
+        if (auto z=obligations::solve(nv,clauses,&weights,end,detail)) return z;
+    }
+    if (show) {
+        if (show->size()!=nv || nv>1024) return {};
+        const auto count=std::count(show->begin(),show->end(),true);
+        if (count<16 || count>256 || count==nv) return {};
+    }
+    const std::array<mpq_class,2> one{1,1};
+    try {
+        AssignmentMap map;
+        Graph g=prepare(nv,clauses,clock,detail,&map);
+        std::vector<Row> members(g.n);
+        mpq_class scale=1;
+        size_t volume=0;
+        auto bits=[](const mpz_class& v){return mpz_sizeinbase(v.get_mpz_t(),2);};
+        for (unsigned v=1;v<=nv;++v) {
+            clock.tick();
+            if (show && !(*show)[v-1]) continue;
+            const auto& w=weights.empty()?one:weights[v-1];
+            for (const auto& a:w) {
+                require(a.get_den()>0);
+                volume+=bits(a.get_num())+bits(a.get_den());
+                require(volume<=262144);
+            }
+            int u=map.at[v];
+            if (u<0) scale*=w[0]+w[1];
+            else members[u].push_back(v);
+        }
+        if (!scale) return mpq_class(0);
+        const bool small=std::all_of(g.domain.begin(),g.domain.begin()+g.n,
+            [](Word d){return std::popcount(d)<=8;});
+        if (!small || show || extended>end) {
+            const Profile profile(g,clock);
+            if (!small) require(g.n<=64 && profile.arcs>=g.n*4);
+            if (show) {
+                int observed=0;
+                for (const auto& member:members) observed+=!member.empty();
+                require(2*profile.large>=g.n && observed>=8 &&
+                        profile.arcs>=g.n*4 && profile.estimate<=40);
+            }
+            if (extended>end && profile.extended(g.n)) {
+                clock.end=extended;
+                detail+=" extended";
+            }
+        }
+        relations::LabelWeights costs(g.n);
+        bool weighted=false;
+        size_t total_bits=0;
+        for (int u=0;u<g.n;++u) {
+            if (!g.domain[u]) return mpq_class(0);
+            std::array<mpq_class,64> row;
+            mpz_class denominator=1,common=0;
+            for (Word labels=g.domain[u];labels;) {
+                int a=take(labels);
+                row[a]=1;
+                for (int v:members[u]) {
+                    clock.tick();
+                    if (!weights.empty()) row[a]*=weights[v-1][bool(map.positive[v]&bit(a))];
+                }
+                if (!row[a]) { g.domain[u]&=~bit(a); continue; }
+                mpz_lcm(denominator.get_mpz_t(),denominator.get_mpz_t(),row[a].get_den_mpz_t());
+            }
+            if (!g.domain[u]) return mpq_class(0);
+            for (Word labels=g.domain[u];labels;) {
+                int a=take(labels);
+                auto& w=costs[u][a];
+                w=row[a].get_num()*(denominator/row[a].get_den());
+                mpz_gcd(common.get_mpz_t(),common.get_mpz_t(),w.get_mpz_t());
+            }
+            size_t width=0;
+            for (Word labels=g.domain[u];labels;) {
+                auto& w=costs[u][take(labels)];
+                w/=common;
+                weighted|=w!=1;
+                width=std::max(width,bits(w));
+            }
+            total_bits+=width;
+            require(total_bits<=24576);
+            mpq_class factor(common,denominator);
+            factor.canonicalize();
+            scale*=factor;
+            clock.check();
+        }
+        std::string info;
+        std::optional<relations::Projection> keys;
+        if (show) {
+            keys.emplace(costs,clock.end);
+            for (int u=0;u<g.n;++u)
+                for (int v:members[u]) keys->add(u,map.positive[v]);
+        }
+        auto* output=keys?&*keys:nullptr;
+        const auto* labels=weighted && !show?&costs:nullptr;
+        if (small) {
+            auto z=relation_count(g.n,g.domain,g.row,g.adj,clock.end,info,labels,output);
+            if (!z) return {};
+            if (!show) scale*=*z;
+        } else {
+            auto z=dense(g,clock,info,labels,output);
+            if (!show) scale*=z;
+        }
+        if (keys) {
+            scale*=keys->answer;
+            info+=" projections="+std::to_string(keys->seen.size());
+        }
+        detail+=" "+info+" bits="+std::to_string(total_bits);
+        clock.check();
+        return scale;
+    } catch (const Stop&) {} catch (const Miss&) {} catch (const relations::Miss&) {}
+      catch (const std::bad_alloc&) {}
+    return {};
+}
+
+std::optional<mpq_class> finite_weighted(
+    unsigned nv,const Clauses& clauses,const std::vector<std::array<mpq_class,2>>& weights,
+    Deadline end,std::string& detail,Deadline extended) {
+    return price(nv,clauses,nullptr,weights,end,detail,extended);
+}
+std::optional<mpq_class> finite_projected(
+    unsigned nv,const Clauses& clauses,const std::vector<bool>& show,
+    const std::vector<std::array<mpq_class,2>>& weights,Deadline end,std::string& detail,Deadline extended) {
+    return price(nv,clauses,&show,weights,end,detail,extended);
 }
 } // namespace Structural

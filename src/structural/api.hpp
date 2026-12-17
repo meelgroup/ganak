@@ -16,6 +16,7 @@ using Deadline = std::chrono::steady_clock::time_point;
 using Result = std::optional<mpz_class>;
 Result witnesses(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail);
 Result incidence_count(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail);
-Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail);
+Result finite(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail,
+              Deadline extended={});
 Result affine(unsigned nv, const Clauses& clauses, Deadline deadline, std::string& detail);
 }

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <numeric>
+#include <map>
 #include <random>
 #include <utility>
 
@@ -24,7 +25,12 @@ struct Unsat {};
 struct Formula {
     int n = 0, unused = 0;
     std::vector<std::vector<int>> edges, reach;
-    Formula(int vars, const Clauses& clauses, Budget time) {
+    // A caller can request a support map for signed literal prices.
+    // Other nonnegative indices refer to the residual formula.
+    static constexpr int free_bit=-1,forced_false=-2,forced_true=-3;
+    Formula(int vars, const Clauses& clauses, Budget time,
+            std::vector<int>* map=nullptr,const std::vector<bool>* show=nullptr) {
+        if (map) map->assign(vars,free_bit);
         std::vector<std::vector<int>> arcs(2*vars);
         std::vector<int> units;
         auto encode=[&](int x) {
@@ -50,6 +56,10 @@ struct Formula {
             if (fixed[v]) continue;
             fixed[v]=true;
             for (int x:arcs[v]) units.push_back(x);
+        }
+        if (map) for (int v=0;v<vars;++v) {
+            if (fixed[2*v]) (*map)[v]=forced_true;
+            if (fixed[2*v+1]) (*map)[v]=forced_false;
         }
         std::vector<int> live;
         for (int v=0;v<2*vars;v+=2) if (!fixed[v] && !fixed[v+1]) {
@@ -80,7 +90,12 @@ struct Formula {
         };
         for (int v:live) {
             if (fails(v) && fails(v+1)) throw Unsat{};
-            if (fails(v) || fails(v+1)) continue;
+            if (fails(v) || fails(v+1)) {
+                if (map) (*map)[v/2]=fails(v)?forced_false:forced_true;
+                continue;
+            }
+            if (show && !(*show)[v/2]) continue;
+            if (map) (*map)[v/2]=n;
             index[v]=2*n;
             index[v+1]=2*n+1;
             ++n;
@@ -89,7 +104,10 @@ struct Formula {
         edges.resize(n*2);
         reach.resize(n*2);
         for (int v:live) if (index[v]>=0) for (int x:{v,v+1}) {
-            for (int y:arcs[x]) if (index[y]>=0) edges[index[x]].push_back(index[y]);
+            // Resolution of hidden variables in a 2-CNF yields exactly
+            // the implications on visible endpoints connected by paths.
+            const auto& adjacent=show?paths[x]:arcs[x];
+            for (int y:adjacent) if (index[y]>=0 && x!=y) edges[index[x]].push_back(index[y]);
             for (int y:paths[x]) if (index[y]>=0) reach[index[x]].push_back(index[y]);
         }
     }
@@ -425,7 +443,7 @@ public:
                 if (delta<=current || uniform()<std::exp((current-delta)/heat)) {
                     cur.swap(next);
                     current=delta;
-                    if (current<value) { best=cur; value=current; }
+                    if (current<value) { std::copy(cur.begin(),cur.end(),best.begin()); value=current; }
                 }
             }
         }
@@ -530,7 +548,7 @@ public:
             suffix.erase(i);
         }
     }
-    mpz_class run(double score,std::string& detail) {
+    void prepare(double score) {
         int bits=std::clamp(int(std::ceil(score)),8,W<=4 ? 24 : 23);
         using namespace std::chrono;
         auto left=time.end-steady_clock::now();
@@ -539,9 +557,53 @@ public:
         time.check();
         memo.resize(size_t(1)<<bits);
         time.check();
+    }
+    mpz_class run(double score,std::string& detail) {
+        prepare(score);
         auto z=unpack(count(full));
         detail+=" calls "+std::to_string(calls);
         return z;
+    }
+
+    using Price=std::pair<int,std::array<mpq_class,2>>;
+    mpq_class conditioned(const Formula& f,const std::vector<int>& order,
+        const std::vector<Price>& prices,double score,std::string& detail) {
+        // Condition only the few nonconstant prices. Propagation includes
+        // their forced signs, so contradictory assignments are discarded
+        // before any coefficient is combined. Once all prices are fixed,
+        // identical residual masks really are the same unweighted problem.
+        std::vector<int> idx(f.n);
+        for (int i=0;i<f.n;++i) idx[order[i]]=i;
+        std::map<std::array<Word,W>,mpq_class> roots;
+        auto images=[&](auto& self,unsigned pos,Mask live,Mask yes,mpq_class factor)->void {
+            if (!factor) return;
+            time.check();
+            if (pos==prices.size()) {
+                roots[live.data]+=factor;
+                return;
+            }
+            const auto& [v,pair]=prices[pos];
+            for (int side:{0,1}) {
+                Mask rest=live,positive=yes;
+                bool ok=true;
+                for (int literal:f.reach[2*v+side]) {
+                    const int u=idx[literal/2];
+                    const bool value=!(literal&1);
+                    if (!rest.has(u) && positive.has(u)!=value) {ok=false;break;}
+                    rest.erase(u);
+                    if (value) positive.add(u);
+                }
+                if (ok) self(self,pos+1,rest,positive,factor*pair[1-side]);
+            }
+        };
+        images(images,0,full,{},1);
+        detail+=" roots "+std::to_string(roots.size());
+        prepare(score);
+        mpq_class sum;
+        for (const auto& [words,coefficient]:roots) if (coefficient!=0)
+            sum+=coefficient*unpack(count(Mask{words}));
+        detail+=" calls "+std::to_string(calls);
+        return sum;
     }
 };
 
@@ -550,6 +612,58 @@ template<int W> mpz_class sparse(const Formula& f,Budget time,std::string& detai
     std::reverse(order.begin(),order.end());
     detail="closure "+std::to_string(f.n)+" score "+std::to_string(score);
     return Counter<W>(f,time,order).run(score,detail);
+}
+
+// Exact sparse pricing and projection over arbitrary binary clauses.
+// A price pair is indexed by Boolean value, with false in position zero.
+inline std::optional<mpq_class> priced(unsigned n,const Clauses& cs,
+        const std::vector<bool>& show,const std::vector<std::array<mpq_class,2>>& weights,
+        Deadline end,std::string& detail,Deadline extended={}) {
+    if (!n || n>4096 || cs.size()>200000 || (!weights.empty() && weights.size()!=n) ||
+        (!show.empty() && show.size()!=n)) return {};
+    try {
+        Budget time{end};
+        time.check();
+        std::vector<int> map;
+        const bool projected=!show.empty() && std::find(show.begin(),show.end(),false)!=show.end();
+        Formula f(n,cs,time,&map,projected?&show:nullptr);
+        if (f.n>256) return {};
+        std::vector<Counter<4>::Price> active;
+        const std::array<mpq_class,2> one{1,1};
+        mpq_class scale=1;
+        size_t volume=0;
+        for (unsigned v=0;v<n;++v) {
+            if (projected && !show[v]) continue;
+            const auto& w=weights.empty()?one:weights[v];
+            for (const auto& value:w) {
+                if (value.get_den()<=0) return {};
+                volume+=mpz_sizeinbase(value.get_num_mpz_t(),2)+mpz_sizeinbase(value.get_den_mpz_t(),2);
+                if (volume>131072) return {};
+            }
+            const int id=map[v];
+            if (id==Formula::free_bit) scale*=w[0]+w[1];
+            else if (id<0) scale*=w[id==Formula::forced_true];
+            else if (w[0]==w[1]) scale*=w[0];
+            else active.emplace_back(id,w);
+            if (!scale) return mpq_class(0);
+        }
+        if (active.size()>8) return {};
+        if (!f.n) return scale;
+        auto [order,score]=Schedule<4>(f,time).optimize();
+        time.check();
+        std::reverse(order.begin(),order.end());
+        detail="binary priced "+std::to_string(f.n)+" score "+std::to_string(score)
+            +" prices "+std::to_string(active.size());
+        if (extended>end && f.n>=96 && active.size()<=6 && score>=24 && score<=35) {
+            time.end=extended;
+            detail+=" extended";
+        }
+        auto z=Counter<4>(f,time,order).conditioned(f,order,active,score,detail);
+        time.check();
+        return mpq_class(scale*z);
+    } catch (const Stop&) {return {};}
+      catch (const Unsat&) {detail="contradiction"; return mpq_class(0);}
+      catch (const std::bad_alloc&) {return {};}
 }
 
 inline Result solve(unsigned n,const Clauses& cs,Deadline end,std::string& detail) {

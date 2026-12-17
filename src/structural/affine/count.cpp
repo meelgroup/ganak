@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Full model counting for a linear system with a small nonlinear remainder.
 // No choice of pivot, orientation, generator or DIMACS ordering is required.
-#include "../api.hpp"
+#include "image.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -512,6 +512,57 @@ struct Engine {
         return total;
     }
 };
+}
+
+std::optional<AffineImage> affine_image(unsigned n,const Clauses& clauses,
+        const std::vector<bool>& show,Deadline end) try {
+    if (!n || n>65536 || clauses.empty() || clauses.size()>160000 ||
+        show.size()!=n || std::chrono::steady_clock::now()>=end) return {};
+    // Put every hidden index above every visible index. The highest
+    // pivot convention of Basis then eliminates hidden variables first,
+    // even if the equations arrive out of order.
+    std::vector<unsigned> perm(n+1);
+    unsigned count=0;
+    for (unsigned i=1;i<=n;++i) if (show[i-1]) perm[i]=++count;
+    const unsigned visible=count;
+    Clauses renamed;
+    if (visible<n) {
+        for (unsigned i=1;i<=n;++i) if (!show[i-1]) perm[i]=++count;
+        renamed=clauses;
+        for (auto& row:renamed) for (int& x:row) {
+            require(x && x>=-int(n) && x<=int(n));
+            x=x>0?int(perm[x]):-int(perm[-x]);
+        }
+    }
+    Engine e(n,end);
+    // Never discard private gate variables here. They can carry prices.
+    if (!e.tables(n,visible==n?clauses:renamed,{}).empty()) return {};
+    AffineImage image;
+    std::vector<unsigned> axis(visible+1);
+    for (unsigned i=1;i<=visible;++i)
+        if (e.gf.pivot[i].vars.empty()) axis[i]=image.rank++;
+    image.support.resize(n);
+    image.offset.resize(n);
+    size_t volume=0;
+    for (unsigned i=0;i<n;++i) if (show[i]) {
+        e.budget.charge();
+        auto f=e.gf.reduce({{int(perm[i+1])},false},true);
+        image.offset[i]=f.phase;
+        require((volume+=f.vars.size())<=1200000);
+        for (auto v:f.vars) {
+            require(v>0 && unsigned(v)<=visible && e.gf.pivot[v].vars.empty());
+            image.support[i].push_back(axis[v]);
+        }
+    }
+    return image;
+} catch (const Contradiction&) {
+    AffineImage image;
+    image.inconsistent=true;
+    return image;
+} catch (const Stop&) {
+    return {};
+} catch (const std::bad_alloc&) {
+    return {};
 }
 
 Result affine(unsigned nv,const Clauses& clauses,Deadline end,std::string& detail) {

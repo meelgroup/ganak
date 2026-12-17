@@ -24,9 +24,11 @@ struct Probe {
     std::vector<Word> fixed, truth;
     int labels = 0;
     unsigned work = 0;
+    // Total propagation work over all proposals, independent of the clock.
+    static constexpr unsigned max_work = 12000000;
     void charge(unsigned n = 1) {
         budget.tick(n);
-        require((work += n) <= 12000000);
+        require((work += n) <= max_work);
     }
     Probe(int nv, const Clauses &cs, Budget &c)
         : budget(c), clauses(cs), implications(2 * nv + 2), longer(2 * nv + 2), assigned(nv + 1),
@@ -99,7 +101,7 @@ struct Probe {
                     assigned[std::abs(trail.back())] = 0;
                     trail.pop_back();
                 }
-                if (labels > 64)
+                if (labels > max_labels)
                     return;
             }
             return;
@@ -107,7 +109,7 @@ struct Probe {
         // Scope is a clause. Its all-false pattern is impossible.
         if (std::none_of(scope.begin(), scope.end(), [&](int x) { return assigned[std::abs(x)] == x; }))
             return;
-        if (++labels > 64)
+        if (++labels > max_labels)
             return;
         charge(unsigned(trail.size()));
         for (int x : trail) {
@@ -229,24 +231,51 @@ struct Factor {
     }
 };
 
-} // namespace
+// Recognition proceeds in phases. Each phase only decides how variables
+// are grouped into domains; the final projection of ALL original clauses
+// makes the count exact whatever grouping was chosen.
+class Lifter {
+    // Longest clause or implication path tried as a domain scope.
+    static constexpr int max_scope = 128;
+    // Proposals backed by implications on every literal outrank the rest.
+    static constexpr int strong_bonus = max_scope + 1;
+    // A word keeps every bit pattern, so it is limited to 2^6 = 64 labels.
+    static constexpr int max_word_bits = 6;
+    // Beyond this many constraints over three or more domains, decline.
+    static constexpr size_t max_wide_constraints = 20000;
 
-Problem lift(unsigned variables, const Clauses &cs, Budget &budget, std::string &detail) {
-    const int nv = static_cast<int>(variables);
-    Probe probe(nv, cs, budget);
-    std::array<std::vector<const Row *>, 258> proposals;
+    const int nv;
+    const Clauses &cs;
+    Budget &budget;
+    Probe probe;
+    Problem g;
+    // Proposed scopes, by priority: scope size, plus strong_bonus if strong.
+    std::array<std::vector<const Row *>, 2 * strong_bonus> proposals;
+    Clauses paths;
+    // Indices of the clauses wider than two that contain each variable.
+    std::vector<Row> incidence;
+    std::vector<char> used, grouped;
+    // Domain of each variable, a domain it is inferred in, and for each
+    // variable the labels of its domain in which it is true.
+    Row at, suggested;
+    std::vector<Word> positive;
+    int assigned = 0, inferred = 0, probed = 0, words = 0, singles = 0;
+    std::vector<Residual> wide;
+
+    bool linear(int v) const {
+        return probe.implications[slot(v)].size() == 1 && probe.implications[slot(-v)].size() == 1;
+    }
+
     // Series of binary implications can encode a threshold variable
     // without any single clause spanning all its bits. Follow maximal
     // paths of variables having one binary occurrence in each polarity,
     // including the endpoints. Each proposed scope contains the actual
     // disjunction (-root OR next), so its all-false pattern is impossible.
-    Clauses paths;
-    std::vector<char> seen(nv + 1);
-    auto linear = [&](int v) {
-        return probe.implications[slot(v)].size() == 1 && probe.implications[slot(-v)].size() == 1;
-    };
-    for (int root = 1; root <= nv; ++root)
-        if (!seen[root] && linear(root)) {
+    void propose_paths() {
+        std::vector<char> seen(nv + 1);
+        for (int root = 1; root <= nv; ++root) {
+            if (seen[root] || !linear(root))
+                continue;
             Row todo{root}, endpoints;
             seen[root] = true;
             for (size_t j = 0; j < todo.size(); ++j) {
@@ -262,7 +291,7 @@ Problem lift(unsigned variables, const Clauses &cs, Budget &budget, std::string 
                     }
                 }
             }
-            if (todo.size() < 4 || todo.size() + endpoints.size() > 128)
+            if (todo.size() < 4 || todo.size() + endpoints.size() > size_t(max_scope))
                 continue;
             todo.insert(todo.end(), endpoints.begin(), endpoints.end());
             std::sort(todo.begin(), todo.end());
@@ -278,168 +307,203 @@ Problem lift(unsigned variables, const Clauses &cs, Budget &budget, std::string 
             }
             paths.push_back(std::move(todo));
         }
-    for (const auto &path : paths)
-        proposals[129 + path.size()].push_back(&path);
-    std::vector<Row> incidence(nv + 1);
-    std::vector<char> used(nv + 1);
-    for (int j = 0; j < int(cs.size()); ++j) {
-        const auto &c = cs[j];
-        budget.tick(unsigned(c.size()));
-        bool linked = true, supported = c.size() >= 5 && c.size() <= 16;
-        for (int x : c) {
-            int v = std::abs(x);
-            used[v] = true;
-            if (c.size() > 2)
-                incidence[v].push_back(j);
-            linked &= !probe.implications[slot(x)].empty();
-            supported &= probe.in_triple[slot(x)];
-        }
-        // Prefer scopes with strong implications. Try short arbitrary
-        // clauses too when there is evidence of local restrictions.
-        if (c.size() > 2 &&
-            (linked || supported || (c.size() <= 12 && std::any_of(c.begin(), c.end(), [&](int x) {
-                                         return !probe.implications[slot(x)].empty() ||
-                                                !probe.implications[slot(-x)].empty();
-                                     }))))
-            proposals[c.size() + (linked ? 129 : 0)].push_back(&c);
+        for (const auto &path : paths)
+            proposals[strong_bonus + path.size()].push_back(&path);
     }
-    Problem g;
-    Row at(nv + 1, -1), suggested(nv + 1, -1);
-    std::vector<Word> positive(nv + 1);
-    int assigned = 0, dependent = 0;
+
+    // Prefer clause scopes with strong implications. Try short arbitrary
+    // clauses too when there is evidence of local restrictions.
+    void propose_clauses() {
+        for (int j = 0; j < int(cs.size()); ++j) {
+            const auto &c = cs[j];
+            budget.tick(unsigned(c.size()));
+            bool linked = true, supported = c.size() >= 5 && c.size() <= 16;
+            for (int x : c) {
+                int v = std::abs(x);
+                used[v] = true;
+                if (c.size() > 2)
+                    incidence[v].push_back(j);
+                linked &= !probe.implications[slot(x)].empty();
+                supported &= probe.in_triple[slot(x)];
+            }
+            const auto implied = [&](int x) {
+                return !probe.implications[slot(x)].empty() || !probe.implications[slot(-x)].empty();
+            };
+            if (c.size() > 2 &&
+                (linked || supported || (c.size() <= 12 && std::any_of(c.begin(), c.end(), implied))))
+                proposals[c.size() + (linked ? strong_bonus : 0)].push_back(&c);
+        }
+    }
+
     // If every bit of a proposal recurs as part of a larger shared scope,
     // combining separate groups would discard the useful factorization.
-    std::map<Row, Row> shared;
-    for (int v = 1; v <= nv; ++v)
-        if (incidence[v].size() > 1) {
-            budget.tick(unsigned(incidence[v].size()));
-            shared[incidence[v]].push_back(v);
-        }
-    std::vector<char> grouped(nv + 1);
-    for (auto &[key, vs] : shared)
-        if (vs.size() > 1 && vs.size() <= 6)
-            for (int v : vs)
-                grouped[v] = true;
-    for (int priority = 257; priority >= 3; --priority)
-        for (const Row *c : proposals[priority]) {
-            int k = int(c->size());
-            if (std::all_of(c->begin(), c->end(), [&](int x) { return grouped[std::abs(x)]; }))
-                continue;
-            budget.tick(k);
-            if (std::any_of(c->begin(), c->end(), [&](int x) { return at[std::abs(x)] >= 0; }))
-                continue;
-            probe.reset();
-            probe.enumerate(*c, 0);
-            int size = probe.labels;
-            if (size > 64 || (k <= 6 && size > (1 << (k - 1))))
-                continue;
-            require(g.n < max_domains);
-            Word domain = low(size);
-            g.domain[g.n] = domain;
-            for (int x : *c) {
-                int v = std::abs(x);
-                require(at[v] < 0);
-                at[v] = g.n;
-                positive[v] = probe.truth[v];
-                ++assigned;
+    void mark_shared_scopes() {
+        std::map<Row, Row> shared;
+        for (int v = 1; v <= nv; ++v)
+            if (incidence[v].size() > 1) {
+                budget.tick(unsigned(incidence[v].size()));
+                shared[incidence[v]].push_back(v);
             }
-            // Other variables can be appended only if every local assignment
-            // determines them. A later proposal can instead keep a variable
-            // explicit. Projecting the original clauses enforces all dependencies.
-            for (int v : probe.touched)
-                if (at[v] < 0 && suggested[v] < 0 && probe.fixed[v] == domain) {
-                    suggested[v] = g.n;
-                    positive[v] = probe.truth[v];
-                }
-            ++g.n;
-        }
-    int compact = g.n;
-    std::map<Row, Row> groups;
-    for (int v = 1; v <= nv; ++v)
-        if (at[v] < 0) {
-            budget.tick(unsigned(incidence[v].size() + 1));
-            if (!used[v])
-                ++g.free_vars;
-            else if (suggested[v] >= 0) {
-                at[v] = suggested[v];
-                ++dependent;
-            } else
-                groups[std::move(incidence[v])].push_back(v);
-        }
+        for (auto &[key, vs] : shared)
+            if (vs.size() > 1 && vs.size() <= size_t(max_word_bits))
+                for (int v : vs)
+                    grouped[v] = true;
+    }
 
+    // Probe proposals from the highest priority down. A scope becomes a
+    // domain whose labels are its assignments that survive propagation.
+    void assign_probed_domains() {
+        for (int priority = int(proposals.size()) - 1; priority >= 3; --priority)
+            for (const Row *c : proposals[priority]) {
+                int k = int(c->size());
+                if (std::all_of(c->begin(), c->end(), [&](int x) { return grouped[std::abs(x)]; }))
+                    continue;
+                budget.tick(k);
+                if (std::any_of(c->begin(), c->end(), [&](int x) { return at[std::abs(x)] >= 0; }))
+                    continue;
+                probe.reset();
+                probe.enumerate(*c, 0);
+                int size = probe.labels;
+                // Too many labels, or too few pruned to beat plain bits.
+                if (size > max_labels || (k <= max_word_bits && size > (1 << (k - 1))))
+                    continue;
+                require(g.n < max_domains);
+                Word domain = low(size);
+                g.domain[g.n] = domain;
+                for (int x : *c) {
+                    int v = std::abs(x);
+                    require(at[v] < 0);
+                    at[v] = g.n;
+                    positive[v] = probe.truth[v];
+                    ++assigned;
+                }
+                // Other variables can be appended only if every local assignment
+                // determines them. A later proposal can instead keep a variable
+                // explicit. Projecting the original clauses enforces all dependencies.
+                for (int v : probe.touched)
+                    if (at[v] < 0 && suggested[v] < 0 && probe.fixed[v] == domain) {
+                        suggested[v] = g.n;
+                        positive[v] = probe.truth[v];
+                    }
+                ++g.n;
+            }
+        probed = g.n;
+    }
+
+    // Unused variables are free. Inferred variables join their domain.
     // Remaining variables with the same scope signature tend to encode
     // jointly tested words. Preserve EVERY pattern (including invalid codes
     // until their forbidding clauses are seen). Singletons are ordinary bits.
-    int words = 0, singles = 0;
-    for (const auto &[key, group] : groups) {
-        int width = key.empty() ? 1 : 6;
-        for (int i = 0; i < int(group.size()); i += width) {
-            int w = std::min(width, int(group.size()) - i);
-            require(g.n < max_domains);
-            for (int j = 0; j < w; ++j) {
-                int v = group[i + j];
-                at[v] = g.n;
-                for (int k = 0; k < (1 << w); ++k)
-                    if (k & (1 << j))
-                        positive[v] |= bit(k);
+    void assign_remaining_variables() {
+        std::map<Row, Row> signatures;
+        for (int v = 1; v <= nv; ++v)
+            if (at[v] < 0) {
+                budget.tick(unsigned(incidence[v].size() + 1));
+                if (!used[v])
+                    ++g.free_vars;
+                else if (suggested[v] >= 0) {
+                    at[v] = suggested[v];
+                    ++inferred;
+                } else
+                    signatures[std::move(incidence[v])].push_back(v);
             }
-            g.domain[g.n++] = low(1 << w);
-            if (w > 1)
-                ++words;
-            else
-                ++singles;
+        for (const auto &[key, group] : signatures) {
+            int width = key.empty() ? 1 : max_word_bits;
+            for (int i = 0; i < int(group.size()); i += width) {
+                int w = std::min(width, int(group.size()) - i);
+                require(g.n < max_domains);
+                for (int j = 0; j < w; ++j) {
+                    int v = group[i + j];
+                    at[v] = g.n;
+                    for (int k = 0; k < (1 << w); ++k)
+                        if (k & (1 << j))
+                            positive[v] |= bit(k);
+                }
+                g.domain[g.n++] = low(1 << w);
+                if (w > 1)
+                    ++words;
+                else
+                    ++singles;
+            }
+        }
+        require(probed || words);
+    }
+
+    // Each clause forbids the product of the labels that falsify it in each
+    // domain it touches. One or two domains give unary or binary tables.
+    // Wider constraints are kept for the factoring step.
+    void project_clauses() {
+        g.init(g.n);
+        std::array<Word, max_domains> fail{};
+        std::array<int, max_domains> scope{};
+        for (const auto &c : cs) {
+            int n = 0;
+            budget.tick(unsigned(c.size()));
+            bool possible = true;
+            for (int x : c) {
+                int v = std::abs(x), u = at[v];
+                if (!fail[u]) {
+                    scope[n++] = u;
+                    fail[u] = g.domain[u];
+                }
+                if (!(fail[u] &= (x < 0 ? positive[v] : ~positive[v]))) {
+                    possible = false;
+                    break;
+                }
+            }
+            if (possible) {
+                int u = scope[0];
+                if (n == 1)
+                    g.domain[u] &= ~fail[u];
+                else if (n == 2)
+                    g.exclude(u, fail[u], scope[1], fail[scope[1]]);
+                else {
+                    require(wide.size() < max_wide_constraints);
+                    auto &r = wide.emplace_back();
+                    for (int i = 0; i < n; ++i)
+                        r.push_back({scope[i], fail[scope[i]]});
+                }
+            }
+            for (int i = 0; i < n; ++i)
+                fail[scope[i]] = 0;
         }
     }
-    require(compact || words);
-    g.init(g.n);
-    std::vector<Residual> higher;
-    std::array<Word, max_domains> fail{};
-    std::array<int, max_domains> scope{};
-    for (const auto &c : cs) {
-        int n = 0;
-        budget.tick(unsigned(c.size()));
-        bool possible = true;
-        for (int x : c) {
-            int v = std::abs(x), u = at[v];
-            if (!fail[u]) {
-                scope[n++] = u;
-                fail[u] = g.domain[u];
-            }
-            if (!(fail[u] &= (x < 0 ? positive[v] : ~positive[v]))) {
-                possible = false;
-                break;
-            }
+
+  public:
+    Lifter(unsigned variables, const Clauses &clauses, Budget &b)
+        : nv(static_cast<int>(variables)), cs(clauses), budget(b), probe(nv, cs, b), incidence(nv + 1),
+          used(nv + 1), grouped(nv + 1), at(nv + 1, -1), suggested(nv + 1, -1), positive(nv + 1) {}
+
+    Problem run(std::string &detail) {
+        propose_paths();
+        propose_clauses();
+        mark_shared_scopes();
+        assign_probed_domains();
+        assign_remaining_variables();
+        project_clauses();
+        Factor factor(g, budget);
+        for (auto &r : wide)
+            factor.compile(r);
+        detail = "tables domains=" + std::to_string(g.n) + " probes=" + std::to_string(probed) +
+                 " inferred=" + std::to_string(inferred) + " words=" + std::to_string(words) +
+                 " singles=" + std::to_string(singles) + " joins=" + std::to_string(factor.pairs.size()) +
+                 " first=" + std::to_string(factor.witnesses);
+        // A weak match should not consume the whole budget on what is mostly
+        // a Boolean formula: cap the search at 20 ms when under half of the
+        // variables are in probed domains or single bits dominate, else 250 ms.
+        if (singles || !wide.empty()) {
+            const bool mostly_boolean = assigned * 2 < nv || singles * 4 > probed;
+            budget.end = std::min(budget.end, std::chrono::steady_clock::now() +
+                                                  std::chrono::milliseconds(mostly_boolean ? 20 : 250));
         }
-        if (possible) {
-            int u = scope[0];
-            if (n == 1)
-                g.domain[u] &= ~fail[u];
-            else if (n == 2)
-                g.exclude(u, fail[u], scope[1], fail[scope[1]]);
-            else {
-                require(higher.size() < 20000);
-                auto &r = higher.emplace_back();
-                for (int i = 0; i < n; ++i)
-                    r.push_back({scope[i], fail[scope[i]]});
-            }
-        }
-        for (int i = 0; i < n; ++i)
-            fail[scope[i]] = 0;
+        return std::move(g);
     }
-    Factor factor(g, budget);
-    for (auto &r : higher)
-        factor.compile(r);
-    detail = "tables domains=" + std::to_string(g.n) + " probes=" + std::to_string(compact) +
-             " inferred=" + std::to_string(dependent) + " words=" + std::to_string(words) +
-             " singles=" + std::to_string(singles) + " joins=" + std::to_string(factor.pairs.size()) +
-             " first=" + std::to_string(factor.witnesses);
-    // A weak match should not consume the portfolio budget on a generic
-    // Boolean core. Put a smaller local limit on speculative searches.
-    if (singles || !higher.empty())
-        budget.end = std::min(
-            budget.end, std::chrono::steady_clock::now() +
-                            std::chrono::milliseconds(assigned * 2 < nv || singles * 4 > compact ? 20 : 250));
-    return g;
+};
+
+} // namespace
+
+Problem lift(unsigned variables, const Clauses &cs, Budget &budget, std::string &detail) {
+    return Lifter(variables, cs, budget).run(detail);
 }
 
 // An adjacent pair of variables can be exchanged after relabeling iff

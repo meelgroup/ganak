@@ -11,6 +11,8 @@ namespace GanakInt::finite_domain {
 
 using Word = uint64_t;
 constexpr int max_domains = 256;
+// A domain stores its labels as the bits of one Word.
+constexpr int max_labels = 64;
 using Domains = std::array<Word, max_domains>;
 using Set = std::bitset<max_domains>;
 struct Unsupported {};

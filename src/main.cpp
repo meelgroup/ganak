@@ -1190,7 +1190,8 @@ int main(int argc, char *argv[]) try {
 
   const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
-      && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+      && conf.compile_fname.empty() && debug_arjun_cnf.empty()
+      && !cnf.get_num_quant_blocks() && !cnf.get_num_no_touch();
   const auto finite_budget = std::chrono::milliseconds(finite_ms);
   bool decoded_coloring = false;
   if (color_cnt && whole_unweighted_cnf) {
@@ -1272,28 +1273,21 @@ int main(int argc, char *argv[]) try {
   }
 
   // A decoded coloring already ran the same search on the same graph.
-  if (finite_ms > 0 && !decoded_coloring && whole_unweighted_cnf && !cnf.get_num_quant_blocks()
-      && !cnf.get_num_no_touch()) {
+  if (finite_ms > 0 && !decoded_coloring && whole_unweighted_cnf) {
     namespace fd = GanakInt::finite_domain;
     const auto& clauses = cnf.get_clauses();
-    const auto deadline = std::chrono::steady_clock::now() + finite_budget;
     std::string detail;
     std::optional<mpz_class> answer;
-    if (cnf.nVars() <= fd::max_input_variables && clauses.size() <= fd::max_input_clauses) {
+    if (fd::within_limits(cnf.nVars(), clauses)) {
       try {
         fd::Clauses rows;
         rows.reserve(clauses.size());
-        size_t volume = 0;
         for (const auto& clause : clauses) {
-          volume += clause.size();
-          if (volume > fd::max_input_literals || clause.size() > fd::max_clause_width
-              || std::chrono::steady_clock::now() >= deadline) break;
           auto& row = rows.emplace_back();
-          row.reserve(clause.size());
           for (const auto lit : clause) row.push_back((lit.sign() ? -1 : 1) * int(lit.var() + 1));
         }
-        if (rows.size() == clauses.size())
-          answer = fd::count_cnf(cnf.nVars(), std::move(rows), deadline, detail);
+        answer = fd::count_cnf(cnf.nVars(), std::move(rows),
+                               std::chrono::steady_clock::now() + finite_budget, detail);
       } catch (const std::bad_alloc&) {}
     }
     if (answer) {

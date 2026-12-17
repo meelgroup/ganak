@@ -57,6 +57,22 @@ struct DenseSearch {
         return true;
     }
 
+    // Active neighbours of u that still forbid a pair of live labels with
+    // u. Others no longer constrain u and are left out of degrees and
+    // components.
+    Word live_neighbors(const D &d, int u, Word active) const {
+        Word live = 0;
+        for (Word vs = adj[u] & active; vs;) {
+            const int v = take(vs);
+            for (Word as = d[u]; as;)
+                if (forb[u][take(as)][v] & d[v]) {
+                    live |= bit(v);
+                    break;
+                }
+        }
+        return live;
+    }
+
     Subtotal solve(D &d, Word active, Word pending) {
         budget.visit(nodes);
         if (!propagate(d, active, pending))
@@ -66,7 +82,7 @@ struct DenseSearch {
         for (Word left = active; left;) {
             int u = take(left);
             int k = std::popcount(d[u]);
-            int e = std::popcount(adj[u] & active);
+            int e = std::popcount(live_neighbors(d, u, active));
             if (!e) {
                 factor.multiply(k);
                 active ^= bit(u);
@@ -83,7 +99,7 @@ struct DenseSearch {
             while (todo) {
                 int u = take(todo);
                 comp |= bit(u);
-                todo |= active & adj[u] & ~comp;
+                todo |= live_neighbors(d, u, active) & ~comp;
             }
             if (comp != active) {
                 Subtotal other = solve(d, active ^ comp, 0);
@@ -306,12 +322,10 @@ mpz_class solve_problem(const Problem &problem, Budget &budget, std::string &det
 // Sorting and deduplicating literals makes probe scopes sets. A tautology
 // contributes no restriction. Its variables remain in the declared universe.
 void normalize(unsigned variables, Clauses &clauses, Budget &budget) {
-    require(variables <= max_input_variables && clauses.size() <= max_input_clauses);
-    size_t volume = 0, kept = 0;
+    require(within_limits(variables, clauses));
+    size_t kept = 0;
     for (size_t i = 0; i < clauses.size(); ++i) {
         auto &row = clauses[i];
-        volume += row.size();
-        require(row.size() <= max_clause_width && volume <= max_input_literals);
         budget.tick(static_cast<unsigned>(row.size() + 1));
         for (int x : row)
             require(x && x >= -int(variables) && x <= int(variables));

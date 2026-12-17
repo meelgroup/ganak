@@ -31,8 +31,12 @@ There are two entry points. Both use the same search:
 
 It runs once, on the whole input, before Arjun preprocessing and before
 the main search. `--finitems` (default 60000) is the wall-clock budget
-in milliseconds; 0 turns both entry points off. The placement counter
-runs between the two entry points. Recognition fails quickly on most
+in milliseconds; 0 turns both entry points off. The grouped sweep runs
+before both entry points, and the placement counter runs between them.
+When the recognized problem still contains single Boolean variables or
+constraints over three or more domains, it is a weak match, and the
+recognizer cuts its own budget to 20 ms or 250 ms so that it does not
+spend the full budget on what is mostly a Boolean formula. Recognition fails quickly on most
 other inputs. On the 700 MC2023–2026 Track 1 inputs, half of the rejections
 took under 0.05 s and 90% under 0.25 s. Only a few dozen inputs spent the
 whole budget.
@@ -119,9 +123,13 @@ the decoder.
 ## Implementation and tests
 
 `lift.cpp` handles recognition, clause translation and orbit verification.
-`small_domains.cpp` stores small label sets as up to eight columns of bits.
-It verifies the compiled relation, propagates forced labels and memoizes
-counts using the complete surviving domains as the key. `count.cpp` provides
+`small_domains.cpp` handles domains of up to eight labels. It stores, for
+each label, the bit set of domains that still allow it. It checks that
+every forbidden pair is recorded in both directions, propagates forced
+labels, splits independent components, and memoizes counts keyed on the
+surviving label sets. When all labels are interchangeable, as in a
+coloring, the key is sorted so that states differing only by a renaming
+of the labels share one entry. `count.cpp` provides
 the root entry points, dense row propagation for larger domains, and
 sum-product messages and branching on sparse components. Subtotals promote
 to GMP before overflow. A deadline or search refusal discards the entire
@@ -129,5 +137,7 @@ attempt.
 
 Run `ctest -R 'finite_domain_counts|CNF'` from the build directory. The kernel
 suite compares the result with Boolean enumeration and direct labelled graph
-enumeration. The command-line fixtures exercise fallback, free variables,
-precolored triangles and the disabled general recognizer.
+enumeration, and checks the overflow handling of subtotals. The command-line
+fixtures exercise fallback, free variables, precolored triangles and the
+disabled general recognizer. After changing this directory, run
+`scripts/fuzz_finite.py --num 500` and `scripts/fuzz_color.py --num 300`.

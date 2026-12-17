@@ -20,13 +20,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
-// Recognizes proper k-colorings of a graph recognized as the WHOLE input CNF
+// Recognizes a WHOLE input CNF that encodes the proper k-colorings of a graph
 // (by Christian Reitwiessner, PR #129). The decoders only accept a CNF whose
 // models are in bijection with the proper colorings; anything else declines.
+// src/finite_domain/ counts the decoded graph.
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cstdint>
 #include <optional>

@@ -46,6 +46,7 @@ struct Mask {
         return result;
     }
     bool operator==(const Mask &) const = default;
+    bool operator<(const Mask &rhs) const { return data < rhs.data; }
 };
 using Tables = std::vector<std::vector<std::vector<Word>>>;
 using Neighbors = std::vector<std::vector<int>>;
@@ -67,6 +68,10 @@ struct Program {
     std::array<Mask, 8> initial{}, exception[8]{};
     Mask active{};
     bool aligned = true;
+    // Every relation is unchanged by every permutation of the labels, as in
+    // a graph coloring. Then the count of a state does not depend on which
+    // label owns which column.
+    bool label_symmetric = true;
     std::vector<Layer> layer;
     std::array<Mask, max_domains> flag{};
     // Contract a variable if every compatible assignment to its remaining
@@ -231,8 +236,10 @@ struct Program {
                             if (i != a && i != b)
                                 mismatch = !(L.row[i][a] == L.row[i][b] && L.row[a][i] == L.row[b][i]);
                     }
-                    if (mismatch)
+                    if (mismatch) {
                         exception[a][b] = exception[a][b] | flag[u];
+                        label_symmetric = false;
+                    }
                 }
         }
     }
@@ -241,7 +248,11 @@ struct Program {
 // Once enough satisfying leaves have been seen, test whether recursive
 // subproblems recur. A fixed solver call owns the table. After propagation
 // the union of live columns is the active set and the compiled relations
-// are immutable. Column order is retained, even for asymmetric relations.
+// are immutable. Column order is retained unless the labels are
+// interchangeable. Then states that differ by a permutation of columns have
+// the same count, and sorting the columns gives one key for all of them.
+// Columns beyond the program width are empty in every state, so a matching
+// permutation can always keep them in place.
 template <int K> struct DomainMemo {
     using Key = std::array<Word, 4 * K>;
     static constexpr unsigned slot_bits = 15;
@@ -259,10 +270,14 @@ template <int K> struct DomainMemo {
             enabled = true;
         return 1;
     }
-    template <class State, class Compute> Subtotal evaluate(const State &d, Compute compute) {
+    template <class State, class Compute>
+    Subtotal evaluate(const State &d, bool label_symmetric, Compute compute) {
         if (table.empty())
             table.resize(1u << slot_bits);
-        const auto key = std::bit_cast<Key>(d);
+        State canonical = d;
+        if (label_symmetric)
+            std::sort(canonical.begin(), canonical.end());
+        const auto key = std::bit_cast<Key>(canonical);
         Word h = 0;
         for (Word v : key)
             h = std::rotl(h ^ v, 25) * 0x9e3779b97f4a7c15ULL;
@@ -389,9 +404,49 @@ template <int K, bool Diagonal> struct Run {
             active = active - f;
             apply(d, p.layer[v], a);
         }
+        // Below this size a component split is cheap enough to try at every
+        // node. Independent parts multiply, and each part has a smaller,
+        // more reusable memo key.
+        constexpr int split_limit = 36;
+        if (active.size() <= split_limit) {
+            const Mask part = component(d, active);
+            if (!(part == active)) {
+                State inside = d, outside = d;
+                for (auto &col : inside)
+                    col = col & part;
+                for (auto &col : outside)
+                    col = col - part;
+                Subtotal total = count(inside, part);
+                if (!total.zero())
+                    total.multiply(count(outside, active - part));
+                return total;
+            }
+        }
         if (memo.enabled && active.size() <= 64)
-            return memo.evaluate(d, [&] { return branch(d, active, tight); });
+            return memo.evaluate(d, p.label_symmetric, [&] { return branch(d, active, tight); });
         return branch(d, active, tight);
+    }
+    // Domains still connected to the first active domain by a forbidden
+    // pair of labels that both are still allowed.
+    Mask component(const State &d, Mask active) const {
+        Mask reached, front = p.flag[active.first()];
+        while (front) {
+            reached = reached | front;
+            Mask next;
+            while (front) {
+                const int u = front.first();
+                front = front - p.flag[u];
+                const Layer &l = p.layer[u];
+                for (int a = 0; a < K; ++a)
+                    if (d[a] & p.flag[u])
+                        for (Word cols = l.targets[a]; cols;) {
+                            const int b = take(cols);
+                            next = next | (l.row[a][b] & d[b]);
+                        }
+            }
+            front = (next & active) - reached;
+        }
+        return reached;
     }
     Subtotal branch(State d, Mask active, Mask tight) {
         int v = choose(d, active, tight);
@@ -451,6 +506,7 @@ mpz_class count_small_domains(const Problem &problem, Budget &budget, std::strin
     Program program(problem.n, problem.domain, problem.row, problem.adj, state);
     const auto factor = program.contract(state);
     detail = "relations width=" + std::to_string(program.width) + (program.aligned ? " aligned" : " full") +
+             (program.label_symmetric ? " symmetric" : "") +
              " contracted=" + std::to_string(problem.n - program.active.size());
     if (!factor || !program.active)
         return factor;

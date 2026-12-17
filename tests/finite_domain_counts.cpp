@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "src/color_count.hpp"
 #include "src/finite_domain/count.hpp"
+#include "src/finite_domain/subtotal.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -86,19 +87,24 @@ void coloring() {
     using GanakInt::color::Coloring;
     std::mt19937 rng(182973);
     for (unsigned trial = 0; trial < 240; ++trial) {
-        const unsigned n = 3 + rng() % 5, colors = 3 + rng() % 2;
+        // Up to six colors, so that a fixed triangle plus a fixed fourth
+        // clique vertex leaves a multiplier above one. Sparse trials split
+        // into components during the search.
+        const unsigned n = 3 + rng() % 5, colors = 3 + rng() % 4;
+        const bool sparse = trial % 4 >= 2;
         Coloring g{GanakInt::color::Graph(n), colors};
         std::vector<std::pair<unsigned, unsigned>> edges;
         for (unsigned u = 0; u < n; ++u) {
             for (unsigned v = u + 1; v < n; ++v) {
-                if ((trial % 2 && v < 3) || rng() % 3) {
+                if ((trial % 2 && v < 3) || rng() % 3 > unsigned(sparse)) {
                     g.edges[u].push_back(v);
                     g.edges[v].push_back(u);
                     edges.emplace_back(u, v);
                 }
             }
         }
-        if (trial % 2)
+        // The decoder only reports a fixed triangle with at least four colors.
+        if (trial % 2 && colors >= 4)
             g.fixed_triangle = {0, 1, 2};
         std::vector<unsigned> assignment(n);
         unsigned expected = 0;
@@ -130,11 +136,29 @@ void coloring() {
     check(!fd::count_coloring(independent, fd::Deadline::min()), "expired deadline returned a count");
 }
 
+void subtotals() {
+    const fd::Word max = ~fd::Word(0);
+    fd::Subtotal sum = max - 1;
+    sum.add(1);
+    check(sum.integer() == fd::as_integer(max), "subtotal changed below the word limit");
+    sum.add(1);
+    check(sum.integer() == fd::as_integer(max) + 1, "subtotal addition overflowed");
+    fd::Subtotal copies = max / 2;
+    copies.add(fd::Subtotal(max / 2), 3);
+    check(copies.integer() == fd::as_integer(max / 2) * 4, "subtotal copies overflowed");
+    fd::Subtotal product = fd::Word(1) << 40;
+    product.multiply(fd::Word(1) << 40);
+    check(product.integer() == mpz_class(1) << 80, "subtotal product overflowed");
+    product.multiply(fd::Word(0));
+    check(product.zero(), "zero product kept a value");
+}
+
 } // namespace
 
 int main() try {
     random_lifts();
     coloring();
+    subtotals();
     // Two three-label groups, with 91 additional Boolean variables.
     const fd::Clauses two_rows = {{1, 2, 3}, {4, 5, 6}, {-1, -2}, {-1, -3},   {-2, -3},
                                   {-4, -5},  {-4, -6},  {-5, -6}, {1, -1, 90}};

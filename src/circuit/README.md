@@ -1,0 +1,169 @@
+# Exact parity, circuit and projected counting
+
+The CLI calls `count_cnf` once before Arjun and the main search. A result is
+an exact nonnegative integer. A decline leaves the original input available
+to the ordinary solver. No benchmark names, expected counts, or generator
+parameters enter the decision.
+
+## Interface and budget
+
+- Use `--mode 0` on unweighted CNFs. A null projection counts every
+  variable. A non-null mask selects the visible variables using their
+  one-based DIMACS indices. The other variables are existential.
+- The CLI retains the checks for compilation, quantifier blocks and
+  special input modes in `main.cpp`. Weighted counting and counting
+  components inside the main search are outside this module.
+- The default `--circuitwork 3000000000` grants the root counter a shared
+  allowance of logical operations. Zero disables it. No clock is consulted for choosing
+  a route or returning to ordinary search.
+  Use an external runner for the overall wall or CPU limit.
+- All components and encodings draw from the same allowance. The charges
+  account for literal visits, truth-table rows, elimination operations,
+  BDD operations and join visits. A forward simulation charges the number
+  of blocks times the number of input slots, gate steps and output tests
+  per block. A projected join charges the number of active factors plus
+  the packed polynomial width in 64-bit chunks and one per visit. Units
+  estimate work and have no guaranteed conversion to seconds. A completed
+  partial result cannot escape after exhaustion.
+- The input caps are 200,000 variables, one million clauses and four
+  million literals. Individual methods have tighter limits. In particular
+  the projected witness pass admits at most 384 visible variables. The
+  separate parity projection pass can handle larger visible sets.
+
+## Preserving equivalence across encodings
+
+`and_tables.cpp` finds clauses with identical variable sets. A complete
+table of a signed conjunction has one forbidden output for each input
+row. Exactly one input row forbids the minority output value. These
+checks justify replacing it by binary implications and one reverse
+implication. Every full assignment is preserved. The implementation
+checks fan-in two through eight and retains the original representation
+as a fallback.
+
+`inline.cpp` recognizes a single positive use of a signed OR output and
+its three defining clauses. Replacing the use by the two input literals
+and removing those clauses gives a unique extension to the removed
+variable. This also preserves projection when the removed variable is
+hidden. Two substitutions can share a use but their definitions must be
+disjoint. The counter retries after inlining only when the original
+attempt declined.
+
+`simplify.cpp` propagates units, resolves binary implication cycles, and
+removes unused outputs whose entire remaining neighbourhood proves a
+unique extension. For projection it protects every representative with
+a visible alias, including complemented aliases. An unused visible root
+contributes a factor of two. Unused hidden variables contribute a factor
+of one.
+
+## Unprojected paths
+
+The counts of independent components multiply. If any component cannot
+be counted, its partial result is discarded.
+
+- `affine.cpp` uses each complete forbidden parity family as a GF(2)
+  equation. Elimination expresses literals as affine forms in the free
+  coordinates. Residual clauses become disjunctions of affine equations.
+  Undoable elimination, component splitting, inclusion-exclusion and case
+  splits count that residual.
+- `gates.cpp` and `circuit.cpp` verify local truth tables before orienting
+  a circuit. Each assignment to its leaves extends uniquely through the
+  acyclic gates. A BDD counts the leaf assignments satisfying the
+  remaining constraints. A cut groups one side by the frontier signal
+  values used by the other. When a shared literal satisfies all crossing
+  clauses the corresponding assignments can be counted in bulk. The
+  complement still has to satisfy every crossing clause.
+- A unit on a gate output can obscure the gate after propagation. A
+  second path recovers definitions before applying the pins. It
+  orients parity gates using fanout that reaches the pins. Unused
+  definitions should have little influence on this choice.
+- `quadratic.cpp` lifts supported signals to multilinear polynomials
+  over GF(2). For a bipartite graph of quadratic terms, fixing one
+  side Y gives linear systems A(Y)X = b(Y). Consistency requires each
+  zero row combination of A to have zero right-hand side. With m rows
+  and rank r, there are 2^(m-r) zero row combinations. Multiplying by
+  2^(|X|-m) yields the correct multiplicity. The implementation sums
+  indicators of affine conditions for small blocks and also handles
+  intersections of affine tests directly. Equal terms retain their
+  multiplicities. Unsupported lifts and large expansions decline.
+- `forward.cpp` compiles certified AND and XOR definitions in dependency
+  order. The definition proofs may overlap. All unused clauses remain
+  explicit tests. Enumeration evaluates blocks of 8,192 assignments in
+  parallel, specializes disjoint input prefixes when useful and restores
+  the multiplicity of free inputs. The active support limit is 35.
+
+## Counting distinct projections
+
+Two complementary methods share one work allowance. They never multiply a
+projected answer by the number of hidden witnesses.
+
+### Local witnesses and shared inputs
+
+`projected.cpp` removes hidden variables whose opposite occurrences all
+resolve to tautologies. No fixed assignment to the remaining variables
+can force both signs. The other clauses are grouped by connectivity
+through hidden variables.
+
+If every occurrence of a hidden literal l has the form (l OR A) with A
+already determined, set l true exactly when one such A is false. In
+that case every extension requires l. Otherwise setting it false
+satisfies all occurrences of its opposite sign and leaves the first
+group true. This preserves the existence of an extension. Verified
+functional gates supply additional steps. Every leftover clause is
+checked after substitution.
+
+Each part's BDD has a shared prefix and private suffix. For a fixed
+prefix the private visible counts multiply because their variables are
+disjoint. Synchronized traversal sums over the shared inputs once.
+A global Hamming-weight condition can instead be carried by a polynomial
+of private counts. A candidate signed symmetric function is accepted
+only after rebuilding it in the same BDD manager and proving root
+identity. A few matching samples cannot certify it. Signed high edges above the
+maximum accepted degree are skipped. The remaining degree allowance is
+part of the memoization key whenever it can still restrict a suffix.
+
+### Parity constraints across local clauses
+
+`image.cpp` extracts complete parity families of width at most 16,
+retaining extra forbidden assignments. Eliminate hidden XOR-only
+variables first, then visible XOR-only variables. Variables used in
+ordinary clauses remain. Free visible coordinates contribute a factor
+of two each. For fixed values of these coordinates, triangularity makes
+the visible pivot values depend on the residual assignment through
+linear forms. Those forms and the visible residual bits are sufficient
+to distinguish projections. The pass retains a basis of them modulo
+the residual equations.
+
+A layered graph records assignments to the live variables in the
+short constraints. Long XORs label edges with parity contributions.
+For each path the number of prefixes is nondecreasing. Cut at the
+first edge that crosses a chosen prefix threshold, or at the last edge
+if none does. This partitions complete paths. Join prefix and suffix
+walks with matching parity contributions at each cut. For an injective
+projection, multiplicities suffice. Otherwise collect the full
+observation bit vectors across all joins and count distinct values.
+Equality uses the entire key, so hash collisions do not change a count.
+
+The residual graph admits at most 2,048 variables and 300,000 states.
+Long parity checks and non-injective observations each have a 128-bit
+limit. There are also bounds on live variables, partial walks and
+stored images. A limit causes a decline.
+
+## Testing
+
+Configure with `-DENABLE_TESTING=ON`, build, and run
+
+```sh
+ctest --output-on-failure -R 'circuit_counts|parity_projection|projected_counts|and_tables|CNF'
+```
+
+The tests cover signed permutations, duplicate literals, tautologies,
+partial tables, visible aliases, disconnected components, pinned outputs,
+forward evaluation, guarded cuts and small projected CNFs against
+exhaustive enumeration. The AND test enumerates every full-scope relation
+on three and four variables. The repository's `scripts/fuzz_circuit.py`
+compares different root budgets with ordinary Ganak on generated CNFs.
+
+Encoding changes may still alter gate orientation, BDD order, graph width
+or admission under a limit. Partial definitions, deeply nested split
+clauses, wide separators and high-degree relations can still lead to
+fallback. No sampling or approximate result is used.

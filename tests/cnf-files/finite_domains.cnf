@@ -1,5 +1,5 @@
-c c RUN: %solver --colorcnt 0 --groupedsweep 0 %s | %OutputCheck %s --check-prefix=FINITE
-c c RUN: %solver --finitems 0 --colorcnt 0 --groupedsweep 0 %s | %OutputCheck %s --check-prefix=PLAIN
+c c RUN: %solver --groupedsweep 0 %s | %OutputCheck %s --check-prefix=FINITE
+c c RUN: %solver --finitems 0 --groupedsweep 0 %s | %OutputCheck %s --check-prefix=PLAIN
 c c FINITE: \[finite-domain\] counted
 c c FINITE: ^c s exact arb int 16$
 c c PLAIN-NOT: \[finite-domain\]

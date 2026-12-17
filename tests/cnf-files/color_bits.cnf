@@ -1,6 +1,7 @@
 c c Bit-plane 4-coloring of the 5-cycle (vertex v = vars v+1, v+6): 3^5 - 3 = 240.
-c c RUN: %solver %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --finitems 0 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c The finite-domain recognizer counts it; the grouped sweep would count it first.
+c c RUN: %solver --groupedsweep 0 %s | %OutputCheck %s --check-prefix=DIRECT
+c c RUN: %solver --groupedsweep 0 --finitems 0 %s | %OutputCheck %s --check-prefix=FALLBACK
 p cnf 10 20
 1 6 2 7 0
 -1 6 -2 7 0
@@ -22,7 +23,7 @@ p cnf 10 20
 -5 10 -1 6 0
 5 -10 1 -6 0
 -5 -10 -1 -6 0
-c c DIRECT: 4-coloring of 5 vertices, 5 edges: counted
+c c DIRECT: \[finite-domain\] counted
 c c DIRECT: ^c s exact arb int 240$
-c c FALLBACK: over budget, counting normally
+c c FALLBACK-NOT: \[finite-domain\]
 c c FALLBACK: ^c s exact arb int 240$

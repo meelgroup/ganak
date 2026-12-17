@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#include "src/color_count.hpp"
 #include "src/finite_domain/count.hpp"
 #include "src/finite_domain/subtotal.hpp"
 #include <algorithm>
@@ -83,26 +82,37 @@ void random_lifts() {
     check(accepted >= 350, "too few finite-domain lifts completed");
 }
 
+// One-hot encoding: variable u * colors + c + 1 says vertex u has color c.
+fd::Clauses one_hot_coloring(unsigned n, unsigned colors, const std::vector<std::pair<unsigned, unsigned>> &edges) {
+    const auto var = [&](unsigned u, unsigned c) { return int(u * colors + c + 1); };
+    fd::Clauses formula;
+    for (unsigned u = 0; u < n; ++u) {
+        std::vector<int> some;
+        for (unsigned c = 0; c < colors; ++c) {
+            some.push_back(var(u, c));
+            for (unsigned d = c + 1; d < colors; ++d)
+                formula.push_back({-var(u, c), -var(u, d)});
+        }
+        formula.push_back(std::move(some));
+    }
+    for (auto [u, v] : edges)
+        for (unsigned c = 0; c < colors; ++c)
+            formula.push_back({-var(u, c), -var(v, c)});
+    return formula;
+}
+
 void coloring() {
-    using GanakInt::color::Coloring;
     std::mt19937 rng(182973);
     for (unsigned trial = 0; trial < 240; ++trial) {
-        // Up to six colors, so that the clique anchor's multiplier varies.
-        // Odd trials contain a triangle, sparse trials split into
-        // components during the search.
+        // Up to six colors, so that the label orbits vary. Odd trials contain
+        // a triangle, sparse trials split into components during the search.
         const unsigned n = 3 + rng() % 5, colors = 3 + rng() % 4;
         const bool sparse = trial % 4 >= 2;
-        Coloring g{GanakInt::color::Graph(n), colors};
         std::vector<std::pair<unsigned, unsigned>> edges;
-        for (unsigned u = 0; u < n; ++u) {
-            for (unsigned v = u + 1; v < n; ++v) {
-                if ((trial % 2 && v < 3) || rng() % 3 > unsigned(sparse)) {
-                    g.edges[u].push_back(v);
-                    g.edges[v].push_back(u);
+        for (unsigned u = 0; u < n; ++u)
+            for (unsigned v = u + 1; v < n; ++v)
+                if ((trial % 2 && v < 3) || rng() % 3 > unsigned(sparse))
                     edges.emplace_back(u, v);
-                }
-            }
-        }
         std::vector<unsigned> assignment(n);
         unsigned expected = 0;
         const auto visit = [&](auto &&recurse, unsigned u) -> void {
@@ -119,13 +129,14 @@ void coloring() {
             }
         };
         visit(visit, 0);
-        const auto answer = fd::count_coloring(g, fd::Deadline::max());
-        check(answer && *answer == expected, "color table disagrees with labelled enumeration");
+        const auto answer = try_count(n * colors, one_hot_coloring(n, colors, edges));
+        check(answer && *answer == expected, "coloring count disagrees with labelled enumeration");
     }
-    Coloring independent{GanakInt::color::Graph(200), 4};
+    const auto independent = one_hot_coloring(200, 4, {});
     const mpz_class expected = mpz_class(1) << 400;
-    check(fd::count_coloring(independent, fd::Deadline::max()) == expected, "wide coloring count was narrowed");
-    check(!fd::count_coloring(independent, fd::Deadline::min()), "expired deadline returned a count");
+    check(try_count(800, independent) == expected, "wide coloring count was narrowed");
+    std::string ignored;
+    check(!fd::count_cnf(800, independent, Clock::now(), ignored), "expired deadline returned a count");
 }
 
 void subtotals() {

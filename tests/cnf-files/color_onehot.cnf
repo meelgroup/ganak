@@ -1,7 +1,7 @@
 c c One-hot 3-coloring of the 5-cycle: (k-1)^n + (-1)^n (k-1) = 30.
-c c RUN: %solver %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --finitems 0 %s | %OutputCheck %s --check-prefix=FALLBACK
-c c RUN: %solver --colorcnt 0 %s | %OutputCheck %s --check-prefix=NORMAL
+c c The finite-domain recognizer counts it; the grouped sweep would count it first.
+c c RUN: %solver --groupedsweep 0 %s | %OutputCheck %s --check-prefix=DIRECT
+c c RUN: %solver --groupedsweep 0 --finitems 0 %s | %OutputCheck %s --check-prefix=FALLBACK
 p cnf 15 35
 1 2 3 0
 -2 -1 0
@@ -38,9 +38,7 @@ p cnf 15 35
 -13 -1 0
 -14 -2 0
 -15 -3 0
-c c DIRECT: 3-coloring of 5 vertices, 5 edges: counted
+c c DIRECT: \[finite-domain\] counted
 c c DIRECT: ^c s exact arb int 30$
-c c FALLBACK: over budget, counting normally
+c c FALLBACK-NOT: \[finite-domain\]
 c c FALLBACK: ^c s exact arb int 30$
-c c NORMAL-NOT: \[color\]
-c c NORMAL: ^c s exact arb int 30$

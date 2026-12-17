@@ -124,11 +124,10 @@ def one(args):
         f.write(f"p cnf {nv} {len(cls)}\n")
         for c in cls:
             f.write(" ".join(map(str, c)) + " 0\n")
-    opts = ["--finitems", str(rng.choice([1, 50, 3000, 3000])), "--colorcnt", rng.choice("01"),
-            "--placementcnt", "0", "--groupedsweep", "0"]
+    opts = ["--finitems", str(rng.choice([1, 50, 3000, 3000])), "--placementcnt", "0", "--groupedsweep", "0"]
     got, out = run(ganak, opts, fname, timeout)
     ref, _ = run(ganak, ["--finitems", "0"], fname, timeout)
-    counted = bool(re.search(r"\[finite-domain\] counted|edges: counted", out))
+    counted = bool(re.search(r"\[finite-domain\] counted", out))
     msg = None
     if got == "NOCOUNT" or ref == "NOCOUNT":
         msg = f"no count / crash: {out[-500:]}"

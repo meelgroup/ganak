@@ -52,7 +52,6 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 |---|---|---|
 | `src/buddy-2.4/`, `--buddy` code (also after any significant change) | `cmake --build build --target buddy-fuzz -j16`, then `seq 1 16 \| xargs -P16 -I{} sh -c './build/buddy-fuzz --num 2000 --seed {} \| tail -1'` | prints seed + CNF |
 | vivification, watches, backtracking | `scripts/fuzz_vivif.py --num 300` (needs `build-vivif/` with `-DCMAKE_CXX_FLAGS="-DCHECK_VIVIF -DSLOW_DEBUG"`) | `fuzz-vivif-out/` |
-| `src/color_count.hpp` | `scripts/fuzz_color.py --num 300` | `fuzz-color-out/` |
 | `src/finite_domain/` | `scripts/fuzz_finite.py --num 500` | `fuzz-finite-out/` |
 | `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |

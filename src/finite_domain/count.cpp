@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "subtotal.hpp"
 
-#include "../color_count.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <new>
@@ -344,47 +343,6 @@ void normalize(unsigned variables, Clauses &clauses, Budget &budget) {
     clauses.resize(kept);
 }
 
-std::vector<uint32_t> find_anchor(const color::Coloring &coloring) {
-    const auto &edges = coloring.edges;
-    // A verified clique can have its colors fixed to distinct representatives.
-    // Stop after finding a clique of four or spending the probe allowance.
-    const size_t wanted = std::min<size_t>(4, coloring.colors);
-    std::vector<uint32_t> best;
-    unsigned inspected = 0;
-    for (uint32_t a = 0; a < edges.size() && best.size() < wanted; ++a) {
-        if (best.empty())
-            best = {a};
-        const auto &neighbors = edges[a];
-        for (uint32_t b : neighbors)
-            if (b > a) {
-                if (best.size() < 2)
-                    best = {a, b};
-                if (best.size() >= wanted)
-                    return best;
-                std::vector<uint32_t> common;
-                for (uint32_t c : neighbors)
-                    if (c > b) {
-                        if (++inspected > 100000)
-                            return best;
-                        if (!std::binary_search(edges[b].begin(), edges[b].end(), c))
-                            continue;
-                        if (best.size() < 3)
-                            best = {a, b, c};
-                        if (best.size() >= wanted)
-                            return best;
-                        for (uint32_t d : common) {
-                            if (++inspected > 100000)
-                                return best;
-                            if (std::binary_search(edges[c].begin(), edges[c].end(), d))
-                                return {a, b, c, d};
-                        }
-                        common.push_back(c);
-                    }
-            }
-    }
-    return best;
-}
-
 } // namespace
 
 Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::string &detail) {
@@ -410,43 +368,6 @@ Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::st
         return answer;
     } catch (const BudgetExceeded &) {
         detail += " budget exhausted";
-    } catch (const Unsupported &) {
-    } catch (const std::bad_alloc &) {
-    }
-    return {};
-}
-
-Result count_coloring(const color::Coloring &coloring, Deadline deadline) {
-    Budget budget{deadline};
-    try {
-        budget.check();
-        if (coloring.colors == 0)
-            return mpz_class(0);
-        require(coloring.colors <= 8 && coloring.edges.size() <= max_domains);
-        Problem problem;
-        problem.init(static_cast<int>(coloring.edges.size()));
-        for (int v = 0; v < problem.n; ++v)
-            problem.domain[v] = low(coloring.colors);
-        for (int u = 0; u < problem.n; ++u) {
-            for (uint32_t v : coloring.edges[u])
-                if (v > unsigned(u)) {
-                    for (int label = 0; label < int(coloring.colors); ++label)
-                        problem.exclude(u, bit(label), v, bit(label));
-                }
-        }
-        // Every injection of the clique's vertices into the palette has the
-        // same number of extensions. Fix one and multiply by their number.
-        const auto anchor = find_anchor(coloring);
-        mpz_class multiplicity = 1;
-        for (unsigned i = 0; i < anchor.size(); ++i) {
-            problem.domain[anchor[i]] = bit(i);
-            multiplicity *= coloring.colors - i;
-        }
-        std::string detail;
-        mpz_class answer = solve_problem(problem, budget, detail);
-        answer *= multiplicity;
-        return answer;
-    } catch (const BudgetExceeded &) {
     } catch (const Unsupported &) {
     } catch (const std::bad_alloc &) {
     }

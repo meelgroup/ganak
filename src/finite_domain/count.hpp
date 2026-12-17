@@ -7,10 +7,6 @@
 #include <string>
 #include <vector>
 
-namespace GanakInt::color {
-struct Coloring;
-}
-
 namespace GanakInt::finite_domain {
 
 using Clauses = std::vector<std::vector<int>>;
@@ -36,9 +32,5 @@ template <class ClauseList> bool within_limits(unsigned variables, const ClauseL
 // Every Boolean variable, including unconstrained ones, contributes to the
 // count. Literals are signed and one-based. Declining leaves the input intact.
 Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::string &detail);
-
-// The coloring decoder has already proved that Boolean assignments
-// correspond bijectively to labelled colorings of this graph.
-Result count_coloring(const color::Coloring &coloring, Deadline deadline);
 
 } // namespace GanakInt::finite_domain

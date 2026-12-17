@@ -16,22 +16,17 @@ decomposition, memoization and symmetry reduction, and the result is the
 exact model count of the original CNF. If recognition or counting does not
 finish, nothing is reported and Ganak counts the CNF as usual.
 
-There are two entry points. Both use the same search:
-
-- The **coloring decoder** (`src/color_count.hpp`, enabled by
-  `--colorcnt 1`, the default) recognizes graph colorings in one-hot or
-  bit-plane encoding.
-- The **general recognizer** (`lift.cpp`) finds domains in an arbitrary CNF.
-  It handles list coloring and other constraint problems over small domains.
-  It is skipped when the decoder has already recognized the input as a
-  coloring.
+The recognizer (`lift.cpp`) finds the domains in an arbitrary CNF; it has
+no special case for colorings. Graph colorings in one-hot or bit-plane
+encoding, list colorings, colorings with precolored vertices and other
+constraint problems over small domains all go through the same path.
 
 ## When it runs
 
 It runs once, on the whole input, before Arjun preprocessing and before
 the main search. `--finitems` (default 900000, i.e. 15 minutes) is the
-wall-clock budget in milliseconds; 0 turns both entry points off. The grouped sweep runs
-before both entry points, and the placement counter runs between them.
+wall-clock budget in milliseconds; 0 turns it off. The grouped sweep and
+the placement counter run first.
 When the recognized problem still contains single Boolean variables or
 constraints over three or more domains, it is a weak match, and the
 recognizer cuts its own budget to 20 ms or 250 ms so that it does not
@@ -58,8 +53,7 @@ Neither is implemented here.
 
 **Size limits.** The recognizer handles up to 255 domains and 64 labels per
 domain. It also requires at most 32768 variables, 10^6 clauses and
-3·10^6 literals, with clauses of at most 128 literals. The coloring decoder
-handles up to 8 colors and 256 vertices. Larger inputs go to the normal
+3·10^6 literals, with clauses of at most 128 literals. Larger inputs go to the normal
 search immediately.
 
 ## How generic it is
@@ -89,8 +83,6 @@ solves:
 | Replace the first two literals of every clause of width ≥ 3 by a defined OR auxiliary (Tseitin split) | 3 of 17 | unchanged |
 | Both changes together | 3 of 17 | unchanged |
 
-After renaming, the coloring decoder no longer recognized any of the 3
-colorings in the set. The general recognizer counted all three instead.
 Splitting the at-least-one clauses with auxiliaries usually hides the
 domains. Those inputs fall back to normal search, and 11 of the 14 then
 time out at 90 s. Every count that finished was correct. Other encoding changes can also make the counter decline. These
@@ -190,17 +182,10 @@ multiplies by *m!*. Counts stay in machine words and switch to GMP
 before they would overflow. A budget overrun or an unsupported case
 discards the whole attempt, so a partial count is never reported.
 
-The coloring decoder builds the same kind of problem directly from a
-verified graph coloring: one domain per vertex, and equal labels
-forbidden on each edge. It then fixes a clique to distinct colors. In a
-coloring every assignment of distinct colors to the clique has the same
-number of extensions, so the count is multiplied by the number of such
-assignments, *k*(*k*−1)⋯.
-
 **Fixed values.** A unit clause simply removes labels from a domain, so a
 problem with some variables fixed in advance, such as a coloring with a
 precolored triangle, is an ordinary finite-domain problem for the general
-recognizer. No special decoder is needed. The MC2024 Track 1 inputs 043–050
+recognizer. The MC2024 Track 1 inputs 043–050
 are 4-colorings with a precolored triangle. The general recognizer counts
 043, 045, 046 and 048–050 in 155–720 s on one core. Develop's earlier
 precolored decoder needed 166–522 s for those other than 049 and did not
@@ -217,14 +202,14 @@ labels, splits independent components, and memoizes counts keyed on the
 surviving label sets. When all labels are interchangeable, as in a
 coloring, the key is sorted so that states differing only by a renaming
 of the labels share one entry. `count.cpp` provides
-the root entry points, dense row propagation for larger domains, and
+the entry point, dense row propagation for larger domains, and
 sum-product messages and branching on sparse components. Subtotals promote
 to GMP before overflow. A deadline or search refusal discards the entire
 attempt.
 
 Run `ctest -R 'finite_domain_counts|CNF'` from the build directory. The kernel
-suite compares the result with Boolean enumeration and direct labelled graph
-enumeration, and checks the overflow handling of subtotals. The command-line
-fixtures exercise fallback, free variables, precolored triangles and the
-disabled general recognizer. After changing this directory, run
-`scripts/fuzz_finite.py --num 500` and `scripts/fuzz_color.py --num 300`.
+suite compares the result with Boolean enumeration and, for one-hot
+colorings, with labelled graph enumeration, and checks the overflow handling of subtotals. The command-line
+fixtures exercise fallback, free variables, colorings, precolored triangles and the
+disabled recognizer. After changing this directory, run
+`scripts/fuzz_finite.py --num 500`.

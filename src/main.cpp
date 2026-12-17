@@ -150,8 +150,7 @@ int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
 int color_cnt = 1;
-int finite_ms = 60000;
-int color_precolored = 0;
+int finite_ms = 900000;
 int placement_cnt = 1;
 uint64_t placement_budget = 30000000000;
 uint64_t placement_max_domain = 200000;
@@ -405,7 +404,6 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
-    add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
     add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
     add_arg("--finitems", finite_ms, "Time budget in milliseconds for counting a recognized coloring or finite-domain input directly, 0 = off. Over budget: fall back to normal counting");
     add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
@@ -1195,10 +1193,9 @@ int main(int argc, char *argv[]) try {
   const auto finite_budget = std::chrono::milliseconds(finite_ms);
   bool decoded_coloring = false;
   if (color_cnt && whole_unweighted_cnf) {
-    if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
+    if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses())) {
       decoded_coloring = true;
       const double t = cpu_time();
-      if (!g->fixed_triangle.empty()) verb_print(1, "[color] recognized precolored triangle");
       uint64_t edges = 0;
       for (const auto& e : g->edges) edges += e.size();
       auto c = GanakInt::finite_domain::count_coloring(*g, std::chrono::steady_clock::now() + finite_budget);

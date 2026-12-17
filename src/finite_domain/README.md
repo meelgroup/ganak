@@ -20,8 +20,7 @@ There are two entry points. Both use the same search:
 
 - The **coloring decoder** (`src/color_count.hpp`, enabled by
   `--colorcnt 1`, the default) recognizes graph colorings in one-hot or
-  bit-plane encoding, optionally with a precolored triangle
-  (`--colorprecolored 1`).
+  bit-plane encoding.
 - The **general recognizer** (`lift.cpp`) finds domains in an arbitrary CNF.
   It handles list coloring and other constraint problems over small domains.
   It is skipped when the decoder has already recognized the input as a
@@ -30,8 +29,8 @@ There are two entry points. Both use the same search:
 ## When it runs
 
 It runs once, on the whole input, before Arjun preprocessing and before
-the main search. `--finitems` (default 60000) is the wall-clock budget
-in milliseconds; 0 turns both entry points off. The grouped sweep runs
+the main search. `--finitems` (default 900000, i.e. 15 minutes) is the
+wall-clock budget in milliseconds; 0 turns both entry points off. The grouped sweep runs
 before both entry points, and the placement counter runs between them.
 When the recognized problem still contains single Boolean variables or
 constraints over three or more domains, it is a weak match, and the
@@ -39,7 +38,14 @@ recognizer cuts its own budget to 20 ms or 250 ms so that it does not
 spend the full budget on what is mostly a Boolean formula. Recognition fails quickly on most
 other inputs. On the 700 MC2023–2026 Track 1 inputs, half of the rejections
 took under 0.05 s and 90% under 0.25 s. Only a few dozen inputs spent the
-whole budget.
+whole budget. The default is long because the searches that succeed are
+long. With 15 minutes the general recognizer counted 21 of the 33 inputs
+that exhausted a 5 s budget, 10 of them in over a minute. Of the 12 others,
+one was solved by normal search in 41 s. The other 11 are not solved by
+develop within the time we have data for: 2 h on Trillium for MC2023 and
+MC2024, and 60 s locally for the three MC2025 and MC2026 inputs. So the
+longer budget cost nothing on this set. On a short benchmark, lower
+`--finitems` accordingly.
 
 **Modes.** It supports unweighted, unprojected model counting in the
 default integer mode (`--mode 0`) only. It does not run on weighted inputs,
@@ -189,8 +195,17 @@ verified graph coloring: one domain per vertex, and equal labels
 forbidden on each edge. It then fixes a clique to distinct colors. In a
 coloring every assignment of distinct colors to the clique has the same
 number of extensions, so the count is multiplied by the number of such
-assignments, *k*(*k*−1)⋯. For an input whose CNF already fixes a triangle
-to three colors, only the ratio for a fourth clique vertex is restored.
+assignments, *k*(*k*−1)⋯.
+
+**Fixed values.** A unit clause simply removes labels from a domain, so a
+problem with some variables fixed in advance, such as a coloring with a
+precolored triangle, is an ordinary finite-domain problem for the general
+recognizer. No special decoder is needed. The MC2024 Track 1 inputs 043–050
+are 4-colorings with a precolored triangle. The general recognizer counts
+043, 045, 046 and 048–050 in 155–720 s on one core. Develop's earlier
+precolored decoder needed 166–522 s for those other than 049 and did not
+finish 049 in 600 s. Develop's normal search times out on 043, 045 and 048–050
+at 2 h.
 
 ## Implementation and tests
 

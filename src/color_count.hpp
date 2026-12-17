@@ -35,31 +35,20 @@ THE SOFTWARE.
 namespace GanakInt::color {
 
 using Graph = std::vector<std::vector<uint32_t>>;
-struct Coloring { Graph edges; uint32_t colors; std::vector<uint32_t> fixed_triangle{}; };
+struct Coloring { Graph edges; uint32_t colors; };
 constexpr uint32_t max_vertices = 200;
 
 // Binary encoding: bits are grouped by plane or consecutively by vertex.
 // Clauses of size `bits` on one vertex forbid a code (must be the same set
 // for every vertex); clauses of size 2*bits forbid equal codes on an edge.
 template<class Clauses>
-std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits, bool precolored = false,
-                                     bool vertex_major = false) {
+std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t bits, bool vertex_major) {
   if (n % bits || n / bits > max_vertices || n / bits < 2) return {};
   const uint32_t m = n / bits, colors = 1u << bits;
   const auto vertex_of = [&](uint32_t var) { return vertex_major ? var/bits : var%m; };
   const auto plane_of = [&](uint32_t var) { return vertex_major ? var%bits : var/m; };
   std::vector<uint32_t> forbidden(m*m), unavailable(m);
-  std::vector<uint32_t> fixed_bits(precolored ? m : 0), fixed_code(precolored ? m : 0);
   for (const auto& cl : clauses) {
-    if (precolored && cl.size() == 1) {
-      const auto lit = cl.front();
-      const uint32_t v = vertex_of(lit.var()), bit = 1u << (plane_of(lit.var()));
-      const bool value = !lit.sign();
-      if ((fixed_bits[v]&bit) && bool(fixed_code[v]&bit) != value) return {};
-      fixed_bits[v] |= bit;
-      if (value) fixed_code[v] |= bit;
-      continue;
-    }
     if (cl.size() == bits) {
       uint32_t vertex = vertex_of(cl[0].var()), planes = 0, code = 0;
       for (const auto& l : cl) {
@@ -98,19 +87,7 @@ std::optional<Coloring> decode_bits(uint32_t n, const Clauses& clauses, uint32_t
     edges[u].push_back(v);
     edges[v].push_back(u);
   }
-  std::vector<uint32_t> triangle;
-  uint32_t used = 0;
-  for (uint32_t v = 0; v < fixed_bits.size(); ++v) if (fixed_bits[v]) {
-    const uint32_t code = 1u << fixed_code[v];
-    if (fixed_bits[v] != colors-1 || !(palette&code) || (used&code)) return {};
-    for (auto u : triangle)
-      if (!std::binary_search(edges[v].begin(), edges[v].end(), u)) return {};
-    triangle.push_back(v);
-    used |= code;
-  }
-  const uint32_t k = std::popcount(palette);
-  if (!triangle.empty() && (triangle.size() != 3 || (k != 4 && k != 5))) return {};
-  return Coloring{std::move(edges), k, std::move(triangle)};
+  return Coloring{std::move(edges), uint32_t(std::popcount(palette))};
 }
 
 // One-hot encoding: the positive clauses (all of size k) partition the vars
@@ -165,17 +142,14 @@ std::optional<Coloring> decode_onehot(uint32_t n, const Clauses& clauses) {
 }
 
 template<class Clauses>
-std::optional<Coloring> decode(uint32_t n, const Clauses& clauses, bool precolored = false) {
+std::optional<Coloring> decode(uint32_t n, const Clauses& clauses) {
   if (n < 3 || n > 1600 || clauses.empty() || clauses.size() > 64000) return {};
   std::optional<Coloring> g;
-  auto first = clauses.begin();
-  if (precolored) while (first != clauses.end() && first->size() == 1) ++first;
-  if (first == clauses.end()) return {};
-  const uint32_t width = first->size();
+  const uint32_t width = clauses.front().size();
   if (width == 2 || width == 3 || width == 4 || width == 6) {
     const uint32_t bits = width <= 3 ? width : width/2;
-    g = decode_bits(n, clauses, bits, precolored);
-    if (!g) g = decode_bits(n, clauses, bits, precolored, true);
+    g = decode_bits(n, clauses, bits, false);
+    if (!g) g = decode_bits(n, clauses, bits, true);
   }
   if (!g) g = decode_onehot(n, clauses);
   return g;

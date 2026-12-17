@@ -1,6 +1,10 @@
 c c Five colors, K4 plus one isolated vertex. Three fixed colors leave 2*5 models.
-c c RUN: %solver --colorprecolored 1 %s | %OutputCheck %s --check-prefix=DIRECT
+c c Unit clauses fix the triangle; the general finite-domain recognizer counts it.
+c c RUN: %solver --groupedsweep 0 %s | %OutputCheck %s --check-prefix=FINITE
 c c RUN: %solver %s | %OutputCheck %s --check-prefix=DEFAULT
+c c FINITE: \[finite-domain\] counted
+c c FINITE: ^c s exact arb int 10$
+c c DEFAULT: ^c s exact arb int 10$
 p cnf 15 54
 -1 0
 -6 0
@@ -56,8 +60,3 @@ p cnf 15 54
 3 -8 13 4 -9 14 0
 -3 -8 13 -4 -9 14 0
 3 8 -13 4 9 -14 0
-c c DIRECT: recognized precolored triangle
-c c DIRECT: edges: counted
-c c DIRECT: ^c s exact arb int 10$
-c c DEFAULT-NOT: recognized precolored triangle
-c c DEFAULT: ^c s exact arb int 10$

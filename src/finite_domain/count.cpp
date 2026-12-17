@@ -349,7 +349,7 @@ std::vector<uint32_t> find_anchor(const color::Coloring &coloring) {
     // A verified clique can have its colors fixed to distinct representatives.
     // Stop after finding a clique of four or spending the probe allowance.
     const size_t wanted = std::min<size_t>(4, coloring.colors);
-    std::vector<uint32_t> best = coloring.fixed_triangle;
+    std::vector<uint32_t> best;
     unsigned inspected = 0;
     for (uint32_t a = 0; a < edges.size() && best.size() < wanted; ++a) {
         if (best.empty())
@@ -435,14 +435,12 @@ Result count_coloring(const color::Coloring &coloring, Deadline deadline) {
                 }
         }
         // Every injection of the clique's vertices into the palette has the
-        // same number of extensions. For an input with a fixed triangle,
-        // restore only the ratio of the two orbit sizes.
+        // same number of extensions. Fix one and multiply by their number.
         const auto anchor = find_anchor(coloring);
         mpz_class multiplicity = 1;
         for (unsigned i = 0; i < anchor.size(); ++i) {
             problem.domain[anchor[i]] = bit(i);
-            if (i >= coloring.fixed_triangle.size())
-                multiplicity *= coloring.colors - i;
+            multiplicity *= coloring.colors - i;
         }
         std::string detail;
         mpz_class answer = solve_problem(problem, budget, detail);

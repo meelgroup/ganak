@@ -87,9 +87,9 @@ void coloring() {
     using GanakInt::color::Coloring;
     std::mt19937 rng(182973);
     for (unsigned trial = 0; trial < 240; ++trial) {
-        // Up to six colors, so that a fixed triangle plus a fixed fourth
-        // clique vertex leaves a multiplier above one. Sparse trials split
-        // into components during the search.
+        // Up to six colors, so that the clique anchor's multiplier varies.
+        // Odd trials contain a triangle, sparse trials split into
+        // components during the search.
         const unsigned n = 3 + rng() % 5, colors = 3 + rng() % 4;
         const bool sparse = trial % 4 >= 2;
         Coloring g{GanakInt::color::Graph(n), colors};
@@ -103,9 +103,6 @@ void coloring() {
                 }
             }
         }
-        // The decoder only reports a fixed triangle with at least four colors.
-        if (trial % 2 && colors >= 4)
-            g.fixed_triangle = {0, 1, 2};
         std::vector<unsigned> assignment(n);
         unsigned expected = 0;
         const auto visit = [&](auto &&recurse, unsigned u) -> void {
@@ -114,11 +111,6 @@ void coloring() {
                     if (assignment[a] == assignment[b])
                         return;
                 ++expected;
-                return;
-            }
-            if (!g.fixed_triangle.empty() && u < 3) {
-                assignment[u] = u;
-                recurse(recurse, u + 1);
                 return;
             }
             for (unsigned label = 0; label < colors; ++label) {

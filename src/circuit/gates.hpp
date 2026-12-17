@@ -55,4 +55,8 @@ Circuit recover_gates(const Formula &formula, Budget &budget);
 // it shrinks the cones of the constraint variables and stays acyclic.
 void reorient_parities(Circuit &circuit, Budget &budget);
 
+// Orient complete definitions before propagating units. The returned
+// circuit borrows residual, which holds the constraints after propagation.
+std::optional<Circuit> recover_conditioned(const Formula &f, Formula &residual, Budget &budget);
+
 } // namespace GanakInt::circuit

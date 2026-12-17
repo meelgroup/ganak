@@ -1,184 +1,169 @@
-# Circuit and parity counting
+# Exact parity, circuit and projected counting
 
-Some counting benchmarks are Boolean circuits written as CNF: every gate
-output gets a variable, the clauses of each gate define it from its
-inputs (Tseitin encoding), and a few further clauses constrain some
-signals, such as "this comparator outputs 1" or "these two words differ".
-Others are systems of parity (XOR) equations whose clauses list every
-forbidden assignment. In both cases most of the CNF is fully determined
-by a small part of it. The leaves of a circuit fix every gate, and a
-parity system's solution space is the null space of a matrix over GF(2).
-Clause-level search does not see this and can time out on inputs that
-have a few hundred free choices.
+The CLI calls `count_cnf` once before Arjun and the main search. A result is
+an exact nonnegative integer. A decline leaves the original input available
+to the ordinary solver. No benchmark names, expected counts, or generator
+parameters enter the decision.
 
-This counter recovers that structure and counts it directly:
+## Interface and budget
 
-- **Parity systems** (`affine.cpp`). The complete parity families become
-  equations over GF(2). Gaussian elimination gives the solution space. The
-  remaining clauses (at most 64) are counted over that space.
-- **Circuits** (`gates.cpp`, `circuit.cpp`). Gate definitions are found
-  semantically, oriented into an acyclic circuit, and the leaf assignments
-  that satisfy the remaining clauses are counted with decision diagrams
-  (BDDs). When one BDD over all leaves is too large, the count is split at
-  a cut, using bit-parallel evaluation of the gates.
+- Use `--mode 0` on unweighted CNFs. A null projection counts every
+  variable. A non-null mask selects the visible variables using their
+  one-based DIMACS indices. The other variables are existential.
+- The CLI retains the checks for compilation, quantifier blocks and
+  special input modes in `main.cpp`. Weighted counting and counting
+  components inside the main search are outside this module.
+- The default `--circuitwork 3000000000` grants the root counter a shared
+  allowance of logical operations. Zero disables it. No clock is consulted for choosing
+  a route or returning to ordinary search.
+  Use an external runner for the overall wall or CPU limit.
+- All components and encodings draw from the same allowance. The charges
+  account for literal visits, truth-table rows, elimination operations,
+  BDD operations and join visits. A forward simulation charges the number
+  of blocks times the number of input slots, gate steps and output tests
+  per block. A projected join charges the number of active factors plus
+  the packed polynomial width in 64-bit chunks and one per visit. Units
+  estimate work and have no guaranteed conversion to seconds. A completed
+  partial result cannot escape after exhaustion.
+- The input caps are 200,000 variables, one million clauses and four
+  million literals. Individual methods have tighter limits. In particular
+  the projected witness pass admits at most 384 visible variables. The
+  separate parity projection pass can handle larger visible sets.
 
-Before either runs, `simplify.cpp` applies count-preserving simplification,
-including the removal of variables that only their own clauses define
-(such as unused gate outputs), and splits the formula into independent
-components. Each component is
-counted by the first method that accepts it. The result is the exact model
-count. If any component is declined, or the budget runs out, nothing is
-reported and Ganak counts the CNF as usual.
+## Preserving equivalence across encodings
 
-## When it runs
+`and_tables.cpp` finds clauses with identical variable sets. A complete
+table of a signed conjunction has one forbidden output for each input
+row. Exactly one input row forbids the minority output value. These
+checks justify replacing it by binary implications and one reverse
+implication. Every full assignment is preserved. The implementation
+checks fan-in two through eight and retains the original representation
+as a fallback.
 
-It runs once, on the whole input, before Arjun preprocessing and before the
-main search. It comes after the placement counter, the
-grouped sweep and the finite-domain counter. `--circuitwork` (default
-3·10^9) is the budget in work units, and 0 turns it off. The budget never
-reads the clock: the same input and options give the same outcome, counted
-or declined, on any machine and under any load. Every step charges units
-roughly in proportion to its running time. In the BDD and cut phases, where
-long attempts spend their time, a unit takes 20–50 ns on a current x86
-core, so the default stops an attempt after one to three minutes. In
-practice the budget is a safety net: the node limits below end every
-attempt first. On the 700 Track 1 inputs the largest attempt used
-1.0·10^9 units (6.8 s) and the largest count 2.7·10^8.
+`inline.cpp` recognizes a single positive use of a signed OR output and
+its three defining clauses. Replacing the use by the two input literals
+and removing those clauses gives a unique extension to the removed
+variable. This also preserves projection when the removed variable is
+hidden. Two substitutions can share a use but their definitions must be
+disjoint. The counter retries after inlining only when the original
+attempt declined.
 
-Most inputs are rejected quickly. On the 700 MC2023–2026 Track 1 inputs,
-635 were declined. Half of the declines took under 0.06 s and 90% under
-2.1 s. The slowest took 8.9 s. The cost is mostly gate recovery on inputs
-with hundreds of thousands of clauses. Of the inputs develop solved within 60 s, none
-would be pushed past 60 s by the time spent on a decline (develop time
-plus decline time is at most 59.1 s).
+`simplify.cpp` propagates units, resolves binary implication cycles, and
+removes unused outputs whose entire remaining neighbourhood proves a
+unique extension. For projection it protects every representative with
+a visible alias, including complemented aliases. An unused visible root
+contributes a factor of two. Unused hidden variables contribute a factor
+of one.
 
-**Modes.** It supports unweighted, unprojected model counting in the
-default integer mode (`--mode 0`) only. It does not run on weighted
-inputs, on projected inputs whose projection set excludes some variables,
-on other `--mode` fields, on inputs with quantifier blocks, or with
-`--compile`. It also does not run on components inside the search.
-Weights would need weighted BDD and parity counts, and projection would
-need existential quantification of the non-projected leaves; neither is
-implemented here.
+## Unprojected paths
 
-**Size limits.** The input must have at most 200000 variables, 10^6
-clauses and 4·10^6 literals. A circuit may have at most 1024 leaves after
-simplification, and at most 10% of its clauses may be constraints, unless
-it has at most 32 leaves. Gate definitions have at most 10 inputs. A
-parity system may have at most 64 other clauses, and its search at most
-100000 nodes. BDDs have at most 2·10^6 nodes each and 6·10^6 nodes in
-total per component, and a cut enumerates at most 2^21 models of one
-side. Any limit declines the component.
+The counts of independent components multiply. If any component cannot
+be counted, its partial result is discarded.
 
-## How generic it is
+- `affine.cpp` uses each complete forbidden parity family as a GF(2)
+  equation. Elimination expresses literals as affine forms in the free
+  coordinates. Residual clauses become disjunctions of affine equations.
+  Undoable elimination, component splitting, inclusion-exclusion and case
+  splits count that residual.
+- `gates.cpp` and `circuit.cpp` verify local truth tables before orienting
+  a circuit. Each assignment to its leaves extends uniquely through the
+  acyclic gates. A BDD counts the leaf assignments satisfying the
+  remaining constraints. A cut groups one side by the frontier signal
+  values used by the other. When a shared literal satisfies all crossing
+  clauses the corresponding assignments can be counted in bulk. The
+  complement still has to satisfy every crossing clause.
+- A unit on a gate output can obscure the gate after propagation. A
+  second path recovers definitions before applying the pins. It
+  orients parity gates using fanout that reaches the pins. Unused
+  definitions should have little influence on this choice.
+- `quadratic.cpp` lifts supported signals to multilinear polynomials
+  over GF(2). For a bipartite graph of quadratic terms, fixing one
+  side Y gives linear systems A(Y)X = b(Y). Consistency requires each
+  zero row combination of A to have zero right-hand side. With m rows
+  and rank r, there are 2^(m-r) zero row combinations. Multiplying by
+  2^(|X|-m) yields the correct multiplicity. The implementation sums
+  indicators of affine conditions for small blocks and also handles
+  intersections of affine tests directly. Equal terms retain their
+  multiplicities. Unsupported lifts and large expansions decline.
+- `forward.cpp` compiles certified AND and XOR definitions in dependency
+  order. The definition proofs may overlap. All unused clauses remain
+  explicit tests. Enumeration evaluates blocks of 8,192 assignments in
+  parallel, specializes disjoint input prefixes when useful and restores
+  the multiplicity of free inputs. The active support limit is 35.
 
-Nothing depends on benchmark names or on a fixed problem family. Gates are
-recognized by what their clauses mean, not by their syntax: any set of
-clauses that defines a variable from at most 10 others is a gate, whatever
-its encoding (one clause per truth-table row, merged rows, AND/OR of any
-width, XOR, majority, multiplexers). Parity families are recognized by
-scope and parity alone.
+## Counting distinct projections
 
-On the 700 Track 1 inputs it counted 65 within 60 s, from all four
-years. Develop did not solve 22 of them within 60 s: 18 circuits (MC2023
-157, 158, 161, 170, 189; MC2024 139, 145, 167; MC2025 118–121, 131, 132,
-136, 139, 141, 188) and 4 parity systems (MC2026 145, 147, 149, 151).
-Every count with a reference matched it (develop within 60 s or one
-hour). The cost of counting directly is a slowdown on inputs that
-develop solves fast anyway: MC2025 138 takes 5.6 s instead of 0.7 s.
+Two complementary methods share one work allowance. They never multiply a
+projected answer by the number of hidden witnesses.
 
-It declines when the constraints touch too many leaves at once for any
-BDD or cut. Examples are inputs whose constraints are bilinear forms over
-GF(2) (MC2024 142, 163, 164; MC2025 135, 146; MC2026 127). #159 counts
-those with a Walsh–Fourier method that is not part of this counter.
+### Local witnesses and shared inputs
 
-## Sensitivity to the encoding
+`projected.cpp` removes hidden variables whose opposite occurrences all
+resolve to tautologies. No fixed assignment to the remaining variables
+can force both signs. The other clauses are grouped by connectivity
+through hidden variables.
 
-Gate recovery depends on what the clauses mean, not on variable names,
-polarities or clause order: definitions are found from truth tables,
-and the orientation visits variables by their distance from the
-constraints and a hash of their neighbourhood. The BDD variable order
-is a heuristic, however, and among symmetric leaves it still follows
-the numbering. Measured with the counter alone (then with a 60 s time
-budget) on the 22 inputs above, with MC2025 132 replaced by MC2026 119:
+If every occurrence of a hidden literal l has the form (l OR A) with A
+already determined, set l true exactly when one such A is false. In
+that case every extension requires l. Otherwise setting it false
+satisfies all occurrences of its opposite sign and leaves the first
+group true. This preserves the existence of an extension. Verified
+functional gates supply additional steps. Every leftover clause is
+checked after substitution.
 
-| Change to the CNF | Still counted directly | Count |
-|---|---|---|
-| Rename variables, flip polarities, reorder clauses and literals | 20 of 21, and MC2026 119 | unchanged |
-| Add an AND or XOR definition of a random pair for 5% of the variables | 21 of 22 | unchanged |
-| Replace the first two literals of 30% of the clauses of width ≥ 3 by a defined OR auxiliary (Tseitin split) | 0 of 22 | — |
+Each part's BDD has a shared prefix and private suffix. For a fixed
+prefix the private visible counts multiply because their variables are
+disjoint. Synchronized traversal sums over the shared inputs once.
+A global Hamming-weight condition can instead be carried by a polynomial
+of private counts. A candidate signed symmetric function is accepted
+only after rebuilding it in the same BDD manager and proving root
+identity. A few matching samples cannot certify it. Signed high edges above the
+maximum accepted degree are skipped. The remaining degree allowance is
+part of the memoization key whenever it can still restrict a suffix.
 
-After scrambling, MC2025 188 (30 symmetric leaves) declined because its
-BDD outgrew the node limit. MC2026 119 declines in its original
-numbering for the same reason, but was counted after scrambling.
-Extra definitions are removed by simplification. A split hides the
-definitions: the gate clause `o | t | ...` no longer defines o on its
-own, so the gates become constraints. Every count that finished was
-correct.
+### Parity constraints across local clauses
 
-Other encoding changes can make the counter decline. These include
-partial gate encodings (only one direction of a definition, as in
-Plaisted–Greenbaum), gates with more than 10 inputs that are not AND/OR
-or XOR, and preprocessing that eliminates gate outputs and leaves wide
-clauses. A decline costs at most the budget and never changes the count.
+`image.cpp` extracts complete parity families of width at most 16,
+retaining extra forbidden assignments. Eliminate hidden XOR-only
+variables first, then visible XOR-only variables. Variables used in
+ordinary clauses remain. Free visible coordinates contribute a factor
+of two each. For fixed values of these coordinates, triangularity makes
+the visible pivot values depend on the residual assignment through
+linear forms. Those forms and the visible residual bits are sufficient
+to distinguish projections. The pass retains a basis of them modulo
+the residual equations.
 
-## Why the count is exact
+A layered graph records assignments to the live variables in the
+short constraints. Long XORs label edges with parity contributions.
+For each path the number of prefixes is nondecreasing. Cut at the
+first edge that crosses a chosen prefix threshold, or at the last edge
+if none does. This partitions complete paths. Join prefix and suffix
+walks with matching parity contributions at each cut. For an injective
+projection, multiplicities suffice. Otherwise collect the full
+observation bit vectors across all joins and count distinct values.
+Equality uses the entire key, so hash collisions do not change a count.
 
-1. **Simplification.** Unit propagation, resolving binary clause pairs
-   (`a or b` and `-a or b` give `b`), equivalences from cycles of binary
-   implications, and duplicate-clause removal each keep the set of models,
-   with the eliminated variables determined by the rest. A variable whose
-   clauses D define it (for every assignment of the other variables of D,
-   exactly one value satisfies D) is removed with D: every model of the
-   other clauses extends to exactly one model. Variables that occur in no
-   clause contribute a factor 2. Independent components multiply.
-2. **Parity families.** The 2^(k-1) clauses over k variables that forbid
-   the assignments of one parity are satisfied exactly by the assignments
-   of the other parity, so they are equivalent to one GF(2) equation. An
-   equation system of rank r over n variables has 2^(n-r) solutions or
-   none. In the solution space every literal is an affine form in the free
-   coordinates, so each remaining clause is a disjunction of affine
-   equations. Unit disjunctions add equations, independent parts multiply,
-   inclusion–exclusion counts a few disjunctions exactly, and a case split
-   on an affine form partitions the space.
-3. **Gate recovery.** A set D of clauses defines v when, for every
-   assignment of the other variables of D, exactly one value of v
-   satisfies D. This is checked on the truth table of D. Then D is
-   equivalent to `v <-> f(inputs)` and does not restrict the inputs. Each
-   clause belongs to at most one gate, and the gates are acyclic, so every
-   assignment of the leaves extends to exactly one assignment of all
-   variables that satisfies all gate clauses. The model count is
-   therefore the number of leaf assignments that satisfy the remaining
-   clauses (the constraints). Exchanging the output of a parity gate with
-   one of its leaf inputs keeps this property, since a parity relation
-   defines each of its variables from the others.
-4. **Counting the leaves.** A BDD of the conjunction of the constraints
-   over the leaves counts its satisfying paths exactly. In a cut, the
-   coupling constraints depend on one side X only through the frontier
-   signals, so the X models can be grouped by their frontier values, and
-   the count is the sum over groups of the group size times the number of
-   models of the other side with that frontier. The count per group uses
-   64-bit integers only when it cannot overflow, and the sum uses GMP.
+The residual graph admits at most 2,048 variables and 300,000 states.
+Long parity checks and non-injective observations each have a 128-bit
+limit. There are also bounds on live variables, partial walks and
+stored images. A limit causes a decline.
 
-## Implementation and tests
+## Testing
 
-`count.cpp` is the entry point (`count_cnf`). `simplify.cpp` does the
-simplification and components. `affine.cpp` holds the GF(2) basis with an
-undo trail and the residual search. `gates.cpp` finds definitions (truth
-tables of clause groups by scope, AND/OR patterns), orients them top-down
-from the constraints so that each clause defines at most one gate, breaks
-cycles and reorients parity gates to shrink the constraint cones.
-`circuit.cpp` splits the leaves into components and counts each one with a
-BDD (`bdd.hpp`) or a cut. `Budget` (`formula.hpp`) counts the charged work
-and stops the attempt when it exceeds the limit.
+Configure with `-DENABLE_TESTING=ON`, build, and run
 
-Run `ctest -R 'circuit_counts|CNF'` from the build directory. The unit
-suite (`tests/circuit_counts.cpp`) compares simplification, parity
-systems, random circuits in several encodings, word comparisons counted
-only by cuts (with tiny BDD limits), random CNFs and a 100000-gate chain
-with brute-force enumeration. The CNF fixtures `circuit_gates.cnf` and
-`parity_system.cnf` check the counted path and the fallback with
-`--circuitwork 0`. After changing this directory, run
-`scripts/fuzz_circuit.py --num 500`, which compares `--circuitwork` with
-random budgets against normal counting on random scrambled circuits,
-word comparisons and parity systems.
+```sh
+ctest --output-on-failure -R 'circuit_counts|parity_projection|projected_counts|and_tables|CNF'
+```
+
+The tests cover signed permutations, duplicate literals, tautologies,
+partial tables, visible aliases, disconnected components, pinned outputs,
+forward evaluation, guarded cuts and small projected CNFs against
+exhaustive enumeration. The AND test enumerates every full-scope relation
+on three and four variables. The repository's `scripts/fuzz_circuit.py`
+compares different root budgets with ordinary Ganak on generated CNFs.
+
+Encoding changes may still alter gate orientation, BDD order, graph width
+or admission under a limit. Partial definitions, deeply nested split
+clauses, wide separators and high-degree relations can still lead to
+fallback. No sampling or approximate result is used.

@@ -17,12 +17,15 @@
 #include "disjoint_sets.hpp"
 #include "gates.hpp"
 #include "methods.hpp"
+#include "quadratic.hpp"
 
 #include <bit>
 #include <functional>
 #include <map>
 #include <memory>
+#include <type_traits>
 #include <unordered_map>
+#include <tuple>
 
 namespace GanakInt::circuit {
 namespace {
@@ -95,7 +98,7 @@ public:
         }
     }
 
-    std::optional<mpz_class> count() {
+    std::optional<mpz_class> count(bool conditioned = false) {
         DisjointSets sets(c.leaves.size());
         std::vector<bool> constrained(c.leaves.size());
         for (const auto &s : constraint_support) {
@@ -123,7 +126,7 @@ public:
             for (uint32_t i = 0; i < c.leaves.size(); ++i)
                 if (constrained[i] && sets.find(i) == root)
                     leaves.push_back(i);
-            auto r = count_component(leaves, ks);
+            auto r = count_component(leaves, ks, conditioned);
             if (!r)
                 return {};
             total *= *r;
@@ -184,8 +187,11 @@ private:
         Bdd::Ref table(const Gate &g, const std::vector<Bdd::Ref> &in, int j, uint64_t row) {
             if (j < 0)
                 return table_bit(g.table, row) ? Bdd::True : Bdd::False;
-            return bdd.ite(in[j], table(g, in, j - 1, row | (uint64_t(1) << j)),
-                           table(g, in, j - 1, row));
+            // Both branches allocate node IDs that feed the operation
+            // cache. Fix the order independently of argument evaluation.
+            const auto lo = table(g, in, j - 1, row);
+            const auto hi = table(g, in, j - 1, row | (uint64_t(1) << j));
+            return bdd.ite(in[j], hi, lo);
         }
     };
 
@@ -216,8 +222,8 @@ private:
             Frame f{v, {}, 0};
             if (!stop(v)) {
                 f.inputs = c.gates[c.gate_of[v]].inputs;
-                std::sort(f.inputs.begin(), f.inputs.end(),
-                          [&](int a, int b) { return variable_key(a) < variable_key(b); });
+                std::stable_sort(f.inputs.begin(), f.inputs.end(),
+                                 [&](int a, int b) { return variable_key(a) < variable_key(b); });
             }
             stack.push_back(std::move(f));
         };
@@ -245,12 +251,13 @@ private:
             const size_t first = r.size();
             for (int l : *constraint[k])
                 r.push_back(var_of(l));
-            std::sort(r.begin() + first, r.end(),
-                      [&](int a, int b) { return variable_key(a) < variable_key(b); });
+            std::stable_sort(r.begin() + first, r.end(),
+                             [&](int a, int b) { return variable_key(a) < variable_key(b); });
         }
         return r;
     }
-    // Orders by support size, with ties broken the same under any renaming.
+    // Order by support size and structural hash. Stable sorts preserve
+    // discovery order when symmetric variables or constraints still tie.
     std::pair<uint32_t, uint64_t> variable_key(int v) const {
         return {popcount(support[v]), c.hash[v]};
     }
@@ -336,6 +343,45 @@ private:
         return orders;
     }
 
+    // For broad disjunctions of signals, keep nearby inputs together in
+    // the variable order, then combine terms with similar support first.
+    // This changes only the order of variables and Boolean operations.
+    std::vector<uint64_t> cluster(std::vector<int> &order, const std::vector<uint32_t> &ks) {
+        if (words != 1 || std::none_of(ks.begin(), ks.end(), [&](uint32_t k) {
+                return constraint[k]->size() >= 64;
+            }))
+            return {};
+        // Affinity counts shared small constraints. Grow a prefix by the
+        // variable most connected to it, keeping DFS order to break ties.
+        uint32_t pairs[64][64]{};
+        for (uint32_t k : ks) {
+            budget.charge();
+            const uint64_t s = constraint_support[k][0];
+            if (std::popcount(s) <= 6)
+                for (uint64_t x = s; x; x &= x - 1)
+                    for (uint64_t y = s; y; y &= y - 1)
+                        ++pairs[std::countr_zero(x)][std::countr_zero(y)];
+        }
+        uint32_t score[64]{};
+        std::vector<uint64_t> mask(c.formula->n + 1);
+        unsigned level = 0;
+        for (auto it = order.begin(); it != order.end(); ++it) {
+            auto best = std::max_element(it, order.end(), [&](int a, int b) {
+                return score[leaf_index[a]] < score[leaf_index[b]];
+            });
+            std::rotate(it, best, best + 1);
+            for (size_t j = 0; j < c.leaves.size(); ++j)
+                score[j] += pairs[leaf_index[*it]][j];
+            mask[*it] = uint64_t(1) << (63 - level++);
+        }
+        for (const auto &g : c.gates) {
+            budget.charge(g.inputs.size());
+            for (int x : g.inputs)
+                mask[g.output] |= mask[x];
+        }
+        return mask;
+    }
+
     // The BDD of the conjunction of the constraints ks over exactly the
     // given leaves. With `extra` clauses, also their conjunction, with an
     // order chosen for them.
@@ -352,8 +398,8 @@ private:
             node_limit = limits.bdd_nodes;
         auto is_leaf = [&](int v) { return c.gate_of[v] < 0; };
         std::vector<uint32_t> sorted = ks;
-        std::sort(sorted.begin(), sorted.end(),
-                  [&](uint32_t a, uint32_t b) { return constraint_key(a) < constraint_key(b); });
+        std::stable_sort(sorted.begin(), sorted.end(),
+                         [&](uint32_t a, uint32_t b) { return constraint_key(a) < constraint_key(b); });
         std::vector<int> rest;
         for (uint32_t i : leaves)
             rest.push_back(c.leaves[i]);
@@ -375,6 +421,7 @@ private:
         for (auto &order : orders) {
             Block block;
             block.variables = std::move(order);
+            const auto mask = cluster(block.variables, sorted);
             block.bdd = new_bdd(block.variables.size(), node_limit);
             Builder builder{c, *block.bdd, {}};
             for (uint32_t i = 0; i < block.variables.size(); ++i)
@@ -382,8 +429,19 @@ private:
             for (const auto &cl : extra)
                 block.extra = block.bdd->land(block.extra, builder.clause(cl));
             block.root = Bdd::True;
-            for (uint32_t k : sorted)
-                block.root = block.bdd->land(block.root, builder.clause(*constraint[k]));
+            for (uint32_t k : sorted) {
+                const auto &cl = *constraint[k];
+                if (!mask.empty() && cl.size() >= 64) {
+                    Clause terms = cl;
+                    std::stable_sort(terms.begin(), terms.end(), [&](int a, int b) {
+                        return mask[var_of(a)] < mask[var_of(b)];
+                    });
+                    block.root = block.bdd->land(block.root, builder.clause(terms));
+                } else
+                    block.root = block.bdd->land(block.root, builder.clause(cl));
+                if (block.bdd->over())
+                    break;
+            }
             spend(*block.bdd);
             if (block.bdd->over())
                 continue;
@@ -394,11 +452,17 @@ private:
     }
 
     std::optional<mpz_class> count_component(const std::vector<uint32_t> &leaves,
-                                             const std::vector<uint32_t> &ks) {
+                                             const std::vector<uint32_t> &ks, bool conditioned) {
         // A small BDD first, then cuts, then the full BDD budget.
         if (auto b = block_bdd(leaves, ks, {}, limits.bdd_nodes / 16)) {
             ++by_bdd;
             return b->models;
+        }
+        if (conditioned) {
+            auto result = count_balanced(leaves, ks);
+            if (result)
+                ++by_cut;
+            return result;
         }
         std::vector<uint32_t> sizes;
         for (uint32_t k : ks)
@@ -427,10 +491,72 @@ private:
         return {};
     }
 
+    struct LeafBlock {
+        std::vector<uint32_t> leaves, constraints;
+        mpz_class models;
+        Bits mask;
+    };
+
+    // A short clause can also straddle a good partition. Cutting by
+    // constraint width alone would put both sides in a single block.
+    // Try the support of an existing clause as the BDD side, minimizing
+    // the number of crossing clauses among reasonably balanced cuts.
+    std::optional<mpz_class> count_balanced(const std::vector<uint32_t> &leaves,
+                                           const std::vector<uint32_t> &ks) {
+        if (ks.size() > 512 || leaves.size() < 2)
+            return {};
+        std::vector<uint32_t> wide, x_leaves, x_constraints;
+        LeafBlock y;
+        auto best = std::make_tuple(size_t(-1), 0, uint64_t(0));
+        for (uint32_t k : ks) {
+            const auto &part = constraint_support[k];
+            const unsigned size = popcount(part);
+            if (size * 3 < leaves.size() || size * 3 > leaves.size() * 2)
+                continue;
+            std::vector<uint32_t> cross, ys, xs;
+            budget.charge(ks.size() * words);
+            for (uint32_t j : ks) {
+                if (subset(constraint_support[j], part))
+                    ys.push_back(j);
+                else if (disjoint(constraint_support[j], part))
+                    xs.push_back(j);
+                else
+                    cross.push_back(j);
+            }
+            if (cross.empty() || cross.size() > 10)
+                continue;
+            const auto cost = std::make_tuple(cross.size(), -int(size), constraint_key(k).second);
+            if (cost < best) {
+                best = cost;
+                y.mask = part;
+                wide = std::move(cross);
+                y.constraints = std::move(ys);
+                x_constraints = std::move(xs);
+            }
+        }
+        if (y.mask.empty())
+            return {};
+        Bits x_mask(words, 0);
+        for (uint32_t i : leaves) {
+            if ((y.mask[i / 64] >> (i % 64)) & 1)
+                y.leaves.push_back(i);
+            else {
+                x_leaves.push_back(i);
+                x_mask[i / 64] |= uint64_t(1) << (i % 64);
+            }
+        }
+        auto block = block_bdd(y.leaves, y.constraints);
+        if (!block)
+            return {};
+        y.models = block->models;
+        block.reset();
+        return join_blocks(wide, x_leaves, x_constraints, x_mask, y, true);
+    }
+
     std::optional<mpz_class> count_cut(const std::vector<uint32_t> &leaves,
                                        const std::vector<uint32_t> &ks, size_t wide_count) {
         std::vector<uint32_t> order = ks;
-        std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
             return popcount(constraint_support[a]) > popcount(constraint_support[b]);
         });
         const std::vector<uint32_t> wide(order.begin(), order.begin() + wide_count);
@@ -455,11 +581,6 @@ private:
             grouped[sets.find(i)].push_back(leaves[i]);
         if (grouped.size() < 2)
             return {};
-        struct LeafBlock {
-            std::vector<uint32_t> leaves, constraints;
-            mpz_class models;
-            Bits mask;
-        };
         std::vector<LeafBlock> blocks;
         for (auto &[root, ls] : grouped) {
             LeafBlock b;
@@ -495,7 +616,13 @@ private:
             x_constraints.insert(x_constraints.end(), blocks[i].constraints.begin(),
                                  blocks[i].constraints.end());
         }
-        const LeafBlock &Y = blocks[y];
+        return join_blocks(wide, x_leaves, x_constraints, x_mask, blocks[y], false);
+    }
+
+    std::optional<mpz_class> join_blocks(const std::vector<uint32_t> &wide,
+                                         const std::vector<uint32_t> &x_leaves,
+                                         const std::vector<uint32_t> &x_constraints,
+                                         const Bits &x_mask, const LeafBlock &Y, bool common_guard) {
 
         // Frontier: the maximal signals over X alone below the coupling
         // constraints.
@@ -517,6 +644,11 @@ private:
             }
         }
 
+        // A cut replaces leaf inputs with independent frontier signals.
+        // Bound the depth of the recursive BDD operations on this side too.
+        if (frontier.size() + Y.leaves.size() > limits.max_leaves)
+            return {};
+
         // X models that satisfy every coupling clause through literals over
         // X alone are counted in bulk. Only the others are enumerated.
         auto xb = block_bdd(x_leaves, x_constraints);
@@ -524,7 +656,8 @@ private:
             return {};
         Bdd::Ref enumerate = xb->root;
         mpz_class bulk = 0;
-        if (xb->models > limits.enumerated) {
+        const auto enumeration_limit = integer(limits.enumerated);
+        if (xb->models > enumeration_limit) {
             Clauses x_only;
             for (uint32_t k : wide) {
                 Clause a;
@@ -535,13 +668,36 @@ private:
                     return {};
                 x_only.push_back(std::move(a));
             }
+            // A literal common to every crossing clause is enough to
+            // discharge the entire join. This weaker sufficient test can
+            // have a much smaller BDD than all X-only disjunctions. The
+            // complement is still checked against every crossing clause.
+            if (common_guard && x_only.size() > 1) {
+                Clause shared;
+                const auto shortest = std::min_element(x_only.begin(), x_only.end(),
+                    [](const Clause &a, const Clause &b) { return a.size() < b.size(); });
+                for (int l : *shortest) {
+                    bool common = true;
+                    for (const Clause &a : x_only) {
+                        budget.charge(1 + a.size());
+                        if (std::find(a.begin(), a.end(), l) == a.end()) {
+                            common = false;
+                            break;
+                        }
+                    }
+                    if (common)
+                        shared.push_back(l);
+                }
+                if (!shared.empty())
+                    x_only = {shared};
+            }
             xb = block_bdd(x_leaves, x_constraints, x_only);
             if (!xb)
                 return {};
             Bdd &bdd = *xb->bdd;
             const Bdd::Ref satisfied = bdd.land(xb->root, xb->extra);
             enumerate = bdd.land(xb->root, bdd.lnot(xb->extra));
-            if (bdd.over() || bdd.count(enumerate) > limits.enumerated)
+            if (bdd.over() || bdd.count(enumerate) > enumeration_limit)
                 return {};
             bulk = bdd.count(satisfied) * Y.models;
         }
@@ -634,7 +790,7 @@ private:
             limits.enumerated);
         if (!complete || (batch && !flush()))
             return {};
-        if (double(groups.size()) * double(coupling->size()) > double(limits.sum_work))
+        if (groups.size() > limits.sum_work / coupling->size())
             return {};
         uint32_t y_levels = 0;
         for (int v : levels)
@@ -678,13 +834,18 @@ private:
             value[r] = result;
             return result;
         };
-        mpz_class total = 0, count;
+        // Each group starts a fresh traversal and contributes an exact
+        // summand. The total work is independent of group iteration order.
+        mpz_class total = 0;
         for (const auto &[k, size] : groups) {
             for (size_t i = 0; i < frontier.size(); ++i)
                 fixed[frontier_level[frontier[i]]] = int8_t(k[i / 8] >> (i % 8) & 1);
             ++round;
-            count = T(models(models, f) << (open_below[0] - open_below[bdd.level(f)]));
-            mpz_addmul_ui(total.get_mpz_t(), count.get_mpz_t(), static_cast<unsigned long>(size));
+            const T count = models(models, f) << (open_below[0] - open_below[bdd.level(f)]);
+            if constexpr (std::is_same_v<T, uint64_t>)
+                total += integer(count) * integer(size);
+            else
+                total += count * integer(size);
         }
         return total;
     }
@@ -704,11 +865,31 @@ std::optional<mpz_class> count_circuit(const Formula &formula, Budget &budget, s
     if (c.leaves.size() > limits.max_leaves || !(mostly_gates || c.leaves.size() <= few_leaves))
         return {};
     reorient_parities(c, budget);
+    if (c.leaves.size() > few_leaves) {
+        if (auto result = count_quadratic(c, budget, detail))
+            return result;
+    }
     CircuitCounter counter(c, budget, limits);
     auto result = counter.count();
     if (result)
         detail += ", components by BDD " + std::to_string(counter.by_bdd) + " by cut " +
                   std::to_string(counter.by_cut);
+    return result;
+}
+
+std::optional<mpz_class> count_conditioned(const Formula &formula, Budget &budget,
+                                           std::string &detail, CircuitLimits limits) {
+    Formula residual;
+    auto c = recover_conditioned(formula, residual, budget);
+    if (!c || c->gates.size() * 3 < formula.n || c->leaves.size() > limits.max_leaves ||
+        c->constraints.size() * 5 > formula.clauses.size())
+        return {};
+    limits.total_nodes = std::min<uint64_t>(limits.total_nodes, 2000000);
+    CircuitCounter counter(*c, budget, limits);
+    auto result = counter.count(true);
+    if (result)
+        detail = "conditioned gates " + std::to_string(c->gates.size()) + ", BDD " +
+                 std::to_string(counter.by_bdd) + ", balanced cuts " + std::to_string(counter.by_cut);
     return result;
 }
 

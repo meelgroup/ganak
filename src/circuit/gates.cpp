@@ -13,6 +13,7 @@
 #include <bit>
 #include <map>
 #include <optional>
+#include <queue>
 #include <tuple>
 #include <unordered_map>
 
@@ -235,8 +236,11 @@ public:
     }
 
     bool defines_another(const Gate &g) const {
-        return std::any_of(g.inputs.begin(), g.inputs.end(),
-                           [&](int u) { return table_gate(u, g.clauses).has_value(); });
+        // Each candidate consumes work, so stop at the first successful one.
+        for (int u : g.inputs)
+            if (table_gate(u, g.clauses))
+                return true;
+        return false;
     }
 
     // Candidate definitions of v: AND patterns, and clause groups over the
@@ -583,6 +587,20 @@ public:
             if (chosen[v] < 0)
                 visit(v);
         }
+        // Open uses can block even an unambiguous definition. Once
+        // orientation settles, complete the circuit with the remaining
+        // disjoint AND/NAND gates. As usual acyclic_order drops feedback.
+        for (unsigned v = 1; v <= n; ++v) {
+            if (chosen[v] >= 0)
+                continue;
+            for (int i = 0; i < int(candidates[v].size()); ++i) {
+                const auto &g = candidates[v][i].gate;
+                if (g.is_and && all_free(g.clauses)) {
+                    accept(v, i);
+                    break;
+                }
+            }
+        }
         std::vector<Gate> gates;
         for (unsigned v = 1; v <= n; ++v)
             if (chosen[v] >= 0)
@@ -778,8 +796,13 @@ void reorient_parities(Circuit &c, Budget &budget) {
                 const int output = g.output, leaf = g.inputs[j];
                 if (c.gate_of[leaf] >= 0)
                     continue;
-                if (std::any_of(g.inputs.begin(), g.inputs.end(),
-                                [&](int x) { return x != leaf && cones.reaches(x, leaf); }))
+                bool cycle = false;
+                for (int x : g.inputs)
+                    if (x != leaf && cones.reaches(x, leaf)) {
+                        cycle = true;
+                        break;
+                    }
+                if (cycle)
                     continue;
                 const Gate old = g;
                 g.output = leaf;
@@ -802,6 +825,162 @@ void reorient_parities(Circuit &c, Budget &budget) {
     // The exchanges kept the gates acyclic, so sorting drops none.
     c.gates = acyclic_order(std::move(c.gates), c.formula->n);
     index_gates(c);
+}
+
+// Some inputs pin the root of a circuit. Propagating the pin first may
+// erase the clauses that distinguish a gate output from an input. Find
+// definitions on the original clauses, but test the restrictions left by
+// the pins using the smaller original clauses, keeping their shared guards.
+std::optional<Circuit> recover_conditioned(const Formula &f, Formula &residual, Budget &budget) {
+    if (!f.n || f.n > 20000 || f.clauses.size() > 100000)
+        return {};
+    std::vector<uint32_t> seen(f.n + 1);
+    std::vector<int> queue;
+    std::vector<int> left;
+    for (uint32_t i = 0; i < f.clauses.size(); ++i) {
+        const auto &cl = f.clauses[i];
+        if (cl.empty() || cl.size() > 16)
+            return {};
+        for (int l : cl) {
+            if (!l || l < -int(f.n) || l > int(f.n) || seen[var_of(l)] == i + 1)
+                return {};
+            seen[var_of(l)] = i + 1;
+        }
+        if (cl.size() == 1)
+            queue.push_back(cl.front());
+        left.push_back(int(cl.size()));
+        budget.charge(cl.size());
+    }
+    if (queue.empty())
+        return {};
+    Finder finder(f, budget);
+    std::vector<int> fixed(f.n + 1);
+    for (size_t j = 0; j < queue.size(); ++j) {
+        const int l = queue[j], v = var_of(l);
+        if (fixed[v]) {
+            if (fixed[v] != l)
+                return {};
+            continue;
+        }
+        fixed[v] = l;
+        for (uint32_t i : finder.occurrences[v]) {
+            const auto &cl = f.clauses[i];
+            budget.charge(cl.size());
+            if (left[i] < 0)
+                continue;
+            if (std::find(cl.begin(), cl.end(), l) != cl.end()) {
+                left[i] = -1;
+                continue;
+            }
+            if (!--left[i])
+                return {};
+            if (left[i] == 1)
+                for (int x : cl)
+                    if (!fixed[var_of(x)])
+                        queue.push_back(x);
+        }
+    }
+
+    // Peel a gate only if its entire remaining non-unit neighbourhood
+    // defines the output on every row. At removal it cannot be an input
+    // to any gate still to be found. Reversing this order is acyclic.
+    Circuit c;
+    residual = {f.n, {}};
+    c.formula = &residual;
+    c.hash = neighbourhood_hash(f);
+    std::vector<bool> live(f.clauses.size()), omit(f.clauses.size());
+    std::vector<unsigned> degree(f.n + 1), uses(f.n + 1), tried(f.n + 1);
+    std::vector<unsigned> depth(f.n + 1, f.n);
+    for (uint32_t i = 0; i < f.clauses.size(); ++i) {
+        const auto &cl = f.clauses[i];
+        if (cl.size() == 1) {
+            depth[var_of(cl.front())] = 0;
+            continue;
+        }
+        live[i] = true;
+        for (int x : cl)
+            ++degree[var_of(x)];
+    }
+    // Prefer outputs with little fanout, retaining shared operands as
+    // leaves when an XOR can be oriented in either direction.
+    using Rank = std::tuple<unsigned, int, unsigned, uint64_t, int>;
+    std::priority_queue<Rank, std::vector<Rank>, std::greater<Rank>> candidates;
+    auto schedule = [&](int v) {
+        if (degree[v] >= 2 && degree[v] <= 64)
+            candidates.emplace(uses[v], -int(depth[v]), degree[v], c.hash[v], v);
+    };
+    for (unsigned v = 1; v <= f.n; ++v)
+        schedule(int(v));
+    while (!candidates.empty()) {
+        const int v = std::get<4>(candidates.top());
+        const unsigned n = std::get<2>(candidates.top());
+        candidates.pop();
+        budget.charge();
+        if (n != degree[v] || n == tried[v])
+            continue;
+        tried[v] = n;
+        std::vector<uint32_t> ids;
+        for (uint32_t i : finder.occurrences[v])
+            if (live[i])
+                ids.push_back(i);
+        budget.charge(finder.occurrences[v].size());
+        auto def = finder.table_gate(v, ids);
+        if (!def || def->inputs.empty())
+            continue;
+        for (uint32_t i : ids) {
+            live[i] = false;
+            omit[i] = !fixed[v];
+            for (int l : f.clauses[i])
+                --degree[var_of(l)];
+        }
+        Gate gate;
+        gate.output = v;
+        for (int x : def->inputs) {
+            // Only count fanout leading to a unit. Unused auxiliary
+            // outputs otherwise bias the orientation of parity gates.
+            if (depth[v] != f.n)
+                ++uses[x];
+            depth[x] = std::min(depth[x], depth[v] + 1);
+            schedule(x);
+            if (!fixed[x])
+                gate.inputs.push_back(x);
+        }
+        // An output fixed by propagation is no longer a definition. All
+        // its restricted clauses must still be satisfied. An unfixed
+        // output is instead determined by its restricted truth table.
+        if (fixed[v])
+            continue;
+        if (gate.inputs.empty())
+            return {};
+        gate.table.resize(table_words(gate.inputs.size()));
+        const unsigned rows = 1u << gate.inputs.size();
+        budget.charge(rows * def->inputs.size());
+        for (unsigned r = 0; r < rows; ++r) {
+            unsigned original = 0, j = 0;
+            for (unsigned k = 0; k < def->inputs.size(); ++k) {
+                const int pin = fixed[def->inputs[k]];
+                original |= (pin ? unsigned(pin > 0) : ((r >> j++) & 1)) << k;
+            }
+            if (table_bit(def->table, original))
+                gate.table[r / 64] |= uint64_t(1) << (r % 64);
+        }
+        c.gates.push_back(std::move(gate));
+    }
+    std::reverse(c.gates.begin(), c.gates.end());
+    index_gates(c);
+    std::erase_if(c.leaves, [&](int v) { return fixed[v] != 0; });
+    for (uint32_t i = 0; i < f.clauses.size(); ++i) {
+        if (omit[i] || left[i] < 0)
+            continue;
+        c.constraints.push_back(uint32_t(residual.clauses.size()));
+        auto &cl = residual.clauses.emplace_back();
+        for (int l : f.clauses[i])
+            if (!fixed[var_of(l)])
+                cl.push_back(l);
+        if (cl.empty())
+            return {};
+    }
+    return c;
 }
 
 } // namespace GanakInt::circuit

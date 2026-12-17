@@ -10,6 +10,7 @@
 // from elimination, decomposition into independent parts, inclusion and
 // exclusion over a few clauses, and case splits on an affine form.
 #include "methods.hpp"
+#include "affine_forms.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -19,15 +20,6 @@ namespace GanakInt::circuit {
 namespace {
 
 using Variables = std::vector<int>; // ascending, without repetitions
-
-// The value of a form is the XOR of its variables and its constant.
-struct Form {
-    Variables vars;
-    bool constant = false;
-    auto operator<=>(const Form &) const = default;
-};
-// A disjunction: at least one of its forms has value 1.
-using Disjunction = std::vector<Form>;
 
 struct Contradiction {};
 struct Decline {};
@@ -94,16 +86,22 @@ class Counter {
     // and the search, beyond which the remainder is not few clauses.
     static constexpr unsigned max_depth = 4096;
     static constexpr uint64_t max_nodes = 100000;
+    // Substituting a dense system can make the side clauses much wider.
+    // Count slots in all retained search levels, including the copy in the
+    // form-frequency map. Zero disables this extra bound for ordinary CNFs.
+    const size_t max_slots;
+    size_t live_slots = 0;
 
 public:
     uint64_t nodes = 0;
-    Counter(unsigned n, Budget &b) : basis(n, b), budget(b) {}
+    Counter(unsigned n, Budget &b, size_t slots = 0) : basis(n, b), budget(b), max_slots(slots) {}
     Basis &equations() { return basis; }
 
     // Models of the disjunctions within the current solution space, which
     // has the given number of free coordinates.
     mpz_class count(const std::vector<Disjunction> &in, unsigned dimensions, unsigned depth) {
         const size_t rank = basis.rank();
+        const size_t saved_slots = live_slots;
         mpz_class result;
         try {
             result = visit(in, dimensions, depth);
@@ -111,6 +109,7 @@ public:
             result = 0;
         }
         basis.undo(rank);
+        live_slots = saved_slots;
         return result;
     }
 
@@ -169,6 +168,17 @@ private:
         auto residual = propagate(in, dimensions);
         if (residual.empty())
             return mpz_class(1) << dimensions;
+
+        if (max_slots) {
+            for (const auto &d : residual)
+                for (const auto &f : d) {
+                    // Allow twice the length for the retained vector and
+                    // one more copy for the frequency map.
+                    live_slots += 32 + 3 * f.vars.size();
+                    if (live_slots > max_slots)
+                        throw Decline{};
+                }
+        }
 
         // Disjunctions over disjoint sets of free coordinates are independent.
         std::map<int, int> parent;
@@ -257,6 +267,21 @@ private:
 constexpr size_t max_parity_width = 16;
 
 } // namespace
+
+std::optional<mpz_class> count_affine_forms(unsigned n, const std::vector<Form> &equations,
+                                            const std::vector<Disjunction> &clauses,
+                                            Budget &budget) {
+    Counter counter(n, budget, 16000000);
+    try {
+        for (const Form &f : equations)
+            counter.equations().add(f);
+        return counter.count(clauses, n - unsigned(counter.equations().rank()), 0);
+    } catch (const Contradiction &) {
+        return mpz_class(0);
+    } catch (const Decline &) {
+        return {};
+    }
+}
 
 std::optional<mpz_class> count_affine(const Formula &formula, Budget &budget,
                                       std::string &detail) {

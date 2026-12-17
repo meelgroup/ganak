@@ -16,22 +16,31 @@ struct Formula {
     Clauses clauses;
 };
 
+inline mpz_class integer(uint64_t value) {
+    mpz_class out;
+    mpz_import(out.get_mpz_t(), 1, 1, sizeof(value), 0, 0, &value);
+    return out;
+}
+
 // Thrown when the budget is spent. The whole attempt is then discarded.
 struct OutOfBudget {};
 
-// A work budget, not a clock: callers charge roughly one unit per
-// elementary step, so the same input and limit always give the same
-// outcome, on any machine and under any load.
+// Every route and retry charges one shared allowance. Subtract first
+// to detect an overrun even at the largest uint64_t limit.
 class Budget {
     uint64_t limit, spent = 0;
 
 public:
     explicit Budget(uint64_t units) : limit(units) {}
+    Budget(const Budget &) = delete;
+    Budget &operator=(const Budget &) = delete;
     uint64_t used() const { return spent; }
     void charge(uint64_t units = 1) {
-        spent += units;
-        if (spent > limit)
+        if (units > limit - spent) {
+            spent = limit;
             throw OutOfBudget{};
+        }
+        spent += units;
     }
 };
 

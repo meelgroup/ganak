@@ -240,7 +240,7 @@ class Simplifier {
     // other clauses extends to exactly one model. Removing them can leave
     // more such variables, such as the inputs of an unused gate. Returns
     // the number of variables removed.
-    unsigned remove_definitions(Clauses &clauses) {
+    unsigned remove_definitions(Clauses &clauses, const Projection &protected_roots) {
         constexpr size_t max_inputs = 10, max_clauses = 64;
         std::vector<std::vector<uint32_t>> occurrences(n + 1);
         for (uint32_t i = 0; i < clauses.size(); ++i)
@@ -258,17 +258,26 @@ class Simplifier {
         while (!work.empty()) {
             const unsigned v = work.back();
             work.pop_back();
-            if (!live[v] || live[v] > max_clauses)
+            budget.charge();
+            if (!live[v] || live[v] > max_clauses || (!protected_roots.empty() && protected_roots[v]))
                 continue;
             std::vector<uint32_t> d;
             std::vector<int> inputs;
-            for (uint32_t i : occurrences[v])
+            for (uint32_t i : occurrences[v]) {
+                budget.charge();
                 if (!removed[i]) {
+                    // Rewritten clauses contain distinct variables. A single
+                    // wide clause already rules out a small truth table.
+                    if (clauses[i].size() > max_inputs + 1)
+                        break;
                     d.push_back(i);
                     for (int literal : clauses[i])
                         if (var_of(literal) != int(v))
                             inputs.push_back(var_of(literal));
                 }
+            }
+            if (d.size() != live[v])
+                continue;
             std::sort(inputs.begin(), inputs.end());
             inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
             if (inputs.size() > max_inputs || !defines(int(v), d, inputs, clauses))
@@ -333,7 +342,7 @@ class Simplifier {
 public:
     Simplifier(unsigned variables, Budget &b) : n(variables), literals(variables), budget(b) {}
 
-    Simplified run(Clauses clauses) {
+    Simplified run(Clauses clauses, Projection *visible) {
         Simplified result;
         // Each round can expose new binary clauses, but long chains of
         // rounds are rare. After the last one only propagation continues.
@@ -354,7 +363,16 @@ public:
             result.unsatisfiable = true;
             return result;
         }
-        const unsigned removed = remove_definitions(clauses);
+        // An observable gate output cannot be forgotten: some of its
+        // inputs may be hidden. Protect its whole equivalence class.
+        Projection roots;
+        if (visible) {
+            roots.resize(n + 1);
+            for (unsigned v = 1; v <= n; ++v)
+                if ((*visible)[v])
+                    roots[var_of(literals.find(int(v)))] = 1;
+        }
+        const unsigned removed = remove_definitions(clauses, roots);
         std::sort(clauses.begin(), clauses.end());
         clauses.erase(std::unique(clauses.begin(), clauses.end()), clauses.end());
         // Renumber the occurring variables densely.
@@ -367,6 +385,19 @@ public:
                     id = int(++occurring);
                 literal = literal < 0 ? -id : id;
             }
+        if (visible) {
+            visible->assign(occurring + 1, 0);
+            for (unsigned v = 1; v <= n; ++v) {
+                if (!roots[v] || literals.is_fixed_root(v))
+                    continue;
+                if (index[v])
+                    (*visible)[index[v]] = 1;
+                else
+                    ++result.free;
+            }
+            result.formula = {occurring, std::move(clauses)};
+            return result;
+        }
         unsigned open_roots = 0;
         for (unsigned v = 1; v <= n; ++v)
             open_roots += literals.is_root(v) && !literals.is_fixed_root(v);
@@ -378,8 +409,8 @@ public:
 
 } // namespace
 
-Simplified simplify(const Formula &input, Budget &budget) {
-    return Simplifier(input.n, budget).run(input.clauses);
+Simplified simplify(const Formula &input, Budget &budget, Projection *visible) {
+    return Simplifier(input.n, budget).run(input.clauses, visible);
 }
 
 std::vector<Formula> components(const Formula &formula, unsigned &unused) {

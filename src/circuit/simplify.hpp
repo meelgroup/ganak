@@ -15,7 +15,9 @@ struct Simplified {
     unsigned free = 0;
     bool unsatisfiable = false;
 };
-Simplified simplify(const Formula &input, Budget &budget);
+// With a projection, keep visible definitions, remap visible roots in place and
+// count only unused visible roots in free. Indices in the mask are one-based.
+Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr);
 
 // The connected components of a formula, each renumbered densely, ordered
 // by decreasing size. A formula is the product of its components times

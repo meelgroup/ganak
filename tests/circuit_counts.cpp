@@ -6,6 +6,9 @@
 // the cut method. Every count must be exact, and enough inputs must be
 // counted by each method.
 #include "src/circuit/count.hpp"
+#include "src/circuit/and_tables.hpp"
+#include "src/circuit/forward.hpp"
+#include "src/circuit/quadratic.hpp"
 #include "src/circuit/methods.hpp"
 #include "src/circuit/simplify.hpp"
 
@@ -17,7 +20,6 @@
 namespace gc = GanakInt::circuit;
 using gc::Clause;
 using gc::Clauses;
-// Effectively no budget: the tests check counts, not limits.
 constexpr uint64_t unlimited = uint64_t(1) << 50;
 
 namespace {
@@ -204,7 +206,7 @@ std::optional<mpz_class> circuit_only(unsigned n, const Clauses &clauses, const 
         auto r = gc::count_circuit(part, budget, detail, limits);
         if (!r)
             return {};
-        cuts += detail.find("by cut 0") == std::string::npos;
+        cuts += detail.find("by cut ") != std::string::npos && detail.find("by cut 0") == std::string::npos;
         total *= *r;
     }
     return total << unused;
@@ -244,6 +246,11 @@ unsigned simplification() {
         const mpz_class got = s.unsatisfiable ? mpz_class(0) : brute(s.formula.n, s.formula.clauses) << s.free;
         if (got != expected)
             fail("simplify", n, clauses, expected, got);
+        if (auto compact = gc::compress_and_tables(clauses, budget)) {
+            auto got_table = brute(n, *compact);
+            if (got_table != expected)
+                fail("compress truth tables", n, clauses, expected, got_table);
+        }
         unsigned unused = 0;
         mpz_class product = 1;
         if (!s.unsatisfiable) {
@@ -372,6 +379,107 @@ unsigned word_comparisons() {
     return cuts;
 }
 
+// Repeated intersections need multiplicities. Test signed conjunctions
+// sharing affine inputs, including incompatible and overlapping tests.
+unsigned affine_intersections() {
+    unsigned solved = 0;
+    for (int trial = 0; trial < 100; ++trial) {
+        Generator g;
+        for (int i = 0; i < 8; ++i)
+            g.input();
+        auto sign = [](int v) { return rnd(2) ? v : -v; };
+        auto product = [&](int a, int b) {
+            const size_t start = g.clauses.size();
+            int v = g.gate({a, b}, 0x8);
+            g.clauses.resize(start);
+            g.clauses.insert(g.clauses.end(), {{-v, a}, {-v, b}, {v, -a, -b}});
+            return v;
+        };
+        Clause terms;
+        for (int j = 0; j < 4; ++j) {
+            int a = g.gate({1 + j, 5 + j}, 0x6);
+            int b = g.gate({1 + j, 1 + (j + 1) % 4}, 0x6);
+            terms.push_back(product(sign(a), sign(b)));
+        }
+        int a = product(sign(terms[0]), sign(terms[1]));
+        int b = product(sign(terms[2]), sign(terms[3]));
+        g.constraints.push_back({sign(a), sign(b)});
+        g.constraints.push_back({sign(terms[rnd(4)]), sign(1 + rnd(8))});
+        auto cs = scramble(g.n, g.cnf());
+        gc::Budget budget(unlimited);
+        auto s = gc::simplify({g.n, cs}, budget);
+        if (s.unsatisfiable)
+            continue;
+        auto c = gc::recover_gates(s.formula, budget);
+        gc::reorient_parities(c, budget);
+        std::string detail;
+        if (auto got = gc::count_quadratic(c, budget, detail)) {
+            solved += detail.find("affine intersections") != std::string::npos;
+            *got <<= s.free;
+            auto expected = g.models();
+            if (*got != expected)
+                fail("affine intersections", g.n, cs, expected, got);
+        }
+    }
+    return solved;
+}
+
+// Each row equates the parity of products of a private word and a
+// common word to a prescribed bit. Add unrelated side clauses and one
+// blocking clause. Compare the rank path directly with leaf enumeration.
+unsigned bilinear_systems() {
+    unsigned solved = 0;
+    for (int trial = 0; trial < 120; ++trial) {
+        Generator g;
+        auto sign = [](int v) { return rnd(2) ? v : -v; };
+        for (int j = 0; j < 3; ++j)
+            g.input();
+        Clause blocked;
+        for (int i = 0; i < 2; ++i) {
+            Clause products;
+            for (int j = 1; j <= 3; ++j) {
+                const int x = sign(g.input()), y = sign(j);
+                const size_t start = g.clauses.size();
+                const int out = g.gate({x, y}, 0x8);
+                g.clauses.resize(start);
+                g.clauses.insert(g.clauses.end(), {{-out, x}, {-out, y}, {out, -x, -y}});
+                products.push_back(out);
+                blocked.push_back(sign(x));
+            }
+            if (rnd(2))
+                products.push_back(1 + rnd(3));
+            const int rhs = rnd(2);
+            for (unsigned row = 0; row < (1u << products.size()); ++row) {
+                if ((std::popcount(row) & 1) == rhs)
+                    continue;
+                Clause clause = products;
+                for (unsigned j = 0; j < clause.size(); ++j)
+                    if ((row >> j) & 1)
+                        clause[j] = -clause[j];
+                g.constraints.push_back(std::move(clause));
+            }
+        }
+        g.constraints.push_back({sign(1), sign(2)});
+        g.constraints.push_back(std::move(blocked));
+        const auto clauses = scramble(g.n, g.cnf());
+        gc::Budget budget(unlimited);
+        auto s = gc::simplify({g.n, clauses}, budget);
+        if (s.unsatisfiable)
+            continue;
+        auto c = gc::recover_gates(s.formula, budget);
+        gc::reorient_parities(c, budget);
+        std::string detail;
+        if (auto got = gc::count_quadratic(c, budget, detail)) {
+            ++solved;
+            *got <<= s.free;
+            auto expected = g.models();
+            if (*got != expected)
+                fail("bilinear", g.n, clauses, expected, got);
+        }
+    }
+    return solved;
+}
+
 void random_cnfs() {
     for (int t = 0; t < 400; ++t) {
         const unsigned n = 4 + rnd(12);
@@ -386,6 +494,90 @@ void random_cnfs() {
         if (r && *r != brute(n, clauses))
             fail("random CNF", n, clauses, brute(n, clauses), r);
     }
+}
+
+// Several potential definitions share clauses of the exactly-one relation.
+// Any proof left unused must still be checked in the residual formula.
+void forward_circuits() {
+    auto check = [](unsigned n, const Clauses &clauses, const mpz_class &expected) {
+        for (int i = 0; i < 8; ++i) {
+            const auto cnf = scramble(n, clauses);
+            gc::Budget budget(unlimited);
+            std::string detail;
+            auto got = gc::count_forward({n, cnf}, budget, detail);
+            if (!got || *got != expected)
+                fail("forward", n, cnf, expected, got);
+        }
+    };
+    const Clauses mixed{{1, 2, 3}, {-1, -2}, {-1, -3}, {-2, -3}, {1, 3, -4},
+                        {1, -3, 4}, {-1, 3, 4}, {-1, -3, -4}, {4, 5}};
+    check(5, mixed, brute(5, mixed));
+
+    // The pinned conjunction excludes just the all-true assignment. Most
+    // prefixes make its output constant, freeing every remaining input.
+    Clauses chain;
+    int n = 27, root = 1;
+    for (int j = 0; j < 27; ++j) {
+        const int x = 1 + (j + 1) % 27, out = ++n;
+        chain.insert(chain.end(), {{-out, root}, {-out, x}, {out, -root, -x}});
+        root = out;
+    }
+    chain.push_back({-root});
+    check(n, chain, (mpz_class(1) << 27) - 1);
+}
+
+// Pin one input and three outputs. Both crossing clauses share a guard
+// over X. Only two of 64 X assignments falsify it and need enumeration.
+void conditioned_cuts() {
+    Generator g;
+    for (int i = 0; i < 13; ++i)
+        g.input();
+    auto disjunction = [&](Clause args) {
+        const auto start = g.clauses.size();
+        const int out = g.gate(args, ~uint64_t(1));
+        g.clauses.resize(start);
+        for (int x : args)
+            g.clauses.push_back({out, -x});
+        args.push_back(-out);
+        g.clauses.push_back(std::move(args));
+        return out;
+    };
+    int guard = disjunction({1, 2, -13});
+    for (int x = 3; x <= 5; ++x)
+        guard = disjunction({guard, x});
+    const int u = disjunction({1, 6});
+    const int v = disjunction({disjunction({7, 8}), 9});
+    const int w = disjunction({10, 11, 12});
+    const int a = disjunction({guard, u, v});
+    const int b = disjunction({guard, 6, w});
+    const int y = disjunction({7, 8, 9, 10, 11, 12});
+    g.constraints = {{13}, {a}, {b}, {y}};
+    const auto expected = g.models();
+    gc::CircuitLimits limits;
+    limits.bdd_nodes = 192; // initial BDD limit of 12 forces a cut
+    limits.enumerated = 2;
+    for (int i = 0; i < 16; ++i) {
+        const auto cnf = scramble(g.n, g.cnf());
+        gc::Budget budget(unlimited);
+        std::string detail;
+        auto got = gc::count_conditioned({g.n, cnf}, budget, detail, limits);
+        if (!got || *got != expected || detail.find("balanced cuts 1") == std::string::npos)
+            fail("conditioned cut", g.n, cnf, expected, got);
+    }
+
+    // Pin 6 and 7, leaving independent disjunctions (2 | 4) and (3 | 5).
+    // Only the two unused outputs 8 and 9 read 1. Its fanout should not
+    // cause the XOR of 1, 2 and 3 to connect the two components.
+    const Clauses unused{{1, 2, -3}, {1, -2, 3}, {-1, 2, 3}, {-1, -2, -3},
+                         {-6, 2, 4}, {6, -2}, {6, -4}, {6},
+                         {-7, 3, 5}, {7, -3}, {7, -5}, {7},
+                         {-8, 1, 4}, {8, -1}, {8, -4},
+                         {-9, 1, 5}, {9, -1}, {9, -5}};
+    gc::Budget budget(unlimited);
+    std::string detail;
+    auto got = gc::count_conditioned({9, unused}, budget, detail);
+    if (!got || *got != 9 || detail.find("BDD 2") == std::string::npos)
+        fail("unused parity output", 9, unused, 9, got);
 }
 
 // Deeper than the stack: a chain of 100000 alternating AND and OR gates.
@@ -403,19 +595,67 @@ void deep_chain() {
         fail("deep chain", g.n, {}, g.models(), r);
 }
 
+void input_guards() {
+    std::string detail;
+    auto limit = gc::default_work_limit;
+    gc::Projection bad_mask{0, 1};
+    if (gc::count_cnf(2, {{3}}, limit, detail) ||
+        gc::count_cnf(2, {{0}}, limit, detail) ||
+        gc::count_cnf(2, {{1}}, limit, detail, &bad_mask) ||
+        gc::count_cnf(2, {{1}}, 0, detail))
+        ++failures;
+    // Check an exact work boundary. The last charged operation must
+    // succeed at the measured allowance and fail one unit below it.
+    const Clauses parity{{1, 2, 3}, {-1, -2, 3}, {-1, 2, -3}, {1, -2, -3}};
+    const gc::Projection visible{0, 1, 0, 1};
+    for (const gc::Projection *mask : {static_cast<const gc::Projection *>(nullptr), &visible}) {
+        uint64_t used = 0, repeated = 0;
+        auto exact = gc::count_cnf(3, parity, limit, detail, mask, &used);
+        if (!exact || *exact != 4 || !used ||
+            gc::count_cnf(3, parity, used - 1, detail, mask) ||
+            gc::count_cnf(3, parity, used, detail, mask, &repeated) != exact || repeated != used)
+            ++failures;
+    }
+    gc::Budget tiny(5);
+    tiny.charge(5);
+    try {
+        tiny.charge(UINT64_MAX);
+        ++failures;
+    } catch (const gc::OutOfBudget &) {
+        if (tiny.used() != 5)
+            ++failures;
+    }
+    // Visiting each variable of one large clause must not repeatedly
+    // sort the entire set of its neighbours for gate recognition.
+    gc::Budget budget(limit);
+    Clause wide;
+    for (int v = 1; v <= 50000; ++v)
+        wide.push_back(v);
+    auto s = gc::simplify({50000, {wide}}, budget);
+    if (s.unsatisfiable || s.free || s.formula.n != 50000 || s.formula.clauses.size() != 1)
+        ++failures;
+}
+
 } // namespace
 
 int main() {
+    input_guards();
     const unsigned simplified = simplification();
     const unsigned parity = parity_systems();
     const unsigned circuits = random_circuits();
     const unsigned cuts = word_comparisons();
+    const unsigned bilinear = bilinear_systems();
+    std::printf("bilinear systems counted %u\n", bilinear);
     random_cnfs();
     deep_chain();
     std::printf("circuit counts: %d failures; %u simplifications checked, %u parity systems, "
                 "%u circuits counted, %u components by cut\n",
                 failures, simplified, parity, circuits, cuts);
-    if (parity < 100 || circuits < 1000 || cuts < 100) {
+    const unsigned intersections = affine_intersections();
+    forward_circuits();
+    conditioned_cuts();
+    std::printf("affine intersections counted %u\n", intersections);
+    if (intersections < 20 || bilinear < 20 || parity < 100 || circuits < 1000 || cuts < 100) {
         std::printf("FAIL: too little coverage\n");
         return 1;
     }

@@ -34,7 +34,6 @@ inline int take(Word &mask) {
 
 struct Budget {
     Deadline end;
-    std::optional<uint64_t> node_limit;
     unsigned work = 0;
 
     void check() const {
@@ -51,11 +50,6 @@ struct Budget {
     }
 
     void visit(uint64_t &nodes) {
-        if (node_limit) {
-            if (*node_limit == 0)
-                throw BudgetExceeded{};
-            --*node_limit;
-        }
         if ((++nodes & 255) == 0)
             check();
     }

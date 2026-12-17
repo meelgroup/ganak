@@ -2,7 +2,6 @@
 #pragma once
 
 #include <chrono>
-#include <cstdint>
 #include <gmpxx.h>
 #include <optional>
 #include <string>
@@ -29,6 +28,6 @@ Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::st
 
 // The coloring decoder has already proved that Boolean assignments
 // correspond bijectively to labelled colorings of this graph.
-Result count_coloring(const color::Coloring &coloring, std::optional<uint64_t> node_limit);
+Result count_coloring(const color::Coloring &coloring, Deadline deadline);
 
 } // namespace GanakInt::finite_domain

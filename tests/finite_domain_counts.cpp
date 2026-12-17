@@ -121,13 +121,13 @@ void coloring() {
             }
         };
         visit(visit, 0);
-        const auto answer = fd::count_coloring(g, 100000);
+        const auto answer = fd::count_coloring(g, fd::Deadline::max());
         check(answer && *answer == expected, "color table disagrees with labelled enumeration");
     }
     Coloring independent{GanakInt::color::Graph(200), 4};
     const mpz_class expected = mpz_class(1) << 400;
-    check(fd::count_coloring(independent, 100000) == expected, "wide coloring count was narrowed");
-    check(!fd::count_coloring(independent, 0), "zero node allowance returned a count");
+    check(fd::count_coloring(independent, fd::Deadline::max()) == expected, "wide coloring count was narrowed");
+    check(!fd::count_coloring(independent, fd::Deadline::min()), "expired deadline returned a count");
 }
 
 } // namespace

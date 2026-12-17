@@ -150,10 +150,8 @@ int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
 int color_cnt = 1;
-int finite_ms = 0;
+int finite_ms = 60000;
 int color_precolored = 0;
-uint64_t color_nodes = 250000;
-uint64_t color_dom_nodes = 180000000;
 int placement_cnt = 1;
 uint64_t placement_budget = 30000000000;
 uint64_t placement_max_domain = 200000;
@@ -409,9 +407,7 @@ void add_ganak_options()
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
     add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
-    add_arg("--colornodes", color_nodes, "Coloring search node allowance for inputs without a precolored triangle");
-    add_arg("--colordomnodes", color_dom_nodes, "Additional node allowance for 4/5-color graphs of up to 192 vertices, 0 = unlimited");
-    add_arg("--finite-ms", finite_ms, "Root finite-domain counting budget in milliseconds (0 disables)");
+    add_arg("--finitems", finite_ms, "Time budget in milliseconds for counting a recognized coloring or finite-domain input directly, 0 = off. Over budget: fall back to normal counting");
     add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
     add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
     add_arg("--placementdomain", placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
@@ -1195,20 +1191,16 @@ int main(int argc, char *argv[]) try {
   const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
       && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+  const auto finite_budget = std::chrono::milliseconds(finite_ms);
+  bool decoded_coloring = false;
   if (color_cnt && whole_unweighted_cnf) {
     if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
+      decoded_coloring = true;
       const double t = cpu_time();
       if (!g->fixed_triangle.empty()) verb_print(1, "[color] recognized precolored triangle");
       uint64_t edges = 0;
       for (const auto& e : g->edges) edges += e.size();
-      std::optional<uint64_t> node_limit = g->fixed_triangle.empty() ? color_nodes : 0;
-      if ((g->colors == 4 || g->colors == 5) && g->edges.size() <= 192) {
-        if (color_dom_nodes)
-          *node_limit += std::min(color_dom_nodes, UINT64_MAX - *node_limit);
-        else
-          node_limit.reset();
-      }
-      auto c = GanakInt::finite_domain::count_coloring(*g, node_limit);
+      auto c = GanakInt::finite_domain::count_coloring(*g, std::chrono::steady_clock::now() + finite_budget);
       verb_print(1, "[color] input is a " << g->colors << "-coloring of "
         << g->edges.size() << " vertices, " << edges/2 << " edges: "
         << (c ? "counted" : "over budget, counting normally") << " T: " << (cpu_time()-t));
@@ -1279,11 +1271,12 @@ int main(int argc, char *argv[]) try {
     }
   }
 
-  if (finite_ms > 0 && whole_unweighted_cnf && !cnf.get_num_quant_blocks()
+  // A decoded coloring already ran the same search on the same graph.
+  if (finite_ms > 0 && !decoded_coloring && whole_unweighted_cnf && !cnf.get_num_quant_blocks()
       && !cnf.get_num_no_touch()) {
     namespace fd = GanakInt::finite_domain;
     const auto& clauses = cnf.get_clauses();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(finite_ms);
+    const auto deadline = std::chrono::steady_clock::now() + finite_budget;
     std::string detail;
     std::optional<mpz_class> answer;
     if (cnf.nVars() <= fd::max_input_variables && clauses.size() <= fd::max_input_clauses) {

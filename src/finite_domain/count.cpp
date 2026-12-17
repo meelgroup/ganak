@@ -375,7 +375,7 @@ std::vector<uint32_t> find_anchor(const color::Coloring &coloring) {
 
 Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::string &detail) {
     detail.clear();
-    Budget budget{deadline, std::nullopt};
+    Budget budget{deadline};
     try {
         budget.check();
         normalize(variables, clauses, budget);
@@ -402,11 +402,10 @@ Result count_cnf(unsigned variables, Clauses clauses, Deadline deadline, std::st
     return {};
 }
 
-Result count_coloring(const color::Coloring &coloring, std::optional<uint64_t> node_limit) {
-    Budget budget{Deadline::max(), node_limit};
+Result count_coloring(const color::Coloring &coloring, Deadline deadline) {
+    Budget budget{deadline};
     try {
-        if (node_limit && *node_limit == 0)
-            return {};
+        budget.check();
         if (coloring.colors == 0)
             return mpz_class(0);
         require(coloring.colors <= 8 && coloring.edges.size() <= max_domains);

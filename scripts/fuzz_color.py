@@ -95,8 +95,7 @@ def one(args):
     with open(fname, "w") as f:
         f.write(f"p cnf {n} {len(cls)}\n")
         for c in cls: f.write(" ".join(map(str, c)) + " 0\n")
-    opts = ["--colorcnt", "1", "--colornodes", str(rng.choice([0, 10, 1000, 250000])),
-            "--colordomnodes", str(rng.choice([0, 0, 5, 1000, 100000]))]
+    opts = ["--colorcnt", "1", "--finitems", str(rng.choice([0, 1, 60000]))]
     got, info, out = run(ganak, opts, fname, timeout)
     ref, _, _ = run(ganak, ["--colorcnt", "0"], fname, timeout)
     msg = None

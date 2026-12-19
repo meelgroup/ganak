@@ -58,6 +58,7 @@ THE SOFTWARE.
 #include "placement_count.hpp"
 #include "grouped_sweep.hpp"
 #include "selector_sweep.hpp"
+#include "coverage/count.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
 
@@ -150,6 +151,7 @@ int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
 uint64_t finite_work = 100000000000;
+uint64_t coverage_work = GanakInt::coverage::default_work;
 uint64_t circuit_work = GanakInt::circuit::default_work_limit;
 int placement_cnt = 1;
 uint64_t placement_budget = 30000000000;
@@ -405,6 +407,7 @@ void add_ganak_options()
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--finitework", finite_work, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
+    add_arg("--coveragework", coverage_work, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--circuitwork", circuit_work, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
     add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
     add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
@@ -1279,35 +1282,48 @@ int main(int argc, char *argv[]) try {
   const bool projected_cnf = mode == 0 && !cnf.get_weighted() && cnf.get_projected()
       && cnf.get_red_clauses().empty() && conf.compile_fname.empty() && debug_arjun_cnf.empty()
       && !cnf.get_num_quant_blocks() && !cnf.get_num_no_touch();
-  if (circuit_work > 0 && (whole_unweighted_cnf || projected_cnf)
-      && GanakInt::circuit::within_limits(cnf.nVars(), cnf.get_clauses())) {
-    const double t = cpu_time();
-    std::string detail;
+  // Both attempts read the same signed DIMACS rows. Convert only once,
+  // and only if a root counter accepts the input dimensions.
+  const bool try_circuit = circuit_work && (whole_unweighted_cnf || projected_cnf);
+  const bool try_coverage = coverage_work && conf.grouped_sweep && whole_unweighted_cnf
+      && cnf.nVars() <= GanakInt::coverage::max_variables
+      && cnf.get_clauses().size() <= GanakInt::coverage::max_clauses;
+  if ((try_circuit || try_coverage) && GanakInt::circuit::within_limits(cnf.nVars(), cnf.get_clauses())) {
     std::optional<mpz_class> answer;
-    uint64_t work_used = 0;
     try {
-      GanakInt::circuit::Projection visible;
-      if (projected_cnf) {
-        visible.resize(cnf.nVars() + 1);
-        for (auto v : cnf.get_sampl_vars()) visible[v + 1] = 1;
-      }
       GanakInt::circuit::Clauses rows;
       rows.reserve(cnf.get_clauses().size());
       for (const auto& clause : cnf.get_clauses()) {
         auto& row = rows.emplace_back();
+        row.reserve(clause.size());
         for (const auto lit : clause) row.push_back((lit.sign() ? -1 : 1) * int(lit.var() + 1));
       }
-      answer = GanakInt::circuit::count_cnf(cnf.nVars(), rows,
-          circuit_work, detail,
-          projected_cnf ? &visible : nullptr, &work_used);
+      std::string detail;
+      if (try_circuit) {
+        const double t = cpu_time();
+        uint64_t work_used = 0;
+        GanakInt::circuit::Projection visible;
+        if (projected_cnf) {
+          visible.resize(cnf.nVars() + 1);
+          for (auto v : cnf.get_sampl_vars()) visible[v + 1] = 1;
+        }
+        answer = GanakInt::circuit::count_cnf(cnf.nVars(), rows, circuit_work, detail,
+            projected_cnf ? &visible : nullptr, &work_used);
+        verb_print((answer ? 1 : 2), "[circuit] " << (answer ? "counted " : "declined ")
+            << detail << " | work " << work_used << " T: " << (cpu_time() - t));
+      }
+      if (!answer && try_coverage) {
+        const double t = cpu_time();
+        answer = GanakInt::coverage::count(cnf.nVars(), rows, coverage_work, detail);
+        verb_print((answer ? 1 : 2), "[coverage] " << (answer ? "counted " : "declined ")
+            << detail << " T: " << (cpu_time() - t));
+      }
     } catch (const std::bad_alloc&) {}
     if (answer) {
-      verb_print(1, "[circuit] counted " << detail << " | work " << work_used << " T: " << (cpu_time() - t));
       Ganak counter(conf, fg);
       run_weighted_counter(counter, cnf, start_time, &*answer);
       return 0;
     }
-    verb_print(2, "[circuit] declined " << detail << " | work " << work_used << " T: " << (cpu_time() - t));
   }
 
   vector<vector<CMSat::Lit>> compile_orig_cls;

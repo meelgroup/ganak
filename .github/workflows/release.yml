@@ -45,8 +45,10 @@ jobs:
       with:
         python-version: '3.10'
 
+    # Intel macOS can spend hours building ccache's dependencies from source.
     - name: Setup ccache
-      if: "!contains(matrix.os, 'windows')"
+      id: ccache
+      if: runner.os != 'Windows' && matrix.os != 'macos-15-intel'
       uses: hendrikmuhs/ccache-action@v1.2
       with:
         key: ${{ matrix.os }}-${{ matrix.build_type }}
@@ -58,7 +60,7 @@ jobs:
 
     - name: Install gmp for Mac
       if: contains(matrix.os, 'macos')
-      run: brew install gmp
+      run: HOMEBREW_NO_INSTALL_UPGRADE=1 brew install gmp
 
     - name: Install zlib for Mac static
       if: contains(matrix.os, 'macos')
@@ -73,7 +75,7 @@ jobs:
 
     - name: Install mpfr for Mac
       if: contains(matrix.os, 'macos')
-      run: brew install mpfr
+      run: HOMEBREW_NO_INSTALL_UPGRADE=1 brew install mpfr
 
     - name: Install flint
       if: "!contains(matrix.os, 'windows')"
@@ -105,8 +107,8 @@ jobs:
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
         -DBUILD_SHARED_LIBS=OFF \
         -DENABLE_TESTING=OFF \
-        -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+        -DCMAKE_C_COMPILER_LAUNCHER=${{ steps.ccache.outcome == 'success' && 'ccache' || '' }} \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=${{ steps.ccache.outcome == 'success' && 'ccache' || '' }} \
         -S ..
         cmake --build . --config ${{ matrix.build_type }} -v
 
@@ -140,6 +142,7 @@ jobs:
       if: contains(matrix.os, 'windows')
       shell: msys2 {0}
       run: |
+        bash project/scripts/windows_runtime.sh project/build
         EXE=./project/build/ganak.exe
         echo "Running: $EXE --version"
         $EXE --version
@@ -194,7 +197,7 @@ jobs:
         TAG="${TAG//\//-}"
         ARCHIVE="ganak-${TAG}-windows-x86_64.zip"
         cd project/build
-        zip -r "../../${ARCHIVE}" ganak.exe bdnnf.exe ganak-model.exe lib include
+        zip -r "../../${ARCHIVE}" ganak.exe bdnnf.exe ganak-model.exe *.dll lib include
         cd ../..
         echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
 

@@ -15,10 +15,10 @@ namespace {
 using circuit::Budget;
 using circuit::Clause;
 using circuit::Clauses;
+using circuit::Formula;
 using circuit::Projection;
 using circuit::var_of;
 using Scope = std::vector<unsigned>;
-using Prices = std::vector<std::array<Price, 2>>;
 
 struct Unsupported {};
 void require(bool condition) {
@@ -36,6 +36,11 @@ struct Gaussian {
 
     bool operator==(const Gaussian &) const = default;
     uint64_t length() const { return std::max(bits(real), bits(imag)); }
+    void add(const Gaussian &b) {
+        real += b.real;
+        imag += b.imag;
+    }
+
     void multiply(const Gaussian &b) {
         if (b.imag == 0) {
             if (b.real != 1) {
@@ -102,18 +107,6 @@ struct Scaled {
     }
 };
 
-// Keep support separately through every sum and every product. In
-// particular, no test of a Gaussian value doubles as a SAT test.
-struct Cell {
-    Gaussian mass;
-    bool possible = false;
-    void add(const Gaussian &z) {
-        possible = true;
-        mass.real += z.real;
-        mass.imag += z.imag;
-    }
-};
-
 // Propagate before measuring width. Keep each fixed literal as a unit so
 // its price is paid exactly once, including if its price is zero.
 bool propagate(unsigned n, Clauses &rows, Budget &budget) {
@@ -170,32 +163,23 @@ bool propagate(unsigned n, Clauses &rows, Budget &budget) {
     return true;
 }
 
-Clauses normalize(unsigned n, const Clauses &input, Budget &budget) {
-    Clauses rows;
-    rows.reserve(input.size());
+Formula normalize(unsigned n, const Clauses &input, Budget &budget) {
+    Formula f{n, {}};
+    f.clauses.reserve(input.size());
     std::vector<int> seen(n + 1);
     size_t terms = 0;
     for (const auto &c : input) {
         require(c.size() <= max_literals - terms);
         terms += c.size();
         budget.charge(1 + 3 * c.size());
-        Clause row;
-        bool tautology = false;
-        for (int x : c) {
+        for (int x : c)
             require(x && x >= -int(n) && x <= int(n));
-            int &literal = seen[var_of(x)];
-            if (!literal)
-                row.push_back(x);
-            else if (literal == -x)
-                tautology = true;
-            literal = x;
-        }
-        for (int x : row)
-            seen[var_of(x)] = 0;
-        if (!tautology)
-            rows.push_back(std::move(row));
+        // Preserve the order of the inputs in each later OR chain.
+        auto &row = f.clauses.emplace_back(c);
+        if (!circuit::normalize_clause(row, seen, false))
+            f.clauses.pop_back();
     }
-    return rows;
+    return f;
 }
 
 // The induced graph records the scope left by each elimination. A visible
@@ -302,8 +286,23 @@ class Elimination {
 
     struct Table {
         Scope vars;
-        std::vector<Cell> values;
-        uint64_t length = 1, bytes = 0;
+        // A hidden bucket only has support. Its existential witnesses
+        // never contribute weight. Visible buckets need both arrays since
+        // even a zero mass can have a witness.
+        std::vector<uint8_t> support;
+        std::vector<Gaussian> mass;
+        uint64_t length = 0, bytes = 0;
+
+        bool apply(unsigned row, Gaussian &product) const {
+            unsigned index = 0;
+            for (unsigned j = 0; j < vars.size(); ++j)
+                index |= ((row >> vars[j]) & 1u) << j;
+            if (!support[index])
+                return false;
+            if (!mass.empty())
+                product.multiply(mass[index]);
+            return true;
+        }
     };
     struct Bucket {
         Clauses local;
@@ -323,20 +322,25 @@ class Elimination {
             length = std::max(weights.pairs[v][0].length(), weights.pairs[v][1].length());
         uint64_t cost = 12 + bucket.local.size();
         for (const auto &t : bucket.incoming) {
-            cost += 2 + t.vars.size() + 4 * words(length) * words(t.length);
-            length += t.length + 1;
+            cost += 2 + t.vars.size();
+            if (!t.mass.empty()) {
+                cost += 4 * words(length) * words(t.length);
+                length += t.length + 1;
+            }
         }
-        out.length = visible[v] ? length + 1 : 1;
+        out.length = visible[v] ? length + 1 : 0;
         // Fixed accounting independent of architecture and allocator.
-        out.bytes = cells * (128 + 16 * words(out.length));
+        out.bytes = cells * (visible[v] ? 128 + 16 * words(out.length) : 1);
         require(live + out.bytes <= max_bytes);
         cost += words(out.length);
         require(cost <= budget.remaining() / (2 * cells));
         budget.charge(2 * cells * cost);
-        out.values.resize(cells);
+        out.support.resize(cells);
+        if (visible[v])
+            out.mass.resize(cells);
     }
 
-    Cell evaluate() {
+    Answer evaluate() {
         std::vector<Bucket> buckets(visible.size());
         for (auto &row : clauses) {
             int x = *std::min_element(row.begin(), row.end(), [&](int a, int b) {
@@ -344,7 +348,7 @@ class Elimination {
             });
             buckets[var_of(x)].local.push_back(std::move(row));
         }
-        Cell answer{{1, 0}, true};
+        Gaussian answer{1, 0};
         uint64_t live = 0;
         Scope slots(visible.size());
         for (unsigned v : order) {
@@ -371,47 +375,34 @@ class Elimination {
                 for (auto &x : t.vars)
                     x = slots[x];
             }
-            for (unsigned m = 0; m < out.values.size(); ++m) {
-                auto &cell = out.values[m];
+            for (unsigned m = 0; m < out.support.size(); ++m) {
                 for (unsigned b = 0; b < 2; ++b) {
                     const unsigned row = 2 * m + b;
                     if (std::any_of(exclusions.begin(), exclusions.end(), [&](Exclusion e) {
                             return (row & e.mask) == e.forbidden;
                         }))
                         continue;
-                    Gaussian value{1, 0};
-                    if (v < weights.pairs.size())
-                        value = weights.pairs[v][b];
-                    bool valid = true;
-                    for (const auto &t : bucket.incoming) {
-                        unsigned i = 0;
-                        for (unsigned j = 0; j < t.vars.size(); ++j)
-                            i |= ((row >> t.vars[j]) & 1u) << j;
-                        const Cell &child = t.values[i];
-                        if (!child.possible) {
-                            valid = false;
-                            break;
-                        }
-                        if (visible[v])
-                            value.multiply(child.mass);
-                    }
-                    if (!valid)
+                    Gaussian value;
+                    if (visible[v])
+                        value = v < weights.pairs.size() ? weights.pairs[v][b] : Gaussian{1, 0};
+                    if (!std::all_of(bucket.incoming.begin(), bucket.incoming.end(),
+                                     [&](const Table &t) { return t.apply(row, value); }))
                         continue;
-                    if (visible[v]) {
-                        cell.add(value);
-                    } else {
-                        cell = {{1, 0}, true};
+                    out.support[m] = true;
+                    if (!visible[v])
                         break;
-                    }
+                    out.mass[m].add(value);
                 }
             }
             bucket = {};
             if (out.vars.empty()) {
-                const auto &scalar = out.values.front();
-                if (!scalar.possible)
+                if (!out.support.front())
                     return {};
-                budget.charge(words(answer.mass.length()) * words(scalar.mass.length()));
-                answer.mass.multiply(scalar.mass);
+                if (visible[v]) {
+                    const auto &scalar = out.mass.front();
+                    budget.charge(words(answer.length()) * words(scalar.length()));
+                    answer.multiply(scalar);
+                }
             } else {
                 const auto next = *std::min_element(out.vars.begin(), out.vars.end(), [&](unsigned a, unsigned b) {
                     return rank[a] < rank[b];
@@ -420,49 +411,51 @@ class Elimination {
                 buckets[next].incoming.push_back(std::move(out));
             }
         }
-        return answer;
+        return weights.finish(answer, true);
     }
 
 public:
     Elimination(Budget &work, const Scaled &weights_, const Projection &mask)
         : budget(work), weights(weights_), visible(mask), neighbors(mask.size()) {}
 
-    Answer run(const Clauses &rows, std::string &detail) {
+    std::optional<Answer> run(const Clauses &rows, std::string &detail) try {
         encode(rows);
         plan();
         auto result = evaluate();
         detail = "priced width=" + std::to_string(width) + " auxiliaries=" +
                  std::to_string(visible.size() - weights.pairs.size());
-        return weights.finish(result.mass, result.possible);
+        return result;
+    } catch (const Unsupported &) {
+        return {};
     }
 };
+
+// These are optional retries. Cap each circuit call as well as the
+// total work, including any failed attempts.
+constexpr uint64_t circuit_work = 8'000'000;
 
 // A chain of existential gate definitions can put all the primary inputs
 // into a single bucket. Recover exact definitions in topological order.
 // If the inputs are uniquely determined by the projection, so is the
 // output. Counting this output with unit prices preserves each tuple.
-std::optional<Projection> functional(const Clauses &rows, const Projection &visible, Budget &budget) {
-    const unsigned n = unsigned(visible.size() - 1);
-    if (n > 8192 || rows.size() > 50000 || std::find(visible.begin() + 1, visible.end(), 0) == visible.end())
+std::optional<Projection> functional(const Formula &f, const Projection &visible, Budget &budget) {
+    if (std::find(visible.begin() + 1, visible.end(), 0) == visible.end())
         return {};
-    Budget attempt(std::min<uint64_t>(budget.remaining(), 8'000'000));
     try {
-        attempt.charge(n);
-        for (const auto &row : rows)
-            attempt.charge(1 + row.size());
-        const circuit::Formula f{n, rows};
-        const auto gates = circuit::recover_gates(f, attempt);
         auto extended = visible;
-        for (const auto &g : gates.gates) {
-            attempt.charge(1 + g.inputs.size());
-            if (std::all_of(g.inputs.begin(), g.inputs.end(), [&](int v) { return extended[v]; }))
-                extended[g.output] = 1;
-        }
-        budget.charge(attempt.used());
+        budget.limited(circuit_work, [&](Budget &trial) {
+            trial.charge(f.n);
+            const auto gates = circuit::recover_gates(f, trial);
+            for (const auto &g : gates.gates) {
+                trial.charge(1 + g.inputs.size());
+                if (std::all_of(g.inputs.begin(), g.inputs.end(), [&](int v) { return extended[v]; }))
+                    extended[g.output] = 1;
+            }
+        });
         if (extended != visible)
             return extended;
     } catch (const circuit::OutOfBudget &) {
-        budget.charge(attempt.used());
+        // The cheaper sparse retry can use any remaining parent budget.
     }
     return {};
 }
@@ -474,29 +467,29 @@ std::optional<Projection> functional(const Clauses &rows, const Projection &visi
 Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights, Budget &budget,
                  std::string &detail) {
     const unsigned n = unsigned(visible.size() - 1);
-    require(n && n <= 8192 && rows.size() <= 50000);
-    Scope pins;
-    bool projected = false;
-    budget.charge(n);
-    for (unsigned v = 1; v <= n; ++v) {
-        if (!visible[v])
-            projected = true;
-        else if (weights.pairs[v][0] != weights.pairs[v][1]) {
-            require(pins.size() < 4);
-            pins.push_back(v);
-        }
-    }
-
     auto pay_product = [&](Gaussian &a, const Gaussian &b) {
         budget.charge(1 + 4 * words(a.length()) * words(b.length()));
         a.multiply(b);
     };
     Gaussian common{1, 0};
-    for (unsigned v = 1; v <= n; ++v)
-        if (visible[v] && weights.pairs[v][0] == weights.pairs[v][1])
-            pay_product(common, weights.pairs[v][0]);
+    Scope pins;
+    bool projected = false;
+    budget.charge(n);
+    for (unsigned v = 1; v <= n; ++v) {
+        const auto &pair = weights.pairs[v];
+        if (!visible[v]) {
+            projected = true;
+        } else if (pair[0] == pair[1]) {
+            pay_product(common, pair[0]);
+        } else {
+            require(pins.size() < 4);
+            pins.push_back(v);
+        }
+    }
+
     const size_t base = rows.size();
-    Cell answer;
+    Gaussian total;
+    bool feasible = false;
     for (unsigned m = 0; m < (1u << pins.size()); ++m) {
         rows.resize(base);
         Gaussian value = common;
@@ -506,18 +499,18 @@ Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights
             pay_product(value, weights.pairs[v][b]);
         }
         std::string method;
-        uint64_t used = 0;
-        const auto cap = std::min<uint64_t>(budget.remaining(), 8'000'000);
-        auto count = circuit::count_cnf(n, rows, cap, method, projected ? &visible : nullptr, &used);
-        budget.charge(used);
+        auto count = budget.limited(circuit_work, [&](Budget &trial) {
+            return circuit::count_cnf(n, rows, trial, method, projected ? &visible : nullptr);
+        });
         require(count.has_value());
         if (*count != 0) {
             pay_product(value, {*count, 0});
-            answer.add(value);
+            feasible = true;
+            total.add(value);
         }
     }
     detail = "priced asymmetric pins=" + std::to_string(pins.size());
-    return weights.finish(answer.mass, answer.possible);
+    return weights.finish(total, feasible);
 }
 } // namespace
 
@@ -529,27 +522,26 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         return {};
     try {
         budget.charge(1 + n + input.size());
-        auto rows = normalize(n, input, budget);
+        auto f = normalize(n, input, budget);
         Scaled weights(visible, prices, budget);
-        if (std::any_of(rows.begin(), rows.end(), [](const Clause &c) { return c.empty(); }) ||
-            !propagate(n, rows, budget)) {
+        if (std::any_of(f.clauses.begin(), f.clauses.end(), [](const Clause &c) { return c.empty(); }) ||
+            !propagate(n, f.clauses, budget)) {
             detail = "priced contradiction";
             return Answer{{0, 0}, false};
         }
-        try {
-            return Elimination(budget, weights, visible).run(rows, detail);
-        } catch (const Unsupported &) {
-            if (auto mask = functional(rows, visible, budget)) {
-                try {
-                    auto answer = Elimination(budget, weights, *mask).run(rows, detail);
-                    detail += " functional extension";
-                    return answer;
-                } catch (const Unsupported &) {
-                    // The original mask still admits sparse conditioning.
-                }
+        auto eliminate = [&](const Projection &mask) {
+            return Elimination(budget, weights, mask).run(f.clauses, detail);
+        };
+        if (auto answer = eliminate(visible))
+            return answer;
+        require(n && n <= 8192 && f.clauses.size() <= 50000);
+        if (auto extended = functional(f, visible, budget)) {
+            if (auto answer = eliminate(*extended)) {
+                detail += " functional extension";
+                return answer;
             }
-            return condition(rows, visible, weights, budget, detail);
         }
+        return condition(f.clauses, visible, weights, budget, detail);
     } catch (const Unsupported &) {
         detail = "priced unsupported";
     } catch (const circuit::OutOfBudget &) {

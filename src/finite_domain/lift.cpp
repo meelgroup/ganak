@@ -27,7 +27,7 @@ struct Probe {
     // Total propagation work over all proposals, independent of the clock.
     static constexpr unsigned max_work = 12000000;
     void charge(unsigned n = 1) {
-        budget.tick(n);
+        budget.charge(n);
         require((work += n) <= max_work);
     }
     Probe(int nv, const Clauses &cs, Budget &c)
@@ -37,11 +37,11 @@ struct Probe {
             if (row.size() == 3) {
                 for (int x : row)
                     in_triple[slot(-x)] = true;
-                budget.tick();
+                budget.charge();
             }
         for (int j = 0; j < int(cs.size()); ++j) {
             const auto &row = cs[j];
-            budget.tick(unsigned(row.size()));
+            budget.charge(unsigned(row.size()));
             if (row.size() == 2) {
                 implications[slot(-row[0])].push_back(row[1]);
                 implications[slot(-row[1])].push_back(row[0]);
@@ -188,7 +188,7 @@ struct Factor {
         return {p.id, mask};
     }
     void compile(Residual &r) {
-        budget.tick(unsigned(r.size() * 64));
+        budget.charge(unsigned(r.size() * 64));
         // Unary restrictions may have shrunk domains since recording r.
         for (auto &t : r)
             if (!(t.fail &= g.domain[t.u]))
@@ -281,7 +281,7 @@ class Lifter {
             Row todo{root}, endpoints;
             seen[root] = true;
             for (size_t j = 0; j < todo.size(); ++j) {
-                budget.tick();
+                budget.charge();
                 int v = todo[j];
                 for (int y : {v, -v}) {
                     int w = std::abs(probe.implications[slot(y)][0]);
@@ -318,7 +318,7 @@ class Lifter {
     void propose_clauses() {
         for (int j = 0; j < int(cs.size()); ++j) {
             const auto &c = cs[j];
-            budget.tick(unsigned(c.size()));
+            budget.charge(unsigned(c.size()));
             bool linked = true, supported = c.size() >= 5 && c.size() <= 16;
             for (int x : c) {
                 int v = std::abs(x);
@@ -343,7 +343,7 @@ class Lifter {
         std::map<Row, Row> shared;
         for (int v = 1; v <= nv; ++v)
             if (incidence[v].size() > 1) {
-                budget.tick(unsigned(incidence[v].size()));
+                budget.charge(unsigned(incidence[v].size()));
                 shared[incidence[v]].push_back(v);
             }
         for (auto &[key, vs] : shared)
@@ -360,7 +360,7 @@ class Lifter {
                 int k = int(c->size());
                 if (std::all_of(c->begin(), c->end(), [&](int x) { return grouped[std::abs(x)]; }))
                     continue;
-                budget.tick(k);
+                budget.charge(k);
                 if (std::any_of(c->begin(), c->end(), [&](int x) { return at[std::abs(x)] >= 0; }))
                     continue;
                 probe.reset();
@@ -400,7 +400,7 @@ class Lifter {
         std::map<Row, Row> signatures;
         for (int v = 1; v <= nv; ++v)
             if (at[v] < 0) {
-                budget.tick(unsigned(incidence[v].size() + 1));
+                budget.charge(unsigned(incidence[v].size() + 1));
                 if (!used[v])
                     ++g.free_vars;
                 else if (suggested[v] >= 0) {
@@ -440,7 +440,7 @@ class Lifter {
         std::array<int, max_domains> scope{};
         for (const auto &c : cs) {
             int n = 0;
-            budget.tick(unsigned(c.size()));
+            budget.charge(unsigned(c.size()));
             bool possible = true;
             for (int x : c) {
                 int v = std::abs(x), u = at[v];
@@ -576,7 +576,7 @@ mpz_class order_orbits(Problem &g, Budget &budget, std::string &detail) {
             }
             unsigned cost = unsigned(width * (width + g.n));
             work += cost;
-            budget.tick(cost);
+            budget.charge(cost);
             if (!valid)
                 continue;
             Row perm;

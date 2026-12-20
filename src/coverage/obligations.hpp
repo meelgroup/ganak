@@ -33,58 +33,23 @@ struct Support {
 };
 
 class Counter {
-    // Bound a speculative attempt independently of the caller's larger
-    // shared allowance. A failed attempt still spends all its charges.
-    static constexpr uint64_t work_limit = 100'000'000;
     Budget &budget;
-    const uint64_t start;
     std::vector<Block> blocks;
     std::vector<Support> supports;
     unsigned free_variables = 0;
 
-    void charge(uint64_t units = 1) {
-        need(units <= work_limit - (budget.used() - start), "conditional coverage work");
-        budget.charge(units);
-    }
-
     // The dispatcher validated all literal IDs and rejected empty clauses.
     bool compile(const generic::CNF &cnf) {
-        circuit::DisjointSets sets(cnf.n + 1);
-        std::vector<int> polarity(cnf.n + 1), initial(cnf.n + 1);
-        unsigned pairs = 0, longer = 0;
-        charge(cnf.n);
-        for (const auto &row : cnf.cls) {
-            charge(1 + row.size());
-            for (int lit : row) {
-                int &hint = initial[std::abs(lit)];
-                if (!hint)
-                    hint = lit;
-            }
-            if (row.size() == 2) {
-                ++pairs;
-                sets.join(std::abs(row[0]), std::abs(row[1]));
-                // Binary exclusions suggest a polarity. A poor suggestion
-                // only affects compression. Every signed clause is checked.
-                for (int lit : row)
-                    polarity[std::abs(lit)] += lit < 0 ? 1 : -1;
-            } else if (row.size() > 2)
-                ++longer;
-        }
-        if (!pairs || longer < 2)
+        if (cnf.binary_root.empty())
             return false;
-
         std::vector<unsigned> owner(cnf.n + 1), root(cnf.n + 1);
         std::vector<Word> bit(cnf.n + 1);
         for (unsigned v = 1; v <= cnf.n; ++v) {
-            if (!initial[v]) {
+            if (!cnf.polarity[v]) {
                 ++free_variables;
                 continue;
             }
-            // Break ties with a signed occurrence so flipping a variable
-            // also flips its chosen orientation.
-            if (!polarity[v])
-                polarity[v] = initial[v];
-            unsigned &id = root[sets.find(v)];
+            unsigned &id = root[cnf.binary_root[v]];
             if (!id) {
                 if (blocks.size() >= 1024)
                     return false;
@@ -100,7 +65,7 @@ class Counter {
         }
         if (blocks.size() < 2)
             return false;
-        auto positive = [&](int lit) { return (polarity[std::abs(lit)] > 0) == (lit > 0); };
+        auto positive = [&](int lit) { return (cnf.polarity[std::abs(lit)] > 0) == (lit > 0); };
         auto add = [&](Fragment &c, int lit) {
             (positive(lit) ? c.yes : c.no) |= bit[std::abs(lit)];
         };
@@ -109,7 +74,7 @@ class Counter {
         unsigned repeated = 0, conditional = 0;
         size_t volume = 0;
         for (const auto &row : cnf.cls) {
-            charge(1 + row.size());
+            budget.charge(1 + row.size());
             const unsigned home = owner[std::abs(row.front())];
             if (std::all_of(row.begin(), row.end(), [&](int x) { return owner[std::abs(x)] == home; })) {
                 auto &b = blocks[home];
@@ -149,7 +114,7 @@ class Counter {
                 guard = {};
             }
 
-            charge(supply.size() * (1 + std::bit_width(supply.size()) + std::bit_width(index.size())));
+            budget.charge(supply.size() * (1 + std::bit_width(supply.size()) + std::bit_width(index.size())));
             std::sort(supply.begin(), supply.end());
             supply.erase(std::unique(supply.begin(), supply.end()), supply.end());
             auto [it, fresh] = index.try_emplace(supply, unsigned(supports.size()));
@@ -181,7 +146,7 @@ class Counter {
             for (auto &[id, f] : b.guards)
                 b.incident.push_back(id);
             auto &ids = b.incident;
-            charge(1 + ids.size() * (1 + std::bit_width(ids.size())));
+            budget.charge(1 + ids.size() * (1 + std::bit_width(ids.size())));
             std::sort(ids.begin(), ids.end());
             ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
             if (ids.size() > 64)
@@ -195,7 +160,7 @@ class Counter {
     Options choices(const Block &b, Word required) {
         Options options;
         auto visit = [&](auto &self, Word left, Word selected) -> void {
-            charge(1 + b.local.size());
+            budget.charge(1 + b.local.size());
             // A positive literal may still be selected from left. A
             // negative one remains possible until its variable is picked.
             // At a leaf this is the exact test of every local clause.
@@ -209,7 +174,7 @@ class Counter {
                 self(self, left & ~b.exclude[v], selected | (Word(1) << v));
                 return;
             }
-            charge(1 + b.guards.size() + b.supplies.size() + std::bit_width(options.size()));
+            budget.charge(1 + b.guards.size() + b.supplies.size() + std::bit_width(options.size()));
             Word supplied = 0, wanted = required;
             for (const auto &[id, c] : b.supplies)
                 if (c.satisfied(selected))
@@ -233,7 +198,7 @@ class Counter {
             if (done[i])
                 continue;
             const auto &ids = blocks[i].incident;
-            charge(1 + ids.size());
+            budget.charge(1 + ids.size());
             unsigned during = std::popcount(active), retiring = 0;
             for (unsigned id : ids) {
                 during += !supports[id].lane;
@@ -247,7 +212,7 @@ class Counter {
     }
 
 public:
-    explicit Counter(Budget &work) : budget(work), start(work.used()) {}
+    explicit Counter(Budget &work) : budget(work) {}
 
     std::optional<mpz_class> run(const generic::CNF &cnf, std::string &method) {
         if (!compile(cnf))
@@ -283,7 +248,7 @@ public:
             active &= ~retire;
             Counts next;
             for (const auto &[prefix, mass] : table) {
-                charge(options.size() * (3 + std::bit_width(next.size()) + (variables + 63) / 64));
+                budget.charge(options.size() * (3 + std::bit_width(next.size()) + (variables + 63) / 64));
                 for (const auto &[effect, copies] : options) {
                     const Word supplied = prefix.first | effect.first;
                     const Word missing = (prefix.second | effect.second) & ~supplied;

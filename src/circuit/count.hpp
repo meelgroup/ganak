@@ -12,6 +12,7 @@ namespace GanakInt::circuit {
 using Clause = std::vector<int>;
 using Clauses = std::vector<Clause>;
 using Projection = std::vector<uint8_t>; // one-based mask, zero means hidden
+class Budget;
 inline constexpr uint64_t default_work_limit = 3'000'000'000ULL;
 
 // Larger inputs are declined before any work. Works for any container of
@@ -27,6 +28,10 @@ template <class ClauseList> bool within_limits(unsigned variables, const ClauseL
             return false;
     return true;
 }
+
+// Inside another counter, charge its budget directly and propagate exhaustion.
+std::optional<mpz_class> count_cnf(unsigned variables, const Clauses &clauses, Budget &budget,
+                                   std::string &detail, const Projection *visible = nullptr);
 
 // The exact model count of a CNF over the variables 1..variables, if the
 // CNF is a parity system or a Boolean circuit with constraints that one of

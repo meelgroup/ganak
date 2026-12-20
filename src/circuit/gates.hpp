@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "formula.hpp"
+#include "truth_table.hpp"
 
 namespace GanakInt::circuit {
-
-// Truth table over k inputs: bit r is the output for the input row r, in
-// which input j has the value of bit j of r.
-using Table = std::vector<uint64_t>;
-constexpr int max_table_inputs = 10;
-inline size_t table_words(size_t k) { return k <= 6 ? 1 : size_t(1) << (k - 6); }
-inline bool table_bit(const Table &t, uint64_t row) { return t[row >> 6] >> (row & 63) & 1; }
 
 // The clauses of a gate are equivalent to output <-> f(inputs). An AND gate
 // (or NAND) has any number of input literals. Other gates have a truth table.

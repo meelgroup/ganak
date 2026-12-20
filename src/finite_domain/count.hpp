@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <cstdint>
-#include <gmpxx.h>
-#include <optional>
-#include <string>
-#include <vector>
+#include "../circuit/count.hpp"
 
 namespace GanakInt::finite_domain {
 
-using Clauses = std::vector<std::vector<int>>;
+using circuit::Clauses;
 using Result = std::optional<mpz_class>;
 
 // Larger inputs are declined before any work. Works for any container of
@@ -27,6 +23,8 @@ template <class ClauseList> bool within_limits(unsigned variables, const ClauseL
     }
     return true;
 }
+
+Result count_cnf(unsigned variables, Clauses clauses, circuit::Budget &budget, std::string &detail);
 
 // Every Boolean variable, including unconstrained ones, contributes to the
 // count. Literals are signed and one-based. Declining leaves the input intact.

@@ -1,61 +1,25 @@
 // SPDX-License-Identifier: MIT
 // Differential checks for the projected witness and separator counter.
 #include "src/circuit/projected.hpp"
+#include "projected_reference.hpp"
 
 #include <algorithm>
 #include <iostream>
-#include <numeric>
 #include <random>
-#include <set>
 
 namespace {
 using namespace GanakInt::circuit;
+using projected_test::brute;
+using projected_test::scramble;
 std::mt19937 rng(173711);
 int pick(int n) { return int(rng() % n); }
 
-unsigned brute(unsigned n, const Clauses &clauses, const Projection &visible) {
-    std::set<unsigned> models;
-    unsigned mask = 0;
-    for (unsigned i = 1; i <= n; i++)
-        mask |= unsigned(visible[i]) << (i - 1);
-    for (unsigned bits = 0; bits < (1u << n); bits++) {
-        bool sat = true;
-        for (const auto &c : clauses) {
-            bool ok = false;
-            for (int t : c)
-                ok |= bool(bits & (1u << (std::abs(t) - 1))) == (t > 0);
-            if (!ok) {
-                sat = false;
-                break;
-            }
-        }
-        if (sat)
-            models.insert(bits & mask);
-    }
-    return models.size();
-}
-
 unsigned checked = 0, declined = 0;
 void test(unsigned n, Clauses cs, Projection visible, unsigned expected, bool required) {
-    // Rename, flip signs and shuffle all literals and constraints.
-    std::vector<int> name(n + 1);
-    std::iota(name.begin(), name.end(), 0);
-    std::shuffle(name.begin() + 1, name.end(), rng);
-    Projection renamed(n + 1);
-    for (unsigned i = 1; i <= n; i++) {
-        renamed[name[i]] = visible[i];
-        if (pick(2))
-            name[i] *= -1;
-    }
-    for (auto &c : cs) {
-        for (int &x : c)
-            x = x < 0 ? -name[-x] : name[x];
-        std::shuffle(c.begin(), c.end(), rng);
-    }
-    std::shuffle(cs.begin(), cs.end(), rng);
+    scramble(cs, visible, rng);
     std::string detail;
     Budget budget(default_work_limit);
-    auto answer = count_projected(n, cs, renamed, budget, detail);
+    auto answer = count_projected(n, cs, visible, budget, detail);
     if (!answer && !required) {
         declined++;
         return;
@@ -85,7 +49,7 @@ void random_formula(int rounds) {
                 c.push_back((1 + pick(n)) * (pick(2) ? 1 : -1));
             cs.push_back(c);
         }
-        test(n, cs, visible, brute(n, cs, visible), false);
+        test(n, cs, visible, brute(cs, visible), false);
     }
 }
 

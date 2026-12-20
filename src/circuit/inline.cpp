@@ -21,12 +21,8 @@ struct Replacement {
     int a = 0, b = 0;
 };
 
-} // namespace
-
 std::optional<Formula> inline_disjunctions(unsigned n, const Clauses &clauses, Budget &budget,
                                            std::vector<uint8_t> *visible) {
-    if (!within_limits(n, clauses) || (visible && (visible->size() != n + 1 || visible->front())))
-        return {};
     std::vector<Occurrences> occ(n + 1);
     for (unsigned i = 0; i < clauses.size(); ++i) {
         budget.charge(1 + clauses[i].size());
@@ -126,10 +122,13 @@ std::optional<Formula> inline_disjunctions(unsigned n, const Clauses &clauses, B
     return out;
 }
 
+} // namespace
+
 std::optional<Formula> inline_disjunction_tree(unsigned n, const Clauses &clauses, Budget &budget,
                                                Projection *visible) {
     // Limit passes as well as work on long chains. Partial expansion also
     // preserves all counts. Publish the remapped mask only on success.
+    if (!within_limits(n, clauses)) return {};
     Projection mask;
     if (visible) {
         if (visible->size() != n + 1 || visible->front()) return {};
@@ -139,7 +138,8 @@ std::optional<Formula> inline_disjunction_tree(unsigned n, const Clauses &clause
     std::optional<Formula> current;
     for (unsigned round = 0; round < 16; ++round) {
         const auto &rows = current ? current->clauses : clauses;
-        if (rows.size() < 4) break;
+        if (rows.size() < 4 || std::none_of(rows.begin(), rows.end(),
+                [](const Clause &row) { return row.size() == 3; })) break;
         auto next = inline_disjunctions(n, rows, budget, visible ? &mask : nullptr);
         if (!next) break;
         n = next->n;

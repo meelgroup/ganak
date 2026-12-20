@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "common.hpp"
+#include "composition/count.hpp"
+#include "counter_config.hpp"
+#include "coverage/count.hpp"
+#include "priced/count.hpp"
+#include <arjun/arjun.h>
+
+namespace GanakInt::root {
+
+struct Options {
+    composition::Limits limits{100'000'000'000, circuit::default_work_limit, coverage::default_work,
+                               400'000'000};
+    uint64_t compose_work = composition::default_work;
+    uint64_t priced_work = priced::default_work;
+    int placement = 1;
+    uint64_t placement_budget = 30'000'000'000;
+    uint64_t placement_max_domain = 200'000;
+};
+
+// The total includes the input multiplier. Zero mass can still be feasible.
+struct Answer {
+    FF total;
+    bool feasible;
+};
+
+// Before preprocessing, try the routes compatible with the original
+// sampling set. A decline leaves an equivalent CNF and multiplier.
+std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
+                            const CounterConfiguration &conf);
+
+} // namespace GanakInt::root

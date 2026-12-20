@@ -1,18 +1,18 @@
 # Exact parity, circuit and projected counting
 
-The CLI calls `count_cnf` once before Arjun and the main search. A result is
-an exact nonnegative integer. A decline leaves the original input available
-to the ordinary solver. No benchmark names, expected counts, or generator
-parameters enter the decision.
+Before Arjun and the main search, the CLI can call `count_cnf` on the whole
+input. For ordinary counting, the [component dispatcher](../composition/README.md)
+can also call it on independent blocks. Each call returns an exact
+nonnegative integer or declines without modifying the caller's formula.
 
 ## Interface and budget
 
 - Use `--mode 0` on unweighted CNFs. A null projection counts every
   variable. A non-null mask selects the visible variables using their
   one-based DIMACS indices. The other variables are existential.
-- The CLI retains the checks for compilation, quantifier blocks and
-  special input modes in `main.cpp`. Weighted counting and counting
-  components inside the main search are outside this module.
+- `main.cpp` excludes compilation and debug exports. `root_count.cpp`
+  checks the mode, quantifier blocks and projection before dispatch.
+  Weighted inputs have a [separate counter](../priced/README.md).
 - The default `--circuitwork 3000000000` grants the root counter a shared
   allowance of logical operations. Zero disables it. No clock is consulted for choosing
   a route or returning to ordinary search.

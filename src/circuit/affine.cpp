@@ -10,100 +10,21 @@
 // from elimination, decomposition into independent parts, inclusion and
 // exclusion over a few clauses, and case splits on an affine form.
 #include "methods.hpp"
-#include "affine_forms.hpp"
+#include "affine_basis.hpp"
 #include "affine_recovery.hpp"
 
 #include <algorithm>
-#include <iterator>
-#include <limits>
 #include <map>
 
 namespace GanakInt::circuit {
 namespace {
 
-using Variables = std::vector<int>; // ascending, without repetitions
-
-struct Contradiction {};
-struct Decline {};
-
-// Debit the parent immediately, including unsuccessful trials. When a
-// larger residual is admitted, cap search separately from extraction.
-struct SearchBudget {
-    Budget &parent;
-    uint64_t left = std::numeric_limits<uint64_t>::max();
-
-    void charge(uint64_t units = 1) {
-        if (units > left)
-            throw Decline{};
-        parent.charge(units);
-        left -= units;
-    }
-};
-
-// Equations "form = 0" in echelon form. The row of pivot v has v as its
-// highest variable. Rows are only added and later removed in reverse
-// order, so a search branch undoes its equations by truncating the trail.
-class Basis {
-    std::vector<Form> row;
-    std::vector<int> trail;
-    size_t entries = 0;
-    SearchBudget &budget;
-
-    void eliminate(Form &f, const Form &pivot_row) {
-        budget.charge(f.vars.size() + pivot_row.vars.size());
-        Variables sum;
-        std::set_symmetric_difference(f.vars.begin(), f.vars.end(), pivot_row.vars.begin(),
-                                      pivot_row.vars.end(), std::back_inserter(sum));
-        f.vars.swap(sum);
-        f.constant ^= pivot_row.constant;
-    }
-
-public:
-    Basis(unsigned n, SearchBudget &b) : row(n + 1), budget(b) {}
-
-    size_t rank() const { return trail.size(); }
-
-    // The same function of the free (non-pivot) variables.
-    Form reduce(Form f) {
-        Variables free;
-        while (!f.vars.empty()) {
-            const int v = f.vars.back();
-            if (row[v].vars.empty()) {
-                free.push_back(v);
-                f.vars.pop_back();
-            } else
-                eliminate(f, row[v]);
-        }
-        f.vars.assign(free.rbegin(), free.rend());
-        return f;
-    }
-    // Adds "f = 0". Returns whether the rank grew.
-    bool add(Form f) {
-        while (!f.vars.empty() && !row[f.vars.back()].vars.empty())
-            eliminate(f, row[f.vars.back()]);
-        if (f.vars.empty()) {
-            if (f.constant)
-                throw Contradiction{};
-            return false;
-        }
-        entries += f.vars.size();
-        if (entries > 4000000)
-            throw Decline{};
-        trail.push_back(f.vars.back());
-        row[f.vars.back()] = std::move(f);
-        return true;
-    }
-    void undo(size_t rank) {
-        for (; trail.size() > rank; trail.pop_back()) {
-            entries -= row[trail.back()].vars.size();
-            row[trail.back()] = {};
-        }
-    }
-};
+using affine::Inconsistent;
+using affine::Limit;
 
 class Counter {
-    Basis basis;
-    SearchBudget &budget;
+    affine::Basis basis;
+    Budget &budget;
     // Bounds the recursion, which holds a copy of the residual per level,
     // and the search, beyond which the remainder is not few clauses.
     static constexpr unsigned max_depth = 4096;
@@ -116,8 +37,8 @@ class Counter {
 
 public:
     uint64_t nodes = 0;
-    Counter(unsigned n, SearchBudget &b) : basis(n, b), budget(b) {}
-    Basis &equations() { return basis; }
+    Counter(unsigned n, Budget &b) : basis(n, b), budget(b) {}
+    auto &equations() { return basis; }
 
     // Models of the disjunctions within the current solution space, which
     // has the given number of free coordinates.
@@ -127,7 +48,7 @@ public:
         mpz_class result;
         try {
             result = visit(in, dimensions, depth);
-        } catch (const Contradiction &) {
+        } catch (const Inconsistent &) {
             result = 0;
         }
         basis.undo(rank);
@@ -149,7 +70,7 @@ private:
             }
             slots += 32 + 3 * r.vars.size();
             if (slots > max_slots)
-                throw Decline{};
+                throw Limit{};
             out.push_back(std::move(r));
         }
         std::sort(out.begin(), out.end());
@@ -173,7 +94,7 @@ private:
                 if (!restrict(d, r, slots))
                     continue;
                 if (r.empty())
-                    throw Contradiction{};
+                    throw Inconsistent{};
                 if (r.size() == 1) {
                     r[0].constant = !r[0].constant;
                     if (basis.add(std::move(r[0]))) {
@@ -192,7 +113,7 @@ private:
 
     mpz_class visit(const std::vector<Disjunction> &in, unsigned dimensions, unsigned depth) {
         if (depth > max_depth || ++nodes > max_nodes)
-            throw Decline{};
+            throw Limit{};
         auto residual = propagate(in, dimensions);
         if (residual.empty())
             return mpz_class(1) << dimensions;
@@ -245,7 +166,7 @@ private:
             try {
                 for (const Form &f : last)
                     fixed += basis.add(f);
-            } catch (const Contradiction &) {
+            } catch (const Inconsistent &) {
                 basis.undo(rank);
                 return all;
             }
@@ -256,9 +177,9 @@ private:
 
         // Otherwise split on the most frequent form, weighting short
         // disjunctions higher. Each value removes one dimension.
-        std::map<Variables, size_t> frequency;
+        std::map<Clause, size_t> frequency;
         // Residual disjunctions are nonempty (propagation leaves none empty).
-        const Variables *best = &residual.front().front().vars;
+        const Clause *best = &residual.front().front().vars;
         size_t score = 0;
         for (const auto &d : residual)
             for (const auto &f : d) {
@@ -268,7 +189,7 @@ private:
                     best = &f.vars;
                 }
             }
-        const Variables split = *best;
+        const Clause split = *best;
         mpz_class total = 0;
         for (bool value : {false, true}) {
             const size_t rank = basis.rank();
@@ -285,15 +206,14 @@ private:
 std::optional<mpz_class> count_affine_forms(unsigned n, const std::vector<Form> &equations,
                                             const std::vector<Disjunction> &clauses,
                                             Budget &budget) {
-    SearchBudget work{budget};
-    Counter counter(n, work);
+    Counter counter(n, budget);
     try {
         for (const Form &f : equations)
             counter.equations().add(f);
         return counter.count(clauses, n - unsigned(counter.equations().rank()), 0);
-    } catch (const Contradiction &) {
+    } catch (const Inconsistent &) {
         return mpz_class(0);
-    } catch (const Decline &) {
+    } catch (const Limit &) {
         return {};
     }
 }
@@ -328,10 +248,7 @@ std::optional<mpz_class> count_affine(const Formula &formula, Budget &budget,
         return {};
     }
 
-    SearchBudget work{budget};
-    if (extended)
-        work.left = 4000000;
-    try {
+    auto search = [&](Budget &work) {
         work.charge(formula.n + equations + literals);
         Counter counter(formula.n, work);
         for (auto &eq : recovered.equations)
@@ -348,10 +265,17 @@ std::optional<mpz_class> count_affine(const Formula &formula, Budget &budget,
         auto result = counter.count(residual, formula.n - rank, 0);
         detail += " nodes " + std::to_string(counter.nodes);
         return result;
-    } catch (const Contradiction &) {
+    };
+    try {
+        return extended ? budget.limited(4000000, search) : search(budget);
+    } catch (const OutOfBudget &) {
+        if (!budget.remaining())
+            throw;
+        return {};
+    } catch (const Inconsistent &) {
         detail += " inconsistent";
         return mpz_class(0);
-    } catch (const Decline &) {
+    } catch (const Limit &) {
         return {};
     }
 }

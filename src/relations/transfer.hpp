@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "problem.hpp"
+#include "permutations.hpp"
 
 #include <array>
 #include <map>
@@ -27,12 +27,12 @@ struct Transfer {
     Lists lines;
     std::vector<Matrix> symmetries;
     std::map<Matrix, uint64_t> decompositions;
-    std::array<unsigned, limit+1> factorial{1};
+    unsigned permutations = 1;
 
     Transfer(const Problem& problem, Work& work)
         : p(problem), w(work), q(p.q), all(unsigned(full(q))) {
         require(q >= 3 && q <= limit && p.m == q*q);
-        for (unsigned i = 1; i <= q; ++i) factorial[i] = i*factorial[i-1];
+        for (unsigned i = 2; i <= q; ++i) permutations *= i;
     }
 
     bool layout(const Lists& horizontal, const Lists& vertical) {
@@ -92,23 +92,11 @@ struct Transfer {
     void axes() {
         List active, candidates(p.m);
         std::iota(candidates.begin(), candidates.end(), 0u);
-        auto cliques = [&](auto&& self, const List& todo) -> void {
-            w.pay(1 + todo.size()*todo.size());
-            if (active.size() == q) {
-                require(lines.size() < 1024);
-                lines.push_back(active);
-                return;
-            }
-            for (size_t i = 0; i + q-active.size() <= todo.size(); ++i) {
-                List next;
-                for (size_t j = i+1; j < todo.size(); ++j)
-                    if (p.edges[todo[i]][todo[j]]) next.push_back(todo[j]);
-                active.push_back(todo[i]);
-                self(self, next);
-                active.pop_back();
-            }
-        };
-        cliques(cliques, candidates);
+        visit_cliques(p.edges, q, active, candidates, w, [&](const List& clique) {
+            require(lines.size() < 1024);
+            lines.push_back(clique);
+            return false;
+        });
         Lists partitions[2], through(p.m);
         for (unsigned i = 0; i < lines.size(); ++i) for (auto x : lines[i]) through[x].push_back(i);
         List owner[2]{List(p.m), List(p.m)};
@@ -252,25 +240,19 @@ struct Transfer {
 
     mpz_class count() {
         axes();
-        // On a clique of restricted cells all injections of labels
-        // occur equally often under global label permutations.
+        // A clique of restricted cells uses distinct labels. Every
+        // unpriced solution uses all q labels, so its q! renamings form
+        // one free orbit. Give the pinned cells arbitrary distinct slots
+        // and count the admissible renamings with the anchor's routine.
         List pinned;
+        Rules rules;
         for (unsigned i = 0; i < p.m; ++i) if (p.eligible[i] != all) {
             for (auto j : pinned) require(p.edges[i][j]);
+            if (pinned.size() == q) return 0;
+            rules.push_back({bit(pinned.size()), p.eligible[i], Mode::Fixed});
             pinned.push_back(i);
         }
-        if (pinned.size() > q) return 0;
-        List allowed(all+1);
-        allowed[0] = 1;
-        for (auto v : pinned) {
-            w.pay((all+1)*q);
-            List next(all+1);
-            for (unsigned state = 0; state <= all; ++state) if (allowed[state])
-                for (unsigned t = unsigned(p.eligible[v]) & ~state; t; t &= t-1)
-                    next[state | (t&-t)] += allowed[state];
-            allowed.swap(next);
-        }
-        unsigned valid = std::accumulate(allowed.begin(), allowed.end(), 0u);
+        const auto valid = count_permutations(q, rules, w);
         if (!valid) return 0;
         // Place mutually constraining columns near each other so that
         // exclusions in the complementary factors propagate immediately.
@@ -307,7 +289,7 @@ struct Transfer {
             for (auto t = mask; t; t &= t-1) image |= 1u << perm[std::countr_zero(t)];
             return image;
         };
-        auto rank = [](unsigned mask) { return std::countr_zero(mask)*512u + mask; };
+        auto rank = [](unsigned mask) { return (unsigned(std::countr_zero(mask)) << limit) | mask; };
         auto visit = [&](auto&& self, unsigned i, unsigned saturated, const List& fixed) -> void {
             w.pay();
             if (i == q) {
@@ -329,7 +311,7 @@ struct Transfer {
                 }
                 require(stabilizer && symmetries.size() % stabilizer == 0);
                 unsigned orbit = symmetries.size() / stabilizer;
-                unsigned names = factorial[q], repeat = 1;
+                unsigned names = permutations, repeat = 1;
                 for (unsigned j = 1; j < q; ++j)
                     if (symbols[j] == symbols[j-1]) names /= ++repeat;
                     else repeat = 1;
@@ -366,9 +348,8 @@ struct Transfer {
         List initial(symmetries.size());
         std::iota(initial.begin(), initial.end(), 0u);
         visit(visit, 0, 0, initial);
-        unsigned denominator = factorial[q]/factorial[q-pinned.size()];
-        require(total % denominator == 0);
-        return total / denominator * valid;
+        require(total % permutations == 0);
+        return total / permutations * valid;
     }
 };
 

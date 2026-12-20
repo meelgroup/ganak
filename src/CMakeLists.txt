@@ -140,7 +140,7 @@ add_library(ganak-direct STATIC
     finite_domain/lift.cpp
     finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
-add_executable(ganak-bin main.cpp)
+add_executable(ganak-bin main.cpp root_count.cpp)
 add_executable(example-bin example.cpp)
 add_executable(example-c-bin example.c)
 add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_query.cpp

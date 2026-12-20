@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "blocks.hpp"
-#include "pivot.hpp"
+#include "count.hpp"
+#include <set>
 
 namespace GanakInt::coverage::mixed {
 using namespace generic;
@@ -11,11 +12,11 @@ using I64 = int64_t;
 
 // Rows with identical incidence can be indexed by their number of allowed
 // members. states() restores their signed binomial multiplicities.
-inline Groups compress_rows(const std::map<Mask, unsigned> &support, unsigned r, Budget &budget) {
+inline Groups compress_rows(const std::set<Mask> &support, unsigned r, Budget &budget) {
     budget.charge(support.size() * r);
     Groups groups{ones(r)};
 
-    for (auto [s, _] : support) {
+    for (Mask s : support) {
         if (groups.size() == r)
             break;
         const auto n = groups.size();
@@ -32,7 +33,7 @@ struct Plan {
     Mask left, right;
     uint64_t estimates;
 };
-inline Plan plan(const Groups &groups, const std::map<Mask, unsigned> &support, unsigned rows, unsigned types,
+inline Plan plan(const Groups &groups, const std::set<Mask> &support, unsigned rows, unsigned types,
                  unsigned D, Budget &budget, uint64_t work_cap) {
     const Mask all = ones(rows);
     std::set<Mask> sets{all};
@@ -41,7 +42,7 @@ inline Plan plan(const Groups &groups, const std::map<Mask, unsigned> &support, 
     for (auto g : groups) {
         budget.charge(sets.size() + support.size());
         Mask other = all ^ g;
-        for (auto [s, _] : support) {
+        for (Mask s : support) {
             if (s & g)
                 other &= ~s;
         }
@@ -135,7 +136,7 @@ struct Side {
     std::vector<unsigned> copies;
     unsigned r = 0, D = 1, limbs = 0;
 
-    bool required = false;
+    bool fixed = false;
     Mask separator = 0;
     Side(Groups groups, const std::vector<unsigned> &k)
         : g(std::move(groups)), choice(states(g)), terms(k.size()), values(k.size()), copies(k) {
@@ -160,9 +161,9 @@ struct Side {
             return;
         uint64_t bound = 0;
         for (auto t : terms[0])
-            bound += t.weight << (required ? 0 : population(t.mask));
+            bound += t.weight << (fixed ? 0 : population(t.mask));
 
-        Z max = split::power(std::max<uint64_t>(bound, 1), copies[0]) << r;
+        Z max = power(std::max<uint64_t>(bound, 1), copies[0]) << r;
         limbs = (mpz_sizeinbase(max.get_mpz_t(), 2) + 63) / 64;
     }
     template <unsigned L> void powers(std::vector<Z> &ans) {
@@ -185,7 +186,7 @@ struct Side {
         for (unsigned t = 0; t < copies.size(); ++t) {
             auto &v = values[t];
             std::fill(v.begin(), v.end(), 0);
-            if (required) {
+            if (fixed) {
                 for (auto term : terms[t])
                     if (!(term.mask & separator & ~z))
                         v[term.pos] += term.weight;
@@ -200,7 +201,7 @@ struct Side {
                 for (unsigned base = 0; base < v.size(); base += block) {
                     for (unsigned j = base; j < base + stride; ++j) {
                         uint64_t a = v[j], b = v[j + stride];
-                        if (required) {
+                        if (fixed) {
                             // A fixed satisfaction mask contributes once only when
                             // every touched row is permitted.
                             for (unsigned q = 0; q < n; q++)
@@ -261,12 +262,13 @@ struct Side {
         }
     }
 };
-inline Z solve(const System &sys, Budget &budget, bool required = false, uint64_t work_cap = 36000000000ULL) {
+inline Z solve(const System &sys, Budget &budget) {
+    const bool fixed = sys.kind == RowKind::Fragment;
     if (sys.independent == 0)
         return 0;
 
-    need(sys.rows && sys.rows <= 60 && !sys.types.empty(), "moment row limit");
-    std::map<Mask, unsigned> support;
+    need(sys.rows && sys.rows <= max_fragment_rows && !sys.types.empty(), "moment row limit");
+    std::set<Mask> support;
     Mask seen = 0;
     std::vector<unsigned> copies;
     unsigned D = 1;
@@ -278,15 +280,15 @@ inline Z solve(const System &sys, Budget &budget, bool required = false, uint64_
         for (auto [s, n] : h) {
             need((s & ~ones(sys.rows)) == 0 && n > 0 && n <= uint64_t(1) << 32, "bad support");
             seen |= s;
-            ++support[s];
-            bound += Mask(n) << (required ? 0 : population(s));
+            support.insert(s);
+            bound += Mask(n) << (fixed ? 0 : population(s));
             need(bound <= ~uint64_t(0), "local moment integer bound");
         }
     }
     if (seen != ones(sys.rows))
         return 0;
     auto groups = compress_rows(support, sys.rows, budget);
-    auto p = plan(groups, support, sys.rows, sys.types.size(), D, budget, work_cap);
+    auto p = plan(groups, support, sys.rows, sys.types.size(), D, budget, default_work);
     budget.charge(p.estimates);
     Groups l, r, z;
     for (auto g : groups) {
@@ -313,7 +315,7 @@ inline Z solve(const System &sys, Budget &budget, bool required = false, uint64_
         }
     }
     auto sep0 = states(z0), sep1 = states(z1);
-    a.required = b.required = required;
+    a.fixed = b.fixed = fixed;
     a.separator = b.separator = ones(sys.rows) ^ p.left ^ p.right;
     unsigned type = 0;
     for (auto &[h, k] : sys.types) {

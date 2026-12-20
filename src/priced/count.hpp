@@ -9,6 +9,8 @@ namespace GanakInt::priced {
 struct Price {
     mpq_class real, imag;
 };
+using Prices = std::vector<std::array<Price, 2>>;
+
 struct Answer {
     Price total;
     // A satisfiable formula can have zero total, including by cancellation.
@@ -24,7 +26,6 @@ inline constexpr uint64_t default_work = 100'000'000;
 // have unit prices. Sum the products over distinct extendible visible
 // assignments. The caller retains its external multiplier.
 std::optional<Answer> count(unsigned n, const circuit::Clauses &rows, const circuit::Projection &visible,
-                            const std::vector<std::array<Price, 2>> &prices, circuit::Budget &budget,
-                            std::string &detail);
+                            const Prices &prices, circuit::Budget &budget, std::string &detail);
 
 } // namespace GanakInt::priced

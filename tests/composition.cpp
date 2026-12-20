@@ -38,9 +38,48 @@ void split_or(Clauses &rows, int a, int b, int t) {
     rows.push_back({t, -a});
     rows.push_back({t, -b});
 }
+
+void check_budget() {
+    Budget work(100);
+    work.charge(7);
+    auto answer = work.limited(20, [&](Budget &outer) {
+        outer.charge(4);
+        try {
+            outer.limited(5, [](Budget &inner) { inner.charge(6); });
+            require(false, "exceeded inner limit");
+        } catch (const OutOfBudget &) {}
+        require(outer.used() == 16 && outer.remaining() == 11, "inner limit leaked");
+        outer.cap(1);
+        outer.charge();
+        return 42;
+    });
+    require(answer == 42 && work.used() == 17 && work.remaining() == 83, "outer limit leaked");
+    try {
+        work.limited(UINT64_MAX, [](Budget &trial) { trial.charge(UINT64_MAX); });
+        require(false, "global work limit ignored");
+    } catch (const OutOfBudget &) {}
+    require(work.used() == 100 && !work.remaining(), "work accounting overflow");
+}
+
+void check_dispatch() {
+    const Clauses rows{{1, 2}, {-1, 2}, {3, 4}};
+    Budget extra(5000);
+    composition::Remainder remainder;
+    unsigned calls = 0;
+    auto observe = [&](const char *name, bool counted, const std::string &, uint64_t used) {
+        require(std::string(name) == "circuit" && used == 1 && !counted, "unexpected retry");
+        ++calls;
+    };
+    auto z = composition::count_whole(4, rows, {0, 1, 0, 0}, extra, remainder, observe);
+    require(!z && !remainder.completed && calls == 1 && !extra.used(), "exhausted method restarted");
+    z = composition::count_whole(4, rows, {0, 1000000, 0, 0}, extra, remainder, {});
+    require(z && *z == oracle(4, rows) && !extra.used(), "whole-input success retried");
+}
 } // namespace
 
 int main() {
+    check_budget();
+    check_dispatch();
     std::string info;
     Budget shared(5000000);
     require(!composition::count(4, {{1, -5}}, limits, shared, info), "invalid index");

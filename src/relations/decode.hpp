@@ -5,7 +5,6 @@
 #include "../circuit/disjoint_sets.hpp"
 #include <map>
 
-
 namespace GanakInt::relations::detail {
 
 struct ContradictoryUnits {};
@@ -82,6 +81,22 @@ struct Incidence {
         require(!covers.empty());
     }
 
+    Problem decode(Work& w) {
+        try { return layers(w); }
+        catch (const Miss&) {}
+
+        // Tighten once before trying different seeds. Every remaining
+        // cover is now a q-clique and every seed has the same width.
+        tighten(w);
+        for (const auto& seed : covers) {
+            if (seed.front() != 0) break;
+            try { return product(seed, w); }
+            catch (const Miss&) {}
+        }
+        throw Miss{};
+    }
+
+private:
     void apply_unit(Problem& p, unsigned row, unsigned label, unsigned v) const {
         if (!units[v]) return;
         p.requires_singleton.push_back(row);
@@ -190,21 +205,7 @@ struct Incidence {
             List cell{v}, candidates;
             for (auto u : adj[v]) if (!taken[u]) candidates.push_back(u);
             std::sort(candidates.begin(), candidates.end());
-            auto extend = [&](auto&& self, const List& pool) -> bool {
-                if (cell.size() == q) return true;
-                w.pay(1 + pool.size());
-                for (size_t j = 0; j + q-cell.size() <= pool.size(); ++j) {
-                    w.pay(pool.size());
-                    List next;
-                    for (size_t k = j+1; k < pool.size(); ++k)
-                        if (conflict[pool[j]][pool[k]]) next.push_back(pool[k]);
-                    cell.push_back(pool[j]);
-                    if (self(self, next)) return true;
-                    cell.pop_back();
-                }
-                return false;
-            };
-            require(extend(extend, candidates));
+            require(visit_cliques(conflict, q, cell, candidates, w, [](const List&) { return true; }));
             for (auto u : cell) taken[u] = true;
             cells.push_back(std::move(cell));
         }
@@ -245,7 +246,6 @@ struct Incidence {
     // Validate the entire product graph before dropping redundant covers.
     Problem product(const List& seed, Work& w) const {
         const unsigned q = seed.size(), m = n/q;
-        require(q >= 3 && q*m == n && m <= 256);
         w.pay(n + m*m);
         Problem p(m, q, true);
         Lists cells{seed};
@@ -257,8 +257,6 @@ struct Incidence {
             List cover = cell;
             std::sort(cover.begin(), cover.end());
             require(std::binary_search(covers.begin(), covers.end(), cover));
-            w.pay(q*q);
-            for (auto x : cell) for (auto y : cell) require(x == y || conflict[x][y]);
             for (unsigned y : adj[cell[0]]) if (owner[y] == m) {
                 List next{y};
                 for (unsigned j = 1; j < q; ++j) {
@@ -288,13 +286,9 @@ struct Incidence {
             for (unsigned k = 0; k < q; ++k) require(conflict[cells[i][k]][cells[j][k]]);
         }
         for (unsigned v = 0; v < n; ++v) apply_unit(p, owner[v], label[v], v);
-        // Each cover is a q-clique in the verified product, hence a cell
-        // or a fixed label on q pairwise conflicting cells. Both are met.
-        for (const auto& row : covers) {
-            require(row.size() == q);
-            w.pay(q*q);
-            for (auto x : row) for (auto y : row) require(x == y || conflict[x][y]);
-        }
+        // tighten() certified all q-cliques before this trial. In the
+        // verified product each is a cell or one label across q mutually
+        // conflicting cells. Either way, its cover is necessarily met.
         return p;
     }
 };

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "simplify.hpp"
 
+#include "binary_clauses.hpp"
 #include "disjoint_sets.hpp"
+#include "truth_table.hpp"
 
 #include <algorithm>
 #include <unordered_set>
@@ -71,12 +73,6 @@ public:
 };
 
 struct Unsatisfiable {};
-
-uint64_t pair_key(int a, int b) {
-    if (a > b)
-        std::swap(a, b);
-    return (uint64_t(uint32_t(a)) << 32) | uint32_t(b);
-}
 
 class Simplifier {
     unsigned n;
@@ -241,7 +237,7 @@ class Simplifier {
     // more such variables, such as the inputs of an unused gate. Returns
     // the number of variables removed.
     unsigned remove_definitions(Clauses &clauses, const Projection &protected_roots) {
-        constexpr size_t max_inputs = 10, max_clauses = 64;
+        constexpr size_t max_clauses = 64;
         std::vector<std::vector<uint32_t>> occurrences(n + 1);
         for (uint32_t i = 0; i < clauses.size(); ++i)
             for (int literal : clauses[i])
@@ -262,25 +258,19 @@ class Simplifier {
             if (!live[v] || live[v] > max_clauses || (!protected_roots.empty() && protected_roots[v]))
                 continue;
             std::vector<uint32_t> d;
-            std::vector<int> inputs;
             for (uint32_t i : occurrences[v]) {
                 budget.charge();
                 if (!removed[i]) {
                     // Rewritten clauses contain distinct variables. A single
                     // wide clause already rules out a small truth table.
-                    if (clauses[i].size() > max_inputs + 1)
+                    if (clauses[i].size() > max_table_inputs + 1)
                         break;
                     d.push_back(i);
-                    for (int literal : clauses[i])
-                        if (var_of(literal) != int(v))
-                            inputs.push_back(var_of(literal));
                 }
             }
             if (d.size() != live[v])
                 continue;
-            std::sort(inputs.begin(), inputs.end());
-            inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
-            if (inputs.size() > max_inputs || !defines(int(v), d, inputs, clauses))
+            if (!table_definition(clauses, int(v), d, budget))
                 continue;
             ++count;
             for (uint32_t i : d) {
@@ -296,47 +286,6 @@ class Simplifier {
                 kept.push_back(std::move(clauses[i]));
         clauses = std::move(kept);
         return count;
-    }
-    // Whether exactly one value of v satisfies the clauses d for each
-    // assignment of the inputs (input j is bit j of a row). A clause fails
-    // on the rows that falsify its other literals, for the value of v that
-    // falsifies its literal of v.
-    bool defines(int v, const std::vector<uint32_t> &d, const std::vector<int> &inputs,
-                 const Clauses &clauses) {
-        struct Pattern {
-            uint32_t mask = 0, falsified = 0;
-            bool positive = false; // fails for v false
-        };
-        std::vector<Pattern> patterns;
-        bool both[2] = {false, false};
-        for (uint32_t i : d) {
-            Pattern p;
-            for (int literal : clauses[i]) {
-                if (var_of(literal) == v) {
-                    p.positive = literal > 0;
-                    continue;
-                }
-                const auto j = uint32_t(std::lower_bound(inputs.begin(), inputs.end(), var_of(literal)) -
-                                        inputs.begin());
-                p.mask |= 1u << j;
-                p.falsified |= uint32_t(literal < 0) << j;
-            }
-            both[p.positive] = true;
-            patterns.push_back(p);
-        }
-        if (!both[0] || !both[1])
-            return false;
-        const uint32_t rows = 1u << inputs.size();
-        budget.charge(uint64_t(rows) * patterns.size());
-        for (uint32_t row = 0; row < rows; ++row) {
-            bool fails[2] = {false, false};
-            for (const auto &p : patterns)
-                if ((row & p.mask) == p.falsified)
-                    fails[p.positive] = true;
-            if (fails[0] == fails[1])
-                return false;
-        }
-        return true;
     }
 
 public:
@@ -413,36 +362,55 @@ Simplified simplify(const Formula &input, Budget &budget, Projection *visible) {
     return Simplifier(input.n, budget).run(input.clauses, visible);
 }
 
-std::vector<Formula> components(const Formula &formula, unsigned &unused) {
-    DisjointSets sets(formula.n + 1);
-    std::vector<bool> occurs(formula.n + 1);
-    for (const auto &clause : formula.clauses)
-        for (int literal : clause) {
-            sets.join(var_of(literal), var_of(clause.front()));
-            occurs[var_of(literal)] = true;
+std::vector<Component> partition(unsigned n, const Clauses &rows, unsigned &unused,
+                                 Budget &budget, std::optional<unsigned> cut) {
+    budget.charge(4ULL * n + rows.size());
+    DisjointSets sets(n + 1);
+    std::vector<int> owner(n + 1, -1), index(n + 1);
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        const auto &row = rows[i];
+        budget.charge(3 * row.size());
+        for (int lit : row) {
+            unsigned v = var_of(lit);
+            index[v] = 1;
+            if (i != cut) sets.join(v, var_of(row.front()));
         }
-    std::vector<int> part(formula.n + 1, -1), index(formula.n + 1);
-    std::vector<Formula> parts;
+    }
+
+    // Include variables used only by the cut as singleton blocks.
+    std::vector<Component> blocks;
     unused = 0;
-    for (unsigned v = 1; v <= formula.n; ++v) {
-        if (!occurs[v]) {
+    for (unsigned v = 1; v <= n; ++v) {
+        if (!index[v]) {
             ++unused;
             continue;
         }
-        int &p = part[sets.find(v)];
-        if (p < 0) {
-            p = int(parts.size());
-            parts.emplace_back();
+        int &id = owner[sets.find(v)];
+        if (id < 0) {
+            id = int(blocks.size());
+            blocks.emplace_back();
         }
-        index[v] = int(++parts[p].n);
+        owner[v] = id;
+        index[v] = int(++blocks[id].n);
     }
-    for (const auto &clause : formula.clauses) {
-        auto &c = parts[part[sets.find(var_of(clause.front()))]].clauses.emplace_back(clause);
-        for (int &literal : c)
-            literal = literal < 0 ? -index[-literal] : index[literal];
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        const auto &row = rows[i];
+        if (i == cut) {
+            for (int lit : row)
+                blocks[owner[var_of(lit)]].pins.push_back(lit < 0 ? index[-lit] : -index[lit]);
+            continue;
+        }
+        auto &out = blocks[owner[var_of(row.front())]].clauses.emplace_back(row);
+        for (int &lit : out)
+            lit = lit < 0 ? -index[-lit] : index[lit];
     }
+    return blocks;
+}
+
+std::vector<Component> components(const Formula &formula, unsigned &unused, Budget &budget) {
+    auto parts = partition(formula.n, formula.clauses, unused, budget);
     std::stable_sort(parts.begin(), parts.end(),
-                     [](const Formula &a, const Formula &b) { return a.n > b.n; });
+                     [](const Component &a, const Component &b) { return a.n > b.n; });
     return parts;
 }
 

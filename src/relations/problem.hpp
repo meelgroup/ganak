@@ -33,6 +33,28 @@ struct Work {
     }
 };
 
+// Enumerate extensions of a clique in a fixed order. Candidates are
+// common neighbors of the prefix. Stop when the visitor accepts a clique.
+// The capacity proof needs one, the partition search collects every one.
+template<class Visitor>
+bool visit_cliques(const Graph& edges, unsigned q, List& prefix, const List& candidates,
+                   Work& w, const Visitor& accept) {
+    if (prefix.size() == q) return accept(prefix);
+    w.pay(1 + candidates.size());
+    const size_t need = q - prefix.size();
+    for (size_t j = 0; j + need <= candidates.size(); ++j) {
+        w.pay(candidates.size());
+        const auto u = candidates[j];
+        List next;
+        for (size_t k = j+1; k < candidates.size(); ++k)
+            if (edges[u][candidates[k]]) next.push_back(candidates[k]);
+        prefix.push_back(u);
+        if (visit_cliques(edges, q, prefix, next, w, accept)) return true;
+        prefix.pop_back();
+    }
+    return false;
+}
+
 // For each row v select a subset of q labels. The subset must intersect
 // eligible[v]. Other selected bits are legal and contribute to the count.
 // Adjacent rows select disjoint sets. "exact" proves one bit per row.

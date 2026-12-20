@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 #include "src/circuit/projected.hpp"
+#include "projected_reference.hpp"
 #include "src/circuit/projected_separators.hpp"
 
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
-#include <numeric>
 #include <random>
-#include <set>
 
 namespace {
 using namespace GanakInt::circuit;
+using projected_test::brute;
+using projected_test::scramble;
 std::mt19937 rng(173759);
 unsigned checked = 0;
 
@@ -19,43 +20,6 @@ void require(bool ok, const std::string &message) {
         std::cerr << message << '\n';
         std::exit(1);
     }
-}
-
-unsigned brute(const Clauses &cs, const Projection &visible) {
-    unsigned mask = 0;
-    for (unsigned v = 1; v < visible.size(); ++v)
-        mask |= unsigned(visible[v]) << (v - 1);
-    std::set<unsigned> accepted;
-    for (unsigned bits = 0; bits < (1u << (visible.size() - 1)); ++bits) {
-        auto satisfied = [bits](const Clause &c) {
-            for (int l : c)
-                if (bool(bits & (1u << (var_of(l) - 1))) == (l > 0))
-                    return true;
-            return false;
-        };
-        if (std::all_of(cs.begin(), cs.end(), satisfied))
-            accepted.insert(bits & mask);
-    }
-    return accepted.size();
-}
-
-void scramble(Clauses &rows, Projection &mask) {
-    std::vector<int> name(mask.size());
-    std::iota(name.begin(), name.end(), 0);
-    std::shuffle(name.begin() + 1, name.end(), rng);
-    Projection renamed(mask.size());
-    for (unsigned v = 1; v < mask.size(); ++v) {
-        renamed[name[v]] = mask[v];
-        if (rng() & 1)
-            name[v] = -name[v];
-    }
-    mask.swap(renamed);
-    for (auto &row : rows) {
-        for (int &l : row)
-            l = l > 0 ? name[l] : -name[-l];
-        std::shuffle(row.begin(), row.end(), rng);
-    }
-    std::shuffle(rows.begin(), rows.end(), rng);
 }
 
 void check(const Clauses &rows, const Projection &mask, const mpz_class &expected, std::string route = "",
@@ -104,13 +68,22 @@ void cycles() {
                 a += b;
             for (int trial = 0; trial < 5; ++trial) {
                 check(rows, mask, a, "hidden roots", !trial);
-                scramble(rows, mask);
+                scramble(rows, mask, rng);
             }
         }
     check({{1, 2}, {-1, 2}, {1, -2}, {-1, -2}}, {0, 0, 0, 1}, 0, "hidden roots");
     // Disconnected hidden-only cycles with several extensions each.
     check({{1, 2}, {-2, 3}, {-3, -1}, {4, 5}, {-5, 6}, {-6, -4}}, {0, 0, 0, 0, 0, 0, 0, 1}, 2,
           "hidden roots");
+
+    // The first factor is already complete and the second has taken
+    // one step when scheduling stalls on 2 and 3. Restoring the active
+    // factor must preserve both its pending literals and earlier checks.
+    Clauses partial{{1, 5}, {-1, 6}, {-4, 7}, {4, 2, 3}, {2, 3, 8}, {-2, 3, 9},
+                    {2, -3, 10}, {-2, -3, 11}};
+    Projection show(12, 1);
+    std::fill(show.begin(), show.begin() + 5, 0);
+    check(partial, show, brute(partial, show), "hidden roots", true);
 
     // Force several cycles inside the same part. Opposite literals in
     // each direction block the one-sided schedule until a root is added.
@@ -126,7 +99,7 @@ void cycles() {
         rows.push_back({1, 2, 3});
         rows.push_back({-1, -2, -3});
         for (int trial = 0; trial < 6; ++trial) {
-            scramble(rows, mask);
+            scramble(rows, mask, rng);
             check(rows, mask, brute(rows, mask), "hidden roots");
         }
     }
@@ -149,7 +122,7 @@ void or_trees(Clauses rows, Projection mask, int k, const mpz_class &expected) {
         rows[i] = inputs;
     }
     for (int trial = 0; trial < 4; ++trial) {
-        scramble(rows, mask);
+        scramble(rows, mask, rng);
         std::string info;
         auto answer = count_cnf(mask.size() - 1, rows, default_work_limit, info, &mask);
         require(answer && *answer == expected, "Projected OR tree mismatch via " + info);
@@ -187,7 +160,7 @@ void choices() {
                 or_trees(rows, mask, k, expected);
             for (int trial = 0; trial < 5; ++trial) {
                 check(rows, mask, expected, std::to_string(k) + " cut clauses", !trial);
-                scramble(rows, mask);
+                scramble(rows, mask, rng);
             }
         }
 }
@@ -229,7 +202,7 @@ void random_cuts() {
             if (!c.empty())
                 rows.push_back(c);
         }
-        scramble(rows, mask);
+        scramble(rows, mask, rng);
         check_cuts(rows, mask, width);
     }
 
@@ -245,6 +218,13 @@ void random_cuts() {
 // variables tied to a single common input. The first root is common and
 // each block needs another. There is no cut of size four between blocks.
 void limits() {
+    Budget invalid(100);
+    std::string detail;
+    require(!count_projected(2, {{1, -3}}, {0, 1, 0}, invalid, detail), "literal outside declaration");
+    require(!count_projected(2, {{1, 0}}, {0, 1, 0}, invalid, detail), "zero literal");
+    require(!count_projected(2, {{1}}, {0, 1}, invalid, detail), "short projection mask");
+    require(!count_projected(2, {{1}}, {1, 1, 0}, invalid, detail), "projection contains variable zero");
+
     for (int copies : {15, 16}) {
         Projection mask(2 + 3 * copies);
         Clauses rows;
@@ -272,4 +252,5 @@ int main() {
     random_cuts();
     limits();
     std::cout << "checked " << checked << " projected extensions\n";
+    return 0;
 }

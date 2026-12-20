@@ -145,26 +145,11 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &clauses, const 
     std::vector<int> marks(n + 1);
     for (const auto &c : clauses) {
         budget.charge(1 + c.size());
-        Clause row;
-        bool taut = false;
-        for (int l : c) {
-            int v = var_of(l);
-            if (marks[v] == -l) {
-                taut = true;
-                break;
-            }
-            if (!marks[v]) {
-                marks[v] = l;
-                row.push_back(l);
-            }
-        }
-        for (int l : row)
-            marks[var_of(l)] = 0;
-        if (taut)
+        Clause row = c;
+        if (!normalize_clause(row, marks))
             continue;
         if (row.empty())
             return mpz_class(0);
-        std::sort(row.begin(), row.end(), [](int a, int b) { return var_of(a) < var_of(b); });
         rows.push_back(std::move(row));
     }
     std::sort(rows.begin(), rows.end(), [](const Clause &a, const Clause &b) {

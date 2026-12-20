@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "blocks.hpp"
-#include "pivot.hpp"
 #include <unordered_map>
 
 // Compile private CNF to small, disjoint finite domains. Values within a
@@ -45,7 +44,7 @@ struct Product {
     }
 };
 inline Product compile(const Part &p, unsigned rows, Budget &work) {
-    unsigned n = p.local.size();
+    unsigned n = p.variables;
     need(n && n <= 128 && rows <= 128, "domain dimensions");
     DisjointSets groups(n + 1);
     std::vector<unsigned> sizes(n + 1, 1);
@@ -288,7 +287,7 @@ class Cover {
     std::vector<std::vector<unsigned>> index;
     std::array<unsigned, 8> picked{};
     mpz_class answer = 0;
-    unsigned k, rows;
+    unsigned k;
     void terminal(unsigned multiplicity) {
         mpz_class w = multiplicity;
         std::array<Mask, 8> depth{};
@@ -308,7 +307,7 @@ class Cover {
         }
         for (unsigned d = 2; d <= k; ++d)
             if (depth[d - 1] != depth[d])
-                w *= split::power((1u << d) - 1, population(depth[d - 1] ^ depth[d]));
+                w *= power((1u << d) - 1, population(depth[d - 1] ^ depth[d]));
         answer += w;
     }
     void walk(Mask missing, unsigned left, unsigned first_id, unsigned rep, unsigned mult) {
@@ -348,14 +347,15 @@ class Cover {
 
   public:
     explicit Cover(Budget &w) : work(w) {}
-    mpz_class run(const Histogram &h, unsigned copies, unsigned r) {
+    mpz_class run(const Histogram &h, unsigned copies, unsigned rows) {
         k = copies;
-        rows = r;
         need(k >= 2 && k <= 7, "cover degree");
         index.resize(rows);
         for (auto [s, mass] : h)
             bins.push_back({s, mass, population(s)});
-        std::sort(bins.begin(), bins.end(), [](auto a, auto b) { return a.capacity > b.capacity; });
+        std::sort(bins.begin(), bins.end(), [](const Bin &a, const Bin &b) {
+            return a.capacity != b.capacity ? a.capacity > b.capacity : a.s < b.s;
+        });
         for (unsigned i = 0; i < bins.size(); ++i) {
             work.charge(1 + bins[i].capacity);
             for (Mask t = bins[i].s; t; t &= t - 1)
@@ -364,30 +364,38 @@ class Cover {
         for (const auto &v : index)
             if (v.empty())
                 return 0;
-        walk(ones(rows), k, 0, 0, split::factorial(k));
+        walk(ones(rows), k, 0, 0, factorial(k));
         return answer;
     }
 };
 
-// A wide block can still have few different intersections of guard conditions.
-// Produce the same histogram interface as Boolean enumeration.
-inline System decode_wide(const Layout &layout, Budget &budget) {
+} // namespace GanakInt::coverage::domains
+
+namespace GanakInt::coverage::generic {
+
+// Direct enumeration and domain intersection yield the same histogram.
+// In either case independent parts multiply the count exactly once.
+inline System decode(const Layout &layout, Budget &budget) {
     System system;
+    system.kind = layout.kind;
     system.rows = layout.rows;
-    uint64_t remaining = 250000000;
+    uint64_t remaining = 250'000'000;
     for (const auto &[id, part] : layout.parts) {
-        if (part.rows.empty()) {
-            system.independent *= as_mpz(enumerate(part, budget, remaining)[0]);
-            continue;
-        }
-        auto product = compile(part, layout.rows, budget);
-        auto histogram = Table(product, budget).histogram();
-        if (histogram.empty()) {
+        Histogram h;
+        if (layout.wide && !part.rows.empty()) {
+            auto product = domains::compile(part, layout.rows, budget);
+            h = domains::Table(product, budget).histogram();
+        } else
+            h = enumerate(part, budget, remaining);
+        if (part.rows.empty())
+            system.independent *= as_mpz(h[0]);
+        else if (h.empty())
             system.independent = 0;
+        else
+            ++system.types[std::move(h)];
+        if (system.independent == 0)
             break;
-        }
-        ++system.types[std::move(histogram)];
     }
     return system;
 }
-} // namespace GanakInt::coverage::domains
+} // namespace GanakInt::coverage::generic

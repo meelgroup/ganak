@@ -8,6 +8,10 @@
 # Usage: scripts/fuzz_sweep.py [--num N] [--ganak build/ganak] [-j 16]
 import argparse, os, random, re, subprocess, sys
 from multiprocessing.pool import ThreadPool as Pool  # workers only wait on subprocesses
+if __package__:
+    from .fuzz_direct import ordinary_search, solve
+else:
+    from fuzz_direct import ordinary_search, solve
 
 def kcnf(rng, base, n):
     cls = []
@@ -78,14 +82,6 @@ def build(rng):
         nv += rng.randint(1, 3)
     return max(nv, 1), cls
 
-def run(ganak, opts, fname, timeout):
-    try:
-        out = subprocess.run([ganak] + opts + [fname], capture_output=True, text=True, timeout=timeout).stdout
-    except subprocess.TimeoutExpired:
-        return None, ""
-    m = re.search(r"^c s exact .*$", out, re.M)
-    return (m.group(0) if m else "NOCOUNT"), out
-
 def has_buddy(ganak):
     out = subprocess.run([ganak, "--version"], capture_output=True, text=True).stdout
     return "c o BuDDy: enabled" in out
@@ -113,6 +109,7 @@ def one(args):
                         f.write(f"c p weight {lit} {w()} + {w()}i 0\n" if mode == 2 else f"c p weight {lit} {w()} 0\n")
         for c in cls: f.write(" ".join(map(str, c)) + " 0\n")
     common = ["--arjun", str(rng.choice([0, 0, 1])), "--td", str(rng.choice([0, 1])), "--mode", str(mode)]
+    common += ["--prob", "0"] + ordinary_search(("--groupedsweep",))
     if mode == 5: common += ["--prime", str(rng.choice([3, 7, 101, 65537, 2147483647]))]
     opts = common + [
         "--frontierstates", str(rng.choice([0, 1, 2, 64, 8192, 8192, 1 << 20])),
@@ -124,12 +121,14 @@ def one(args):
     if buddy and rng.random() < 0.5:
         opts += ["--buddy", "1", "--buddymaxcls", str(rng.choice([3, 16, 64])),
                  "--buddycostmodel", str(rng.choice([0, 1]))]
-    got, out = run(ganak, opts, fname, timeout)
-    ref, _ = run(ganak, common + ["--frontierstates", "0", "--groupedsweep", "0"], fname, timeout)
+    normal = common + ["--frontierstates", "0", "--groupedsweep", "0"]
+    try:
+        got, out = solve(ganak, opts, fname, timeout, r"^c s exact .*$")
+        ref, _ = solve(ganak, normal, fname, timeout, r"^c s exact .*$")
+    except ValueError as error:
+        return seed, str(error), set(), False
     msg = None
-    if got == "NOCOUNT" or ref == "NOCOUNT":
-        msg = f"no count / crash: {out[-500:]}"
-    elif got is not None and ref is not None and got != ref:
+    if got is not None and ref is not None and got != ref:
         msg = f"WRONG: sweep {got} vs normal {ref}"
     used = set()
     if weighted: used.add(f"weighted-mode{mode}")
@@ -145,8 +144,8 @@ def one(args):
     if re.search(r"grouped residual attempts \d+ finished [1-9]", out): used.add("residual-grouped")
     if msg is None:
         os.unlink(fname)
-        return seed, None, used
-    return seed, f"{msg}\n  ganak {' '.join(opts)} {fname}", used
+        return seed, None, used, got is None or ref is None
+    return seed, f"{msg}\n  ganak {' '.join(opts)} {fname}", used, False
 
 def main():
     p = argparse.ArgumentParser()
@@ -158,16 +157,21 @@ def main():
     a = p.parse_args()
     tmpdir = "fuzz-sweep-out"
     os.makedirs(tmpdir, exist_ok=True)
-    fails = used = 0
+    fails = timeouts = 0
     paths = {}
+    buddy = has_buddy(a.ganak)
+    jobs = ((a.seed + i, a.ganak, tmpdir, a.t, buddy) for i in range(a.num))
     with Pool(a.j) as pool:
-        for seed, err, u in pool.imap_unordered(one, [(a.seed+i, a.ganak, tmpdir, a.t, has_buddy(a.ganak)) for i in range(a.num)]):
-            used += bool(u)
+        for seed, err, u, timed_out in pool.imap_unordered(one, jobs):
+            if timed_out:
+                timeouts += 1
+                print(f"seed {seed}: timeout", flush=True)
             for k in u: paths[k] = paths.get(k, 0) + 1
             if err:
                 fails += 1
                 print(f"seed {seed}: {err}", flush=True)
-    print(f"{a.num} runs, {used} used a table counter {dict(sorted(paths.items()))}, {fails} failures (base seed {a.seed})")
+    print(f"{a.num} runs, {a.num - timeouts - fails} matched, {timeouts} timeouts, "
+          f"{fails} failures (base seed {a.seed}), coverage {dict(sorted(paths.items()))}")
     sys.exit(1 if fails else 0)
 
 if __name__ == "__main__":

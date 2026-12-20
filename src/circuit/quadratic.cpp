@@ -4,6 +4,7 @@
 #include "disjoint_sets.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <iterator>
 #include <map>
@@ -61,7 +62,10 @@ struct Lift {
     const Circuit &c;
     Budget &budget;
     std::vector<std::optional<Poly>> val;
-    std::map<Clause, std::set<Clause>> groups;
+    std::vector<int> marks;
+    // Keep distinct sign patterns by parity. Expanded clauses may be
+    // wider than a machine word, so the signs remain vectors.
+    std::map<Clause, std::array<std::set<Clause>, 2>> groups;
     size_t work = 0;
     Lift(const Circuit &g, Budget &b) : c(g), budget(b), val(c.gate_of.size()) {}
     void charge(size_t steps = 1) {
@@ -244,18 +248,17 @@ struct Lift {
                 return;
             }
         }
-        std::sort(done.begin(), done.end(), [](int a, int b) { return var_of(a) < var_of(b); });
-        Clause vars, sign;
-        for (int x : done) {
-            if (!vars.empty() && vars.back() == var_of(x)) {
-                if (sign.back() != (x < 0))
-                    return;
-                continue;
-            }
-            vars.push_back(var_of(x));
+        marks.resize(val.size());
+        if (!normalize_clause(done, marks))
+            return;
+        Clause sign;
+        unsigned parity = 0;
+        for (int &x : done) {
             sign.push_back(x < 0);
+            parity ^= x < 0;
+            x = var_of(x);
         }
-        groups[vars].insert(sign);
+        groups[std::move(done)][parity].insert(std::move(sign));
         require(groups.size() <= 4096);
     }
 
@@ -301,21 +304,10 @@ struct Lift {
         for (unsigned j : c.constraints)
             expand(c.formula->clauses[j]);
         System r;
-        for (auto &[vars, signs] : groups) {
-            for (int bit = 0; bit < 2; ++bit) {
-                int n = 0;
-                auto parity = [](const Clause &sign) {
-                    int p = 0;
-                    for (int a : sign)
-                        p ^= a;
-                    return p;
-                };
-                for (auto &s : signs)
-                    if (parity(s) == bit)
-                        ++n;
-                if (!n)
-                    continue;
-                if (!vars.empty() && vars.size() <= 30 && n == (1 << (vars.size() - 1))) {
+        for (const auto &[vars, classes] : groups) {
+            for (unsigned bit = 0; bit < 2; ++bit) {
+                const auto &signs = classes[bit];
+                if (!vars.empty() && vars.size() <= 30 && signs.size() == (1u << (vars.size() - 1))) {
                     auto &p = r.eq.emplace_back();
                     if (!bit)
                         p.flip();
@@ -323,15 +315,15 @@ struct Lift {
                         charge(1 + val[v]->terms.size());
                         p.add(*val[v]);
                     }
-                } else
-                    for (auto &s : signs)
-                        if (parity(s) == bit) {
-                            Test t;
-                            Clause xs;
-                            for (unsigned j = 0; j < s.size(); ++j)
-                                xs.push_back(s[j] ? -vars[j] : vars[j]);
-                            emit(r, xs, 0, t);
-                        }
+                    continue;
+                }
+                for (const auto &sign : signs) {
+                    Test t;
+                    Clause xs;
+                    for (unsigned j = 0; j < sign.size(); ++j)
+                        xs.push_back(sign[j] ? -vars[j] : vars[j]);
+                    emit(r, xs, 0, t);
+                }
             }
         }
         return r;

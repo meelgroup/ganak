@@ -5,6 +5,7 @@
 #pragma once
 
 #include "affine_forms.hpp"
+#include "truth_table.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,7 +23,6 @@ struct Result {
 };
 
 namespace detail {
-constexpr unsigned max_width = 16;
 
 // Bit j of a forbidden point is set iff the literal on scope[j] is
 // negative. A proper affine subspace contains at most half the cube, so
@@ -55,7 +55,7 @@ inline void extract(const Clause &scope, std::vector<unsigned> &points,
     // Prefer frequently occurring variables as independent coordinates.
     // In particular, avoid keeping a private gate output in a side clause
     // when its inputs already determine it.
-    std::array<unsigned, max_width> order{};
+    std::array<unsigned, max_point_width> order{};
     budget.charge(width * width);
     for (unsigned j = 0; j < width; ++j) {
         unsigned i = j;
@@ -65,7 +65,7 @@ inline void extract(const Clause &scope, std::vector<unsigned> &points,
         }
         order[i] = j;
     }
-    std::array<unsigned, max_width> rows{};
+    std::array<unsigned, max_point_width> rows{};
     const auto reduce = [&](unsigned x) {
         for (unsigned j = 0; j < width; ++j) {
             const unsigned i = order[j];
@@ -97,7 +97,7 @@ inline void extract(const Clause &scope, std::vector<unsigned> &points,
     ++out.hulls;
     budget.charge(width * (2 * width + 1 + points.size()));
     const unsigned rhs = reduce(origin);
-    std::array<unsigned, max_width> columns{};
+    std::array<unsigned, max_point_width> columns{};
     for (unsigned j = 0; j < width; ++j)
         columns[j] = reduce(1u << j);
     for (unsigned i = 0; i < width; ++i) {
@@ -123,7 +123,7 @@ inline void tables(unsigned n, const Clauses &clauses, Result &out, Budget &budg
         budget.charge(1 + cl.size());
         for (int l : cl)
             ++occurrences[var_of(l)];
-        if (cl.size() > max_width) {
+        if (cl.size() > max_point_width) {
             out.residual.push_back(cl);
             continue;
         }
@@ -133,24 +133,8 @@ inline void tables(unsigned n, const Clauses &clauses, Result &out, Budget &budg
         }
         budget.charge(cl.size() * std::bit_width(cl.size()) + std::bit_width(groups.size()));
         Clause scope = cl;
-        std::sort(scope.begin(), scope.end(), [](int a, int b) { return var_of(a) < var_of(b); });
-        // Simplified input is square-free. Normalize repeated literals
-        // defensively so a duplicate cannot introduce a fictitious bit.
-        unsigned width = 0, point = 0;
-        bool tautology = false;
-        for (int l : scope) {
-            if (width && scope[width - 1] == var_of(l)) {
-                if (bool(point & (1u << (width - 1))) != (l < 0))
-                    tautology = true;
-                continue;
-            }
-            point |= unsigned(l < 0) << width;
-            scope[width++] = var_of(l);
-        }
-        if (tautology)
-            continue;
-        scope.resize(width);
-        groups[std::move(scope)].push_back(point);
+        if (const auto point = forbidden_point(scope))
+            groups[std::move(scope)].push_back(*point);
     }
     for (auto &[scope, points] : groups) {
         budget.charge(points.size() * (std::bit_width(points.size()) + scope.size()));

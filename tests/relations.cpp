@@ -105,7 +105,8 @@ void large() {
     check(!relations::count(f.n, f.clauses, budget, info), "inconsistent sign component accepted");
 }
 
-void grid(int q, int height, const char* expected, bool explicit_cells, bool compact = false, bool clues = false) {
+void grid(int q, int height, const char* expected, bool explicit_cells,
+          bool compact = false, const Clause& clues = {}) {
     Formula f{unsigned(q*q*q), {}};
     auto var = [=](int i, int j, int a) { return 1+(i*q+j)*q+a; };
     auto scope = [&](const Clause& c, bool cover, bool upper) {
@@ -128,9 +129,10 @@ void grid(int q, int height, const char* expected, bool explicit_cells, bool com
         scope(column, explicit_cells, !compact);
         if (height) scope(region, explicit_cells, !compact);
     }
-    if (clues) {
-        f.clauses.push_back({var(0,0,0)});
-        f.clauses.push_back({-var(0,1,1)});
+    // Signed one-based labels constrain consecutive cells of the first row.
+    for (unsigned j = 0; j < clues.size(); ++j) {
+        int x = var(0, j, std::abs(clues[j])-1);
+        f.clauses.push_back({clues[j] < 0 ? -x : x});
     }
     scramble(f);
     circuit::Budget budget(circuit::default_work_limit);
@@ -146,7 +148,10 @@ int main() {
     large();
     grid(4, 2, "288", false);
     grid(4, 2, "288", true, true);
-    grid(4, 2, "48", true, true, true);
+    grid(4, 2, "48", true, true, {1, -2});
+    grid(4, 2, "0", true, true, {1, 1});
+    // 9 of the 24 permutations of a four-label row are derangements.
+    grid(4, 2, "108", true, true, {-1, -2, -3, -4});
     grid(5, 0, "161280", true);
     grid(6, 2, "28200960", true);
     grid(7, 0, "61479419904000", false);

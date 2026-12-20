@@ -13,7 +13,6 @@ using GanakInt::circuit::Budget;
 using GanakInt::circuit::Clause;
 using GanakInt::circuit::Clauses;
 using GanakInt::circuit::Projection;
-using Prices = std::vector<std::array<Price, 2>>;
 
 void check(bool ok, const std::string &message) {
     if (!ok)
@@ -187,6 +186,30 @@ void gate_chain() {
     compare(gates, visible, p, expected, "priced width=");
 }
 
+void shared_support() {
+    // Three existential choices each have all 18 visible neighbors.
+    // All three support tables are live before the first weighted sum.
+    constexpr int m = 18, k = 3;
+    Projection visible(m + k + 1);
+    auto prices = units(m + k);
+    Clauses rows;
+    for (int v = 1; v <= m; ++v) {
+        visible[v] = 1;
+        prices[v][1] = {2, 0};
+        for (int j = 1; j <= k; ++j) {
+            const int hidden = m + j;
+            rows.push_back({v, v == j ? hidden : -hidden});
+        }
+    }
+    // Each of the first k variables must be true or all others must
+    // be true. Overlapping witnesses of the all-true tuple count once.
+    mpz_class expected = 1 << k;
+    for (int v = k + 1; v <= m; ++v)
+        expected *= 3;
+    expected += k * (1 << (m - 1));
+    compare(rows, visible, prices, {{expected, 0}, true}, "priced width=18 ");
+}
+
 void sparse() {
     // A dense equality graph forces the conditioning route. The only possible
     // projections are all true and all false, including when some are hidden.
@@ -205,7 +228,13 @@ void sparse() {
     p[3] = {Price{1, 0}, Price{0, 1}};
     p[4] = {Price{0, 1}, Price{0, 1}};
     // i * ((-1+2i)(2+i) + (-2i)i)
-    compare(dense, visible, p, {{-3, -2}, true}, "priced asymmetric pins=3");
+    const Answer expected{{-3, -2}, true};
+    auto cost = compare(dense, visible, p, expected, "priced asymmetric pins=3");
+    check(compare(dense, visible, p, expected, "priced asymmetric pins=3", cost) == cost,
+          "conditioning budget changed");
+    Budget tight(cost - 1);
+    std::string info;
+    check(!count(n, dense, visible, p, tight, info), "partial pin sum escaped");
     visible[n] = visible[n - 1] = 0;
     compare(dense, visible, p, {{-3, -2}, true}, "priced asymmetric pins=3");
     p[1][0] = p[2][1] = {0, 0};
@@ -247,6 +276,7 @@ int main() {
     random_oracle();
     bounded_width();
     gate_chain();
+    shared_support();
     sparse();
     malformed();
     std::cout << "Priced counts passed, including 1800 exhaustive CNFs\n";

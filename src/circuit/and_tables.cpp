@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "and_tables.hpp"
+#include "truth_table.hpp"
 
 #include <algorithm>
 #include <map>
@@ -22,14 +23,8 @@ std::optional<Clauses> compress_and_tables(const Clauses &clauses, Budget &budge
         if (c.size() < 3 || c.size() > max_inputs + 1)
             continue;
         Clause scope = c;
-        std::sort(scope.begin(), scope.end(), [](int a, int b) { return var_of(a) < var_of(b); });
-        unsigned mask = 0;
-        for (unsigned j = 0; j < scope.size(); ++j) {
-            mask |= unsigned(scope[j] < 0) << j;
-            scope[j] = var_of(scope[j]);
-        }
-        if (std::adjacent_find(scope.begin(), scope.end()) == scope.end())
-            groups[scope].push_back({mask, i});
+        if (auto mask = forbidden_point(scope); mask && scope.size() == c.size())
+            groups[std::move(scope)].push_back({*mask, i});
     }
 
     std::vector<bool> used(clauses.size());

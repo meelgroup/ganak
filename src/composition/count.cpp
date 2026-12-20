@@ -1,71 +1,18 @@
 // SPDX-License-Identifier: MIT
 #include "count.hpp"
 
-#include "../circuit/disjoint_sets.hpp"
+#include "../circuit/simplify.hpp"
 #include "../circuit/inline.hpp"
 #include "../coverage/count.hpp"
 #include "../finite_domain/count.hpp"
 #include "../relations/count.hpp"
 
 #include <algorithm>
-#include <limits>
 
 namespace GanakInt::composition {
 namespace {
 using namespace circuit;
 using Result = std::optional<mpz_class>;
-constexpr unsigned none = std::numeric_limits<unsigned>::max();
-
-struct Block : Formula {
-    Clause pins;
-};
-
-// Rebuild and certify the partition independently of the cut heuristic.
-// A variable used only by the removed clause is its own (free) factor.
-std::vector<Block> partition(unsigned n, const Clauses &rows, unsigned skip,
-                             unsigned &free, Budget &budget) {
-    budget.charge(4ULL * n + rows.size());
-    DisjointSets sets(n + 1);
-    std::vector<unsigned> owner(n + 1, none), index(n + 1);
-    for (unsigned i = 0; i < rows.size(); ++i) {
-        const auto &row = rows[i];
-        budget.charge(3 * row.size());
-        for (int l : row) {
-            unsigned v = var_of(l);
-            index[v] = 1;
-            if (i != skip) sets.join(v, var_of(row.front()));
-        }
-    }
-    std::vector<Block> blocks;
-    for (unsigned v = 1; v <= n; ++v) {
-        if (!index[v]) {
-            ++free;
-            continue;
-        }
-        unsigned &id = owner[sets.find(v)];
-        if (id == none) {
-            id = blocks.size();
-            blocks.emplace_back();
-        }
-        owner[v] = id;
-        index[v] = ++blocks[id].n;
-    }
-    auto local = [&](int lit) {
-        int x = index[var_of(lit)];
-        return lit < 0 ? -x : x;
-    };
-    for (unsigned i = 0; i < rows.size(); ++i) {
-        const auto &row = rows[i];
-        if (i == skip) {
-            for (int l : row) blocks[owner[var_of(l)]].pins.push_back(-local(l));
-            continue;
-        }
-        auto &out = blocks[owner[var_of(row.front())]].clauses.emplace_back();
-        out.reserve(row.size());
-        for (int l : row) out.push_back(local(l));
-    }
-    return blocks;
-}
 
 // Iterative low-link search on the bipartite incidence graph of a
 // connected block. Rank by size of largest remaining variable component.
@@ -98,8 +45,10 @@ std::vector<unsigned> cuts(const Formula &f, Budget &budget) {
         }
         if (a.next < graph[v].size()) {
             unsigned u = graph[v][a.next++];
-            if (!data[u].enter) stack.push_back(u);
-            else a.low = std::min(a.low, data[u].enter);
+            if (!data[u].enter)
+                stack.push_back(u);
+            else
+                a.low = std::min(a.low, data[u].enter);
             continue;
         }
         if (v >= n && a.removed) {
@@ -125,48 +74,72 @@ std::vector<unsigned> cuts(const Formula &f, Budget &budget) {
     return result;
 }
 
+// The root and each connected component use the same methods and
+// allowances. A block additionally draws from the composition budget, with
+// a local ceiling to leave room for other methods on a poor fit.
+Result methods(unsigned n, const Clauses &rows, Limits &left, Budget *parent, const Report &report) {
+    constexpr uint64_t local_limit = 25'000'000;
+    std::string detail;
+    auto run = [&](const char *name, uint64_t &quota, auto method) -> Result {
+        if (!quota || (parent && !parent->remaining())) return {};
+        Budget root(quota);
+        Budget &work = parent ? *parent : root;
+        const auto start = work.used();
+        Result answer;
+        detail.clear();
+        try {
+            answer = work.limited(parent ? std::min(quota, local_limit) : quota, method);
+        } catch (const OutOfBudget &) {
+            detail = "work limit";
+        }
+        const auto used = work.used() - start;
+        quota -= used;
+        if (report) report(name, bool(answer), detail, used);
+        return answer;
+    };
+
+    auto labels = [&]() -> Result {
+        if (!relations::within_limits(n, rows.size())) return {};
+        return run("relations", left.relations, [&](Budget &work) -> Result {
+            if (auto z = relations::count(n, rows, work, detail)) return z;
+            auto view = inline_disjunction_tree(n, rows, work);
+            if (!view) return {};
+            auto z = relations::count(view->n, view->clauses, work, detail);
+            if (z) detail = "inlined ORs, " + detail;
+            return z;
+        });
+    };
+    // Whole label systems can be expensive for the generic table solver.
+    // Small local and pinned subproblems usually benefit from tables first.
+    if (!parent)
+        if (auto z = labels()) return z;
+    if (left.finite && finite_domain::within_limits(n, rows))
+        if (auto z = run("finite-domain", left.finite,
+                         [&](Budget &work) { return finite_domain::count_cnf(n, rows, work, detail); }))
+            return z;
+    if (auto z = run("circuit", left.circuit,
+                     [&](Budget &work) { return circuit::count_cnf(n, rows, work, detail); }))
+        return z;
+    if (parent)
+        if (auto z = labels()) return z;
+    if (n <= coverage::max_variables && rows.size() <= coverage::max_clauses)
+        return run("coverage", left.coverage,
+                   [&](Budget &work) { return coverage::count(n, rows, work, detail); });
+    return {};
+}
+
 class Dispatch {
     Limits left;
     Budget &budget;
 
     Result local(const Formula &f) {
         if (f.clauses.empty()) return mpz_class(1) << f.n;
-        std::string why;
-        auto call = [&](uint64_t &allowance, auto method) -> Result {
-            // Reserve room for other methods and other blocks on a poor fit.
-            uint64_t limit = std::min({allowance, budget.remaining(), uint64_t(25'000'000)});
-            if (!limit) return {};
-            uint64_t used = 0;
-            auto result = method(limit, used);
-            budget.charge(used);
-            allowance -= used;
-            return result;
-        };
-        if (left.finite && finite_domain::within_limits(f.n, f.clauses))
-            if (auto z = call(left.finite, [&](uint64_t w, uint64_t &used) {
-                    return finite_domain::count_cnf(f.n, f.clauses, w, why, &used);
-                })) return z;
-        if (auto z = call(left.circuit, [&](uint64_t w, uint64_t &used) {
-                return circuit::count_cnf(f.n, f.clauses, w, why, nullptr, &used);
-            })) return z;
-        if (auto z = call(left.relations, [&](uint64_t w, uint64_t &used) -> Result {
-                Budget child(w);
-                Result result;
-                try { result = relations::count(f.n, f.clauses, child, why); }
-                catch (const OutOfBudget &) {}
-                used = child.used();
-                return result;
-            })) return z;
-        if (f.n <= coverage::max_variables && f.clauses.size() <= coverage::max_clauses)
-            return call(left.coverage, [&](uint64_t w, uint64_t &used) {
-                return coverage::count(f.n, f.clauses, w, why, &used);
-            });
-        return {};
+        return methods(f.n, f.clauses, left, &budget, nullptr);
     }
 
     Result bridge(const Formula &f, unsigned cut) {
         unsigned free = 0;
-        auto parts = partition(f.n, f.clauses, cut, free, budget);
+        auto parts = partition(f.n, f.clauses, free, budget, cut);
         if (parts.size() < 2 || free) return {};
         mpz_class all = 1, falsified = 1;
         for (auto &part : parts) {
@@ -191,12 +164,12 @@ class Dispatch {
         return {};
     }
 
-public:
+  public:
     Dispatch(Limits l, Budget &b) : left(l), budget(b) {}
 
     Result run(unsigned n, const Clauses &rows, Remainder *partial, std::string &detail) {
         unsigned free = 0;
-        auto blocks = partition(n, rows, none, free, budget);
+        auto blocks = partition(n, rows, free, budget);
         Remainder rest;
         rest.multiplier <<= free;
         unsigned bridges = 0;
@@ -237,8 +210,8 @@ public:
                 rest.formula.n += block.n;
             }
         }
-        detail = "components=" + std::to_string(blocks.size()) + " counted=" +
-                 std::to_string(rest.completed) + " bridges=" + std::to_string(bridges) +
+        detail = "components=" + std::to_string(blocks.size()) +
+                 " counted=" + std::to_string(rest.completed) + " bridges=" + std::to_string(bridges) +
                  " free=" + std::to_string(free);
         if (rest.completed == blocks.size()) return rest.multiplier;
         if (partial && rest.completed) *partial = std::move(rest);
@@ -247,12 +220,11 @@ public:
 };
 } // namespace
 
-Result count(unsigned n, const Clauses &rows, Limits limits, Budget &budget,
-             std::string &detail, Remainder *partial) {
+Result count(unsigned n, const Clauses &rows, Limits limits, Budget &budget, std::string &detail,
+             Remainder *partial) {
     detail.clear();
     if (partial) *partial = {};
-    if (!circuit::within_limits(n, rows) || !(limits.finite || limits.circuit ||
-                                             limits.coverage || limits.relations)) return {};
+    if (!limits.enabled() || !circuit::within_limits(n, rows)) return {};
     try {
         bool empty = false;
         for (const auto &row : rows) {
@@ -270,4 +242,15 @@ Result count(unsigned n, const Clauses &rows, Limits limits, Budget &budget,
     }
     return {};
 }
+Result count_whole(unsigned n, const Clauses &rows, Limits limits, Budget &budget, Remainder &partial,
+                   const Report &report) {
+    partial = {};
+    if (auto z = methods(n, rows, limits, nullptr, report)) return z;
+    if (!budget.remaining() || !limits.enabled()) return {};
+    std::string detail;
+    auto answer = count(n, rows, limits, budget, detail, &partial);
+    if (report) report("composition", bool(answer), detail, budget.used());
+    return answer;
+}
+
 } // namespace GanakInt::composition

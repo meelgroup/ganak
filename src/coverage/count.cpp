@@ -6,8 +6,11 @@
 #include "domains.hpp"
 #include "moments.hpp"
 #include "obligations.hpp"
+#include "pivot.hpp"
+#endif
 
 namespace GanakInt::coverage {
+#if defined(__SIZEOF_INT128__)
 namespace {
 using namespace generic;
 using Result = std::optional<mpz_class>;
@@ -17,7 +20,7 @@ using Result = std::optional<mpz_class>;
 // satisfied rows are contained in T. Inclusion-exclusion keeps full covers.
 mpz_class sum_covers(const System &system, Budget &budget) {
     if (system.rows > 16)
-        return mixed::solve(system, budget, true);
+        return mixed::solve(system, budget);
     const unsigned size = 1u << system.rows;
     std::vector<mpz_class> products(size, 1);
     std::vector<unsigned> table(size);
@@ -48,19 +51,19 @@ mpz_class sum_covers(const System &system, Budget &budget) {
 // Prefer to keep clauses whose variables often occur together. This can
 // isolate bridges even when every clause has the same width and polarity.
 // The score only proposes a partition. separate() rechecks the entire CNF.
-std::vector<bool> cluster_cut(const CNF &cnf, Budget &budget) {
-    constexpr unsigned max_width = 18;
+Cut cluster_cut(const CNF &cnf, Budget &budget) {
     DisjointSets sets(cnf.n + 1);
     std::vector<unsigned> sizes(cnf.n + 1, 1);
-    std::vector<unsigned> frequency(size_t(cnf.n + 1) * (cnf.n + 1));
-    auto index = [&](int a, int b) {
-        int x = std::abs(a), y = std::abs(b);
+    // Unordered pairs, including diagonal entries for repeated literals.
+    std::vector<unsigned> frequency(cnf.n * (cnf.n + 1) / 2);
+    auto index = [](int a, int b) {
+        unsigned x = std::abs(a), y = std::abs(b);
         if (x > y)
             std::swap(x, y);
-        return x * (cnf.n + 1) + y;
+        return (y - 1) * y / 2 + x - 1;
     };
     for (const auto &row : cnf.cls) {
-        if (row.size() > max_width)
+        if (row.size() > max_cut_variables)
             continue;
         budget.charge(row.size() * row.size());
         for (unsigned j = 1; j < row.size(); ++j)
@@ -70,7 +73,7 @@ std::vector<bool> cluster_cut(const CNF &cnf, Budget &budget) {
     std::vector<std::pair<unsigned, unsigned>> order;
     for (unsigned id = 0; id < cnf.cls.size(); ++id) {
         const auto &row = cnf.cls[id];
-        if (row.size() > max_width)
+        if (row.size() > max_cut_variables)
             continue;
         unsigned strength = 0;
         for (unsigned j = 1; j < row.size(); ++j)
@@ -85,14 +88,14 @@ std::vector<bool> cluster_cut(const CNF &cnf, Budget &budget) {
         unsigned a = sets.find(std::abs(row.front()));
         for (int literal : row) {
             unsigned b = sets.find(std::abs(literal));
-            if (a == b || sizes[a] + sizes[b] > max_width)
+            if (a == b || sizes[a] + sizes[b] > max_cut_variables)
                 continue;
             sizes[b] += sizes[a];
             sets.join(a, b);
             a = b;
         }
     }
-    std::vector<bool> cut;
+    Cut cut;
     for (const auto &row : cnf.cls) {
         unsigned root = sets.find(std::abs(row.front()));
         cut.push_back(
@@ -101,68 +104,63 @@ std::vector<bool> cluster_cut(const CNF &cnf, Budget &budget) {
     return cut;
 }
 
-Result attempt(const CNF &cnf, Budget &budget, std::string &method) {
-    for (unsigned threshold : {2u, 1u}) {
+// Joint moments support heterogeneous histograms. The two multiset
+// counters need identical blocks, but can handle more rows than moments.
+Result selectors(const Layout &layout, Budget &budget, std::string &method) {
+    if (layout.blocks < 2 || layout.blocks > 32)
+        return {};
+    const auto system = decode(layout, budget);
+    if (system.independent == 0) {
+        method = "local contradiction";
+        return 0;
+    }
+    const bool multiset = system.types.size() == 1 && layout.blocks <= 7;
+    if (!multiset || !layout.wide) {
         try {
-            auto layout = extract(cnf, threshold, budget);
-            auto blocks = std::count_if(layout.parts.begin(), layout.parts.end(),
-                                        [](const auto &part) { return !part.second.rows.empty(); });
-            need(blocks >= 2 && blocks <= 32, "block limit");
-            const bool wide = std::any_of(layout.parts.begin(), layout.parts.end(),
-                                          [](const auto &part) { return part.second.local.size() > 24; });
-            const auto system = wide ? domains::decode_wide(layout, budget) : decode(layout, budget);
-            if (system.independent == 0) {
-                method = "local contradiction";
-                return 0;
-            }
-            if (wide && system.types.size() == 1 && blocks <= 7) {
-                const auto &[hist, copies] = *system.types.begin();
-                auto result = domains::Cover(budget).run(hist, copies, system.rows);
-                result *= system.independent;
-                method = "domain closure";
-                return result;
-            }
-            try {
-                auto result = mixed::solve(system, budget);
-                method = "joint moments";
-                return result;
-            } catch (const Unsupported &) {
-                if (system.types.size() != 1)
-                    continue;
-            }
-            const auto &[hist, copies] = *system.types.begin();
-            auto result = split::Counter(budget).run({copies, system.rows, hist});
-            method = "pivot cover";
-            result *= system.independent;
+            auto result = mixed::solve(system, budget);
+            method = "joint moments";
             return result;
+        } catch (const Unsupported &) {
+            if (!multiset)
+                return {};
+        }
+    }
+    const auto &[hist, copies] = *system.types.begin();
+    auto result = layout.wide ? domains::Cover(budget).run(hist, copies, system.rows)
+                              : split::Counter(budget).run(hist, copies, system.rows);
+    method = layout.wide ? "domain closure" : "pivot cover";
+    return result * system.independent;
+}
+
+Result attempt(const CNF &cnf, Budget &budget, std::string &method) {
+    for (const Cut &cut : cnf.selectors) {
+        try {
+            auto layout = separate(cnf, cut, RowKind::Selector, budget);
+            if (auto z = selectors(layout, budget, method))
+                return z;
         } catch (const Unsupported &) {
         }
     }
     // Repeated conditional clauses can present a wide separator even
     // when just a few requests survive between consecutive blocks.
     try {
-        if (auto answer = obligations::Counter(budget).run(cnf, method))
+        auto trial = [&](Budget &work) { return obligations::Counter(work).run(cnf, method); };
+        if (auto answer = budget.limited(100'000'000, trial))
             return answer;
     } catch (const Unsupported &) {
+    } catch (const circuit::OutOfBudget &) {
+        if (!budget.remaining())
+            throw;
     }
-    if (cnf.n > 1024 || cnf.cls.size() > 10000)
+    if (cnf.longest < 2 || cnf.n > 1024 || cnf.cls.size() > 10000)
         return {};
-    size_t longest = 0;
-    for (const auto &row : cnf.cls)
-        longest = std::max(longest, row.size());
-    auto try_cut = [&](const std::vector<bool> &cut) -> Result {
+    auto try_cut = [&](const Cut &cut) -> Result {
         const auto candidates = std::count(cut.begin(), cut.end(), true);
-        if (!candidates || candidates > 60 || candidates + 2 > int(cnf.cls.size()))
+        if (!candidates || candidates > max_fragment_rows || candidates + 2 > int(cnf.cls.size()))
             return {};
         try {
-            auto layout = separate(cnf, cut, budget);
-            unsigned connected = 0, blocks = 0;
-            for (const auto &[id, p] : layout.parts)
-                if (!p.rows.empty()) {
-                    ++blocks;
-                    connected += p.local.size() >= 2;
-                }
-            need(connected >= 2 && blocks <= 32, "separator components");
+            auto layout = separate(cnf, cut, RowKind::Fragment, budget);
+            need(layout.connected >= 2 && layout.blocks <= 32, "separator components");
             auto result = sum_covers(decode(layout, budget), budget);
             method = "clause separator";
             return result;
@@ -170,65 +168,52 @@ Result attempt(const CNF &cnf, Budget &budget, std::string &method) {
             return {};
         }
     };
-    if (longest >= 3) {
-        std::vector<bool> wide;
+    Cut wide;
+    if (cnf.longest >= 3) {
         for (const auto &row : cnf.cls)
-            wide.push_back(row.size() == longest);
+            wide.push_back(row.size() == cnf.longest);
         if (auto answer = try_cut(wide))
             return answer;
     }
-    return try_cut(cluster_cut(cnf, budget));
+    auto clustered = cluster_cut(cnf, budget);
+    return clustered == wide ? Result{} : try_cut(clustered);
 }
 
-Result run(const CNF &cnf, Budget &budget, std::string &method) {
+} // namespace
+
+Result count(unsigned n, const circuit::Clauses &rows, Budget &budget, std::string &method) try {
+    method.clear();
+    if (!budget.remaining() || !n || n > max_variables || rows.empty() || rows.size() > max_clauses)
+        return {};
     size_t volume = 0;
-    for (const auto &row : cnf.cls) {
-        if (row.empty() || row.size() > 128 || (volume += row.size()) > 2000000)
+    for (const auto &row : rows)
+        if (row.size() > 128 || (volume += row.size()) > 2'000'000)
             return {};
-        budget.charge(row.size() + 1);
-        for (int lit : row)
-            if (!lit || lit < -int(cnf.n) || lit > int(cnf.n))
-                return {};
-    }
-    if (auto answer = attempt(cnf, budget, method))
+    if (auto answer = attempt({n, rows, budget}, budget, method))
         return answer;
     // OR definitions can hide a bridge or join unrelated local blocks.
     // Their outputs have unique extensions, preserving the full count.
-    if (auto reduced = circuit::inline_disjunction_tree(cnf.n, cnf.cls, budget)) {
-        if (auto answer = attempt({reduced->n, reduced->clauses}, budget, method)) {
+    if (auto reduced = circuit::inline_disjunction_tree(n, rows, budget)) {
+        if (auto answer = attempt({reduced->n, reduced->clauses, budget}, budget, method)) {
             method = "inlined ORs, " + method;
             return answer;
         }
     }
     return {};
-}
-} // namespace
-
-Result count(unsigned variables, const circuit::Clauses &clauses, uint64_t work, std::string &method,
-             uint64_t *work_used) {
-    method.clear();
-    Budget budget(work);
-    Result answer;
-    try {
-        if (work && variables && variables <= max_variables && !clauses.empty() && clauses.size() <= max_clauses)
-            answer = run({variables, clauses}, budget, method);
-    } catch (const circuit::OutOfBudget &) {
-        method = "work limit";
-    } catch (const std::bad_alloc &) {
-    }
-    if (work_used)
-        *work_used = budget.used();
-    return answer;
-}
-} // namespace GanakInt::coverage
-#else
-namespace GanakInt::coverage {
-std::optional<mpz_class> count(unsigned, const circuit::Clauses &, uint64_t, std::string &method,
-                               uint64_t *work_used) {
-    method.clear();
-    if (work_used)
-        *work_used = 0;
+} catch (const Unsupported &) {
     return {};
 }
-} // namespace GanakInt::coverage
+#else
+std::optional<mpz_class> count(unsigned, const circuit::Clauses &, circuit::Budget &, std::string &method) {
+    method.clear();
+    return {};
+}
 #endif
+
+std::optional<mpz_class> count(unsigned n, const circuit::Clauses &rows, uint64_t work,
+                               std::string &method, uint64_t *work_used) {
+    return circuit::with_budget(work, method, work_used, [&](circuit::Budget &budget) {
+        return count(n, rows, budget, method);
+    });
+}
+} // namespace GanakInt::coverage

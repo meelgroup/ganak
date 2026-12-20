@@ -6,9 +6,10 @@ clauses each part satisfies. If two assignments have the same effect on those
 clauses, the rest of the formula cannot distinguish them. We can count them
 together, retaining their multiplicity.
 
-The CLI tries this once on ordinary unweighted, unprojected CNFs after the
-existing grouped, finite-domain and circuit counters decline. It uses the
-original clauses before preprocessing. The existing selector search can
+For ordinary unweighted, unprojected CNFs, the CLI tries coverage after
+the other whole-input methods decline. The [component dispatcher](../composition/README.md)
+can retry it on independent blocks using the remaining coverage budget.
+Both uses precede preprocessing. The existing selector search can
 handle paired encodings with many private bits that exceed the enumeration
 limit here. This counter also accepts unequal blocks, arbitrary private CNFs
 and crossing clauses without explicit selectors.
@@ -51,6 +52,23 @@ This distinction matters. If three blocks can activate selectors for a row,
 there are seven nonempty choices of those three Boolean variables. If three
 fixed fragments already satisfy the row, there is just one way to combine
 those private assignments.
+
+## Conditional requests
+
+`obligations.hpp` identifies repeated disjunctions of suppliers in
+crossing clauses. It checks the signs and local conditions and tracks
+one pending requirement per shared disjunction. Once the last incident
+block is processed the bit can be reused. Thus a long sequence can have
+many more requests than are simultaneously live. The implementation
+admits blocks of up to 64 variables and at most 64 simultaneous requests.
+The work allowance and a separate state bound limit the size of the
+histogram. When this attempt declines, the other coverage routes can
+use the remaining work. All routes count ordinary unweighted models.
+
+Conditional requests complement the other two row types. A selector
+has multiple choices even after fixing all private bits. An ordinary
+separator can consist entirely of binary clauses, leaving no repeated
+conditional support. The tests exercise each distinction.
 
 ## Combining histograms
 
@@ -107,9 +125,14 @@ when the remaining blocks cannot cover all missing rows.
 
 ## Applicability and limits
 
-Detection uses signed occurrence counts, long clauses and repeated variable
-pairs. The latter can reveal a cut even in an all-binary formula. One retry
-inlines verified single-use OR definitions with unique extensions. The order
+One signed occurrence scan records binary components, preferred polarity,
+and clause widths. Selector candidates require one occurrence of the
+bridge polarity and at least two occurrences of the opposite polarity.
+A second proposal relaxes that threshold to one. Equal cuts are tried
+only once within each interpretation. The shared partition builder
+checks all local clauses again and retains the row type in its histogram
+system. A pair-frequency cut can reveal a separator even in an all-binary
+formula. One retry inlines nested single-use ORs with unique extensions. The order
 of clauses, choice of auxiliaries and induced cut widths can still affect
 whether the method finishes. Every proposed cut is checked against the CNF.
 
@@ -124,25 +147,16 @@ and builds without 128-bit integer support fall back to ordinary counting.
 
 ## Reading and testing the implementation
 
-Start with [count.cpp](count.cpp) for dispatch and cut proposals, then
-[blocks.hpp](blocks.hpp) for recognition and enumeration. The more expensive
-methods live in [moments.hpp](moments.hpp), [pivot.hpp](pivot.hpp) and
-[domains.hpp](domains.hpp).
+Start with [count.cpp](count.cpp) for dispatch, [blocks.hpp](blocks.hpp)
+for cut verification and [obligations.hpp](obligations.hpp) for conditional
+requests. [domains.hpp](domains.hpp) shares one histogram assembly path
+between direct enumeration and wide-domain intersections. The two
+additional summation methods live in [moments.hpp](moments.hpp) and
+[pivot.hpp](pivot.hpp).
 
-With testing enabled, run `ctest -R 'coverage_counts|CNF' --output-on-failure`.
+With testing enabled, run
+`ctest -R 'coverage_counts|obligations|CNF' --output-on-failure`.
 The kernel tests use an independent OR convolution, exhaustive Boolean
 enumeration, signed permutations, and direct comparisons between domain
 intersections and truth tables. The CLI fixture checks a cut wider than
 the grouped scope limit and the fallback under a one-unit budget.
-
-## Conditional requests
-
-`obligations.hpp` identifies repeated disjunctions of suppliers in
-crossing clauses. It checks the signs and local conditions and tracks
-one pending requirement per shared disjunction. Once the last incident
-block is processed the bit can be reused. Thus a long sequence can have
-many more requests than are simultaneously live. The implementation
-admits blocks of up to 64 variables and at most 64 simultaneous requests.
-The work allowance and a separate state bound limit the size of the
-histogram. When this attempt declines, the other coverage routes can
-use the remaining work. All routes count ordinary unweighted models.

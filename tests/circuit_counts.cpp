@@ -201,7 +201,7 @@ std::optional<mpz_class> circuit_only(unsigned n, const Clauses &clauses, const 
         return mpz_class(0);
     unsigned unused = 0;
     mpz_class total = mpz_class(1) << simplified.free;
-    for (const auto &part : gc::components(simplified.formula, unused)) {
+    for (const auto &part : gc::components(simplified.formula, unused, budget)) {
         std::string detail;
         auto r = gc::count_circuit(part, budget, detail, limits);
         if (!r)
@@ -254,7 +254,7 @@ unsigned simplification() {
         unsigned unused = 0;
         mpz_class product = 1;
         if (!s.unsatisfiable) {
-            for (const auto &part : gc::components(s.formula, unused))
+            for (const auto &part : gc::components(s.formula, unused, budget))
                 product *= brute(part.n, part.clauses);
             if ((product << (unused + s.free)) != expected)
                 fail("components", n, clauses, expected, product << (unused + s.free));

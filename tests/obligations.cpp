@@ -93,10 +93,10 @@ void full_width() {
     }
     std::string method;
     Budget budget(default_work);
-    require(obligations::Counter(budget).run({f.n, f.clauses}, method) == 64, "full width count");
+    require(obligations::Counter(budget).run({f.n, f.clauses, budget}, method) == 64, "full width count");
     require(method.find("width=64 ") != std::string::npos, "full width missing");
     f.clauses.push_back({-1, 65, 67});
-    require(!obligations::Counter(budget).run({f.n, f.clauses}, method), "65 simultaneous supports");
+    require(!obligations::Counter(budget).run({f.n, f.clauses, budget}, method), "65 simultaneous supports");
 }
 
 unsigned brute(const Formula &f) {
@@ -148,7 +148,7 @@ void mutations() {
         const unsigned expected = brute(f);
         Budget budget(default_work);
         std::string method;
-        const auto result = obligations::Counter(budget).run({f.n, f.clauses}, method);
+        const auto result = obligations::Counter(budget).run({f.n, f.clauses, budget}, method);
         if (result) {
             require(*result == expected, "kernel mismatch");
             ++accepted;
@@ -160,7 +160,7 @@ void mutations() {
                 if (std::abs(lit) % 2)
                     lit = -lit;
         Budget flipped(default_work);
-        require(obligations::Counter(flipped).run({f.n, f.clauses}, method) == result &&
+        require(obligations::Counter(flipped).run({f.n, f.clauses, flipped}, method) == result &&
                     flipped.used() == budget.used(),
                 "polarity-dependent work");
     }

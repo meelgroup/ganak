@@ -29,6 +29,13 @@ conflicts and the symmetry of the compressed states. It admits orders
 through nine and at most three compatible groups of degree at most four.
 An unsupported transfer can fall back to the anchor method.
 
+Both routes pass their remaining label restrictions to
+`permutations.hpp`. The transfer method checks that all restricted cells
+are mutually adjacent, so they occupy distinct slots. Every complete
+assignment uses all q labels. Its q! renamings therefore form one orbit.
+The same permutation count used for the anchor prices this orbit, including
+the multiplicity of unrestricted labels.
+
 This path applies to ordinary unweighted inputs with at most 4,096
 variables, 100,000 clauses, 256 rows in the decoded problem and 64 labels.
 `--relationwork` defaults to 400 million units across the raw and inlined

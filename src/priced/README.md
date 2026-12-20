@@ -22,8 +22,9 @@ on a hidden input remains existential.
 Elimination chooses a vertex of minimum eligible degree in the live primal
 graph. A visible vertex is eligible when it has no hidden neighbor. Its output
 factor then contains only visible variables, so no sum over visible weights
-can reach a hidden bucket. Hidden buckets combine Boolean supports and
-existentially quantify by OR. Each output table goes to the first later
+can reach a hidden bucket. Hidden buckets existentially quantify by OR.
+They store a single support byte per entry. Only visible buckets also
+store exact masses. Each output table goes to the first later
 vertex in its scope. Its storage is released as soon as that vertex has
 consumed it.
 

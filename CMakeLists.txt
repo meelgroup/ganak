@@ -507,15 +507,24 @@ if(NOT TARGET treedecomp)
     endif()
 endif()
 
-if(NOT BUILD_SHARED_LIBS)
-    set(Boost_USE_STATIC_LIBS ON)
+option(NOKAHYPAR "Don't use KaHyPar (hyper-cut, --hc, is then off)" OFF)
+set(KAHYPAR_FOUND OFF)
+if(NOT NOKAHYPAR)
+    set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, with the library built in build/lib")
+    find_library(kahypar
+      NAMES libkahypar kahypar
+      PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu ${KAHYPAR_DIR}/build/lib)
+    if(kahypar)
+        set(KAHYPAR_FOUND ON)
+        message(STATUS "OK, Found KaHyPar: ${kahypar}")
+        if(NOT BUILD_SHARED_LIBS)
+            set(Boost_USE_STATIC_LIBS ON)
+        endif()
+        find_package(Boost COMPONENTS program_options REQUIRED)
+    else()
+        message(WARNING "Did not find KaHyPar, hyper-cut (--hc) will be off")
+    endif()
 endif()
-find_package(Boost COMPONENTS program_options REQUIRED)
-set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, with the library built in build/lib")
-find_library(kahypar
-  NAMES libkahypar kahypar
-  PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu ${KAHYPAR_DIR}/build/lib
-  REQUIRED)
 
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)

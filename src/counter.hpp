@@ -421,6 +421,8 @@ public:
   Heap<VarOrderLt> order_heap; // Only active during SAT solver mode
   bool standard_polarity(const uint32_t var) const;
   bool get_polarity(const uint32_t var) const;
+  void init_control_priority();
+  vector<double> control_score;
   vector<double> tdscore;
   vector<double> hcscore; // hyper-cut score, weighted by hc_weight
   double hc_weight = 0;

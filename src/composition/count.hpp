@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../circuit/formula.hpp"
+#include "../control/count.hpp"
 #include <functional>
 
 namespace GanakInt::composition {
@@ -12,7 +13,11 @@ inline constexpr uint64_t default_work = 300'000'000;
 // disabled counter must stay disabled inside components and retries.
 struct Limits {
     uint64_t finite, circuit, coverage, relations;
-    bool enabled() const { return finite || circuit || coverage || relations; }
+    uint64_t labels = 0, control = 0, elimination = 0;
+    control::Enumerator enumerate = nullptr;
+    bool enabled() const {
+        return finite || circuit || coverage || relations || labels || control || elimination;
+    }
 };
 
 struct Remainder {

@@ -362,6 +362,49 @@ Simplified simplify(const Formula &input, Budget &budget, Projection *visible) {
     return Simplifier(input.n, budget).run(input.clauses, visible);
 }
 
+std::optional<Formula> coalesce_aliases(unsigned n, const Clauses &rows, Budget &budget) {
+    if (!within_limits(n, rows)) return {};
+    // Both endpoints must occur with both signs in binary clauses.
+    // Ordinary exclusion lists usually need no hash table at all.
+    budget.charge(n + rows.size());
+    std::vector<uint8_t> signs(n + 1);
+    for (const auto &row : rows) {
+        if (row.size() != 2) continue;
+        for (int l : row) {
+            if (!l || l < -int(n) || l > int(n)) return {};
+            signs[var_of(l)] |= (l < 0 ? 1 : 2);
+        }
+    }
+    if (std::count(signs.begin(), signs.end(), 3) < 2) return {};
+    budget.charge(n + rows.size());
+    Literals literals(n);
+    std::unordered_set<uint64_t> pairs;
+    for (const auto &row : rows) {
+        if (row.size() != 2) continue;
+        const int a = row[0], b = row[1];
+        if (var_of(a) == var_of(b) || signs[var_of(a)] != 3 || signs[var_of(b)] != 3) continue;
+        budget.charge(6);
+        // (a OR b) AND (!a OR !b) proves a = !b in every model.
+        if (pairs.contains(pair_key(-a, -b)) && !literals.merge(a, -b)) return {};
+        pairs.insert(pair_key(a, b));
+    }
+    Formula f;
+    Clause id(n + 1), marks(n + 1);
+    for (unsigned v = 1; v <= n; ++v)
+        if (literals.is_root(v)) id[v] = int(++f.n);
+    if (f.n == n) return {};
+    for (auto row : rows) {
+        budget.charge(1 + 4 * row.size());
+        for (int &l : row) {
+            if (!l || l < -int(n) || l > int(n)) return {};
+            int root = literals.find(l);
+            l = root < 0 ? -id[-root] : id[root];
+        }
+        if (normalize_clause(row, marks, false)) f.clauses.push_back(std::move(row));
+    }
+    return f;
+}
+
 std::vector<Component> partition(unsigned n, const Clauses &rows, unsigned &unused,
                                  Budget &budget, std::optional<unsigned> cut) {
     budget.charge(4ULL * n + rows.size());

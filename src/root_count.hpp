@@ -11,8 +11,16 @@
 namespace GanakInt::root {
 
 struct Options {
-    composition::Limits limits{100'000'000'000, circuit::default_work_limit, coverage::default_work,
-                               400'000'000};
+    composition::Limits limits{
+        .finite = 100'000'000'000,
+        .circuit = circuit::default_work_limit,
+        .coverage = coverage::default_work,
+        .relations = 400'000'000,
+        .labels = 2'000'000'000,
+        .control = 2'000'000'000,
+        .elimination = 1'200'000'000,
+    };
+    uint64_t condition_work = 180'000'000'000;
     uint64_t compose_work = composition::default_work;
     uint64_t priced_work = priced::default_work;
     int placement = 1;
@@ -29,6 +37,6 @@ struct Answer {
 // Before preprocessing, try the routes compatible with the original
 // sampling set. A decline leaves an equivalent CNF and multiplier.
 std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
-                            const CounterConfiguration &conf);
+                            CounterConfiguration &conf);
 
 } // namespace GanakInt::root

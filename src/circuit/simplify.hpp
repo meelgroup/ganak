@@ -19,6 +19,12 @@ struct Simplified {
 // count only unused visible roots in free. Indices in the mask are one-based.
 Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr);
 
+// Collapse signed copies certified by complementary binary clauses.
+// Retain all other constraints, including units, and one counted bit
+// per equivalence class, even a class that disappears from all clauses.
+// Returns no formula if there is no useful, consistent contraction.
+std::optional<Formula> coalesce_aliases(unsigned n, const Clauses &rows, Budget &budget);
+
 // Split a validated formula with nonempty clauses. On a clause cut, pins
 // are the units falsifying that component's fragment of the removed clause.
 struct Component : Formula {

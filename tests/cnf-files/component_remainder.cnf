@@ -1,6 +1,10 @@
 c c One exactly-one triple, one long clause, one free variable and an external multiplier.
-c c RUN: %solver --prob 0 --circuitwork 0 --groupedsweep 0 --relationwork 0 --composework 2000 %s | %OutputCheck %s
-c c RUN: %solver --prob 0 --circuitwork 0 --groupedsweep 0 --relationwork 0 --composework 0 %s | %OutputCheck %s --check-prefix=BASE
+c c RUN: %solver --elimwork 0 --controlwork 0 --prob 0 --circuitwork 0 --groupedsweep 0 --relationwork 0 --composework 2000 %s | %OutputCheck %s
+c c RUN: %solver --elimwork 0 --controlwork 0 --prob 0 --circuitwork 0 --groupedsweep 0 --relationwork 0 --composework 0 %s | %OutputCheck %s --check-prefix=BASE
+c c RUN: %solver --prob 0 --verb 2 --circuitwork 0 --groupedsweep 0 --relationwork 0 --controlwork 0 --composework 2000 %s | %OutputCheck %s --check-prefix=TAIL
+c c TAIL: ^c o \[composition\] declined components=2 counted=1
+c c TAIL: ^c o \[elimination\] counted
+c c TAIL: ^c s exact arb int 28583718821358830930923467024268529762262$
 c c CHECK: ^c o \[composition\] factored 1 component\(s\), remaining 129 variables
 c c CHECK: ^c s exact arb int 28583718821358830930923467024268529762262$
 c c BASE: ^c s exact arb int 28583718821358830930923467024268529762262$

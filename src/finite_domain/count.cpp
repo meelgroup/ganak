@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "subtotal.hpp"
+#include "../circuit/inline.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -343,13 +344,8 @@ void normalize(unsigned variables, Clauses &clauses, Budget &budget) {
     clauses.resize(kept);
 }
 
-} // namespace
-
-Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::string &detail) {
-    detail.clear();
-    Budget budget{work_limit};
+Result tables(unsigned variables, const Clauses &clauses, Budget &budget, std::string &detail) {
     try {
-        normalize(variables, clauses, budget);
         if (std::any_of(clauses.begin(), clauses.end(), [](const auto &row) { return row.empty(); }))
             return mpz_class(0);
         if (clauses.empty())
@@ -363,14 +359,52 @@ Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::
         mpz_class answer = solve_problem(problem, budget, detail);
         answer *= orbit_size;
         answer <<= problem.free_vars;
-        detail += " work=" + std::to_string(budget.used);
         return answer;
     } catch (const BudgetExceeded &) {
-        detail += " budget exhausted work=" + std::to_string(budget.used);
+        detail += " budget exhausted";
     } catch (const Unsupported &) {
-    } catch (const std::bad_alloc &) {
     }
     return {};
+}
+} // namespace
+
+Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::string &detail,
+                 uint64_t *work_used) {
+    detail.clear();
+    Budget budget{work_limit};
+    Result result;
+    try {
+        normalize(variables, clauses, budget);
+        result = tables(variables, clauses, budget, detail);
+        // A weak match may have imposed a small *local* search cap. The
+        // alternative encoding can spend only the unused original allowance.
+        if (!result && budget.used < work_limit && clauses.size() >= 4 &&
+            std::any_of(clauses.begin(), clauses.end(), [](const auto &row) { return row.size() == 3; })) {
+            budget.limit = work_limit;
+            circuit::Budget rewrite(work_limit - budget.used);
+            auto view = circuit::inline_disjunction_tree(variables, clauses, rewrite);
+            budget.tick(rewrite.used());
+            if (view && within_limits(view->n, view->clauses)) {
+                normalize(view->n, view->clauses, budget);
+                detail = "inlined " + std::to_string(variables - view->n) + " ORs, ";
+                std::string retry;
+                result = tables(view->n, view->clauses, budget, retry);
+                detail += retry;
+            }
+        }
+    } catch (const circuit::OutOfBudget &) {
+        budget.used = work_limit;
+        detail += " rewrite budget exhausted";
+    } catch (const BudgetExceeded &) {
+        detail += " budget exhausted";
+    } catch (const Unsupported &) {
+    } catch (const std::bad_alloc &) {
+        if (work_used) *work_used = work_limit;
+        return {};
+    }
+    if (work_used) *work_used = std::min(work_limit, budget.used);
+    if (!detail.empty()) detail += " work=" + std::to_string(budget.used);
+    return result;
 }
 
 } // namespace GanakInt::finite_domain

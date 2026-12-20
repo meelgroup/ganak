@@ -44,9 +44,11 @@ struct Budget {
     uint64_t used = 0;
 
     void tick(uint64_t amount = 1) {
-        used += amount;
-        if (used > limit)
+        if (amount > limit - used) {
+            used = limit;
             throw BudgetExceeded{};
+        }
+        used += amount;
     }
 
     void visit(uint64_t &nodes, uint64_t cost) {
@@ -55,7 +57,7 @@ struct Budget {
     }
 
     // Allow at most this much further work.
-    void cap(uint64_t remaining) { limit = std::min(limit, used + remaining); }
+    void cap(uint64_t remaining) { limit = used + std::min(limit - used, remaining); }
 };
 
 inline mpz_class as_integer(Word value) {

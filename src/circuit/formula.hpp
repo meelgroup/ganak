@@ -35,6 +35,7 @@ public:
     Budget(const Budget &) = delete;
     Budget &operator=(const Budget &) = delete;
     uint64_t used() const { return spent; }
+    uint64_t remaining() const { return limit - spent; }
     void charge(uint64_t units = 1) {
         if (units > limit - spent) {
             spent = limit;

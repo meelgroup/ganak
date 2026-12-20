@@ -1,0 +1,49 @@
+c c The show set alone requests projection. A selected item has one
+c c hidden color and both colors must occur. Count all subsets of size >= 2.
+c c RUN: %solver --prob 0 %s | %OutputCheck %s
+c c CHECK: ^c o \[circuit\] counted projected separators, 2 cut clauses
+c c CHECK: ^c s exact arb int 1013$
+p cnf 30 42
+c p show 9 27 2 1 16 23 22 3 12 25 0
+-17 11 0
+-20 -27 28 0
+-10 -2 0
+-5 -26 0
+1 13 0
+22 29 -19 0
+21 4 0
+-21 14 -19 15 -13 17 5 6 30 28 0
+23 4 0
+10 30 2 0
+19 -29 0
+-2 -30 0
+-6 -9 0
+-18 -16 15 0
+8 6 9 0
+-8 -9 0
+-28 20 0
+-7 -12 0
+27 20 0
+11 -25 0
+19 -22 0
+24 13 0
+-15 18 0
+-7 -14 0
+-3 -26 0
+-10 -30 0
+-14 -12 0
+-24 -13 -1 0
+7 12 14 0
+16 18 0
+5 3 26 0
+23 21 0
+-28 27 0
+-3 -5 0
+-6 -8 0
+-21 -4 -23 0
+-15 16 0
+-11 17 25 0
+-11 -18 -4 -20 7 8 29 26 10 -24 0
+1 24 0
+-17 -25 0
+-22 -29 0

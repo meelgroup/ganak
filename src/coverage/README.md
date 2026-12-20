@@ -134,3 +134,15 @@ The kernel tests use an independent OR convolution, exhaustive Boolean
 enumeration, signed permutations, and direct comparisons between domain
 intersections and truth tables. The CLI fixture checks a cut wider than
 the grouped scope limit and the fallback under a one-unit budget.
+
+## Conditional requests
+
+`obligations.hpp` identifies repeated disjunctions of suppliers in
+crossing clauses. It checks the signs and local conditions and tracks
+one pending requirement per shared disjunction. Once the last incident
+block is processed the bit can be reused. Thus a long sequence can have
+many more requests than are simultaneously live. The implementation
+admits blocks of up to 64 variables and at most 64 simultaneous requests.
+The work allowance and a separate state bound limit the size of the
+histogram. When this attempt declines, the other coverage routes can
+use the remaining work. All routes count ordinary unweighted models.

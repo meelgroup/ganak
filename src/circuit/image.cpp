@@ -4,6 +4,7 @@
 // constraints lets two enumerations meet on their boundary bits and XOR
 // syndromes. The projected count is the size of the image of the join.
 #include "image.hpp"
+#include "affine_recovery.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -61,46 +62,13 @@ struct Basis {
     }
 };
 
-// A family with a complete forbidden parity is an equation even if the
-// opposite parity also has a few forbidden points. Keep those as clauses.
 System extract(const Formula &input, const Projection &visible, Budget &budget) {
-    std::map<Clause, std::vector<unsigned>> groups;
-    std::vector<Row> eq;
+    auto recovered = affine_recovery::recover(input, budget);
+    if (recovered.inconsistent)
+        throw Inconsistent{};
     System s;
-    for (const auto &cl : input.clauses) {
-        budget.charge(cl.size() + 1);
-        if (cl.size() > 16) {
-            s.clauses.push_back(cl);
-            continue;
-        }
-        Clause scope;
-        unsigned point = 0;
-        for (int l : cl) {
-            point |= unsigned(l < 0) << scope.size();
-            scope.push_back(var_of(l));
-        }
-        groups[scope].push_back(point);
-    }
-    for (auto &[scope, points] : groups) {
-        budget.charge(points.size() + scope.size());
-        const auto half = size_t(1) << (scope.size() - 1);
-        size_t odd = 0;
-        for (unsigned point : points)
-            odd += std::popcount(point) & 1;
-        int skip = -1;
-        if (odd == half || points.size() - odd == half) {
-            skip = int(odd == half);
-            eq.push_back({scope, !skip});
-        }
-        for (unsigned point : points) {
-            if ((std::popcount(point) & 1) == skip)
-                continue;
-            Clause cl;
-            for (unsigned i = 0; i < scope.size(); ++i)
-                cl.push_back(point >> i & 1 ? -scope[i] : scope[i]);
-            s.clauses.push_back(std::move(cl));
-        }
-    }
+    s.clauses = std::move(recovered.residual);
+    auto &eq = recovered.equations;
     // Hidden definitions can simplify away the entire parity subsystem.
     // Finish small residuals directly with the same exact path join.
     if (eq.empty() && input.n > 16)
@@ -135,7 +103,8 @@ System extract(const Formula &input, const Projection &visible, Budget &budget) 
     // are triangular. Two CNF assignments therefore give identical visible
     // outputs iff their contributions to all visible pivot rows agree.
     Basis basis(n, budget);
-    for (Row &r : eq) {
+    for (auto &form : eq) {
+        Row r{std::move(form.vars), form.constant};
         for (int &x : r.x)
             x = index[x];
         std::sort(r.x.begin(), r.x.end());

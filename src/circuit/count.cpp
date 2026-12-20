@@ -122,7 +122,7 @@ static std::optional<mpz_class> count_with_budget(unsigned variables, const Clau
             reduced = *visible;
         // An OR definition can hide both a gate and a parity family.
         // Preserve the unsplit attempt even if inlining is unhelpful.
-        auto inlined = inline_disjunctions(variables, clauses, budget, visible ? &reduced : nullptr);
+        auto inlined = inline_disjunction_tree(variables, clauses, budget, visible ? &reduced : nullptr);
         if (inlined) {
             auto result = normalized(inlined->n, inlined->clauses, visible ? &reduced : nullptr);
             if (result)

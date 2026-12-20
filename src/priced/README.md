@@ -1,0 +1,53 @@
+# Exact rational and complex weights
+
+`priced::count` returns the sum of literal weight products over distinct
+visible assignments that admit an extension. Each visible variable contributes
+its weight for the selected polarity, including variables absent from the CNF.
+Hidden variables have unit weights. The caller applies any external multiplier.
+The separate feasibility flag records whether any extension exists. It stays
+true even when all weights vanish or positive and negative terms cancel.
+
+## Evaluation
+
+For each visible variable, take a common denominator of both coordinates of
+both weights. This lets products and sums use pairs of GMP integers. Every
+complete term includes precisely one factor per visible variable, so the final
+division by the product of those denominators is exact.
+
+Unit propagation keeps fixed variables as unit clauses. Long clauses become
+chains of OR definitions. An intermediate gate whose inputs are visible has
+a unique extension and can be counted with unit weights. A gate depending
+on a hidden input remains existential.
+
+Elimination chooses a vertex of minimum eligible degree in the live primal
+graph. A visible vertex is eligible when it has no hidden neighbor. Its output
+factor then contains only visible variables, so no sum over visible weights
+can reach a hidden bucket. Hidden buckets combine Boolean supports and
+existentially quantify by OR. Each output table goes to the first later
+vertex in its scope. Its storage is released as soon as that vertex has
+consumed it.
+
+If this plan is too wide, the solver can retry with recovered gates whose
+inputs have already been proved functions of the visible assignment. A
+second option fixes up to four visible variables whose weights differ across
+polarities. The existing circuit counter counts each disjoint restriction,
+projecting hidden variables if needed. Even a zero-weight branch must be
+checked for feasibility. Any incomplete branch causes a decline.
+
+## Limits and checks
+
+`--pricedwork` defaults to 100 million deterministic work units. Set it to
+zero to bypass this route. Work includes input visits, graph fill, table
+cells, arithmetic sizes in 64-bit units and the operations consumed by
+nested circuit calls. No decision uses elapsed time.
+
+The entry caps are 32,768 variables, 120,000 clauses and 500,000 literals.
+Further limits include 18 live neighbors, eight million cells in a plan
+and a 96 MiB estimate for live table data. Gate recovery and sparse
+conditioning have smaller input caps. A decline leaves the original CNF
+and weight map available for the general solver.
+
+`tests/priced.cpp` uses independent full-assignment enumeration and exact
+rational arithmetic for small random inputs. It also checks wide clauses,
+an equivalent encoding with existential gates, weighted paths, dense
+equality graphs, cancellation, contradictions and deterministic exhaustion.

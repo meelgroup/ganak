@@ -5,6 +5,7 @@
 #include "../circuit/inline.hpp"
 #include "domains.hpp"
 #include "moments.hpp"
+#include "obligations.hpp"
 
 namespace GanakInt::coverage {
 namespace {
@@ -137,6 +138,13 @@ Result attempt(const CNF &cnf, Budget &budget, std::string &method) {
         } catch (const Unsupported &) {
         }
     }
+    // Repeated conditional clauses can present a wide separator even
+    // when just a few requests survive between consecutive blocks.
+    try {
+        if (auto answer = obligations::Counter(budget).run(cnf, method))
+            return answer;
+    } catch (const Unsupported &) {
+    }
     if (cnf.n > 1024 || cnf.cls.size() > 10000)
         return {};
     size_t longest = 0;
@@ -171,42 +179,56 @@ Result attempt(const CNF &cnf, Budget &budget, std::string &method) {
     }
     return try_cut(cluster_cut(cnf, budget));
 }
+
+Result run(const CNF &cnf, Budget &budget, std::string &method) {
+    size_t volume = 0;
+    for (const auto &row : cnf.cls) {
+        if (row.empty() || row.size() > 128 || (volume += row.size()) > 2000000)
+            return {};
+        budget.charge(row.size() + 1);
+        for (int lit : row)
+            if (!lit || lit < -int(cnf.n) || lit > int(cnf.n))
+                return {};
+    }
+    if (auto answer = attempt(cnf, budget, method))
+        return answer;
+    // OR definitions can hide a bridge or join unrelated local blocks.
+    // Their outputs have unique extensions, preserving the full count.
+    if (auto reduced = circuit::inline_disjunction_tree(cnf.n, cnf.cls, budget)) {
+        if (auto answer = attempt({reduced->n, reduced->clauses}, budget, method)) {
+            method = "inlined ORs, " + method;
+            return answer;
+        }
+    }
+    return {};
+}
 } // namespace
 
-Result count(unsigned variables, const circuit::Clauses &clauses, uint64_t work, std::string &method) {
+Result count(unsigned variables, const circuit::Clauses &clauses, uint64_t work, std::string &method,
+             uint64_t *work_used) {
     method.clear();
-    if (!work || !variables || variables > max_variables || clauses.empty() || clauses.size() > max_clauses)
-        return {};
     Budget budget(work);
+    Result answer;
     try {
-        size_t volume = 0;
-        for (const auto &row : clauses) {
-            if (row.empty() || row.size() > 128 || (volume += row.size()) > 2000000)
-                return {};
-            budget.charge(row.size() + 1);
-            for (int lit : row)
-                if (!lit || lit < -int(variables) || lit > int(variables))
-                    return {};
-        }
-        if (auto answer = attempt({variables, clauses}, budget, method))
-            return answer;
-        // An OR definition can hide a bridge. Its output has a unique
-        // extension, so removing that definition preserves the full count.
-        if (auto reduced = circuit::inline_disjunctions(variables, clauses, budget)) {
-            if (auto answer = attempt({reduced->n, reduced->clauses}, budget, method)) {
-                method = "inlined ORs, " + method;
-                return answer;
-            }
-        }
+        if (work && variables && variables <= max_variables && !clauses.empty() && clauses.size() <= max_clauses)
+            answer = run({variables, clauses}, budget, method);
     } catch (const circuit::OutOfBudget &) {
         method = "work limit";
     } catch (const std::bad_alloc &) {
     }
-    return {};
+    if (work_used)
+        *work_used = budget.used();
+    return answer;
 }
 } // namespace GanakInt::coverage
 #else
 namespace GanakInt::coverage {
-std::optional<mpz_class> count(unsigned, const circuit::Clauses &, uint64_t, std::string &) { return {}; }
+std::optional<mpz_class> count(unsigned, const circuit::Clauses &, uint64_t, std::string &method,
+                               uint64_t *work_used) {
+    method.clear();
+    if (work_used)
+        *work_used = 0;
+    return {};
+}
 } // namespace GanakInt::coverage
 #endif

@@ -228,3 +228,12 @@ colorings, with labelled graph enumeration, and checks the overflow handling of 
 fixtures exercise fallback, free variables, colorings, precolored triangles and the
 disabled recognizer. After changing this directory, run
 `scripts/fuzz_finite.py --num 500`.
+
+### Alternative clause encodings
+
+On a decline the counter can try a second view with single-use signed
+OR definitions inlined, including nested definitions. Only proved
+unique extensions are removed. A second lift uses the remaining work
+after the first attempt and the rewrite. The optional work report lets
+the [component dispatcher](../composition/README.md) debit failed calls
+as well as successful ones.

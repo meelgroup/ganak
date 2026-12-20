@@ -25,10 +25,14 @@ struct Replacement {
 
 std::optional<Formula> inline_disjunctions(unsigned n, const Clauses &clauses, Budget &budget,
                                            std::vector<uint8_t> *visible) {
+    if (!within_limits(n, clauses) || (visible && (visible->size() != n + 1 || visible->front())))
+        return {};
     std::vector<Occurrences> occ(n + 1);
     for (unsigned i = 0; i < clauses.size(); ++i) {
         budget.charge(1 + clauses[i].size());
         for (int l : clauses[i]) {
+            if (!l || l < -int(n) || l > int(n))
+                return {};
             auto &o = occ[var_of(l)];
             if (o.size < 4)
                 o.rows[o.size] = i;
@@ -120,6 +124,29 @@ std::optional<Formula> inline_disjunctions(unsigned n, const Clauses &clauses, B
         *visible = std::move(kept);
     }
     return out;
+}
+
+std::optional<Formula> inline_disjunction_tree(unsigned n, const Clauses &clauses, Budget &budget,
+                                               Projection *visible) {
+    // Limit passes as well as work on long chains. Partial expansion also
+    // preserves all counts. Publish the remapped mask only on success.
+    Projection mask;
+    if (visible) {
+        if (visible->size() != n + 1 || visible->front()) return {};
+        budget.charge(n);
+        mask = *visible;
+    }
+    std::optional<Formula> current;
+    for (unsigned round = 0; round < 16; ++round) {
+        const auto &rows = current ? current->clauses : clauses;
+        if (rows.size() < 4) break;
+        auto next = inline_disjunctions(n, rows, budget, visible ? &mask : nullptr);
+        if (!next) break;
+        n = next->n;
+        current = std::move(next);
+    }
+    if (current && visible) *visible = std::move(mask);
+    return current;
 }
 
 } // namespace GanakInt::circuit

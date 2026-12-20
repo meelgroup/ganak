@@ -617,41 +617,26 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
-  add_executable(coverage-test tests/coverage_counts.cpp src/coverage/count.cpp src/circuit/inline.cpp)
-  target_include_directories(coverage-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(coverage-test PRIVATE PkgConfig::GMP)
-  add_test(NAME coverage_counts COMMAND coverage-test)
-  add_executable(finite-domain-test tests/finite_domain_counts.cpp
-    src/finite_domain/count.cpp src/finite_domain/lift.cpp src/finite_domain/small_domains.cpp)
-  target_include_directories(finite-domain-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(finite-domain-test PRIVATE PkgConfig::GMP)
-  add_test(NAME finite_domain_counts COMMAND finite-domain-test)
-  add_executable(circuit-count-test tests/circuit_counts.cpp
-    src/circuit/affine.cpp
-    src/circuit/and_tables.cpp
-    src/circuit/forward.cpp
-    src/circuit/image.cpp
-    src/circuit/inline.cpp
-    src/circuit/projected.cpp
-    src/circuit/quadratic.cpp
-    src/circuit/circuit.cpp src/circuit/count.cpp
-    src/circuit/gates.cpp src/circuit/simplify.cpp)
-  target_include_directories(circuit-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(circuit-count-test PRIVATE PkgConfig::GMP)
-  add_test(NAME circuit_counts COMMAND circuit-count-test)
-  add_executable(parity-projection-test tests/parity_projection.cpp
-    src/circuit/simplify.cpp src/circuit/image.cpp src/circuit/inline.cpp)
-  target_include_directories(parity-projection-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(parity-projection-test PRIVATE PkgConfig::GMP)
-  add_test(NAME parity_projection COMMAND parity-projection-test)
-  add_executable(projected-count-test tests/projected_counts.cpp src/circuit/projected.cpp)
-  target_include_directories(projected-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(projected-count-test PRIVATE PkgConfig::GMP)
-  add_test(NAME projected_counts COMMAND projected-count-test)
-  add_executable(and-tables-test tests/and_tables.cpp src/circuit/and_tables.cpp)
-  target_include_directories(and-tables-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  target_link_libraries(and-tables-test PRIVATE PkgConfig::GMP)
-  add_test(NAME and_tables COMMAND and-tables-test)
+  function(add_direct_test target test)
+    add_executable(${target} tests/${test}.cpp)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(${target} PRIVATE ganak-direct)
+    add_test(NAME ${test} COMMAND ${target})
+  endfunction()
+  add_direct_test(coverage-test coverage_counts)
+  add_direct_test(finite-domain-test finite_domain_counts)
+  add_direct_test(circuit-count-test circuit_counts)
+  add_direct_test(parity-projection-test parity_projection)
+  add_direct_test(projected-count-test projected_counts)
+  add_direct_test(and-tables-test and_tables)
+  add_direct_test(composition-test composition)
+  add_direct_test(relations-test relations)
+  add_direct_test(affine-recovery-test affine_recovery)
+  add_direct_test(obligations-test obligations)
+  add_direct_test(projected-extensions-test projected_extensions)
+  add_direct_test(priced-test priced)
+  add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
 
 endif()
 

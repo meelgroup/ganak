@@ -167,3 +167,32 @@ Encoding changes may still alter gate orientation, BDD order, graph width
 or admission under a limit. Partial definitions, deeply nested split
 clauses, wide separators and high-degree relations can still lead to
 fallback. No sampling or approximate result is used.
+
+## Additional exact reductions
+
+The OR rewrite can repeat for up to 16 rounds. Every round remaps the
+projection mask. A failed trial leaves the input view intact.
+
+`affine_recovery.hpp` handles dense groups of clauses with the same
+support of at most 16 variables. The forbidden words describe a local
+relation. Differences from an allowed origin give a basis for its affine
+hull. All valid linear equations can be imposed simultaneously. Forbidden
+words inside that hull remain as nonlinear exclusions, expressed in
+independent coordinates. A separate reduction can shorten guarded copies
+of a clause after proving that the remaining guards are jointly
+inconsistent. Both reductions preserve the full assignments, including
+the multiplicities of any unconstrained guard variables.
+
+When deterministic witness scheduling stalls, a bounded retry can use
+up to 16 hidden roots per factor. It checks all remaining constraints,
+then existentially quantifies those roots before counting visible tuples.
+
+`projected_separators.hpp` can remove up to four clauses leaving blocks
+of at most 18 variables each. For one local visible tuple it computes
+all masks of boundary clauses that a single hidden witness can satisfy.
+Only inclusion-maximal masks are needed. The histogram counts a visible
+tuple exactly once under its entire family of masks. When joining blocks,
+choose one mask per block before taking their union. Taking a union over
+different hidden witnesses in the same block would accept incompatible
+choices. The projected counter also caps partition attempts and work on
+these retries.

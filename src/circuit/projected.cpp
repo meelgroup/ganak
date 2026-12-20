@@ -2,6 +2,7 @@
 #include "projected.hpp"
 #include "bdd.hpp"
 #include "disjoint_sets.hpp"
+#include "projected_separators.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -32,6 +33,7 @@ using Ref = Bdd::Ref;
 struct Decline {
     string why;
 };
+struct DependencyCycle {};
 // Every definition in a step contains lit. All its other variables have
 // already been assigned. A part owns its hidden variables exclusively.
 struct Step {
@@ -41,7 +43,7 @@ struct Step {
 struct Part {
     vector<int> vars, hid, rows;
     vector<Step> steps;
-    vector<int> checks;
+    vector<int> checks, roots;
 };
 struct Solver {
     int n;
@@ -234,7 +236,7 @@ struct Solver {
     // clause would be false. Otherwise it can be set false without losing
     // an extension, since all its other occurrences have opposite polarity.
     // Prefer nonunit forcing clauses so sink pins become final checks.
-    void schedule() {
+    void schedule(bool allow_roots) {
         vector<int> k(cs.size()), blocked(2 * n + 1), fans(2 * n + 1);
         Projection done = visible;
         vector<char> used(cs.size());
@@ -268,7 +270,7 @@ struct Solver {
             // fix l exactly, irrespective of any uses of either sign.
             unsigned retries = 0;
             auto gates = [&]() {
-                if (++retries > 128 || a.steps.size() == a.hid.size())
+                if (++retries > 128 || a.steps.size() + a.roots.size() == a.hid.size())
                     return;
                 for (int i : a.rows) {
                     budget.charge(1 + cs[i].size());
@@ -306,11 +308,41 @@ struct Solver {
             for (;;) {
                 if (q.empty())
                     gates();
-                if (q.empty() && deferred.empty())
-                    break;
-                auto &qq = q.empty() ? deferred : q;
-                int l = qq.front();
-                qq.pop();
+                const bool root = q.empty() && deferred.empty();
+                int l = 0;
+                if (root) {
+                    if (a.steps.size() + a.roots.size() == a.hid.size())
+                        break;
+                    if (!allow_roots)
+                        throw DependencyCycle{};
+                    if (a.roots.size() == 16)
+                        throw Decline{"too many hidden roots"};
+                    // Cut a cycle at an unassigned input. Prefer one exposing
+                    // many new forcing clauses. Neither sign gets assumed and
+                    // no clause is discharged by this step.
+                    std::pair<size_t, size_t> best{};
+                    budget.charge(a.hid.size());
+                    for (int u : a.hid) {
+                        if (done[u])
+                            continue;
+                        budget.charge(idx[u].size());
+                        size_t unlock = 0;
+                        for (int i : idx[u])
+                            unlock += k[i] == 2;
+                        auto score = std::make_pair(unlock, idx[u].size());
+                        if (!l || score > best) {
+                            l = u;
+                            best = score;
+                        }
+                    }
+                    if (!l)
+                        throw Decline{"unresolved hidden input"};
+                    a.roots.push_back(l);
+                } else {
+                    auto &qq = q.empty() ? deferred : q;
+                    l = qq.front();
+                    qq.pop();
+                }
                 int v = var_of(l);
                 if (done[v])
                     continue;
@@ -320,8 +352,9 @@ struct Solver {
                         throw Decline{"gate orientation conflict"};
                 }
                 done[v] = 1;
-                a.steps.push_back({l, {}});
-                int d = 1;
+                if (!root)
+                    a.steps.push_back({l, {}});
+                int d = root ? 0 : 1;
                 for (int i : idx[v]) {
                     budget.charge(1 + cs[i].size());
                     if (--k[i] == 1) {
@@ -330,7 +363,7 @@ struct Solver {
                                 blocked[n + t]--;
                                 add(t);
                             }
-                    } else if (!k[i] &&
+                    } else if (!root && !k[i] &&
                                (exact[v] >= 0 ? i == exact[v]
                                               : find(cs[i].begin(), cs[i].end(), l) != cs[i].end())) {
                         used[i] = 1;
@@ -342,8 +375,6 @@ struct Solver {
                 }
                 depth[v] = d;
             }
-            if (a.steps.size() != a.hid.size())
-                throw Decline{"dependency cycle"};
             for (int i : a.rows)
                 if (!used[i])
                     a.checks.push_back(i);
@@ -352,7 +383,7 @@ struct Solver {
 
     // Local BDD order puts the shared variables first, in a consistent
     // order across all factors. The private suffix follows gate depth.
-    Ref compile(const Part &a, Bdd &b, vector<int> &order, bool global) {
+    Ref relation(const Part &a, Bdd &b, vector<int> &order, bool global) {
         vector<Ref> vals(n + 1);
         vector<int> first(n + 1, INT_MAX);
         for (auto &s : a.steps)
@@ -383,7 +414,7 @@ struct Solver {
                 seen[v] = 1;
                 if (visible[v])
                     order.push_back(v);
-                else
+                else if (step_of[v] >= 0)
                     for (int i : a.steps[step_of[v]].defs)
                         for (int l : cs[i])
                             pending.push_back(var_of(l));
@@ -404,6 +435,8 @@ struct Solver {
             vals[v] = fixed[v] > 0;
         for (unsigned i = 0; i < order.size(); i++)
             vals[order[i]] = b.variable(i);
+        for (unsigned i = 0; i < a.roots.size(); i++)
+            vals[a.roots[i]] = b.variable(unsigned(order.size()) + i);
         auto eval = [&](int c, int skip) {
             budget.charge(1 + cs[c].size());
             Ref r = Bdd::False;
@@ -429,6 +462,36 @@ struct Solver {
                 throw Decline{"bdd limit in checks"};
         }
         return root;
+    }
+
+    Ref compile(const Part &a, Bdd &b, vector<int> &order, bool global) {
+        if (a.roots.empty())
+            return relation(a, b, order, global);
+        Bdd aux(uint32_t(a.vars.size() + a.roots.size()), 524288, budget);
+        Ref root = relation(a, aux, order, global);
+        if (aux.over())
+            throw Decline{"hidden-root relation limit"};
+        // All hidden inputs are in the suffix. Every non-false reduced
+        // subgraph there has a witness. Collapse the entire suffix before
+        // counting or joining factors, including for hidden-only parts.
+        budget.charge(aux.size());
+        vector<Ref> memo(aux.size(), UINT32_MAX);
+        auto project = [&](auto &self, Ref f) -> Ref {
+            if (f <= Bdd::True)
+                return f;
+            if (aux.level(f) >= order.size())
+                return Bdd::True;
+            if (memo[f] == UINT32_MAX) {
+                Ref lo = self(self, aux.low(f));
+                Ref hi = self(self, aux.high(f));
+                memo[f] = b.ite(b.variable(aux.level(f)), hi, lo);
+            }
+            return memo[f];
+        };
+        Ref result = project(project, root);
+        if (b.over())
+            throw Decline{"hidden-root projection limit"};
+        return result;
     }
 
     vector<char> flip, sat;
@@ -755,8 +818,8 @@ struct Solver {
             rest.erase(find(rest.begin(), rest.end(), sel));
         }
     }
-    mpz_class solve(string &detail) {
-        schedule();
+    mpz_class solve(string &detail, bool allow_roots = false) {
+        schedule(allow_roots);
         int glob = -1;
         flip.assign(n + 1, 0);
         int factors = 0;
@@ -801,6 +864,11 @@ struct Solver {
         detail = "projected witnesses, " + std::to_string(factors) +
                  (factors == 1 ? " factor, " : " factors, ") + std::to_string(shared) +
                  (shared == 1 ? " shared variable" : " shared variables");
+        size_t roots = 0;
+        for (const auto &a : parts)
+            roots += a.roots.size();
+        if (roots)
+            detail += ", hidden roots " + std::to_string(roots);
         if (step)
             detail += ", highest accepted Hamming weight " + std::to_string(cap);
         nodes = {{shared, 0, 0}, {shared, 1, 0}};
@@ -856,29 +924,78 @@ struct Solver {
 
 std::optional<mpz_class> count_projected(unsigned variables, const Clauses &clauses,
                                          const Projection &visible, Budget &budget, std::string &detail) {
-    if (!within_limits(variables, clauses) || visible.size() != variables + 1 || visible[0] ||
-        std::count_if(visible.begin(), visible.end(), [](uint8_t v) { return v != 0; }) > 384)
+    if (!within_limits(variables, clauses) || visible.size() != variables + 1 || visible[0])
         return {};
+    const bool wide = std::count_if(visible.begin(), visible.end(), [](uint8_t v) { return v != 0; }) > 384;
+    if (wide && variables > projected_cuts::max_variables)
+        return {};
+    bool cycle = false, long_rows = false;
     try {
         budget.charge();
         for (const auto &c : clauses) {
             budget.charge(1 + c.size());
+            long_rows |= c.size() > 4;
             for (int t : c)
                 if (!t || t < -int(variables) || t > int(variables))
                     return {};
         }
-        Solver solver(variables, visible, budget);
-        if (!solver.init(clauses)) {
-            detail = "conflicting visible units or empty clause";
-            return mpz_class(0);
+        if (!wide) {
+            Solver solver(variables, visible, budget);
+            if (!solver.init(clauses)) {
+                detail = "conflicting visible units or empty clause";
+                return mpz_class(0);
+            }
+            return solver.solve(detail);
         }
-        return solver.solve(detail);
+        detail = "wide projected support";
+    } catch (const DependencyCycle &) {
+        detail = "dependency cycle";
+        cycle = true;
     } catch (const Decline &d) {
         detail = d.why;
     } catch (const std::bad_alloc &) {
         detail = "projected memory limit";
+        return {};
     }
-    return {};
+
+    // Keep retries bounded even when the caller supplied a large budget.
+    // They share the original allowance, including work on failed attempts.
+    auto retry = [&](uint64_t cap, auto run) {
+        Budget sub(min(cap, budget.remaining()));
+        std::optional<mpz_class> result;
+        string info;
+        try {
+            result = run(sub, info);
+        } catch (const Decline &) {
+        } catch (const OutOfBudget &) {
+        } catch (const std::bad_alloc &) {
+        }
+        budget.charge(sub.used());
+        if (result)
+            detail = std::move(info);
+        return result;
+    };
+    auto cuts = [&]() {
+        return retry(24'000'000, [&](Budget &b, string &s) {
+            return projected_cuts::count(variables, clauses, visible, b, s);
+        });
+    };
+    if (!cycle)
+        return cuts();
+    // Wide clauses often join otherwise disjoint blocks. With only short
+    // clauses, try to recover the remaining hidden witnesses first.
+    if (long_rows)
+        if (auto z = cuts())
+            return z;
+    auto z = retry(12'000'000, [&](Budget &b, string &s) -> mpz_class {
+        Solver solver(variables, visible, b);
+        if (!solver.init(clauses))
+            return 0;
+        return solver.solve(s, true);
+    });
+    if (z || long_rows)
+        return z;
+    return cuts();
 }
 
 } // namespace GanakInt::circuit

@@ -38,11 +38,6 @@ using std::set;
 
 namespace GanakInt {
 
-
-GanakInt::Lit cms_to_ganak_lit(const CMSat::Lit& l) {
-  return GanakInt::Lit(l.var()+1, !l.sign());
-}
-
 template<std::ranges::sized_range T>
 vector<uint32_t> ganak_to_cms_vars(const T& vars) {
   vector<uint32_t> cms_vars;
@@ -50,14 +45,6 @@ vector<uint32_t> ganak_to_cms_vars(const T& vars) {
   std::ranges::transform(vars, std::back_inserter(cms_vars), [](uint32_t v) { return v - 1; });
   return cms_vars;
 }
-
-inline vector<GanakInt::Lit> cms_to_ganak_cl(const vector<CMSat::Lit>& cl) {
-  vector<GanakInt::Lit> ganak_cl;
-  ganak_cl.reserve(cl.size());
-  std::ranges::transform(cl, std::back_inserter(ganak_cl), cms_to_ganak_lit);
-  return ganak_cl;
-}
-// ganak_to_cms_cl for vector<Lit> is handled by the template in counter.hpp
 
 FF OuterCounter::count(uint8_t bits_jobs, int num_threads, const bool debug_threads) {
   verb_print(2, "[par] bits_jobs: " << (uint32_t)bits_jobs);
@@ -103,22 +90,14 @@ FF OuterCounter::count_regular() {
 }
 
 void run_arjun(ArjunNS::SimplifiedCNF& cnf, uint32_t verb, int backbone_lucky) {
-  /* double my_time = cpu_time(); */
   ArjunNS::Arjun arjun;
   arjun.set_verb(verb >= 3 ? verb : 0);
-  /* arjun.set_or_gate_based(arjun_gates); */
-  /* arjun.set_xor_gates_based(arjun_gates); */
-  /* arjun.set_ite_gate_based(arjun_gates); */
-  /* arjun.set_irreg_gate_based(arjun_gates); */
-  /* arjun.set_extend_max_confl(arjun_extend_max_confl); */
-  /* arjun.set_probe_based(do_probe_based); */
   arjun.set_simp(0);
   arjun.set_backw_max_confl(100);
   arjun.set_oracle_find_bins(0);
   arjun.set_cms_glob_mult(0.0001);
 
   ArjunNS::SimpConf simp_conf;
-  /* simp_conf.iter1 = 1; */
   simp_conf.iter1 = 0;
   simp_conf.backbone_lucky = backbone_lucky;
   ArjunNS::Arjun::ElimToFileConf const etof_conf;
@@ -131,7 +110,6 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf, uint32_t verb, int backbone_lucky) {
       cout<< "c o skipping strong Arjun simp because size sampl_vars < " << td_at_or_above_indep << endl;
     cnf.renumber_sampling_vars_for_ganak();
   }
-  /* verb_print(1, "Arjun T: " << (cpu_time()-my_time)); */
 }
 
 FF OuterCounter::count_with_parallel(uint8_t bits_jobs, int num_threads) {

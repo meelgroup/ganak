@@ -125,6 +125,25 @@ int main() {
     }
     require(partials > 0, "partial handoff not reached");
 
+    // A free variable and an isolated pin should not cause the single
+    // remaining block to be renumbered when its counter runs out of work.
+    Clauses pinned = mixed;
+    pinned.front() = {-2};
+    bool saw_decline = false, saw_success = false;
+    for (unsigned w = 0; w <= 500; ++w) {
+        Budget budget(w);
+        composition::Remainder r;
+        auto z = composition::count(6, pinned, limits, budget, info, &r);
+        require(!r.completed, "isolated pin caused a partial handoff");
+        if (z) {
+            require(*z == oracle(6, pinned), "incorrect count with isolated pin");
+            saw_success = true;
+        } else if (info.find("counted=1 ") != std::string::npos) {
+            saw_decline = true;
+        }
+    }
+    require(saw_decline && saw_success, "missing isolated pin coverage");
+
     std::mt19937 rng(348399);
     unsigned bridges = 0, solved = 0;
     for (unsigned i = 0; i < 600; ++i) {

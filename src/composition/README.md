@@ -18,7 +18,9 @@ An incidence partition assigns each variable to exactly one block. The
 number of models is the product of the block counts times two for every
 unused variable. On a partial success the CLI builds a fresh CNF for the
 remaining blocks and multiplies the existing input multiplier by the
-completed product. It never substitutes a partial answer for a full one.
+completed product. If only unused variables and fixed singletons would
+be removed from a single remaining block, the CLI instead passes the
+original CNF to preprocessing to preserve variable IDs. It never substitutes a partial answer for a full one.
 
 Inside an unsolved connected block, iterative low-link search proposes up
 to four articulation clauses. For each proposal a disjoint-set pass over

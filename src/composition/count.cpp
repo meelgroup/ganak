@@ -172,6 +172,7 @@ class Dispatch {
         auto blocks = partition(n, rows, free, budget);
         Remainder rest;
         rest.multiplier <<= free;
+        bool only_fixed_singletons = true;
         unsigned bridges = 0;
         for (auto &block : blocks) {
             Result answer;
@@ -197,6 +198,7 @@ class Dispatch {
             if (!budget.remaining() && !rest.completed && !answer) return {};
             if (answer) {
                 if (*answer == 0) return mpz_class(0);
+                only_fixed_singletons &= block.n == 1 && *answer == 1;
                 ++rest.completed;
                 rest.multiplier *= *answer;
             } else {
@@ -214,6 +216,9 @@ class Dispatch {
                  " counted=" + std::to_string(rest.completed) + " bridges=" + std::to_string(bridges) +
                  " free=" + std::to_string(free);
         if (rest.completed == blocks.size()) return rest.multiplier;
+        // Ordinary preprocessing handles free variables and isolated pins.
+        // Rebuilding a single remaining block would perturb its variable order.
+        if (only_fixed_singletons && blocks.size() == rest.completed + 1) return {};
         if (partial && rest.completed) *partial = std::move(rest);
         return {};
     }

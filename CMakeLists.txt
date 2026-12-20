@@ -350,6 +350,11 @@ if(BUILD_PYTHON_EXTENSION AND UNIX AND NOT APPLE)
     set(CMAKE_FIND_LIBRARY_SUFFIXES "${_saved_find_suffixes}")
 endif()
 
+# MSYS2's gmp.h declares the DLL symbols unless told that we link libgmp.a
+if(WIN32 AND NOT BUILD_SHARED_LIBS)
+    add_compile_definitions(GMP_STATICLIB)
+endif()
+
 option(BUDDY "Build with BuDDy BDD counting of small components (--buddy)" OFF)
 
 option(NOZLIB "Don't use zlib" OFF)
@@ -408,6 +413,12 @@ if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
 endif()
 
+
+option(ENABLE_TESTING "Enables testing" ON)
+# Shadow the cache variables, or our dependencies would build their own tests and
+# Python modules too, and the pyganak wheel would install pyapproxmc and pycryptosat
+set(ENABLE_TESTING OFF)
+set(BUILD_PYTHON_EXTENSION OFF)
 
 # ---- cadical / cadiback (transitive deps of arjun/cryptominisat) ----
 # These are not used directly by ganak, but arjun's exported target lists
@@ -506,6 +517,9 @@ if(NOT TARGET treedecomp)
         message(STATUS "TreeDecomp: fetched from GitHub")
     endif()
 endif()
+
+unset(ENABLE_TESTING)
+unset(BUILD_PYTHON_EXTENSION)
 
 option(NOKAHYPAR "Don't use KaHyPar (hyper-cut, --hc, is then off)" OFF)
 set(KAHYPAR_FOUND OFF)
@@ -606,15 +620,10 @@ add_custom_target(uninstall_ganak
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake
 )
 
-option(ENABLE_TESTING "Enables testing" ON)
 if(ENABLE_TESTING)
-  find_package(Python3 COMPONENTS NumPy Interpreter Development REQUIRED)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
   message(STATUS "Python 3 -- Python3_EXECUTABLE=${Python3_EXECUTABLE}")
-  message(STATUS "Python 3 -- Python3_LIBRARIES=${Python3_LIBRARIES}")
-  message(STATUS "Python 3 -- Python3_INCLUDE_DIRS=${Python3_INCLUDE_DIRS}")
   message(STATUS "Python 3 -- Python3_VERSION=${Python3_VERSION}")
-  message(STATUS "Python 3 -- Python3_NumPy_INCLUDE_DIRS=${Python3_NumPy_INCLUDE_DIRS}")
-  message(STATUS "Python 3 -- Python3_NumPy_VERSION=${Python3_NumPy_VERSION}")
   enable_testing()
   add_subdirectory(tests/cnf-files)
   add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 500 --seed 1)
@@ -626,7 +635,19 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
-
+  if(BUILD_PYTHON_EXTENSION)
+    find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+    add_test(NAME python
+      COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider ${PROJECT_SOURCE_DIR}/python/tests)
+    set_tests_properties(python PROPERTIES ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:pyganak>")
+    add_test(NAME python_vs_cli
+      COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/fuzz_vs_cli.py
+        --ganak $<TARGET_FILE:ganak-bin>
+        --module $<TARGET_FILE_DIR:pyganak>
+        --out ${PROJECT_BINARY_DIR}/fuzz-python
+        --seed 1 -n 500)
+    set_tests_properties(python_vs_cli PROPERTIES RUN_SERIAL ON)
+  endif()
 endif()
 
 # -----------------------------------------------------------------------------

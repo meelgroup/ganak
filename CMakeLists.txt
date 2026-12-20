@@ -339,6 +339,11 @@ if(BUILD_PYTHON_EXTENSION AND UNIX AND NOT APPLE)
     unset(CMAKE_FIND_LIBRARY_SUFFIXES)
 endif()
 pkg_check_modules(GMP REQUIRED IMPORTED_TARGET gmp)
+if(MINGW AND NOT BUILD_SHARED_LIBS)
+    # MSYS2's gmp.h defaults to DLL imports. Apply gmp.pc's static flags
+    # before adding subprojects so CryptoMiniSat also calls libgmp.a directly.
+    add_compile_options(${GMP_STATIC_CFLAGS_OTHER})
+endif()
 find_library(GMPXX_LIBRARY NAMES gmpxx HINTS ${GMP_LIBRARY_DIRS})
 if(GMPXX_LIBRARY)
     get_property(_gmp_iface_libs TARGET PkgConfig::GMP PROPERTY INTERFACE_LINK_LIBRARIES)

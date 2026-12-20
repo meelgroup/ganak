@@ -60,7 +60,9 @@ THE SOFTWARE.
 #include "bdd.h"
 #endif
 #include <approxmc/approxmc.h>
+#ifdef GANAK_HAVE_KAHYPAR
 #include <libkahypar.h>
+#endif
 #include "timer.hpp"
 
 using std::set;
@@ -1164,6 +1166,7 @@ vector<Cube> Counter::one_restart_count() {
   return mini_cubes;
 }
 
+#ifdef GANAK_HAVE_KAHYPAR
 static const char* hc_kahypar_conf_quality = R"(
 mode=recursive
 objective=km1
@@ -1511,6 +1514,12 @@ const char* Counter::hyper_cut() {
   if (flat) return budget_depth == 0 ? "budget-at-top" : "flat-cut";
   return num_cut == 0 ? "nothing-cut" : "ok";
 }
+
+#else
+const char* Counter::hyper_cut() {
+  return "unavailable";
+}
+#endif
 
 void Counter::print_all_levels() const {
   cout << COLORG "--- going through all decision levels now, printing comps --" << endl;
@@ -5154,7 +5163,11 @@ void Counter::check_sat_solution() const {
 }
 
 const char* GANAK::get_kahypar_version_sha1() {
+#ifdef GANAK_HAVE_KAHYPAR
   return kahypar_get_version_sha1();
+#else
+  return "disabled";
+#endif
 }
 
 bool GANAK::buddy_enabled() {

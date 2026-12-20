@@ -24,6 +24,11 @@ tar xzf flint-3.2.0-rc1.tar.gz && cd flint-3.2.0-rc1
 make -j$(nproc) && sudo make install
 ```
 
+For hyper-cut branching (`--hc`), CMake enables KaHyPar when it finds both
+`libkahypar.h` and the library. This also requires Boost.Program_options.
+Use `-DUSE_KAHYPAR=ON -DKAHYPAR_DIR=/path/to/kahypar` to require a local
+build, or `-DUSE_KAHYPAR=OFF` to build without hyper-cut branching.
+
 The SAT-side dependencies are CryptoMiniSat, Arjun, ApproxMC and treedecomp,
 which bring their own (SBVA, CaDiCaL, CaDiBack, EvalMaxSAT). CMake finds each
 one in this order:

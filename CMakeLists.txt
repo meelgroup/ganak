@@ -83,10 +83,12 @@ option(BUILD_PYTHON_EXTENSION "Build the pyganak Python extension module" OFF)
 # static compilation
 option(BUILD_SHARED_LIBS "Build the shared library" ON)
 # STATIC_BINARY controls whether the ganak executable is linked fully statically.
-# Defaults to ON when BUILD_SHARED_LIBS=OFF, but can be set to OFF independently
+# MSYS2 packages MPFR against the GMP DLL, even in libmpfr.a. Keep the
+# MinGW import libraries unless a fully static toolchain is explicitly requested.
+# Other platforms default to ON when BUILD_SHARED_LIBS=OFF, with an override
 # (e.g. when building the Python wheel: BUILD_SHARED_LIBS=OFF embeds static .a
 # deps in the .so, but we don't want a fully static ganak binary).
-if(NOT BUILD_SHARED_LIBS)
+if(NOT BUILD_SHARED_LIBS AND NOT MINGW)
     option(STATIC_BINARY "Link the ganak binary fully statically" ON)
 else()
     option(STATIC_BINARY "Link the ganak binary fully statically" OFF)
@@ -313,7 +315,7 @@ endif()
 # Dependencies
 # -----------------------------------------------------------------------------
 # When building statically, prefer .a over .so for all find_library/find_package calls
-if(NOT BUILD_SHARED_LIBS)
+if(NOT BUILD_SHARED_LIBS AND (NOT MINGW OR STATIC_BINARY))
     set(CMAKE_FIND_LIBRARY_SUFFIXES ".a" ".so" ".dylib")
 endif()
 find_package(PkgConfig REQUIRED)
@@ -339,7 +341,7 @@ if(BUILD_PYTHON_EXTENSION AND UNIX AND NOT APPLE)
     unset(CMAKE_FIND_LIBRARY_SUFFIXES)
 endif()
 pkg_check_modules(GMP REQUIRED IMPORTED_TARGET gmp)
-if(MINGW AND NOT BUILD_SHARED_LIBS)
+if(MINGW AND STATIC_BINARY)
     # MSYS2's gmp.h defaults to DLL imports. Apply gmp.pc's static flags
     # before adding subprojects so CryptoMiniSat also calls libgmp.a directly.
     add_compile_options(${GMP_STATIC_CFLAGS_OTHER})

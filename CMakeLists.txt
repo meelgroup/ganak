@@ -82,6 +82,7 @@ option(BUILD_PYTHON_EXTENSION "Build the pyganak Python extension module" OFF)
 
 # static compilation
 option(BUILD_SHARED_LIBS "Build the shared library" ON)
+option(X86_EXTENSIONS "Use POPCNT and SSE4.2 on x86 (not in the x86-64 baseline)" ON)
 # STATIC_BINARY controls whether the ganak executable is linked fully statically.
 # MSYS2 packages MPFR against the GMP DLL, even in libmpfr.a. Keep the
 # MinGW import libraries unless a fully static toolchain is explicitly requested.
@@ -233,9 +234,10 @@ if(NOT WIN32)
     # Everything is built -fPIC, the static binary too. Without this GCC must assume an
     # exported function can be interposed, so it does not inline it even within its own TU.
     add_cxx_flag_if_supported("-fno-semantic-interposition")
-    add_cxx_flag_if_supported("-mpopcnt")
-    add_cxx_flag_if_supported("-msse4.2")
-    add_cxx_flag_if_supported("-mpclmul")
+    if(X86_EXTENSIONS)
+        add_cxx_flag_if_supported("-mpopcnt")
+        add_cxx_flag_if_supported("-msse4.2")
+    endif()
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
       # add_cxx_flag_if_supported("-flto")
       # add_c_flag_if_supported("-flto")
@@ -268,9 +270,10 @@ endif()
 if(NOT WIN32)
     message(STATUS "${CMAKE_C_FLAGS}")
     add_c_flag_if_supported("-Wall")
-    add_c_flag_if_supported("-msse4.2")
-    add_c_flag_if_supported("-mpclmul")
-    add_c_flag_if_supported("-mpopcnt")
+    if(X86_EXTENSIONS)
+        add_c_flag_if_supported("-msse4.2")
+        add_c_flag_if_supported("-mpopcnt")
+    endif()
 endif()
 
 option(SANITIZE "Use Clang sanitizers. You MUST use clang++ as the compiler for this to work" OFF)

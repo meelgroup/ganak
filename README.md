@@ -143,11 +143,9 @@ c = WeightedCounter(prec=256)   # 256-bit internal precision
 
 ### Direct counting options
 
-Besides the normal Arjun → search path, Ganak has counters that recognize
+Besides the normal Arjun → d-DNNF search path, Ganak has counters that recognize
 structure and count it directly. A counter that does not recognize its
-structure, or runs out of budget, declines, and counting continues normally
-with the count unchanged. Set an option to 0 to turn its counter off. Work
-budgets count operations, never time.
+structure, or runs out of budget, it stops, and counting continues normally.
 
 These try the whole input before preprocessing, in this order (unw =
 unweighted, w = weighted, proj = projected):
@@ -163,6 +161,7 @@ unweighted, w = weighted, proj = projected):
 | [`--coveragework`](src/coverage/README.md) | unw | Local models across crossing clauses |
 | [`--pricedwork`](src/priced/README.md) | w, proj | Rational and complex weights |
 
+
 These count components during search:
 
 | Option | Input | Counts |
@@ -171,8 +170,8 @@ These count components during search:
 | [`--groupedsweep`](src/grouped_sweep.hpp) | unw, w | Components with over 64 clauses |
 | [`--buddy`](src/buddy-2.4/) | unw, w | Small components, by BDDs (off by default) |
 
-Use `--verb 1` to see which method succeeded and `--verb 2` to inspect
-declines. Exact weighted modes distinguish zero total weight from
+
+Exact weighted modes distinguish zero total weight from
 unsatisfiability. On a zero result from the general solver with ambiguous
 weights, a separate feasibility check can return `s UNKNOWN` if it reaches
 its conflict or input limit. This status leaves the numerical result intact.

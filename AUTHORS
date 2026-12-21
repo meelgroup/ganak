@@ -36,7 +36,6 @@ Ideas:
 * VSIDS by Moskewicz, Zhao, Zhang, and Malik
 * VSADS by Tian Sang, Paul Beame, and Henry Kautz
 * Polarity caching by Pipatsrisawat and Darwiche
-* Reason-side bumping by Liang, Ganesh, Poupart, and Czarnecki
 * Learnt clause shrinking by Fleury and Biere
 * Vivification by Piette, Hamadi, and Sais; of learnt clauses by Luo, Li, Xiao, Manya, and Lu
 * Dynamic blocked clause elimination by Lagniez, Marquis, and Biere

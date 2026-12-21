@@ -360,7 +360,7 @@ struct Counter {
         } else
             result = split(groups.begin()->second, size, depth);
 
-        size_t bytes = 160 + key.capacity() * sizeof(int) + (size + 8) / 8;
+        size_t bytes = 160 + 8ULL * key.size() + (size + 8) / 8;
         if (cache.size() < 200'000 && cache_bytes + bytes <= (96u << 20)) {
             cache_bytes += bytes;
             cache.emplace(std::move(key), result);

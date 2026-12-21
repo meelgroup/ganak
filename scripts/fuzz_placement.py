@@ -150,7 +150,7 @@ def one(args):
     with open(fname, "w") as f:
         f.write(f"p cnf {nv} {len(cls)}\n")
         for c in cls: f.write(" ".join(map(str, c)) + " 0\n")
-    normal_opts = ["--colorcnt", "0", "--groupedsweep", "0", "--frontierstates", "0"]
+    normal_opts = ["--finitework", "0", "--groupedsweep", "0", "--frontierstates", "0"]
     opts = normal_opts + [
         "--placementcnt", "1",
         "--placementbudget", str(rng.choice([0, 3, 100, 10000, 2000000000, 2000000000])),

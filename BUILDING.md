@@ -5,6 +5,15 @@ Nix (`nix shell github:meelgroup/ganak#ganak`). The
 [GitHub Action](https://github.com/meelgroup/ganak/actions/workflows/build.yml)
 shows the exact steps for Linux, macOS and Windows.
 
+## Windows runtime libraries
+
+On MSYS2, `-DBUILD_SHARED_LIBS=OFF` builds the Ganak library statically but
+uses the toolchain's math DLLs. Even the packaged MPFR static archive
+imports GMP DLL symbols. To run outside the MSYS2 environment, run
+`bash scripts/windows_runtime.sh build` from the repository root in the
+same MSYS2 shell after building all three executables. Keep the copied DLLs
+beside the executables when moving them.
+
 ## Dependencies
 
 System libraries: GMP (with C++ support), MPFR, FLINT 3, and optionally zlib

@@ -53,10 +53,12 @@ THE SOFTWARE.
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
-#include "color_count.hpp"
+#include "circuit/count.hpp"
+#include "finite_domain/count.hpp"
 #include "placement_count.hpp"
 #include "grouped_sweep.hpp"
 #include "selector_sweep.hpp"
+#include "coverage/count.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
 
@@ -141,6 +143,16 @@ double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
 int arjun_cms_sweep = 0;
 string arjun_cms_oracle_dump;
+
+// Arjun's master branch lacks the oracle dump API available on develop.
+template<class T>
+concept HasOracleDump = requires(T& a) { a.set_cms_oracle_dump(arjun_cms_oracle_dump); };
+
+static void configure_oracle_dump(auto& arjun) {
+  if constexpr (HasOracleDump<decltype(arjun)>)
+    arjun.set_cms_oracle_dump(arjun_cms_oracle_dump);
+}
+
 int do_puura = 1;
 bool disconnected_allowed = false;
 uint32_t arjun_further_min_cutoff = 10;
@@ -148,10 +160,9 @@ int arjun_extend_ccnr = 0;
 int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
-int color_cnt = 1;
-int color_precolored = 0;
-uint64_t color_nodes = 250000;
-uint64_t color_dom_nodes = 180000000;
+uint64_t finite_work = 100000000000;
+uint64_t coverage_work = GanakInt::coverage::default_work;
+uint64_t circuit_work = GanakInt::circuit::default_work_limit;
 int placement_cnt = 1;
 uint64_t placement_budget = 30000000000;
 uint64_t placement_max_domain = 200000;
@@ -284,7 +295,8 @@ void add_ganak_options()
     add_arg("--arjuncmsmult", arjun_cms_glob_mult,  "Pass this multiplier to CMSat through Arjun");
     add_arg("--arjuncmsabsbudget", arjun_cms_abs_budget, "CMSat inside Arjun: absolute intree/distill budgets instead of search-relative ones");
     add_arg("--arjuncmssweep", arjun_cms_sweep, "CMSat inside Arjun: SAT sweeping (occ-sweep)");
-    add_arg("--arjunoracledump", arjun_cms_oracle_dump, "CMSat inside Arjun: write the CNF of every oracle-vivif/oracle-sparsify call to PREFIX-<n>-<token>.cnf, replayable with cryptominisat5 --oraclerun");
+    if constexpr (HasOracleDump<ArjunNS::Arjun>)
+      add_arg("--arjunoracledump", arjun_cms_oracle_dump, "CMSat inside Arjun: write the CNF of every oracle-vivif/oracle-sparsify call to PREFIX-<n>-<token>.cnf, replayable with cryptominisat5 --oraclerun");
     add_arg("--arjunsamplcutoff", arjun_further_min_cutoff,  "Only perform further arjun-based minimization in case the minimized indep support is larger or equal to this");
     add_arg("--arjunextendccnr", arjun_extend_ccnr,  "Filter extend of ccnr gates via CCNR mems, in the millions");
     add_arg("--arjunweakenlim", simp_conf.weaken_limit,  "Arjun's weaken limitation");
@@ -405,10 +417,9 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
-    add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
-    add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
-    add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
-    add_arg("--colordomnodes", color_dom_nodes, "Node budget of the 4/5-color domain search, 0 = unlimited. Over budget: fall back to normal counting");
+    add_arg("--finitework", finite_work, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
+    add_arg("--coveragework", coverage_work, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
+    add_arg("--circuitwork", circuit_work, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
     add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
     add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
     add_arg("--placementdomain", placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
@@ -574,7 +585,7 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_cms_glob_mult(arjun_cms_glob_mult);
   arjun.set_cms_abs_budget(arjun_cms_abs_budget);
   arjun.set_cms_sweep(arjun_cms_sweep);
-  arjun.set_cms_oracle_dump(arjun_cms_oracle_dump);
+  configure_oracle_dump(arjun);
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   arjun.standalone_minimize_indep(cnf, iconf, etof_conf.all_indep);
   arjun.set_extend_ccnr(arjun_extend_ccnr);
@@ -1191,24 +1202,8 @@ int main(int argc, char *argv[]) try {
 
   const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
       && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
-      && conf.compile_fname.empty() && debug_arjun_cnf.empty();
-  if (color_cnt && whole_unweighted_cnf) {
-    if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
-      const double t = cpu_time();
-      if (!g->fixed_triangle.empty()) verb_print(1, "[color] recognized precolored triangle");
-      uint64_t edges = 0;
-      for (const auto& e : g->edges) edges += e.size();
-      auto c = GanakInt::color::count(*g, color_nodes, color_dom_nodes);
-      verb_print(1, "[color] input is a " << g->colors << "-coloring of "
-        << g->edges.size() << " vertices, " << edges/2 << " edges: "
-        << (c ? "counted" : "over budget, counting normally") << " T: " << (cpu_time()-t));
-      if (c) {
-        Ganak counter(conf, fg);
-        run_weighted_counter(counter, cnf, start_time, &*c);
-        return 0;
-      }
-    }
-  }
+      && conf.compile_fname.empty() && debug_arjun_cnf.empty()
+      && !cnf.get_num_quant_blocks() && !cnf.get_num_no_touch();
 
   // --placementcnt by Christian Reitwiessner, PR #133
   if (placement_cnt && whole_unweighted_cnf) {
@@ -1265,6 +1260,79 @@ int main(int argc, char *argv[]) try {
     if (result) {
       Ganak counter(conf, fg);
       run_weighted_counter(counter, cnf, start_time, &*result);
+      return 0;
+    }
+  }
+
+  if (finite_work > 0 && whole_unweighted_cnf) {
+    namespace fd = GanakInt::finite_domain;
+    const auto& clauses = cnf.get_clauses();
+    const double t = cpu_time();
+    std::string detail;
+    std::optional<mpz_class> answer;
+    if (fd::within_limits(cnf.nVars(), clauses)) {
+      try {
+        fd::Clauses rows;
+        rows.reserve(clauses.size());
+        for (const auto& clause : clauses) {
+          auto& row = rows.emplace_back();
+          for (const auto lit : clause) row.push_back((lit.sign() ? -1 : 1) * int(lit.var() + 1));
+        }
+        answer = fd::count_cnf(cnf.nVars(), std::move(rows), finite_work, detail);
+      } catch (const std::bad_alloc&) {}
+    }
+    if (answer) {
+      verb_print(1, "[finite-domain] counted " << detail << " T: " << (cpu_time() - t));
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &*answer);
+      return 0;
+    }
+    verb_print(2, "[finite-domain] declined " << detail << " T: " << (cpu_time() - t));
+  }
+
+  const bool projected_cnf = mode == 0 && !cnf.get_weighted() && cnf.get_projected()
+      && cnf.get_red_clauses().empty() && conf.compile_fname.empty() && debug_arjun_cnf.empty()
+      && !cnf.get_num_quant_blocks() && !cnf.get_num_no_touch();
+  // Both attempts read the same signed DIMACS rows. Convert only once,
+  // and only if a root counter accepts the input dimensions.
+  const bool try_circuit = circuit_work && (whole_unweighted_cnf || projected_cnf);
+  const bool try_coverage = coverage_work && conf.grouped_sweep && whole_unweighted_cnf
+      && cnf.nVars() <= GanakInt::coverage::max_variables
+      && cnf.get_clauses().size() <= GanakInt::coverage::max_clauses;
+  if ((try_circuit || try_coverage) && GanakInt::circuit::within_limits(cnf.nVars(), cnf.get_clauses())) {
+    std::optional<mpz_class> answer;
+    try {
+      GanakInt::circuit::Clauses rows;
+      rows.reserve(cnf.get_clauses().size());
+      for (const auto& clause : cnf.get_clauses()) {
+        auto& row = rows.emplace_back();
+        row.reserve(clause.size());
+        for (const auto lit : clause) row.push_back((lit.sign() ? -1 : 1) * int(lit.var() + 1));
+      }
+      std::string detail;
+      if (try_circuit) {
+        const double t = cpu_time();
+        uint64_t work_used = 0;
+        GanakInt::circuit::Projection visible;
+        if (projected_cnf) {
+          visible.resize(cnf.nVars() + 1);
+          for (auto v : cnf.get_sampl_vars()) visible[v + 1] = 1;
+        }
+        answer = GanakInt::circuit::count_cnf(cnf.nVars(), rows, circuit_work, detail,
+            projected_cnf ? &visible : nullptr, &work_used);
+        verb_print((answer ? 1 : 2), "[circuit] " << (answer ? "counted " : "declined ")
+            << detail << " | work " << work_used << " T: " << (cpu_time() - t));
+      }
+      if (!answer && try_coverage) {
+        const double t = cpu_time();
+        answer = GanakInt::coverage::count(cnf.nVars(), rows, coverage_work, detail);
+        verb_print((answer ? 1 : 2), "[coverage] " << (answer ? "counted " : "declined ")
+            << detail << " T: " << (cpu_time() - t));
+      }
+    } catch (const std::bad_alloc&) {}
+    if (answer) {
+      Ganak counter(conf, fg);
+      run_weighted_counter(counter, cnf, start_time, &*answer);
       return 0;
     }
   }

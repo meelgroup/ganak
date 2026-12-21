@@ -120,7 +120,22 @@ if(WIN32)
   set_target_properties(ganak PROPERTIES OUTPUT_NAME ganakwin)
 endif()
 
-add_executable(ganak-bin main.cpp)
+add_executable(ganak-bin main.cpp
+    coverage/count.cpp
+    circuit/affine.cpp
+    circuit/and_tables.cpp
+    circuit/forward.cpp
+    circuit/image.cpp
+    circuit/inline.cpp
+    circuit/projected.cpp
+    circuit/quadratic.cpp
+    circuit/circuit.cpp
+    circuit/count.cpp
+    circuit/gates.cpp
+    circuit/simplify.cpp
+    finite_domain/count.cpp
+    finite_domain/lift.cpp
+    finite_domain/small_domains.cpp)
 add_executable(example-bin example.cpp)
 add_executable(example-c-bin example.c)
 add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_query.cpp

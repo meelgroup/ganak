@@ -149,26 +149,27 @@ structure, or runs out of budget, declines, and counting continues normally
 with the count unchanged. Set an option to 0 to turn its counter off. Work
 budgets count operations, never time.
 
-These try the whole input before preprocessing, in this order:
+These try the whole input before preprocessing, in this order (unw =
+unweighted, w = weighted, proj = projected):
 
-| Option | Default | Input | Counts |
-| --- | ---: | --- | --- |
-| [`--placementcnt`](src/placement_count.hpp) | 1 | unweighted, unprojected | Labeled exact covers (Sudoku, Latin squares) by whole placements of a label; budget `--placementbudget` (30,000,000,000) |
-| [`--groupedsweep`](src/grouped_sweep.hpp) | 1 | unweighted, unprojected | Selector blocks, or groups of clauses with equal scope, by a table sweep |
-| [`--composework`](src/composition/README.md) | 300,000,000 | unweighted, unprojected | Compacts unused variables, runs the next four counters on the whole input and on its components, and leaves what they do not count to normal counting |
-| [`--relationwork`](src/relations/README.md) | 400,000,000 | unweighted, unprojected | Set-valued choices and verified label symmetries |
-| [`--finitework`](src/finite_domain/README.md) | 100,000,000,000 | unweighted, unprojected | Finite domains (colorings, small-domain CSPs), including nested OR encodings |
-| [`--circuitwork`](src/circuit/README.md) | 3,000,000,000 | unweighted, projected too | Affine constraints, circuits and projected witnesses |
-| [`--coveragework`](src/coverage/README.md) | 36,000,000,000 | unweighted, unprojected, needs `--groupedsweep` | Local models combined across crossing clauses |
-| [`--pricedwork`](src/priced/README.md) | 100,000,000 | rational and complex weights (`--mode 1`, `2`), projected too | Exact weighted factors |
+| Option | Input | Counts |
+| --- | --- | --- |
+| [`--placementcnt`](src/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
+| [`--groupedsweep`](src/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
+| [`--composework`](src/composition/README.md) | unw | Components, each by one of the next four |
+| [`--relationwork`](src/relations/README.md) | unw | Set-valued choices, label symmetries |
+| [`--finitework`](src/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
+| [`--circuitwork`](src/circuit/README.md) | unw, proj | Affine constraints, circuits |
+| [`--coveragework`](src/coverage/README.md) | unw | Local models across crossing clauses |
+| [`--pricedwork`](src/priced/README.md) | w, proj | Rational and complex weights |
 
 These count components during search:
 
-| Option | Default | Counts |
-| --- | ---: | --- |
-| [`--frontierstates`](src/frontier.hpp) | 8192 | Components of at most 62 independent variables, by word tables, bucket elimination or a clause-frontier sweep; weighted ones via `--frontierfieldstates` |
-| [`--groupedsweep`](src/grouped_sweep.hpp) | 1 | Components with more than 64 clauses, as at the root |
-| [`--buddy`](src/buddy-2.4/) | 0 | Small components with BDDs, weighted too; needs `cmake -DBUDDY=ON` |
+| Option | Input | Counts |
+| --- | --- | --- |
+| [`--frontierstates`](src/frontier.hpp) | unw, w | Small components, by tables |
+| [`--groupedsweep`](src/grouped_sweep.hpp) | unw, w | Components with over 64 clauses |
+| [`--buddy`](src/buddy-2.4/) | unw, w | Small components, by BDDs (off by default) |
 
 Use `--verb 1` to see which method succeeded and `--verb 2` to inspect
 declines. Exact weighted modes distinguish zero total weight from

@@ -141,6 +141,28 @@ The `prec` constructor argument controls the MPFR precision in bits:
 c = WeightedCounter(prec=256)   # 256-bit internal precision
 ```
 
+### Direct counting options
+
+The CLI can certify structure and count before preprocessing. These paths
+are optional and preserve the original count. Set an option to zero to
+disable its path. Work allowances count operations and never select a
+strategy by elapsed time. Apply the deadline outside Ganak when benchmarking.
+
+| Option | Default units | Purpose |
+| --- | ---: | --- |
+| [`--composework`](src/composition/README.md) | 300,000,000 | Compact unused variables and combine exact ordinary component counts |
+| [`--relationwork`](src/relations/README.md) | 400,000,000 | Count set-valued choices and verified label symmetries |
+| [`--pricedwork`](src/priced/README.md) | 100,000,000 | Count exact rational and complex weights, including projected inputs |
+| [`--finitework`](src/finite_domain/README.md) | 100,000,000,000 | Recover finite domains, including nested OR encodings |
+| [`--circuitwork`](src/circuit/README.md) | 3,000,000,000 | Recover affine constraints and count circuits and projected witnesses |
+| [`--coveragework`](src/coverage/README.md) | 36,000,000,000 | Combine local models across crossing clauses with grouped sweep enabled |
+
+Use `--verb 1` to see which method succeeded and `--verb 2` to inspect
+declines. Exact weighted modes distinguish zero total weight from
+unsatisfiability. On a zero result from the general solver with ambiguous
+weights, a separate feasibility check can return `s UNKNOWN` if it reaches
+its conflict or input limit. This status leaves the numerical result intact.
+
 ## Weights and fields
 It is _highly_ encouraged to give both the positive and the negative literal's
 weight, e.g. `1` and `-1`:

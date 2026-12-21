@@ -53,7 +53,7 @@ using Neighbors = std::vector<std::vector<int>>;
 struct SearchState {
     Budget &budget;
     uint64_t nodes = 0;
-    void charge(uint64_t amount) { budget.tick(amount); }
+    void charge(uint64_t amount) { budget.charge(amount); }
 };
 
 using Labels = std::array<int, 8>;
@@ -386,7 +386,8 @@ template <int K, bool Diagonal> struct Run {
         // components and scans the active domains for a branching choice.
         // Measured on Track 1 inputs: about ten units per label plus one
         // per active domain.
-        tick.budget.visit(tick.nodes, 10 * K + active.size());
+        ++tick.nodes;
+        tick.budget.charge(10 * K + active.size());
         Mask tight;
         for (;;) {
             if (!active)

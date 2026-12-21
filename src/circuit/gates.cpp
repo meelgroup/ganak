@@ -7,6 +7,7 @@
 // equivalent to v <-> f(inputs) and does not constrain the inputs.
 #include "gates.hpp"
 
+#include "binary_clauses.hpp"
 #include "disjoint_sets.hpp"
 
 #include <algorithm>
@@ -56,23 +57,6 @@ uint64_t Gate::evaluate(const std::vector<uint64_t> &values) const {
 
 namespace {
 
-uint64_t pair_key(int a, int b) {
-    if (a > b)
-        std::swap(a, b);
-    return (uint64_t(uint32_t(a)) << 32) | uint32_t(b);
-}
-
-uint64_t table_tail(size_t k) { return k >= 6 ? ~uint64_t(0) : (uint64_t(1) << (1u << k)) - 1; }
-
-// Column j of a k-input truth table: the rows in which input j is true.
-Table column(size_t k, size_t j) {
-    Table c(table_words(k), 0);
-    for (uint64_t row = 0; row < (uint64_t(1) << k); ++row)
-        if (row >> j & 1)
-            c[row >> 6] |= uint64_t(1) << (row & 63);
-    return c;
-}
-
 struct Candidate {
     Gate gate;
     // The clauses define no other of their variables. A parity family,
@@ -83,7 +67,7 @@ struct Candidate {
 class Finder {
     const Clauses &clauses;
     Budget &budget;
-    std::unordered_map<uint64_t, uint32_t> binary;
+    BinaryClauses binary;
 
 public:
     std::vector<std::vector<uint32_t>> occurrences;
@@ -97,115 +81,35 @@ public:
         }
     }
 
-    std::vector<int> inputs_of(int v, const std::vector<uint32_t> &d) const {
-        std::vector<int> in;
-        for (uint32_t i : d)
-            for (int l : clauses[i])
-                if (var_of(l) != v)
-                    in.push_back(var_of(l));
-        std::sort(in.begin(), in.end());
-        in.erase(std::unique(in.begin(), in.end()), in.end());
-        return in;
-    }
-
-    // Rows of the inputs in which v = false (m0) and v = true (m1)
-    // satisfy all clauses of d.
-    bool cofactors(int v, const std::vector<uint32_t> &d, const std::vector<int> &in, Table &m0,
-                   Table &m1) const {
-        const size_t k = in.size();
-        if (k > size_t(max_table_inputs))
-            return false;
-        const size_t words = table_words(k);
-        budget.charge(d.size() * words * (k + 1));
-        std::vector<Table> columns(k);
-        for (size_t j = 0; j < k; ++j)
-            columns[j] = column(k, j);
-        m0.assign(words, ~uint64_t(0));
-        m1.assign(words, ~uint64_t(0));
-        m0.back() &= table_tail(k);
-        m1.back() &= table_tail(k);
-        Table satisfied(words);
-        for (uint32_t i : d) {
-            std::fill(satisfied.begin(), satisfied.end(), 0);
-            bool positive = false, negative = false;
-            for (int l : clauses[i]) {
-                if (var_of(l) == v) {
-                    (l > 0 ? positive : negative) = true;
-                    continue;
-                }
-                const size_t j = std::lower_bound(in.begin(), in.end(), var_of(l)) - in.begin();
-                for (size_t w = 0; w < words; ++w)
-                    satisfied[w] |= l > 0 ? columns[j][w] : ~columns[j][w];
-            }
-            for (size_t w = 0; w < words; ++w) {
-                if (!negative)
-                    m0[w] &= satisfied[w];
-                if (!positive)
-                    m1[w] &= satisfied[w];
-            }
-        }
-        return true;
-    }
-
-    bool mentions_both_signs(int v, const std::vector<uint32_t> &d) const {
-        bool positive = false, negative = false;
-        for (uint32_t i : d)
-            for (int l : clauses[i]) {
-                positive |= l == v;
-                negative |= l == -v;
-            }
-        return positive && negative;
-    }
-
-    // At most one value of v for every row of the inputs.
-    bool at_most_one(int v, const std::vector<uint32_t> &d) const {
-        Table m0, m1;
-        if (!cofactors(v, d, inputs_of(v, d), m0, m1))
-            return false;
-        for (size_t w = 0; w < m0.size(); ++w)
-            if (m0[w] & m1[w])
-                return false;
-        return true;
-    }
-
-    // Exactly one value of v for every row of the inputs.
     std::optional<Gate> table_gate(int v, const std::vector<uint32_t> &d) const {
-        if (!mentions_both_signs(v, d))
+        auto table = table_definition(clauses, v, d, budget);
+        if (!table)
             return {};
-        auto in = inputs_of(v, d);
-        Table m0, m1;
-        if (!cofactors(v, d, in, m0, m1))
-            return {};
-        for (size_t w = 0; w < m0.size(); ++w) {
-            const uint64_t all = w + 1 == m0.size() ? table_tail(in.size()) : ~uint64_t(0);
-            if ((m0[w] & m1[w]) || (m0[w] | m1[w]) != all)
-                return {};
-        }
         Gate g;
         g.output = v;
-        g.inputs = std::move(in);
-        g.table = std::move(m1);
+        g.inputs = std::move(table->inputs);
+        g.table = std::move(table->values);
         g.clauses = d;
         std::sort(g.clauses.begin(), g.clauses.end());
         return g;
     }
 
-    // Drops clauses as long as v stays determined. Dropping a clause never
-    // removes a satisfying value, so some value always remains.
-    std::vector<uint32_t> minimize(int v, std::vector<uint32_t> d) const {
-        std::vector<uint32_t> order = d;
+    // Keep the last proven definition. A trial can drop an input as well
+    // as a clause, so use the smaller table certified by that trial.
+    Gate minimize(Gate gate) const {
+        std::vector<uint32_t> order = gate.clauses;
         std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
             return std::make_pair(clauses[a].size(), b) > std::make_pair(clauses[b].size(), a);
         });
         for (uint32_t drop : order) {
             std::vector<uint32_t> rest;
-            for (uint32_t i : d)
+            for (uint32_t i : gate.clauses)
                 if (i != drop)
                     rest.push_back(i);
-            if (mentions_both_signs(v, rest) && at_most_one(v, rest))
-                d = std::move(rest);
+            if (auto smaller = table_gate(gate.output, rest))
+                gate = std::move(*smaller);
         }
-        return d;
+        return gate;
     }
 
     // A clause (o | l1 | ... | lk) with all binaries (-o | -li) is
@@ -220,16 +124,10 @@ public:
         g.negated = o < 0;
         g.output = v;
         g.clauses.push_back(c);
-        for (int l : clause) {
-            if (l == o)
-                continue;
-            auto it = binary.find(pair_key(-o, -l));
-            if (it == binary.end())
-                return {};
-            g.clauses.push_back(it->second);
-            g.literals.push_back(-l);
+        if (!prove_and(binary, clause, o, g.literals, g.clauses))
+            return {};
+        for (int l : g.literals)
             g.inputs.push_back(var_of(l));
-        }
         std::sort(g.inputs.begin(), g.inputs.end());
         std::sort(g.clauses.begin(), g.clauses.end());
         return g;
@@ -292,15 +190,15 @@ public:
             groups.push_back(group);
 
         auto try_group = [&](const std::vector<uint32_t> &g) {
-            if (!table_gate(v, g))
+            auto gate = table_gate(v, g);
+            if (!gate)
                 return false;
-            if (auto t = table_gate(v, minimize(v, g)))
-                add(std::move(*t));
+            add(minimize(std::move(*gate)));
             return true;
         };
         for (auto &g : groups) {
             std::sort(g.begin(), g.end());
-            const auto in = inputs_of(v, g);
+            const auto in = inputs_of(clauses, v, g);
             if (in.size() > size_t(max_table_inputs))
                 continue;
             if (try_group(g))

@@ -19,9 +19,15 @@ struct Simplified {
 // count only unused visible roots in free. Indices in the mask are one-based.
 Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr);
 
-// The connected components of a formula, each renumbered densely, ordered
-// by decreasing size. A formula is the product of its components times
-// 2^n for its n variables that occur in no clause.
-std::vector<Formula> components(const Formula &formula, unsigned &unused);
+// Split a validated formula with nonempty clauses. On a clause cut, pins
+// are the units falsifying that component's fragment of the removed clause.
+struct Component : Formula {
+    Clause pins;
+};
+std::vector<Component> partition(unsigned variables, const Clauses &clauses, unsigned &unused,
+                                 Budget &budget, std::optional<unsigned> cut = {});
+
+// Count large components first to detect unsupported structure early.
+std::vector<Component> components(const Formula &formula, unsigned &unused, Budget &budget);
 
 } // namespace GanakInt::circuit

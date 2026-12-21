@@ -4,6 +4,8 @@
 // constraints lets two enumerations meet on their boundary bits and XOR
 // syndromes. The projected count is the size of the image of the join.
 #include "image.hpp"
+#include "affine_basis.hpp"
+#include "affine_recovery.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -14,93 +16,25 @@
 
 namespace GanakInt::circuit {
 namespace {
-struct Limit {};
-struct Inconsistent {};
-struct Row {
-    Clause x; // positive, increasing
-    bool rhs = false;
-};
+using affine::Inconsistent;
+using affine::Limit;
+
 struct System {
     unsigned n = 0;
     Clauses clauses;
-    std::vector<Row> equations;
+    std::vector<Form> equations;
     Clauses observations;
     unsigned free = 0;
     bool injective = false;
 };
 
-struct Basis {
-    Budget &budget;
-    std::vector<Row> rows;
-    unsigned rank = 0;
-    size_t entries = 0;
-    Basis(unsigned n, Budget &b) : budget(b), rows(n + 1) {}
-
-    // Insert if the leading variable is above stop. Otherwise leave the
-    // reduced row in r. No pivot substitutions through the local CNF.
-    bool insert(Row &r, int stop = 0) {
-        Clause next;
-        while (!r.x.empty() && r.x.back() > stop) {
-            auto &p = rows[r.x.back()];
-            if (p.x.empty()) {
-                entries += r.x.size();
-                if (entries > 4000000)
-                    throw Limit{};
-                p = std::move(r);
-                ++rank;
-                return true;
-            }
-            budget.charge(r.x.size() + p.x.size());
-            next.clear();
-            std::set_symmetric_difference(p.x.begin(), p.x.end(), r.x.begin(), r.x.end(),
-                                          std::back_inserter(next));
-            r.x.swap(next);
-            r.rhs ^= p.rhs;
-        }
-        return false;
-    }
-};
-
-// A family with a complete forbidden parity is an equation even if the
-// opposite parity also has a few forbidden points. Keep those as clauses.
 System extract(const Formula &input, const Projection &visible, Budget &budget) {
-    std::map<Clause, std::vector<unsigned>> groups;
-    std::vector<Row> eq;
+    auto recovered = affine_recovery::recover(input, budget);
+    if (recovered.inconsistent)
+        throw Inconsistent{};
     System s;
-    for (const auto &cl : input.clauses) {
-        budget.charge(cl.size() + 1);
-        if (cl.size() > 16) {
-            s.clauses.push_back(cl);
-            continue;
-        }
-        Clause scope;
-        unsigned point = 0;
-        for (int l : cl) {
-            point |= unsigned(l < 0) << scope.size();
-            scope.push_back(var_of(l));
-        }
-        groups[scope].push_back(point);
-    }
-    for (auto &[scope, points] : groups) {
-        budget.charge(points.size() + scope.size());
-        const auto half = size_t(1) << (scope.size() - 1);
-        size_t odd = 0;
-        for (unsigned point : points)
-            odd += std::popcount(point) & 1;
-        int skip = -1;
-        if (odd == half || points.size() - odd == half) {
-            skip = int(odd == half);
-            eq.push_back({scope, !skip});
-        }
-        for (unsigned point : points) {
-            if ((std::popcount(point) & 1) == skip)
-                continue;
-            Clause cl;
-            for (unsigned i = 0; i < scope.size(); ++i)
-                cl.push_back(point >> i & 1 ? -scope[i] : scope[i]);
-            s.clauses.push_back(std::move(cl));
-        }
-    }
+    s.clauses = std::move(recovered.residual);
+    auto &eq = recovered.equations;
     // Hidden definitions can simplify away the entire parity subsystem.
     // Finish small residuals directly with the same exact path join.
     if (eq.empty() && input.n > 16)
@@ -134,20 +68,20 @@ System extract(const Formula &input, const Projection &visible, Budget &budget) 
     // variables. For fixed visible nonpivots the visible pivot equations
     // are triangular. Two CNF assignments therefore give identical visible
     // outputs iff their contributions to all visible pivot rows agree.
-    Basis basis(n, budget);
-    for (Row &r : eq) {
-        for (int &x : r.x)
+    affine::Basis basis(n, budget);
+    for (auto &r : eq) {
+        for (int &x : r.vars)
             x = index[x];
-        std::sort(r.x.begin(), r.x.end());
+        std::sort(r.vars.begin(), r.vars.end());
         if (!basis.insert(r, int(s.n))) {
-            if (r.x.empty() && r.rhs)
+            if (r.vars.empty() && r.constant)
                 throw Inconsistent{};
-            if (!r.x.empty())
+            if (!r.vars.empty())
                 s.equations.push_back(std::move(r));
         }
     }
     for (unsigned i = s.n + 1; i <= last_visible; ++i) {
-        const auto &x = basis.rows[i].x;
+        const auto &x = basis.row(i).vars;
         if (x.empty())
             ++s.free;
         else {
@@ -160,18 +94,17 @@ System extract(const Formula &input, const Projection &visible, Budget &budget) 
     // Only independent observations modulo the constraints matter. Keep
     // their original sparse forms for the join. Dependent rows may differ
     // by a constant, which cannot change equality of projected values.
-    const unsigned before = basis.rank;
-    for (auto r : s.equations)
-        if (!basis.insert(r) && r.rhs)
-            throw Inconsistent{};
+    const size_t before = basis.rank();
+    for (const auto &r : s.equations)
+        basis.add(r);
     Clauses keep;
     for (auto &x : s.observations) {
-        Row r{x};
+        Form r{x};
         if (basis.insert(r))
             keep.push_back(std::move(x));
     }
     s.observations.swap(keep);
-    s.injective = basis.rank - before == s.n;
+    s.injective = basis.rank() - before == s.n;
     if (s.injective)
         s.observations.clear();
     return s;
@@ -428,12 +361,12 @@ public:
         std::vector<Label> label(s.n + 1);
         unsigned bits = 0;
         for (const auto &r : s.equations) {
-            if (r.x.size() <= 4)
-                local.push_back({r.x, int(r.rhs)});
+            if (r.vars.size() <= 4)
+                local.push_back({r.vars, int(r.constant)});
             else {
-                if (r.rhs)
+                if (r.constant)
                     target.set(bits);
-                for (int v : r.x)
+                for (int v : r.vars)
                     label[v].key.set(bits);
                 ++bits;
             }

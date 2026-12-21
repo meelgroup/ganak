@@ -10,8 +10,12 @@
 # variables and shuffle clauses and literals. Each input is counted once
 # with the circuit counter, with a random budget so that some runs stop
 # midway, and once without it.
-import argparse, itertools, os, random, re, subprocess, sys
-from multiprocessing import Pool
+import itertools
+
+if __package__:
+    from .fuzz_direct import fuzz, scramble
+else:
+    from fuzz_direct import fuzz, scramble
 
 
 class Net:
@@ -126,79 +130,11 @@ def gen_mixed(rng):
 GENERATORS = [gen_gates, gen_gates, gen_words, gen_parity, gen_mixed]
 
 
-def scramble(rng, nv, cls):
-    nv += rng.randint(0, 3)  # free variables
-    if rng.random() < 0.15:
-        cls.append([rng.choice([-1, 1]) * rng.randint(1, nv)])
-    if rng.random() < 0.05 and cls:
-        cls.append(list(rng.choice(cls)))
-    perm = list(range(1, nv + 1))
-    rng.shuffle(perm)
-    sign = [rng.choice([-1, 1]) for _ in range(nv + 1)]
-    cls = [[(1 if l > 0 else -1) * sign[abs(l)] * perm[abs(l) - 1] for l in c] for c in cls]
-    for c in cls:
-        rng.shuffle(c)
-    rng.shuffle(cls)
-    return nv, cls
-
-
-def run(ganak, opts, fname, timeout):
-    try:
-        out = subprocess.run([ganak] + opts + [fname], capture_output=True, text=True,
-                             timeout=timeout).stdout
-    except subprocess.TimeoutExpired:
-        return None, ""
-    m = re.search(r"^c s exact arb int (\d+)", out, re.M)
-    return (int(m.group(1)) if m else "NOCOUNT"), out
-
-
-def one(args):
-    seed, ganak, tmpdir, timeout = args
-    rng = random.Random(seed)
-    nv, cls = scramble(rng, *rng.choice(GENERATORS)(rng))
-    fname = os.path.join(tmpdir, f"circuit-{seed}.cnf")
-    with open(fname, "w") as f:
-        f.write(f"p cnf {nv} {len(cls)}\n")
-        for c in cls:
-            f.write(" ".join(map(str, c)) + " 0\n")
-    # The root counters that run first would take most of these small inputs.
-    opts = ["--circuitwork", str(rng.choice([300, 30000, 5000000, 500000000, 500000000])), "--verb", "1",
-            "--groupedsweep", "0", "--finitework", "0", "--placementcnt", "0"]
-    got, out = run(ganak, opts, fname, timeout)
-    ref, _ = run(ganak, ["--circuitwork", "0"], fname, timeout)
-    counted = "[circuit] counted" in out
-    msg = None
-    if got == "NOCOUNT" or ref == "NOCOUNT":
-        msg = f"no count / crash: {out[-500:]}"
-    elif got is not None and ref is not None and got != ref:
-        msg = f"WRONG: circuit {got} vs normal {ref}"
-    if msg is None:
-        os.unlink(fname)
-        return seed, None, counted
-    return seed, f"{msg}\n  ganak {' '.join(opts)} {fname}", counted
-
-
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--num", type=int, default=500)
-    p.add_argument("--ganak", default="build/ganak")
-    p.add_argument("--seed", type=int, default=random.randrange(1 << 30))
-    p.add_argument("-j", type=int, default=16)
-    p.add_argument("-t", type=float, default=30)
-    a = p.parse_args()
-    tmpdir = "fuzz-circuit-out"
-    os.makedirs(tmpdir, exist_ok=True)
-    fails = counted = 0
-    with Pool(a.j) as pool:
-        jobs = [(a.seed + i, a.ganak, tmpdir, a.t) for i in range(a.num)]
-        for seed, err, cnt in pool.imap_unordered(one, jobs):
-            counted += cnt
-            if err:
-                fails += 1
-                print(f"seed {seed}: {err}", flush=True)
-    print(f"{a.num} runs, {counted} counted directly, {fails} failures (base seed {a.seed})")
-    sys.exit(1 if fails else 0)
+def generate(rng):
+    nv, rows = scramble(rng, *rng.choice(GENERATORS)(rng), shuffle_literals=True)
+    budget = rng.choice([300, 30000, 5000000, 500000000, 500000000])
+    return nv, rows, ["--circuitwork", str(budget)], False
 
 
 if __name__ == "__main__":
-    main()
+    fuzz("circuit", generate)

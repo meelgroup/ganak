@@ -2,6 +2,7 @@
 #pragma once
 
 #include "count.hpp"
+#include "../circuit/formula.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,7 +19,7 @@ constexpr int max_labels = 64;
 using Domains = std::array<Word, max_domains>;
 using Set = std::bitset<max_domains>;
 struct Unsupported {};
-struct BudgetExceeded {};
+using circuit::Budget;
 
 inline void require(bool condition) {
     if (!condition)
@@ -34,35 +35,6 @@ inline int take(Word &mask) {
     const int first = std::countr_zero(mask);
     mask &= mask - 1;
     return first;
-}
-
-// A work budget, not a clock: every step charges a cost roughly
-// proportional to its running time, so the same input and limit always give
-// the same outcome, on any machine and under any load.
-struct Budget {
-    uint64_t limit;
-    uint64_t used = 0;
-
-    void tick(uint64_t amount = 1) {
-        used += amount;
-        if (used > limit)
-            throw BudgetExceeded{};
-    }
-
-    void visit(uint64_t &nodes, uint64_t cost) {
-        ++nodes;
-        tick(cost);
-    }
-
-    // Allow at most this much further work.
-    void cap(uint64_t remaining) { limit = std::min(limit, used + remaining); }
-};
-
-inline mpz_class as_integer(Word value) {
-    // GMP unsigned long can be narrower than a domain mask.
-    mpz_class result;
-    mpz_import(result.get_mpz_t(), 1, 1, sizeof(value), 0, 0, &value);
-    return result;
 }
 
 // Rows store forbidden labels, one mask per possible source value.

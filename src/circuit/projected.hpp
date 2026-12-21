@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "simplify.hpp"
+#include "formula.hpp"
 
 namespace GanakInt::circuit {
 

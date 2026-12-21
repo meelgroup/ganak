@@ -104,7 +104,7 @@ void sample() {
         p.push_back(0);
         std::shuffle(f.clauses.begin(), f.clauses.end(), gen);
         Budget budget(default_work_limit);
-        auto g = inline_disjunctions(f.n, f.clauses, budget, &p);
+        auto g = inline_disjunction_tree(f.n, f.clauses, budget, &p);
         if (!g || brute(*g, p) != expected) {
             ++failed;
             return;

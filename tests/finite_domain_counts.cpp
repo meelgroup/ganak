@@ -141,12 +141,12 @@ void subtotals() {
     const fd::Word max = ~fd::Word(0);
     fd::Subtotal sum = max - 1;
     sum.add(1);
-    check(sum.integer() == fd::as_integer(max), "subtotal changed below the word limit");
+    check(sum.integer() == GanakInt::circuit::integer(max), "subtotal changed below the word limit");
     sum.add(1);
-    check(sum.integer() == fd::as_integer(max) + 1, "subtotal addition overflowed");
+    check(sum.integer() == GanakInt::circuit::integer(max) + 1, "subtotal addition overflowed");
     fd::Subtotal copies = max / 2;
     copies.add(fd::Subtotal(max / 2), 3);
-    check(copies.integer() == fd::as_integer(max / 2) * 4, "subtotal copies overflowed");
+    check(copies.integer() == GanakInt::circuit::integer(max / 2) * 4, "subtotal copies overflowed");
     fd::Subtotal product = fd::Word(1) << 40;
     product.multiply(fd::Word(1) << 40);
     check(product.integer() == mpz_class(1) << 80, "subtotal product overflowed");

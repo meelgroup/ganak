@@ -119,17 +119,6 @@ struct Term {
     Bits profile;
     uint64_t weight;
 };
-inline uint64_t factorial(unsigned k) {
-    uint64_t f = 1;
-    for (unsigned i = 2; i <= k; i++)
-        f *= i;
-    return f;
-}
-inline mpz_class power(uint64_t a, unsigned k) {
-    mpz_class z = as_mpz(a);
-    mpz_pow_ui(z.get_mpz_t(), z.get_mpz_t(), k);
-    return z;
-}
 // Split supports into those covering the pivot (A) and the remaining
 // supports (B). Only B can cover rows outside the pivot neighbourhood.
 // Memoize the contribution of A by the local projection of a B prefix.
@@ -137,7 +126,7 @@ class Counter {
     Budget &budget;
     std::vector<Item> A, B;
     std::vector<Term> terms;
-    unsigned k, nw, nv, pivot;
+    unsigned k, nw, nv;
     uint64_t W, V, h_a = 0, h_b = 0;
     unsigned a_bound = 0, b_bound = 0;
     uint32_t radix = 0;
@@ -263,13 +252,14 @@ class Counter {
 
   public:
     explicit Counter(Budget &b) : budget(b) {}
-    mpz_class run(const PivotInput &data) {
-        k = data.k;
-        need(k >= 2 && k <= 7 && data.r <= 126 && data.r >= 2 && data.h.size() <= 8192, "split dimensions");
-        std::array<Mask, 128> neighbors{};
-        std::array<unsigned, 128> degrees{};
-        for (auto [s, h] : data.h) {
-            need((s & ~ones(data.r)) == 0 && h && h <= uint64_t(1) << 32, "bad histogram");
+    mpz_class run(const Histogram &hist, unsigned copies, unsigned rows) {
+        k = copies;
+        need(k >= 2 && k <= 7 && rows <= max_selector_rows && rows >= 2 && hist.size() <= 8192,
+             "split dimensions");
+        std::array<Mask, max_selector_rows> neighbors{};
+        std::array<unsigned, max_selector_rows> degrees{};
+        for (auto [s, h] : hist) {
+            need((s & ~ones(rows)) == 0 && h && h <= uint64_t(1) << 32, "bad histogram");
             for (Mask t = s; t; t &= t - 1) {
                 auto r = first(t);
                 neighbors[r] |= s;
@@ -277,22 +267,22 @@ class Counter {
             }
         }
         auto best = std::tuple{~0u, ~0u, ~0u};
-        for (unsigned i = 0; i < data.r; i++) {
+        for (unsigned i = 0; i < rows; i++) {
             if (!degrees[i])
                 return 0;
             auto n = population(neighbors[i]);
-            if (n < 64 && n < data.r && data.r - n < 64)
+            if (n < 64 && n < rows && rows - n < 64)
                 best = std::min(best, std::tuple{degrees[i], n, i});
         }
-        pivot = std::get<2>(best);
-        need(pivot < data.r, "no low-width pivot");
-        auto w = neighbors[pivot], v = ones(data.r) ^ w;
+        const unsigned pivot = std::get<2>(best);
+        need(pivot < rows, "no low-width pivot");
+        auto w = neighbors[pivot], v = ones(rows) ^ w;
         nw = population(w);
         nv = population(v);
         W = uint64_t(ones(nw));
         V = uint64_t(ones(nv));
         std::map<uint64_t, uint32_t> ids;
-        for (auto [s, h] : data.h) {
+        for (auto [s, h] : hist) {
             auto x = compress(s, v), y = compress(s, w);
             if ((s >> pivot) & 1) {
                 A.push_back({0, y, h, 0, 0});

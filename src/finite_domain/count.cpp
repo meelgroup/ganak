@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "subtotal.hpp"
+#include "../circuit/inline.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -34,7 +35,7 @@ struct DenseSearch {
         while (pending) {
             const int u = take(pending);
             Word vs = adj[u] & active;
-            budget.tick(1 + std::popcount(vs) * std::popcount(d[u]));
+            budget.charge(1 + std::popcount(vs) * std::popcount(d[u]));
             Word s = d[u];
             if (!s)
                 return false;
@@ -74,7 +75,8 @@ struct DenseSearch {
     }
 
     Subtotal solve(D &d, Word active, Word pending) {
-        budget.visit(nodes, 1 + std::popcount(active));
+        ++nodes;
+        budget.charge(1 + std::popcount(active));
         if (!propagate(d, active, pending))
             return 0;
         Subtotal factor = 1;
@@ -158,7 +160,7 @@ struct SparseSearch {
                 return false;
             if (std::has_single_bit(d[u]))
                 active.reset(u);
-            budget.tick(unsigned(g.adj[u].size() + 1));
+            budget.charge(unsigned(g.adj[u].size() + 1));
             for (int v : g.adj[u])
                 if (active[v]) {
                     Word cut = d[v], s = d[u];
@@ -191,7 +193,7 @@ struct SparseSearch {
             for (Word as = d[u]; as;) {
                 int a = take(as);
                 Word possible = d[v] & ~g.row[u][v][a];
-                budget.tick(64);
+                budget.charge(64);
                 mpz_class subtotal = 0;
                 while (possible)
                     subtotal += values[v][take(possible)];
@@ -205,7 +207,8 @@ struct SparseSearch {
     }
 
     mpz_class solve(Domains d, Set active, int seed) {
-        budget.visit(nodes, 1);
+        ++nodes;
+        budget.charge(1);
         if (!propagate(d, active, seed))
             return 0;
         if (active.none())
@@ -220,7 +223,7 @@ struct SparseSearch {
                 int edges = 0, best = -1, score = 0, divisor = 1;
                 for (size_t i = 0; i < order.size(); ++i) {
                     int u = order[i], degree = 0;
-                    budget.tick(unsigned(g.adj[u].size() + 1));
+                    budget.charge(unsigned(g.adj[u].size() + 1));
                     for (int v : g.adj[u])
                         if (active[v]) {
                             Word as = d[u];
@@ -322,34 +325,17 @@ mpz_class solve_problem(const Problem &problem, Budget &budget, std::string &det
 // contributes no restriction. Its variables remain in the declared universe.
 void normalize(unsigned variables, Clauses &clauses, Budget &budget) {
     require(within_limits(variables, clauses));
-    size_t kept = 0;
-    for (size_t i = 0; i < clauses.size(); ++i) {
-        auto &row = clauses[i];
-        budget.tick(static_cast<unsigned>(row.size() + 1));
+    std::vector<int> marks(variables + 1);
+    std::erase_if(clauses, [&](auto &row) {
+        budget.charge(row.size() + 1);
         for (int x : row)
             require(x && x >= -int(variables) && x <= int(variables));
-        std::sort(row.begin(), row.end(), [](int a, int b) {
-            if (std::abs(a) != std::abs(b))
-                return std::abs(a) < std::abs(b);
-            return a < b;
-        });
-        row.erase(std::unique(row.begin(), row.end()), row.end());
-        if (std::adjacent_find(row.begin(), row.end(), [](int a, int b) { return a == -b; }) != row.end())
-            continue;
-        if (i != kept)
-            clauses[kept] = std::move(row);
-        ++kept;
-    }
-    clauses.resize(kept);
+        return !circuit::normalize_clause(row, marks);
+    });
 }
 
-} // namespace
-
-Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::string &detail) {
-    detail.clear();
-    Budget budget{work_limit};
+Result tables(unsigned variables, const Clauses &clauses, Budget &budget, std::string &detail) {
     try {
-        normalize(variables, clauses, budget);
         if (std::any_of(clauses.begin(), clauses.end(), [](const auto &row) { return row.empty(); }))
             return mpz_class(0);
         if (clauses.empty())
@@ -363,14 +349,43 @@ Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::
         mpz_class answer = solve_problem(problem, budget, detail);
         answer *= orbit_size;
         answer <<= problem.free_vars;
-        detail += " work=" + std::to_string(budget.used);
         return answer;
-    } catch (const BudgetExceeded &) {
-        detail += " budget exhausted work=" + std::to_string(budget.used);
+    } catch (const circuit::OutOfBudget &) {
+        detail += " budget exhausted";
     } catch (const Unsupported &) {
-    } catch (const std::bad_alloc &) {
     }
     return {};
+}
+} // namespace
+
+Result count_cnf(unsigned variables, Clauses clauses, Budget &budget, std::string &detail) {
+    auto attempt = [&](unsigned n, Clauses &rows) {
+        detail.clear();
+        normalize(n, rows, budget);
+        // A weak lift can tighten the ceiling for this attempt only.
+        return budget.limited(budget.remaining(), [&](Budget &trial) {
+            return tables(n, rows, trial, detail);
+        });
+    };
+    try {
+        auto result = attempt(variables, clauses);
+        if (result || !budget.remaining()) return result;
+        auto view = circuit::inline_disjunction_tree(variables, clauses, budget);
+        if (!view) return {};
+        result = attempt(view->n, view->clauses);
+        if (result)
+            detail = "inlined " + std::to_string(variables - view->n) + " ORs, " + detail;
+        return result;
+    } catch (const Unsupported &) {
+        return {};
+    }
+}
+
+Result count_cnf(unsigned variables, Clauses clauses, uint64_t work_limit, std::string &detail,
+                 uint64_t *work_used) {
+    return circuit::with_budget(work_limit, detail, work_used, [&](Budget &budget) {
+        return finite_domain::count_cnf(variables, std::move(clauses), budget, detail);
+    });
 }
 
 } // namespace GanakInt::finite_domain

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "problem.hpp"
+#include "../circuit/formula.hpp"
 
 #include <variant>
 
@@ -17,7 +18,7 @@ class Subtotal {
 
     mpz_class integer() const {
         if (const auto *v = std::get_if<Word>(&value))
-            return as_integer(*v);
+            return circuit::integer(*v);
         return std::get<mpz_class>(value);
     }
 

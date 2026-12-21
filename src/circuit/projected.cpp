@@ -2,15 +2,15 @@
 #include "projected.hpp"
 #include "bdd.hpp"
 #include "disjoint_sets.hpp"
+#include "projected_separators.hpp"
 
 #include <algorithm>
-#include <climits>
 #include <array>
-#include <queue>
+#include <climits>
 #include <limits>
+#include <queue>
 #include <type_traits>
 #include <utility>
-#include <unordered_map>
 
 namespace GanakInt::circuit {
 namespace {
@@ -18,17 +18,15 @@ using std::array;
 using std::find;
 using std::max;
 using std::min;
-
-using std::is_same;
 using std::queue;
 using std::sort;
 using std::stable_sort;
 using std::string;
 using std::unique;
-using std::unordered_map;
 using std::vector;
 
 using Ref = Bdd::Ref;
+using Result = std::optional<mpz_class>;
 struct Decline {
     string why;
 };
@@ -41,9 +39,11 @@ struct Step {
 struct Part {
     vector<int> vars, hid, rows;
     vector<Step> steps;
-    vector<int> checks;
+    vector<int> checks, roots;
 };
 struct Solver {
+    static constexpr unsigned max_local_vars = 96;
+    static constexpr int max_parts = 8;
     int n;
     Clauses cs;
     const Projection &visible;
@@ -59,8 +59,31 @@ struct Solver {
     // opposite occurrences resolves to a tautology, no assignment to the
     // other inputs can simultaneously force both signs. Existentially
     // deleting all occurrences of this variable preserves the projection.
-    // The small degree and width bounds limit work; this also handles
-    // pure variables and unused AND, OR and XOR outputs.
+    // The degree and width bounds limit work on pure variables and
+    // unused AND, OR and XOR outputs.
+    bool can_peel(int v) {
+        for (int i : idx[v]) {
+            const auto &positive = cs[i];
+            if (positive.size() > 4)
+                return false;
+            if (find(positive.begin(), positive.end(), v) == positive.end())
+                continue;
+            budget.charge(idx[v].size());
+            for (int j : idx[v]) {
+                const auto &negative = cs[j];
+                if (negative.size() > 4)
+                    return false;
+                if (find(negative.begin(), negative.end(), -v) == negative.end())
+                    continue;
+                if (std::none_of(positive.begin(), positive.end(), [&](int t) {
+                        return t != v && find(negative.begin(), negative.end(), -t) != negative.end();
+                    }))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     void peel() {
         queue<int> pending;
         vector<int> degree(n + 1);
@@ -82,39 +105,7 @@ struct Solver {
                 list.erase(std::remove_if(list.begin(), list.end(), [&](int i) { return cs[i].empty(); }),
                            list.end());
             }
-            bool blocked = true;
-            for (int i : idx[v]) {
-                const auto &c = cs[i];
-                if (c.empty())
-                    continue;
-                if (c.size() > 4) {
-                    blocked = false;
-                    break;
-                }
-                if (find(c.begin(), c.end(), v) == c.end())
-                    continue;
-                budget.charge(idx[v].size());
-                for (int j : idx[v]) {
-                    const auto &d = cs[j];
-                    if (d.size() > 4) {
-                        blocked = false;
-                        break;
-                    }
-                    if (find(d.begin(), d.end(), -v) == d.end())
-                        continue;
-                    bool taut = false;
-                    for (int t : c)
-                        if (t != v && find(d.begin(), d.end(), -t) != d.end())
-                            taut = true;
-                    if (!taut) {
-                        blocked = false;
-                        break;
-                    }
-                }
-                if (!blocked)
-                    break;
-            }
-            if (!blocked)
+            if (!can_peel(v))
                 continue;
             for (int i : idx[v]) {
                 for (int t : cs[i]) {
@@ -133,38 +124,20 @@ struct Solver {
     // Two clauses belong to the same part when connected through hidden
     // variables. Visible variables shared by parts are joined at the end.
     bool init(const Clauses &input) {
-        for (const auto &c : input)
-            if (c.size() == 1 && visible[var_of(c[0])]) {
-                int x = var_of(c[0]), d = c[0] < 0 ? -1 : 1;
-                if (fixed[x] == -d)
-                    return false;
-                fixed[x] = d;
-            }
-        DisjointSets uf(n + 1);
-        vector<int> lead;
         vector<int> marks(n + 1);
         for (const auto &c : input) {
             budget.charge(1 + c.size());
             // Preserve fixed inputs of gates here. Removing them could turn
             // an input definition into a unit indistinguishable from a pin.
-            if (c.size() == 1 && visible[var_of(c[0])])
+            if (c.size() == 1 && visible[var_of(c[0])]) {
+                int x = var_of(c[0]), d = c[0] < 0 ? -1 : 1;
+                if (fixed[x] == -d)
+                    return false;
+                fixed[x] = d;
                 continue;
-            bool satisfied = false;
-            Clause t;
-            for (int l : c) {
-                int v = var_of(l);
-                if (marks[v] == -l) {
-                    satisfied = true;
-                    break;
-                }
-                if (marks[v])
-                    continue;
-                marks[v] = l;
-                t.push_back(l);
             }
-            for (int l : t)
-                marks[var_of(l)] = 0;
-            if (satisfied)
+            Clause t = c;
+            if (!normalize_clause(t, marks, false))
                 continue;
             if (t.empty())
                 return false;
@@ -174,6 +147,8 @@ struct Solver {
             cs.push_back(std::move(t));
         }
         peel();
+        DisjointSets uf(n + 1);
+        vector<int> lead(cs.size());
         for (unsigned i = 0; i < cs.size(); i++) {
             int h = 0;
             budget.charge(1 + cs[i].size());
@@ -186,8 +161,14 @@ struct Solver {
                     idx[v].push_back(int(i));
                 }
             }
-            lead.push_back(h);
+            lead[i] = h;
         }
+        auto new_part = [&]() {
+            if (parts.size() == 64)
+                throw Decline{"too many parts"};
+            parts.emplace_back();
+            return int(parts.size()) - 1;
+        };
         vector<int> part(n + 1, -1);
         for (int i = 1; i <= n; i++) {
             if (visible[i] && !fixed[i])
@@ -195,22 +176,14 @@ struct Solver {
             if (visible[i] || idx[i].empty())
                 continue;
             unsigned r = uf.find(i);
-            if (part[r] < 0) {
-                part[r] = parts.size();
-                parts.emplace_back();
-                if (parts.size() > 64)
-                    throw Decline{"too many parts"};
-            }
+            if (part[r] < 0)
+                part[r] = new_part();
             parts[part[r]].hid.push_back(i);
         }
         for (unsigned i = 0; i < cs.size(); i++) {
             int p = part[uf.find(lead[i])];
-            if (p < 0) {
-                p = parts.size();
-                parts.emplace_back();
-                if (parts.size() > 64)
-                    throw Decline{"too many parts"};
-            }
+            if (p < 0)
+                p = new_part();
             auto &a = parts[p];
             a.rows.push_back(i);
             for (int l : cs[i])
@@ -229,111 +202,166 @@ struct Solver {
         }
         return true;
     }
+    // The first stall returns control to the dispatcher. Retain the
+    // partial schedule and the dependency counts. A bounded continuation
+    // can then introduce roots without reprocessing earlier factors.
+    struct Agenda {
+        vector<int> pending, blocked, fans, exact;
+        Projection done;
+        vector<char> used;
+        size_t part = 0;
+        unsigned gate_scans = 0;
+        bool stalled = false;
+
+        explicit Agenda(const Solver &s)
+            : pending(s.cs.size()), blocked(2 * s.n + 1), fans(2 * s.n + 1),
+              exact(s.n + 1, -1), done(s.visible), used(s.cs.size()) {}
+    };
+
+    // A gate with both implication directions fixes its output even
+    // when other uses of both signs block the one-sided schedule.
+    void find_gates(const Part &part, Agenda &state, queue<int> &ready) {
+        if (++state.gate_scans > 128 || part.steps.size() + part.roots.size() == part.hid.size())
+            return;
+        for (int i : part.rows) {
+            const auto &row = cs[i];
+            budget.charge(1 + row.size());
+            if (state.pending[i] != 1 || row.size() < 3 || row.size() > 12)
+                continue;
+            // pending[i] counts the unassigned literals in this row.
+            auto missing = std::find_if(row.begin(), row.end(), [&](int t) { return !state.done[var_of(t)]; });
+            if (missing == row.end())
+                throw Decline{"inconsistent dependency counts"};
+            int l = *missing, v = var_of(l);
+            if (state.exact[v] >= 0 || idx[v].size() > 64)
+                continue;
+            array<int, 12> matched;
+            unsigned count = 0;
+            for (int t : row) {
+                if (t == l)
+                    continue;
+                budget.charge(idx[v].size() + 1);
+                auto it = std::find_if(idx[v].begin(), idx[v].end(), [&](int j) {
+                    const auto &c = cs[j];
+                    return c.size() == 2 && ((c[0] == -l && c[1] == -t) || (c[1] == -l && c[0] == -t));
+                });
+                if (it == idx[v].end())
+                    break;
+                matched[count++] = *it;
+            }
+            if (count + 1 != row.size())
+                continue;
+            for (unsigned j = 0; j < count; ++j)
+                state.used[matched[j]] = 1;
+            state.exact[v] = i;
+            ready.push(l);
+        }
+    }
+
+    // Cut a cycle at an unassigned input that exposes many new forcing
+    // clauses. Neither sign gets assumed and no clause is discharged.
+    int choose_root(Part &part, const Agenda &state) {
+        if (part.roots.size() == 16)
+            throw Decline{"too many hidden roots"};
+        budget.charge(part.hid.size());
+        std::pair<size_t, size_t> best{};
+        int root = 0;
+        for (int v : part.hid) {
+            if (state.done[v])
+                continue;
+            budget.charge(idx[v].size());
+            size_t unlock = 0;
+            for (int i : idx[v])
+                unlock += state.pending[i] == 2;
+            auto score = std::make_pair(unlock, idx[v].size());
+            if (!root || score > best) {
+                root = v;
+                best = score;
+            }
+        }
+        if (!root)
+            throw Decline{"unresolved hidden input"};
+        part.roots.push_back(root);
+        return root;
+    }
+
     // A literal is available if every clause containing it has only
     // assigned inputs besides that literal. It must be true if any such
     // clause would be false. Otherwise it can be set false without losing
     // an extension, since all its other occurrences have opposite polarity.
     // Prefer nonunit forcing clauses so sink pins become final checks.
-    void schedule() {
-        vector<int> k(cs.size()), blocked(2 * n + 1), fans(2 * n + 1);
-        Projection done = visible;
-        vector<char> used(cs.size());
-        vector<int> exact(n + 1, -1);
-        for (auto &a : parts) {
+    bool schedule(Agenda &state) {
+        const bool allow_roots = state.stalled;
+        for (; state.part < parts.size(); ++state.part) {
+            auto &a = parts[state.part];
             queue<int> q, deferred;
             auto add = [&](int l) {
-                if (!blocked[n + l])
-                    (fans[n + l] ? q : deferred).push(l);
+                if (!state.blocked[n + l])
+                    (state.fans[n + l] ? q : deferred).push(l);
             };
-            for (int i : a.rows) {
-                budget.charge(1 + cs[i].size());
-                for (int l : cs[i])
-                    if (!visible[var_of(l)])
-                        k[i]++;
-                for (int l : cs[i])
-                    if (!visible[var_of(l)]) {
-                        if (k[i] >= 2)
-                            blocked[n + l]++;
-                        if (cs[i].size() > 1)
-                            fans[n + l]++;
-                    }
-            }
-            for (int v : a.hid) {
-                add(v);
-                add(-v);
-            }
-            // Some encodings add the reverse direction of a gate. Such
-            // occurrences block both one-sided choices. A long clause
-            // l | a | ... and the binaries -l | -a for all its inputs
-            // fix l exactly, irrespective of any uses of either sign.
-            unsigned retries = 0;
-            auto gates = [&]() {
-                if (++retries > 128 || a.steps.size() == a.hid.size())
-                    return;
+            if (!state.stalled) {
+                state.gate_scans = 0;
                 for (int i : a.rows) {
                     budget.charge(1 + cs[i].size());
-                    if (k[i] != 1 || cs[i].size() < 3 || cs[i].size() > 12)
-                        continue;
-                    int l = 0;
-                    for (int t : cs[i])
-                        if (!done[var_of(t)])
-                            l = t;
-                    int v = var_of(l);
-                    if (!l || exact[v] >= 0 || idx[v].size() > 64)
-                        continue;
-                    int matched[12];
-                    unsigned count = 0;
-                    for (int t : cs[i])
-                        if (t != l) {
-                            budget.charge(idx[v].size() + 1);
-                            for (int j : idx[v]) {
-                                const auto &c = cs[j];
-                                if (c.size() == 2 &&
-                                    ((c[0] == -l && c[1] == -t) || (c[1] == -l && c[0] == -t))) {
-                                    matched[count++] = j;
-                                    break;
-                                }
-                            }
+                    for (int l : cs[i])
+                        if (!visible[var_of(l)])
+                            state.pending[i]++;
+                    for (int l : cs[i])
+                        if (!visible[var_of(l)]) {
+                            if (state.pending[i] >= 2)
+                                state.blocked[n + l]++;
+                            if (cs[i].size() > 1)
+                                state.fans[n + l]++;
                         }
-                    if (count + 1 != cs[i].size())
-                        continue;
-                    for (unsigned j = 0; j < count; j++)
-                        used[matched[j]] = 1;
-                    exact[v] = i;
-                    q.push(l);
                 }
-            };
+                for (int v : a.hid) {
+                    add(v);
+                    add(-v);
+                }
+            }
             for (;;) {
-                if (q.empty())
-                    gates();
-                if (q.empty() && deferred.empty())
-                    break;
-                auto &qq = q.empty() ? deferred : q;
-                int l = qq.front();
-                qq.pop();
+                if (q.empty() && !state.stalled)
+                    find_gates(a, state, q);
+                state.stalled = false;
+                const bool root = q.empty() && deferred.empty();
+                int l = 0;
+                if (root) {
+                    if (a.steps.size() + a.roots.size() == a.hid.size())
+                        break;
+                    if (!allow_roots) {
+                        state.stalled = true;
+                        return false;
+                    }
+                    l = choose_root(a, state);
+                } else {
+                    auto &qq = q.empty() ? deferred : q;
+                    l = qq.front();
+                    qq.pop();
+                }
                 int v = var_of(l);
-                if (done[v])
+                if (state.done[v])
                     continue;
-                if (exact[v] >= 0) {
-                    const auto &def = cs[exact[v]];
+                if (state.exact[v] >= 0) {
+                    const auto &def = cs[state.exact[v]];
                     if (find(def.begin(), def.end(), l) == def.end())
                         throw Decline{"gate orientation conflict"};
                 }
-                done[v] = 1;
-                a.steps.push_back({l, {}});
-                int d = 1;
+                state.done[v] = 1;
+                if (!root)
+                    a.steps.push_back({l, {}});
+                int d = root ? 0 : 1;
                 for (int i : idx[v]) {
                     budget.charge(1 + cs[i].size());
-                    if (--k[i] == 1) {
+                    if (--state.pending[i] == 1) {
                         for (int t : cs[i])
-                            if (!done[var_of(t)]) {
-                                blocked[n + t]--;
+                            if (!state.done[var_of(t)]) {
+                                state.blocked[n + t]--;
                                 add(t);
                             }
-                    } else if (!k[i] &&
-                               (exact[v] >= 0 ? i == exact[v]
-                                              : find(cs[i].begin(), cs[i].end(), l) != cs[i].end())) {
-                        used[i] = 1;
+                    } else if (!root && !state.pending[i] &&
+                               (state.exact[v] >= 0 ? i == state.exact[v]
+                                                    : find(cs[i].begin(), cs[i].end(), l) != cs[i].end())) {
+                        state.used[i] = 1;
                         a.steps.back().defs.push_back(i);
                         for (int t : cs[i])
                             if (t != l)
@@ -342,26 +370,17 @@ struct Solver {
                 }
                 depth[v] = d;
             }
-            if (a.steps.size() != a.hid.size())
-                throw Decline{"dependency cycle"};
             for (int i : a.rows)
-                if (!used[i])
+                if (!state.used[i])
                     a.checks.push_back(i);
         }
+        return true;
     }
 
     // Local BDD order puts the shared variables first, in a consistent
     // order across all factors. The private suffix follows gate depth.
-    Ref compile(const Part &a, Bdd &b, vector<int> &order, bool global) {
+    Ref relation(const Part &a, Bdd &b, vector<int> &order, bool global) {
         vector<Ref> vals(n + 1);
-        vector<int> first(n + 1, INT_MAX);
-        for (auto &s : a.steps)
-            for (int i : s.defs)
-                for (int l : cs[i]) {
-                    int v = var_of(l);
-                    if (visible[v])
-                        first[v] = min(first[v], depth[var_of(s.lit)]);
-                }
         order = a.vars;
         if (global) {
             // Visit the recovered definition graph in depth-first order so
@@ -383,7 +402,7 @@ struct Solver {
                 seen[v] = 1;
                 if (visible[v])
                     order.push_back(v);
-                else
+                else if (step_of[v] >= 0)
                     for (int i : a.steps[step_of[v]].defs)
                         for (int l : cs[i])
                             pending.push_back(var_of(l));
@@ -395,15 +414,15 @@ struct Solver {
             stable_sort(order.begin(), order.end(), [&](int x, int y) {
                 if ((deg[x] > 1) != (deg[y] > 1))
                     return deg[x] > 1;
-                if (deg[x] > 1)
-                    return level[x] < level[y];
-                return first[x] > first[y];
+                return deg[x] > 1 && level[x] < level[y];
             });
         }
         for (int v = 1; v <= n; v++)
             vals[v] = fixed[v] > 0;
         for (unsigned i = 0; i < order.size(); i++)
             vals[order[i]] = b.variable(i);
+        for (unsigned i = 0; i < a.roots.size(); i++)
+            vals[a.roots[i]] = b.variable(unsigned(order.size()) + i);
         auto eval = [&](int c, int skip) {
             budget.charge(1 + cs[c].size());
             Ref r = Bdd::False;
@@ -429,6 +448,19 @@ struct Solver {
                 throw Decline{"bdd limit in checks"};
         }
         return root;
+    }
+
+    Ref compile(const Part &a, Bdd &b, vector<int> &order, bool global) {
+        if (a.roots.empty())
+            return relation(a, b, order, global);
+        Bdd aux(uint32_t(a.vars.size() + a.roots.size()), 524288, budget);
+        Ref root = relation(a, aux, order, global);
+        if (aux.over())
+            throw Decline{"hidden-root relation limit"};
+        Ref result = b.project_prefix(aux, root);
+        if (b.over())
+            throw Decline{"hidden-root projection limit"};
+        return result;
     }
 
     vector<char> flip, sat;
@@ -564,11 +596,12 @@ struct Solver {
             poly.push_back(std::move(val));
             return poly.back();
         };
-        unordered_map<Ref, Ref> done;
+        // BDD references are dense. One slot per node avoids a separate
+        // hash entry per visited prefix, and makes memory use predictable.
+        vector<Ref> done(b.size(), UINT32_MAX);
         auto make = [&](auto &self, Ref f) -> Ref {
-            auto it = done.find(f);
-            if (it != done.end())
-                return it->second;
+            if (done[f] != UINT32_MAX)
+                return done[f];
             int p = b.level(f);
             Ref r;
             if (p >= k) {
@@ -599,10 +632,8 @@ struct Solver {
             done[f] = r;
             return r;
         };
-        Ref r = make(make, root);
-        return r;
+        return make(make, root);
     }
-    static constexpr int max_parts = 8;
     using Key = array<Ref, max_parts>;
     int m = 0;
     size_t calls = 0;
@@ -622,7 +653,7 @@ struct Solver {
             slots /= 2;
         vector<Entry> cache(slots);
         vector<Num> coeff;
-        if constexpr (!is_same<Num, mpz_class>::value) {
+        if constexpr (!std::is_same_v<Num, mpz_class>) {
             // In the native path even the unconditioned assignment count
             // 2^nv fits in one word of the selected type.
             coeff.reserve(terminal.size());
@@ -634,7 +665,7 @@ struct Solver {
         }
         auto multiply = [&](Num &x, const Num &y) {
             x *= y;
-            if constexpr (is_same<Num, mpz_class>::value)
+            if constexpr (std::is_same_v<Num, mpz_class>)
                 truncate(x);
         };
         auto visit = [&](auto &self, Key a, int prev, int room) -> Num {
@@ -650,7 +681,7 @@ struct Solver {
                     if (e.level == shared) {
                         if (a[j] == 1)
                             return 0;
-                        if constexpr (is_same<Num, mpz_class>::value)
+                        if constexpr (std::is_same_v<Num, mpz_class>)
                             multiply(factor, terminal[e.low]);
                         else
                             multiply(factor, coeff[e.low]);
@@ -658,7 +689,7 @@ struct Solver {
                     } else
                         p = min(p, e.level);
                 }
-            if constexpr (is_same<Num, mpz_class>::value)
+            if constexpr (std::is_same_v<Num, mpz_class>)
                 scale(factor, p - prev);
             else
                 factor <<= p - prev;
@@ -686,7 +717,7 @@ struct Solver {
                 }
                 Num l = self(self, lo, p + 1, room);
                 Num h = room ? self(self, hi, p + 1, room - 1) : Num(0);
-                if constexpr (is_same<Num, mpz_class>::value) {
+                if constexpr (std::is_same_v<Num, mpz_class>) {
                     l += h << step;
                     truncate(l);
                 } else
@@ -703,7 +734,7 @@ struct Solver {
     // Minimize the number of partially visited factors at the next
     // separator level. The order affects cost only.
     void plan(int glob) {
-        vector<int> rank, rest;
+        vector<int> rest;
         level.assign(n + 1, -1);
         for (int v = 1; v <= n; v++)
             if (deg[v] > 1)
@@ -712,11 +743,11 @@ struct Solver {
         if (shared > 40)
             throw Decline{"wide separator"};
         // Break ties by downstream depth in the largest local factors.
-        vector<unsigned long long> score(n + 1);
+        vector<uint64_t> score(n + 1);
+        vector<int> first(n + 1, INT_MAX);
         for (int g = 0; g < int(parts.size()); g++)
             if (g != glob) {
-                const auto &a = parts[g];
-                vector<int> first(n + 1, INT_MAX);
+                auto &a = parts[g];
                 for (const auto &s : a.steps)
                     for (int c : s.defs) {
                         budget.charge(cs[c].size() + 1);
@@ -724,9 +755,15 @@ struct Solver {
                             if (visible[var_of(l)])
                                 first[var_of(l)] = min(first[var_of(l)], depth[var_of(s.lit)]);
                     }
-                for (int x : a.vars)
+                // Keep the depth order of private inputs. The later
+                // stable sort places shared inputs ahead of this suffix.
+                if (a.vars.size() <= max_local_vars)
+                    stable_sort(a.vars.begin(), a.vars.end(), [&](int x, int y) { return first[x] > first[y]; });
+                for (int x : a.vars) {
                     if (first[x] != INT_MAX)
                         score[x] += uint64_t(first[x]) * a.rows.size() * a.rows.size();
+                    first[x] = INT_MAX;
+                }
             }
         while (!rest.empty()) {
             budget.charge(1 + rest.size() * nv);
@@ -750,13 +787,11 @@ struct Solver {
                     sel = x;
                 }
             }
-            level[sel] = rank.size();
-            rank.push_back(sel);
+            level[sel] = shared - int(rest.size());
             rest.erase(find(rest.begin(), rest.end(), sel));
         }
     }
     mpz_class solve(string &detail) {
-        schedule();
         int glob = -1;
         flip.assign(n + 1, 0);
         int factors = 0;
@@ -801,6 +836,11 @@ struct Solver {
         detail = "projected witnesses, " + std::to_string(factors) +
                  (factors == 1 ? " factor, " : " factors, ") + std::to_string(shared) +
                  (shared == 1 ? " shared variable" : " shared variables");
+        size_t roots = 0;
+        for (const auto &a : parts)
+            roots += a.roots.size();
+        if (roots)
+            detail += ", hidden roots " + std::to_string(roots);
         if (step)
             detail += ", highest accepted Hamming weight " + std::to_string(cap);
         nodes = {{shared, 0, 0}, {shared, 1, 0}};
@@ -812,17 +852,15 @@ struct Solver {
             auto &a = parts[g];
             vector<int> order;
             budget.charge();
-            if (a.vars.size() > 96 && factors != 1)
+            if (a.vars.size() > max_local_vars && factors != 1)
                 throw Decline{"wide local support"};
             Bdd b(uint32_t(a.vars.size()), 4000000, budget);
-            auto root = compile(a, b, order, a.vars.size() > 96);
+            auto root = compile(a, b, order, a.vars.size() > max_local_vars);
             if (!root)
                 return 0;
             if (a.vars.empty())
                 continue;
 
-            if (m == max_parts)
-                throw Decline{"too many parts"};
             start[m++] = summarize(b, root, order);
         }
         mpz_class v;
@@ -856,29 +894,72 @@ struct Solver {
 
 std::optional<mpz_class> count_projected(unsigned variables, const Clauses &clauses,
                                          const Projection &visible, Budget &budget, std::string &detail) {
-    if (!within_limits(variables, clauses) || visible.size() != variables + 1 || visible[0] ||
-        std::count_if(visible.begin(), visible.end(), [](uint8_t v) { return v != 0; }) > 384)
+    if (!within_limits(variables, clauses) || visible.size() != variables + 1 || visible[0])
         return {};
+    const bool wide = std::count_if(visible.begin(), visible.end(), [](uint8_t v) { return v != 0; }) > 384;
+    if (wide && variables > projected_cuts::max_variables)
+        return {};
+    bool long_rows = false, tried_cuts = false;
+    auto cuts = [&]() -> Result {
+        tried_cuts = true;
+        try {
+            string method;
+            auto result = budget.limited(24'000'000, [&](Budget &b) {
+                return projected_cuts::count(variables, clauses, visible, b, method);
+            });
+            if (result)
+                detail = std::move(method);
+            return result;
+        } catch (const OutOfBudget &) {
+        } catch (const std::bad_alloc &) {
+        }
+        return {};
+    };
     try {
         budget.charge();
         for (const auto &c : clauses) {
             budget.charge(1 + c.size());
+            long_rows |= c.size() > 4;
             for (int t : c)
                 if (!t || t < -int(variables) || t > int(variables))
                     return {};
+        }
+        if (wide) {
+            detail = "wide projected support";
+            return cuts();
         }
         Solver solver(variables, visible, budget);
         if (!solver.init(clauses)) {
             detail = "conflicting visible units or empty clause";
             return mpz_class(0);
         }
-        return solver.solve(detail);
+        // Release scheduling arrays before allocating BDDs and histograms.
+        std::optional<Solver::Agenda> agenda(std::in_place, solver);
+        if (solver.schedule(*agenda)) {
+            agenda.reset();
+            return solver.solve(detail);
+        }
+
+        // Wide clauses often join otherwise disjoint blocks. With only
+        // short clauses, finish the stalled witness schedule first.
+        if (long_rows)
+            if (auto z = cuts())
+                return z;
+        try {
+            return budget.limited(12'000'000, [&](Budget &) {
+                solver.schedule(*agenda);
+                agenda.reset();
+                return solver.solve(detail);
+            });
+        } catch (const OutOfBudget &) {
+            detail = "projected witness work limit";
+        }
     } catch (const Decline &d) {
         detail = d.why;
     } catch (const std::bad_alloc &) {
         detail = "projected memory limit";
     }
-    return {};
+    return tried_cuts ? Result{} : cuts();
 }
 
 } // namespace GanakInt::circuit

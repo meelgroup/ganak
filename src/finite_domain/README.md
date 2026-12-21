@@ -23,10 +23,11 @@ constraint problems over small domains all go through the same path.
 
 ## When it runs
 
-It runs once, on the whole input, before Arjun preprocessing and before
-the main search, after the grouped sweep and the placement counter.
-`--finitework` (default 10^11) is the budget in work units; 0 turns it
-off.
+Before Arjun preprocessing, Ganak tries this method on an eligible whole
+input after placement, grouped sweep and label relations. It can also
+use the method on [independent blocks](../composition/README.md) before
+the main search. Both uses share the `--finitework` allowance (default
+10^11 work units). Setting it to zero disables both.
 
 **The budget is deterministic.** It never reads the clock. Every step of
 recognition and search charges units roughly in proportion to its running
@@ -65,8 +66,8 @@ Neither is implemented here.
 
 **Size limits.** The recognizer handles up to 255 domains and 64 labels per
 domain. It also requires at most 32768 variables, 10^6 clauses and
-3·10^6 literals, with clauses of at most 128 literals. Larger inputs go to the normal
-search immediately.
+3·10^6 literals, with clauses of at most 128 literals. Larger inputs can
+still reach other counters and the general search.
 
 ## How generic it is
 
@@ -219,7 +220,7 @@ of the labels share one entry. `count.cpp` provides
 the entry point, dense row propagation for larger domains, and
 sum-product messages and branching on sparse components. Subtotals promote
 to GMP before overflow. An exhausted budget or a search refusal discards
-the entire attempt. `Budget` (`problem.hpp`) adds up the work each step
+the entire attempt. `Budget` (`../circuit/formula.hpp`) adds up the work each step
 charges and never reads the clock.
 
 Run `ctest -R 'finite_domain_counts|CNF'` from the build directory. The kernel
@@ -228,3 +229,12 @@ colorings, with labelled graph enumeration, and checks the overflow handling of 
 fixtures exercise fallback, free variables, colorings, precolored triangles and the
 disabled recognizer. After changing this directory, run
 `scripts/fuzz_finite.py --num 500`.
+
+### Alternative clause encodings
+
+On a decline the counter can try a second view with single-use signed
+OR definitions inlined, including nested definitions. Only proved
+unique extensions are removed. A second lift uses the remaining work
+after the first attempt and the rewrite. The optional work report lets
+the [component dispatcher](../composition/README.md) debit failed calls
+as well as successful ones.

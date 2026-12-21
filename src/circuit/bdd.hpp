@@ -61,6 +61,28 @@ public:
     Ref lor(Ref f, Ref g) { return ite(f, True, g); }
     Ref lnot(Ref f) { return ite(f, False, True); }
 
+    // Copy an ordered prefix while existentially quantifying every
+    // level after it. In a reduced BDD any non-false suffix has a model.
+    // The source order is unchanged, so make() can reuse the cofactors
+    // directly without compiling a second ITE for every retained node.
+    Ref project_prefix(const Bdd &source, Ref root) {
+        budget.charge(source.size());
+        std::vector<Ref> memo(source.size(), UINT32_MAX);
+        auto copy = [&](auto &self, Ref f) -> Ref {
+            if (f <= True)
+                return f;
+            if (source.level(f) >= levels())
+                return True;
+            if (memo[f] == UINT32_MAX) {
+                Ref lo = self(self, source.low(f));
+                Ref hi = self(self, source.high(f));
+                memo[f] = make(source.level(f), lo, hi);
+            }
+            return memo[f];
+        };
+        return copy(copy, root);
+    }
+
     // The number of assignments of all levels that satisfy f.
     mpz_class count(Ref f) {
         std::vector<mpz_class> memo(nodes.size());

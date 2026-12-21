@@ -3,6 +3,7 @@
 #if defined(__SIZEOF_INT128__)
 #include "src/coverage/domains.hpp"
 #include "src/coverage/moments.hpp"
+#include "src/coverage/pivot.hpp"
 #include <iostream>
 
 #include <random>
@@ -76,7 +77,54 @@ void permute(TestCNF &cnf) {
             v = (v > 0 ? 1 : -1) * p[std::abs(v) - 1];
     }
 }
+// Two disjoint blocks each choose one of two private labels. A selector
+// can be active only for its designated label. Rows alternate labels.
+TestCNF selectors(unsigned rows, bool single_guard) {
+    TestCNF f{4, {{1, 2}, {-1, -2}, {3, 4}, {-3, -4}}};
+    for (unsigned j = 0; j < rows; ++j) {
+        Clause bridge;
+        for (int base : {1, 3}) {
+            int s = int(++f.n);
+            bridge.push_back(s);
+            f.cls.push_back({-s, base + int(j % 2)});
+            if (!single_guard || j)
+                f.cls.push_back({-s, -(base + int(1 - j % 2))});
+        }
+        f.cls.push_back(bridge);
+    }
+    return f;
+}
+
+void selector_routes() {
+    Budget budget(default_work);
+    std::string method;
+    for (bool single : {false, true}) {
+        auto f = selectors(3, single);
+        CNF cnf(f.n, f.cls, budget);
+        require(cnf.selectors.size() == (single ? 2 : 1), "wrong number of distinct cuts");
+        // With only one guard on row zero the first proposal joins the
+        // two blocks. The relaxed proposal separates them correctly.
+        require(count(f.n, f.cls, budget, method) == brute(f) && method == "joint moments",
+                "selector thresholds");
+    }
+
+    // Above the moment row limit, one block must supply each label.
+    auto pivot = selectors(64, false);
+    require(count(pivot.n, pivot.cls, budget, method) == 2 && method == "pivot cover",
+            "wide pivot");
+
+    // One selector per block requires all 26 private bits to be true.
+    // There are two ways to enable one selector with 2^26 choices in the
+    // other block, and one way to enable both.
+    TestCNF wide{54, {{1, 2}}};
+    for (int v = 3; v <= 54; ++v)
+        wide.cls.push_back({-1 - v % 2, v});
+    require(count(wide.n, wide.cls, budget, method) == (1u << 27) + 1 && method == "domain closure",
+            "wide local domain");
+}
+
 int main() {
+    selector_routes();
     Budget budget(UINT64_MAX);
 
     unsigned nh = 0, ns = 0, nmix = 0, ng = 0, nhet = 0, ngperm = 0, decl = 0;
@@ -95,7 +143,8 @@ int main() {
         }
         auto expected = enumerate_choices(sys);
         require(mixed::solve(sys, budget) == expected, "mixed local support mismatch");
-        require(mixed::solve(sys, budget, true) == enumerate_choices(sys, true), "fixed fragment mismatch");
+        sys.kind = RowKind::Fragment;
+        require(mixed::solve(sys, budget) == enumerate_choices(sys, true), "fixed fragment mismatch");
         ++nh;
         if (sys.types.size() > 1)
             ++nmix;
@@ -112,13 +161,13 @@ int main() {
                 s &= ~2u;
             h[s] += 1 + R(6);
         }
-        PivotInput in{k, r, h};
         System sys;
         sys.rows = r;
         sys.types[h] = k;
         auto expected = enumerate_choices(sys);
         split::Counter alg(budget);
-        require(alg.run(in) == expected && mixed::solve(sys, budget) == expected, "pivot or moment mismatch");
+        require(alg.run(h, k, r) == expected && mixed::solve(sys, budget) == expected,
+                "pivot or moment mismatch");
         require(domains::Cover(budget).run(h, k, r) == expected, "domain cover mismatch");
         ++ns;
     }
@@ -152,7 +201,12 @@ int main() {
             if (pass)
                 permute(cnf);
             try {
-                auto layout = extract({cnf.n, cnf.cls}, 2, budget);
+                CNF input(cnf.n, cnf.cls, budget);
+                if (input.selectors.empty()) {
+                    ++decl;
+                    continue;
+                }
+                auto layout = separate(input, input.selectors.front(), RowKind::Selector, budget);
                 auto sys = decode(layout, budget);
                 require(mixed::solve(sys, budget) == as_mpz(expected), "CNF brute mismatch");
                 if (pass)
@@ -172,7 +226,7 @@ int main() {
     // guard intersections with a Boolean table on smaller instances first.
     for (unsigned trial = 0; trial < 250; ++trial) {
         Part part;
-        part.local.resize(8);
+        part.variables = 8;
         part.rows = {0, 1, 2, 3};
         for (int i = 1; i <= 8; i += 2) {
             part.guards.push_back({-1, {i, i + 1}});

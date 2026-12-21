@@ -35,6 +35,9 @@ THE SOFTWARE.
 // placements of all labels partition the cells. Anything else declines.
 #pragma once
 
+#include "circuit/disjoint_sets.hpp"
+#include "circuit/formula.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -71,13 +74,6 @@ struct Stats {
 };
 
 namespace detail {
-struct Union {
-  std::vector<uint32_t> p;
-  explicit Union(uint32_t n) : p(n) { std::iota(p.begin(), p.end(), 0u); }
-  uint32_t find(uint32_t x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
-  void join(uint32_t x, uint32_t y) { p[find(x)] = find(y); }
-};
-
 using Scope = std::vector<uint32_t>;
 
 // The family is a set of exactly-one constraints over [0,n); `primary` is a
@@ -98,7 +94,7 @@ inline std::optional<Structure> build(uint32_t n, const std::vector<Scope>& fami
     for (const auto& g : family)
       if (!std::binary_search(sorted_primary.begin(), sorted_primary.end(), g)) rest.push_back(g);
   }
-  Union labels(n);
+  circuit::DisjointSets labels(n);
   std::vector<uint8_t> constrained(n);
   for (const auto& g : rest) for (auto v : g) { labels.join(v, g.front()); constrained[v] = 1; }
   // A variable in no other constraint would let its label take any cell set
@@ -301,25 +297,19 @@ std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
   std::sort(pairs.begin(), pairs.end());
   pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
 
-  std::vector<Scope> family;
-  std::vector<std::vector<Scope>> proposals; // tried before the search
-  const char* certificate;
-  if (pairs == bins) {
-    certificate = "explicit";
-    family = pos;
-  } else {
+  const bool explicit_pairs = pairs == bins;
+  std::vector<Scope> blocks;
+  if (!explicit_pairs) {
     // Disjoint binary cliques (at most one per block) plus at-least-one
     // clauses in which every variable occurs equally often, d times. If m is
     // the number of positive clauses and m = d * #blocks then every model
     // sets exactly one variable per block, and every positive clause has
     // exactly one true variable: the d * #true incidences cover m clauses.
-    certificate = "capacity";
-    detail::Union u(n);
+    circuit::DisjointSets u(n);
     for (auto e : bins) u.join(e / n, e % n);
     std::vector<uint64_t> size(n), edges(n);
     for (uint32_t v = 0; v < n; v++) size[u.find(v)]++;
     for (auto e : bins) edges[u.find(e / n)]++;
-    std::vector<Scope> blocks;
     std::vector<int32_t> block_of(n, -1);
     for (uint32_t v = 0; v < n; v++) {
       const auto r = u.find(v);
@@ -331,25 +321,21 @@ std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
     for (const auto& g : pos) for (auto v : g) degree[v]++;
     if (degree[0] == 0 || std::count(degree.begin(), degree.end(), degree[0]) != (int64_t)n) return {};
     if (pos.size() != degree[0] * blocks.size()) return {};
-    family = pos;
-    for (const auto& b : blocks) if (b.size() >= 2) family.push_back(b);
-    std::sort(family.begin(), family.end());
-    family.erase(std::unique(family.begin(), family.end()), family.end());
-    proposals.push_back(std::move(blocks));
+    for (const auto& b : blocks) if (b.size() >= 2) pos.push_back(b);
+    std::sort(pos.begin(), pos.end());
+    pos.erase(std::unique(pos.begin(), pos.end()), pos.end());
   }
-  std::sort(family.begin(), family.end());
-  for (const auto& p : proposals) {
-    if (auto s = detail::build(n, family, p, units)) {
-      s->certificate = certificate;
-      return s;
-    }
+  // With a capacity proof the disjoint cliques give a candidate partition
+  // for free. Search for another one only if this candidate fails.
+  auto build = [&](const std::vector<Scope>& cells) {
+    auto result = detail::build(n, pos, cells, units);
+    if (result) result->certificate = explicit_pairs ? "explicit" : "capacity";
+    return result;
+  };
+  if (!blocks.empty()) {
+    if (auto result = build(blocks)) return result;
   }
-  if (auto p = detail::CellSearch(n, family).run()) {
-    if (auto s = detail::build(n, family, *p, units)) {
-      s->certificate = certificate;
-      return s;
-    }
-  }
+  if (auto cells = detail::CellSearch(n, pos).run()) return build(*cells);
   return {};
 }
 
@@ -362,11 +348,6 @@ struct Cells {
   bool disjoint(const Cells& o) const {
     uint64_t x = 0;
     for (uint32_t i = 0; i < W; i++) x |= w[i] & o.w[i];
-    return x == 0;
-  }
-  bool subset_of(const Cells& o) const {
-    uint64_t x = 0;
-    for (uint32_t i = 0; i < W; i++) x |= w[i] & ~o.w[i];
     return x == 0;
   }
   Cells operator|(const Cells& o) const { Cells r; for (uint32_t i = 0; i < W; i++) r.w[i] = w[i] | o.w[i]; return r; }
@@ -463,10 +444,8 @@ class Counter {
   std::vector<std::vector<C>> base;                          // per label
   std::vector<std::unordered_set<C, CellsHash<W>>> member;   // per label, lazily
   std::vector<uint8_t> free_ok; // forced placement of this label always valid
-  bool uniform_all = false;
   struct Live { uint32_t label; const std::vector<C>* dom; };
   std::vector<std::vector<std::vector<C>>> bufs; // per depth, per remaining label
-  uint32_t probe_base = 0;
   static constexpr double estimate_slack = 4;
 
   bool forced_valid(uint32_t l, const C& occupied) {
@@ -482,8 +461,8 @@ class Counter {
   // counted with bit-parallel compatibility masks over 64 placements at a time.
   struct Option { C cells; uint64_t compatible; };
   std::array<std::vector<Option>,3> rows;
-  uint64_t finish(std::array<const std::vector<C>*,4> avail) {
-    std::sort(avail.begin(), avail.end(), [](auto x, auto y){ return x->size() < y->size(); });
+  using Four = std::array<const std::vector<C>*, 4>;
+  uint64_t finish(const Four& avail) {
     const auto& last = *avail[3];
     uint64_t total = 0;
     for (size_t start = 0; start < last.size(); start += 64) {
@@ -519,12 +498,18 @@ class Counter {
       if (live[i].dom->size() < live[best].dom->size()) best = i;
     return best;
   }
-  int32_t finish_forced(const std::vector<Live>& live) const {
-    if (!uniform_all || live.size() != 5) return -1;
-    int32_t f = -1;
-    for (uint32_t i = 0; i < 5; i++) if (free_ok[live[i].label])
-      if (f == -1 || live[i].dom->size() > live[f].dom->size()) f = i;
-    return f;
+  // The estimate and the join must omit the same forced label.
+  std::optional<Four> finish_choices(const std::vector<Live>& live) const {
+    if (live.size() != 5) return {};
+    const Live* forced = nullptr;
+    for (const auto& l : live)
+      if (free_ok[l.label] && (!forced || l.dom->size() > forced->dom->size())) forced = &l;
+    if (!forced) return {};
+    Four choices{};
+    size_t i = 0;
+    for (const auto& l : live) if (&l != forced) choices[i++] = l.dom;
+    std::sort(choices.begin(), choices.end(), [](auto x, auto y) { return x->size() < y->size(); });
+    return choices;
   }
   // Filter the other labels' placements by p into bufs[depth]; false if one empties
   bool branch(uint32_t depth, const std::vector<Live>& live, uint32_t skip, const C& p,
@@ -565,10 +550,8 @@ class Counter {
     for (const auto& l : live) key.labels |= uint64_t(1) << l.label;
     if (auto it = memo.find(key); it != memo.end()) { st.memo_hits++; return it->second; }
     mpz_class total = 0;
-    if (const int32_t f = finish_forced(live); f >= 0) {
-      std::array<const std::vector<C>*,4> four;
-      for (uint32_t i = 0, j = 0; i < 5; i++) if ((int32_t)i != f) four[j++] = live[i].dom;
-      if (const uint64_t t = finish(four)) mpz_import(total.get_mpz_t(), 1, 1, sizeof(t), 0, 0, &t);
+    if (auto choices = finish_choices(live)) {
+      total = circuit::integer(finish(*choices));
     } else {
       const uint32_t b = pick(live);
       std::vector<Live> next;
@@ -593,11 +576,9 @@ class Counter {
       std::vector<Live> live = root, next;
       double weight = 1, work = 0;
       for (uint32_t depth = 0; live.size() > 1; depth++) {
-        if (finish_forced(live) >= 0) {
-          std::array<double,4> sz{};
-          const int32_t f = finish_forced(live);
-          for (uint32_t i = 0, j = 0; i < 5; i++) if ((int32_t)i != f) sz[j++] = live[i].dom->size();
-          std::sort(sz.begin(), sz.end());
+        if (auto choices = finish_choices(live)) {
+          std::array<double, 4> sz{};
+          for (size_t i = 0; i < sz.size(); ++i) sz[i] = (*choices)[i]->size();
           work += weight * (sz[0]*sz[1] + (sz[0]+sz[1]+sz[2])*std::min(64.0, sz[3]));
           break;
         }
@@ -608,9 +589,8 @@ class Counter {
         work += weight * fan * others;
         weight *= fan;
         const C& p = (*live[b].dom)[next_rand() % live[b].dom->size()];
-        // Probe paths use the second half of the buffers
-        if (!branch(probe_base + depth, live, b, p, next)) break;
-        live = next;
+        if (!branch(depth, live, b, p, next)) break;
+        live.swap(next);
       }
       sum += work;
     }
@@ -647,22 +627,23 @@ public:
     }
     member.resize(k);
     free_ok.assign(k, 0);
-    uniform_all = uniform();
-    if (uniform_all) for (uint32_t l = 0; l < k; l++) {
-      // The forced label must be able to take every cell not forced elsewhere
-      bool ok = true;
-      for (uint32_t c = 0; c < s.cells; c++) {
-        bool forced_elsewhere = false;
-        for (uint32_t o = 0; o < k; o++) if (o != l && s.required[o][c]) forced_elsewhere = true;
-        if (!forced_elsewhere && !s.allowed[l][c]) ok = false;
+    if (uniform()) {
+      // Only cells not forced by a unit can be left for another label.
+      // Contradictory units were ruled out before enumeration.
+      std::vector<uint8_t> forced(s.cells);
+      for (const auto& required : s.required)
+        for (uint32_t c = 0; c < s.cells; ++c) forced[c] |= required[c];
+      for (uint32_t l = 0; l < k; ++l) {
+        free_ok[l] = 1;
+        for (uint32_t c = 0; c < s.cells; ++c)
+          if (!forced[c] && !s.allowed[l][c]) free_ok[l] = 0;
       }
-      free_ok[l] = ok;
     }
-    st.fast_join = uniform_all && std::count(free_ok.begin(), free_ok.end(), 1);
+    st.fast_join = std::count(free_ok.begin(), free_ok.end(), 1) != 0;
     std::vector<Live> root;
     for (uint32_t l = 0; l < k; l++) root.push_back({l, &base[l]});
-    probe_base = k+1;
-    bufs.assign(2*(k+1), std::vector<std::vector<C>>(k));
+    // Probes finish before the join, so they can reuse its scratch buffers.
+    bufs.assign(k, std::vector<std::vector<C>>(k));
     // The estimate ignores the memo, so it only rules out hopeless joins;
     // the budget still bounds the actual work.
     st.estimate = estimate(root, 64);

@@ -3,8 +3,7 @@
 #include "core.hpp"
 
 #include "../circuit/disjoint_sets.hpp"
-#include <numeric>
-#include <set>
+
 namespace GanakInt::coverage::generic {
 using circuit::DisjointSets;
 namespace truth {
@@ -34,11 +33,84 @@ inline Word clause(const std::vector<int> &terms, Word base) {
 } // namespace truth
 using circuit::Clause;
 using circuit::Clauses;
+using Cut = std::vector<bool>;
+
+// Shared signed incidence for one encoding. Build each distinct selector
+// proposal once, in strict-to-relaxed order. The threshold is a heuristic;
+// the layout builder below checks every occurrence before counting.
 struct CNF {
-    unsigned n = 0;
+    unsigned n;
     const Clauses &cls;
+    size_t longest = 0;
+    std::vector<Cut> selectors;
+    std::vector<int> polarity;
+    std::vector<unsigned> binary_root;
+
+    CNF(unsigned variables, const Clauses &rows, Budget &budget)
+        : n(variables), cls(rows), polarity(n + 1) {
+        std::vector<int> first(n + 1);
+        std::vector<unsigned> occurrences(2 * n + 1);
+        DisjointSets sets(n + 1);
+        unsigned pairs = 0, longer = 0;
+        for (const auto &row : cls) {
+            budget.charge(1 + row.size());
+            need(!row.empty(), "empty clause");
+            longest = std::max(longest, row.size());
+            for (int lit : row) {
+                need(lit && lit >= -int(n) && lit <= int(n), "invalid literal");
+                ++occurrences[int(n) + lit];
+                int &hint = first[std::abs(lit)];
+                if (!hint)
+                    hint = lit;
+                if (row.size() == 2)
+                    polarity[std::abs(lit)] += lit < 0 ? 1 : -1;
+            }
+            if (row.size() == 2) {
+                ++pairs;
+                sets.join(std::abs(row[0]), std::abs(row[1]));
+            } else if (row.size() > 2)
+                ++longer;
+        }
+        // Conditional requests require distinct binary components. When
+        // exclusions tie, the first signed occurrence breaks the tie.
+        if (pairs && longer >= 2) {
+            budget.charge(n);
+            binary_root.resize(n + 1);
+            for (unsigned v = 1; v <= n; ++v) {
+                binary_root[v] = sets.find(v);
+                if (!polarity[v])
+                    polarity[v] = first[v];
+            }
+        }
+
+        Cut strict, relaxed;
+        strict.reserve(cls.size());
+        relaxed.reserve(cls.size());
+        unsigned strong = 0, total = 0;
+        for (const auto &row : cls) {
+            budget.charge(1 + row.size());
+            unsigned strength = 2;
+            for (int lit : row) {
+                if (occurrences[int(n) + lit] != 1) {
+                    strength = 0;
+                    break;
+                }
+                strength = std::min(strength, occurrences[int(n) - lit]);
+            }
+            strict.push_back(strength == 2);
+            relaxed.push_back(strength >= 1);
+            strong += strength == 2;
+            total += strength >= 1;
+        }
+        if (strong && strong <= max_selector_rows)
+            selectors.push_back(std::move(strict));
+        if (total > strong && total <= max_selector_rows)
+            selectors.push_back(std::move(relaxed));
+    }
 };
+enum class RowKind { Selector, Fragment };
 struct System {
+    RowKind kind = RowKind::Selector;
     unsigned rows = 0;
     std::map<Histogram, unsigned> types;
     mpz_class independent = 1;
@@ -48,7 +120,7 @@ struct Guard {
     Clause terms;
 };
 struct Part {
-    std::vector<unsigned> local;
+    unsigned variables = 0;
     std::vector<unsigned> rows;
     std::vector<Guard> guards;
 };
@@ -56,8 +128,8 @@ struct Part {
 // private witnesses. Enumerate 64 assignments per word. No assumption of
 // pair variables, literal signs, uniform block width or row duplication.
 inline Histogram enumerate(const Part &p, Budget &budget, uint64_t &cost) {
-    unsigned n = p.local.size();
-    need(n <= 24, "private width");
+    unsigned n = p.variables;
+    need(n <= max_private_variables, "private width");
     unsigned count = 1u << n;
     uint64_t work = uint64_t(count) * (1 + p.rows.size());
     for (const auto &g : p.guards)
@@ -96,144 +168,92 @@ inline Histogram enumerate(const Part &p, Budget &budget, uint64_t &cost) {
     return h;
 }
 struct Layout {
-    unsigned rows;
+    explicit Layout(RowKind k) : kind(k) {}
+    RowKind kind;
+    unsigned rows = 0;
     std::map<unsigned, Part> parts;
+    unsigned blocks = 0, connected = 0;
+    bool wide = false;
 };
-// A cut proposes clauses to remove when discovering connected components.
-// Recheck every clause afterwards. A selected clause may still be local.
-// Each crossing row gets one fragment per incident component. Coverage
-// uses that disjunction directly. Inclusion-exclusion conditions on its
-// failure, a conjunction of negated literals with the same row number.
 
-inline Layout separate(const CNF &cnf, const std::vector<bool> &cut, Budget &budget) {
-    DisjointSets part(cnf.n + 1);
-    for (size_t j = 0; j < cnf.cls.size(); ++j)
-        if (!cut[j]) {
-            const auto &c = cnf.cls[j];
-            budget.charge(c.size());
-            for (int t : c)
-                part.join(std::abs(c.front()), std::abs(t));
-        }
-    std::vector<int> slot(cnf.n + 1);
-    Layout layout{};
-    for (unsigned v = 1; v <= cnf.n; ++v) {
-        auto &p = layout.parts[part.find(v)];
-        need(p.local.size() < 18, "cut components");
-        p.local.push_back(v);
-        slot[v] = p.local.size();
-    }
-    need(layout.parts.size() >= 2, "uncut");
-    for (const auto &c : cnf.cls) {
+// Both kinds of cut use the same components, local numbering and private
+// clauses. A selector is an optional Boolean choice with implication guards.
+// A fixed fragment is already determined by the local assignment.
+inline Layout separate(const CNF &cnf, const Cut &cut, RowKind kind, Budget &budget) {
+    const bool optional = kind == RowKind::Selector;
+    Layout layout(kind);
+    DisjointSets sets(cnf.n + 1);
+    // Signed one-based row of a selector, or zero for a private variable.
+    std::vector<int> selector(cnf.n + 1), slot(cnf.n + 1);
+    for (size_t j = 0; j < cnf.cls.size(); ++j) {
+        const auto &c = cnf.cls[j];
         budget.charge(c.size());
-        unsigned head = part.find(std::abs(c.front()));
-        if (std::all_of(c.begin(), c.end(), [&](int t) { return part.find(std::abs(t)) == head; })) {
-            auto &local = layout.parts.at(head).guards.emplace_back(Guard{-1, {}});
-            for (int t : c)
-                local.terms.push_back(t < 0 ? -slot[-t] : slot[t]);
+        if (!cut[j]) {
+            for (int lit : c)
+                sets.join(std::abs(c.front()), std::abs(lit));
+        } else if (optional) {
+            need(layout.rows < max_selector_rows, "selector row limit");
+            const int row = int(++layout.rows);
+            for (int lit : c) {
+                int &id = selector[std::abs(lit)];
+                need(!id, "ambiguous selector");
+                id = lit < 0 ? -row : row;
+            }
+        }
+    }
+    for (unsigned v = 1; v <= cnf.n; ++v) {
+        auto &part = layout.parts[sets.find(v)];
+        if (selector[v]) {
+            unsigned row = std::abs(selector[v]) - 1;
+            need(std::find(part.rows.begin(), part.rows.end(), row) == part.rows.end(),
+                 "shared-row selectors within one component");
+            slot[v] = int(part.rows.size());
+            part.rows.push_back(row);
+        } else {
+            slot[v] = int(++part.variables);
+            need(optional || part.variables <= max_cut_variables, "cut components");
+            layout.wide |= part.variables > max_private_variables;
+        }
+    }
+
+    auto local = [&](int lit) { return lit < 0 ? -slot[-lit] : slot[lit]; };
+    for (size_t j = 0; j < cnf.cls.size(); ++j) {
+        if (optional && cut[j])
+            continue;
+        const auto &c = cnf.cls[j];
+        budget.charge(1 + c.size());
+        unsigned head = sets.find(std::abs(c.front()));
+        // A proposed separator may still lie entirely in one component.
+        auto crosses = [&](int lit) { return sets.find(std::abs(lit)) != head; };
+        if (cut[j] && std::any_of(c.begin(), c.end(), crosses)) {
+            need(layout.rows < max_fragment_rows, "cut rows");
+            for (int lit : c) {
+                auto &part = layout.parts.at(sets.find(std::abs(lit)));
+                if (part.rows.empty() || part.rows.back() != layout.rows) {
+                    part.guards.push_back({int(part.rows.size()), {}});
+                    part.rows.push_back(layout.rows);
+                }
+                part.guards.back().terms.push_back(local(lit));
+            }
+            ++layout.rows;
             continue;
         }
-        need(layout.rows < 60, "cut rows");
-        for (int t : c) {
-            auto &p = layout.parts.at(part.find(std::abs(t)));
-            const int x = t < 0 ? -slot[-t] : slot[t];
-            if (p.rows.empty() || p.rows.back() != layout.rows) {
-                p.guards.push_back({int(p.rows.size()), {}});
-                p.rows.push_back(layout.rows);
+        auto &guard = layout.parts.at(head).guards.emplace_back(Guard{-1, {}});
+        for (int lit : c) {
+            unsigned v = std::abs(lit);
+            if (!selector[v])
+                guard.terms.push_back(local(lit));
+            else {
+                need((selector[v] < 0) != (lit < 0) && guard.active < 0, "nonlocal selector dependency");
+                guard.active = slot[v];
             }
-            p.guards.back().terms.push_back(x);
         }
-        ++layout.rows;
     }
-    need(layout.rows, "no crossing");
+    for (const auto &[id, part] : layout.parts)
+        if (!part.rows.empty()) {
+            ++layout.blocks;
+            layout.connected += part.variables >= 2;
+        }
     return layout;
-}
-
-// A bridge clause requires at least one active selector literal. Every
-// selector must occur once there, then only with the opposite sign in
-// local clauses containing no other selector. The threshold affects
-// detection only. All occurrences are checked after choosing bridges.
-inline Layout extract(const CNF &cnf, unsigned threshold, Budget &budget) {
-    const int n = cnf.n;
-
-    std::vector<unsigned> counts(2 * n + 1);
-
-    for (auto &c : cnf.cls) {
-        budget.charge(1 + c.size());
-
-        for (int t : c) {
-
-            ++counts[n + t];
-        }
-    }
-    std::vector<int> active(n + 1), row(n + 1, -1), slot(n + 1, -1);
-    unsigned rows = 0;
-    std::vector<bool> bridge;
-    DisjointSets part(n + 1);
-    for (auto &c : cnf.cls) {
-        budget.charge(1 + c.size());
-        bool is = std::all_of(c.begin(), c.end(),
-                              [&](int t) { return counts[n + t] == 1 && counts[n - t] >= threshold; });
-        bridge.push_back(is);
-        if (is) {
-            for (int t : c) {
-                unsigned x = std::abs(t);
-                need(row[x] == -1, "ambiguous selector");
-                active[x] = t;
-                row[x] = int(rows);
-            }
-            ++rows;
-        } else {
-            for (int t : c)
-                part.join(std::abs(c.front()), std::abs(t));
-        }
-    }
-    need(rows >= 1 && rows <= 126, "coverage row limit");
-    std::map<unsigned, Part> groups;
-    for (int x = 1; x <= n; x++) {
-        auto &g = groups[part.find(x)];
-        if (active[x]) {
-            need(std::find(g.rows.begin(), g.rows.end(), row[x]) == g.rows.end(),
-                 "shared-row selectors within one component");
-            slot[x] = g.rows.size();
-            g.rows.push_back(row[x]);
-        } else {
-            slot[x] = g.local.size() + 1;
-            g.local.push_back(x);
-        }
-    }
-    for (size_t j = 0; j < cnf.cls.size(); j++)
-        if (!bridge[j]) {
-            auto &c = cnf.cls[j];
-            budget.charge(1 + c.size());
-            auto &g = groups.at(part.find(std::abs(c.front())));
-            Guard guard{-1, {}};
-            for (int t : c) {
-                unsigned x = std::abs(t);
-                if (!active[x])
-                    guard.terms.push_back(t < 0 ? -slot[x] : slot[x]);
-                else {
-                    need(active[x] == -t && guard.active == -1, "nonlocal selector dependency");
-                    guard.active = slot[x];
-                }
-            }
-            g.guards.push_back(std::move(guard));
-        }
-    return {rows, std::move(groups)};
-}
-inline System decode(const Layout &layout, Budget &budget) {
-    need(layout.rows <= 128, "coverage row limit");
-    System system;
-    system.rows = layout.rows;
-    uint64_t remaining = 250000000;
-    for (auto &[_, group] : layout.parts) {
-        auto h = enumerate(group, budget, remaining);
-        if (group.rows.empty())
-            system.independent *= as_mpz(h[0]);
-        else if (h.empty())
-            system.independent = 0;
-        else
-            ++system.types[std::move(h)];
-    }
-    return system;
 }
 } // namespace GanakInt::coverage::generic

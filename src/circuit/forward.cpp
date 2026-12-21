@@ -3,6 +3,8 @@
 // Each relation is justified by a subset of the original clauses. Subsets
 // may overlap. We retain all clauses that no chosen definition enforces.
 #include "forward.hpp"
+#include "binary_clauses.hpp"
+#include "truth_table.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -18,7 +20,7 @@ struct Definition {
     int out;          // 0 for an unoriented parity equation
     Clause args;      // input literals for AND, variables for parity
     bool rhs = false; // XOR(args) == rhs
-    std::vector<unsigned> justification;
+    std::vector<uint32_t> justification;
 };
 struct Relation {
     int output;
@@ -45,42 +47,29 @@ struct System {
     void recover() {
         // Complementary binaries plus their reverse clause define an AND.
         // Equal-scope cubes covering a complete parity class give an XOR.
-        std::map<std::pair<int, int>, unsigned> bins;
+        BinaryClauses bins;
         std::map<Clause, std::vector<std::pair<unsigned, unsigned>>> points;
         for (unsigned i = 0; i < f.clauses.size(); ++i) {
             const auto &c = f.clauses[i];
             budget.charge(c.size() + 1);
             if (c.size() == 2)
-                bins.emplace(std::minmax(c[0], c[1]), i);
+                bins.emplace(pair_key(c[0], c[1]), i);
         }
         for (unsigned i = 0; i < f.clauses.size(); ++i) {
             const auto &c = f.clauses[i];
-            if (c.size() < 2 || c.size() > 16)
+            if (c.size() < 2 || c.size() > max_point_width)
                 continue;
             budget.charge(c.size() * c.size() + 1);
             if (c.size() > 2 && !bins.empty())
                 for (int x : c) {
                     Clause args;
-                    std::vector<unsigned> proof{i};
-                    for (int y : c)
-                        if (y != x) {
-                            auto p = bins.find(std::minmax(-x, -y));
-                            if (p == bins.end())
-                                break;
-                            args.push_back(-y);
-                            proof.push_back(p->second);
-                        }
-                    if (proof.size() == c.size())
+                    std::vector<uint32_t> proof{i};
+                    if (prove_and(bins, c, x, args, proof))
                         append({x, std::move(args), false, std::move(proof)});
                 }
-            Clause v = c;
-            std::sort(v.begin(), v.end(), [](int a, int b) { return var_of(a) < var_of(b); });
-            unsigned point = 0;
-            for (int &x : v) {
-                point = 2 * point + (x < 0);
-                x = var_of(x);
-            }
-            points[v].emplace_back(point, i);
+            Clause scope = c;
+            if (auto point = forbidden_point(scope); point && scope.size() == c.size())
+                points[std::move(scope)].emplace_back(*point, i);
         }
         for (auto &[scope, rows] : points) {
             const unsigned need = 1u << (scope.size() - 1);
@@ -88,7 +77,7 @@ struct System {
                 continue;
             budget.charge(rows.size());
             std::sort(rows.begin(), rows.end());
-            std::vector<unsigned> classes[2];
+            std::vector<uint32_t> classes[2];
             unsigned last = UINT32_MAX;
             for (auto [bits, idx] : rows)
                 if (bits != last) {

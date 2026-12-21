@@ -39,10 +39,20 @@ inline mpz_class as_mpz(Mask x) {
     return r;
 }
 using circuit::Budget;
-struct PivotInput {
-    unsigned k, r;
-    const Histogram &h;
-};
+inline constexpr unsigned max_selector_rows = 126, max_fragment_rows = 60;
+inline constexpr unsigned max_private_variables = 24, max_cut_variables = 18;
+
+inline uint64_t factorial(unsigned k) {
+    uint64_t f = 1;
+    for (unsigned i = 2; i <= k; ++i)
+        f *= i;
+    return f;
+}
+inline mpz_class power(uint64_t a, unsigned k) {
+    mpz_class z = as_mpz(a);
+    mpz_pow_ui(z.get_mpz_t(), z.get_mpz_t(), k);
+    return z;
+}
 inline uint64_t choose(unsigned n, unsigned j) {
     if (n < j)
         return 0;

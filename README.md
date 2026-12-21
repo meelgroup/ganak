@@ -154,16 +154,16 @@ unweighted, w = weighted, proj = projected):
 | --- | --- | --- |
 | [`--placementcnt`](src/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
 | [`--groupedsweep`](src/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
-| [`--composework`](src/composition/README.md) | unw | Components, each by one of the counters below |
-| [`--labelwork`](src/labels/README.md) | unw | Interchangeable labels, permutation orders, two-bit colorings |
-| [`--elimwork`](src/elimination/README.md) | unw | Integer factors, joins on circuit inputs |
-| [`--controlwork`](src/control/README.md) | unw | Guards, feasible patterns |
 | [`--relationwork`](src/relations/README.md) | unw | Set-valued choices, label symmetries |
+| [`--labelwork`](src/labels/README.md) | unw | Label grids, Latin-square orbits, permutation orders, two-bit colorings |
 | [`--finitework`](src/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
 | [`--circuitwork`](src/circuit/README.md) | unw, proj | Affine constraints, circuits |
 | [`--coveragework`](src/coverage/README.md) | unw | Local models across crossing clauses |
+| [`--composework`](src/composition/README.md) | unw | Components, each by one of the other counters |
+| [`--controlwork`](src/control/README.md) | unw | Guarded clauses, feasible guard patterns |
+| [`--elimwork`](src/elimination/README.md) | unw | Variable elimination, circuits with narrow supports |
 | [`--pricedwork`](src/priced/README.md) | w, proj | Rational and complex weights |
-| [`--conditionwork`](src/control/README.md) | unw | Extra control splits, word orders, residual diagrams, after the rest decline |
+| [`--conditionwork`](src/control/README.md) | unw | Shared guards, SAT prefixes, ordered words, residual diagrams |
 
 `--controlwork 0` also turns off `--conditionwork`.
 

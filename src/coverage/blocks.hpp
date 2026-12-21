@@ -3,6 +3,7 @@
 #include "core.hpp"
 
 #include "../circuit/disjoint_sets.hpp"
+#include <cstdlib>
 
 namespace GanakInt::coverage::generic {
 using circuit::DisjointSets;

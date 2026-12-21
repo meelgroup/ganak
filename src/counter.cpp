@@ -33,6 +33,7 @@ THE SOFTWARE.
 #include <atomic>
 #include <cryptominisat5/cryptominisat.h>
 #include <cstdint>
+#include <cstdlib>
 #include <ios>
 #include <iomanip>
 #include <limits>

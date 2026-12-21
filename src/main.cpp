@@ -24,6 +24,7 @@ THE SOFTWARE.
 #include <cryptominisat5/dimacsparser.h>
 #include <cryptominisat5/streambuffer.h>
 #include <cryptominisat5/solvertypesmini.h>
+#include <cstdlib>
 
 #include "ganak.hpp"
 #include "GitSHA1.hpp"

@@ -264,14 +264,38 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
   stat_line("br dec avg lev/cands/td-ties   ",
     << setw(9) << safe_div(br_dec_level_sum, br_decisions) << " "
     << setw(9) << safe_div(br_cands, br_decisions) << " "
-    << setw(9) << safe_div(br_td_ties, br_decisions));
+    << setw(9) << safe_div(br_td_ties, br_td_decisions));
   stat_line("br td obeyed%/td flat%         ",
-    << setw(9) << safe_div(br_td_obeyed*100, br_decisions) << " "
-    << setw(9) << safe_div(br_td_flat*100, br_decisions));
+    << setw(9) << safe_div(br_td_obeyed*100, br_td_decisions) << " "
+    << setw(9) << safe_div(br_td_flat*100, br_td_decisions));
+  stat_line("br hc obeyed%/hc flat%/used%   ",
+    << setw(9) << safe_div(br_hc_obeyed*100, br_hc_decisions) << " "
+    << setw(9) << safe_div(br_hc_flat*100, br_hc_decisions) << " "
+    << setw(9) << safe_div(br_hc_decisions*100, br_decisions));
   stat_line("br score share td/act/freq %   ",
     << setw(9) << safe_div(br_share_td*100, br_decisions) << " "
     << setw(9) << safe_div(br_share_act*100, br_decisions) << " "
     << setw(9) << safe_div(br_share_freq*100, br_decisions));
+  stat_line("br score share hc %            ",
+    << setw(9) << safe_div(br_share_hc*100, br_decisions));
+  auto pcts = [](const auto& a, double tot) {
+    std::ostringstream o;
+    o << std::fixed << setprecision(1);
+    for(int d = 0; d < 5; d++) o << " " << setw(6) << safe_div(a[d]*100.0, tot);
+    return o.str();
+  };
+  const char* band_names[3] = {"lev<10  ", "lev10-49", "lev50+  "};
+  for(int b = 0; b < 3; b++)
+    stat_line("br decider " << band_names[b] << " n td/hc/act/frq/tie %",
+      << " " << setw(9) << br_dec_band[b] << pcts(br_decider[b], br_dec_band[b]));
+  double w_tot = 0;
+  for(int d = 0; d < 5; d++) w_tot += br_decider_w[d];
+  stat_line("br decider cand-wgt td/hc/act/frq/tie %",
+    << pcts(br_decider_w, w_tot));
+  stat_line("br margin % lev<10/10-49/50+   ",
+    << setw(9) << setprecision(2) << safe_div(br_margin[0]*100.0, br_dec_band[0]) << " "
+    << setw(9) << safe_div(br_margin[1]*100.0, br_dec_band[1]) << " "
+    << setw(9) << safe_div(br_margin[2]*100.0, br_dec_band[2]));
 
   stat_head("simplification");
   stat_line("vivif: try/cls/clviv/litsravg/rej/unit  ",
@@ -319,6 +343,18 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
     << setprecision(2) << setw(9) << std::left
     << safe_div(num_cache_look_ups,(1000.0*(cpu_time()-counter->get_start_time())))
   );
+  if (num_cache_look_ups < 4000) {
+    stat_line("cache non-K (lookup/ stores/ hits/ dels) ",
+      << std::left
+      << setw(6) << (num_cache_look_ups) << " "
+      << setw(6) << (total_num_cached_comps) << " "
+      << setw(6) << (num_cache_hits) << " "
+      << setw(6) << (num_cache_dels) << " "
+      << setw(16) << " -- lookup/s: "
+      << setprecision(2) << setw(9) << std::left
+      << safe_div(num_cache_look_ups,((cpu_time()-counter->get_start_time())))
+    );
+  }
   stat_line("cache stores w/ inline cnt %   ",
     << setprecision(3) << safe_div(100.0*(double)cache_inline_cnts, (double)total_num_cached_comps));
   stat_line("cache miss rate                ",

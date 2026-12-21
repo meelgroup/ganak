@@ -55,6 +55,7 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/color_count.hpp` | `scripts/fuzz_color.py --num 300` | `fuzz-color-out/` |
 | `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
+| `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DNOKAHYPAR=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
 | `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 
 count_fuzzer never generates graph colorings, Sudoku/Latin-square exact covers
@@ -150,13 +151,15 @@ Overview: `./create_graphs_ganak.py --nograph`.
 Ganak prints `[progress]` at 2, 4, ..., 64 s then every minute, and full stats
 at 1, 2, 4, 8 min then every 5, so a timed-out run's DB stats can be 5 min old.
 
-Binaries the cluster ran: `build/oldbins/ganak_<ganak>_<arjun>_<approxmc>_<cms>_<treedecomp>_<cadiback>`.
+Binaries the cluster ran: `build/oldbins/ganak_<ganak>_<arjun>_<approxmc>_<cms>_<treedecomp>_<cadiback>_<kahypar>`.
 To check a local build matches a run, diff conflicts/decisions/TD/count on a
 few <100 s instances against the run's `.out_ganak` logs; don't rerun the old
 binary.
 
-Branching experiments already done: `scripts/data/BRANCHING_NOTES.md`; restarts:
-`scripts/data/RESTART_NOTES.md`. `--buddy 1` stats end with `[buddy-raw]`
+Past experiments, results and decisions: `scripts/data/EXPERIMENTS.md` (check it
+before re-trying an idea; details in `BRANCHING_NOTES.md`, `RESTART_NOTES.md`; add
+an entry after each cluster run). What each `out-ganak-*` dir ran (commit,
+options): `scripts/data/LOGDIRS.md`, one line per dir, add new runs. `--buddy 1` stats end with `[buddy-raw]`
 lines; `scripts/data/buddy_calib.py LOGS` refits the cost model's weights.
 
 ## Dependencies

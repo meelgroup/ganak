@@ -150,11 +150,14 @@ def one(args):
     with open(fname, "w") as f:
         f.write(f"p cnf {nv} {len(cls)}\n")
         for c in cls: f.write(" ".join(map(str, c)) + " 0\n")
-    opts = ["--placementcnt", "1",
-            "--placementbudget", str(rng.choice([0, 3, 100, 10000, 2000000000, 2000000000])),
-            "--placementdomain", str(rng.choice([1, 5, 200000, 200000]))]
+    normal_opts = ["--colorcnt", "0", "--groupedsweep", "0", "--frontierstates", "0"]
+    opts = normal_opts + [
+        "--placementcnt", "1",
+        "--placementbudget", str(rng.choice([0, 3, 100, 10000, 2000000000, 2000000000])),
+        "--placementdomain", str(rng.choice([1, 5, 200000, 200000])),
+    ]
     got, info, out = run(ganak, opts, fname, timeout)
-    ref, _, _ = run(ganak, ["--placementcnt", "0"], fname, timeout)
+    ref, _, _ = run(ganak, normal_opts + ["--placementcnt", "0"], fname, timeout)
     msg = None
     if got == "NOCOUNT" or ref == "NOCOUNT":
         msg = f"no count / crash: {out[-500:]}"

@@ -52,9 +52,35 @@ jobs:
           name: wheels-${{ matrix.os }}
           path: wheelhouse/*.whl
 
+  build_sdist:
+    name: Source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: project
+          submodules: 'true'
+
+      - name: Build sdist
+        run: pipx run build --sdist --outdir dist project
+
+      # What pip does on a platform without a wheel
+      - name: Install the sdist and test it
+        run: |
+          sudo apt-get update && sudo apt-get install -yq libgmp-dev libmpfr-dev libflint-dev
+          python3 -m venv venv
+          venv/bin/pip install pytest
+          venv/bin/pip install -v dist/*.tar.gz
+          venv/bin/pytest project/python/tests -v
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
   publish:
     name: Publish to PyPI
-    needs: build_wheels
+    needs: [build_wheels, build_sdist]
     runs-on: ubuntu-latest
     # Only publish on version tags (v*.*.*  or  release/v*.*.*).
     if: >
@@ -67,7 +93,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: wheels-*
           path: dist
           merge-multiple: true
 

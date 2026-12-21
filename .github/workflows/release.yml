@@ -12,6 +12,8 @@ on:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    env:
+      COMPILER_LAUNCHER: ${{ matrix.os != 'macos-15-intel' && 'ccache' || '' }}
 
     strategy:
       fail-fast: true
@@ -36,17 +38,34 @@ jobs:
           mingw-w64-ucrt-x86_64-flint
           mingw-w64-ucrt-x86_64-zlib
           mingw-w64-ucrt-x86_64-pkgconf
+          mingw-w64-ucrt-x86_64-python
           make
           zip
           unzip
+
+    # libmpfr.a in mpfr 4.2.2-4 needs the GMP DLL, so it cannot be linked statically.
+    # Unpin once MSYS2 fixes it.
+    - name: Pin gmp and mpfr (Windows)
+      if: contains(matrix.os, 'windows')
+      shell: msys2 {0}
+      run: |
+        repo=https://repo.msys2.org/mingw/ucrt64
+        pacman -U --noconfirm \
+        $repo/mingw-w64-ucrt-x86_64-gmp-6.3.0-2-any.pkg.tar.zst \
+        $repo/mingw-w64-ucrt-x86_64-mpfr-4.2.2-3-any.pkg.tar.zst
 
     - uses: actions/setup-python@v5
       if: "!contains(matrix.os, 'windows')"
       with:
         python-version: '3.10'
 
-    - name: Setup ccache
+    - name: Install test dependencies
       if: "!contains(matrix.os, 'windows')"
+      run: python3 -m pip install lit
+
+    # Homebrew has no Intel macOS bottles any more: installing ccache builds LLVM and Rust for hours
+    - name: Setup ccache
+      if: "!contains(matrix.os, 'windows') && matrix.os != 'macos-15-intel'"
       uses: hendrikmuhs/ccache-action@v1.2
       with:
         key: ${{ matrix.os }}-${{ matrix.build_type }}
@@ -104,9 +123,9 @@ jobs:
         cmake \
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
         -DBUILD_SHARED_LIBS=OFF \
-        -DENABLE_TESTING=OFF \
-        -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+        -DENABLE_TESTING=ON \
+        -DCMAKE_C_COMPILER_LAUNCHER=$COMPILER_LAUNCHER \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=$COMPILER_LAUNCHER \
         -S ..
         cmake --build . --config ${{ matrix.build_type }} -v
 
@@ -119,14 +138,20 @@ jobs:
         cmake \
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
         -DBUILD_SHARED_LIBS=OFF \
-        -DENABLE_TESTING=OFF \
+        -DENABLE_TESTING=ON \
         -G Ninja \
         -S ..
         cmake --build . --config ${{ matrix.build_type }} -v
 
-    - name: Test
+    - name: Test (non-Windows)
       if: "!contains(matrix.os, 'windows')"
-      run: ctest -C ${{ matrix.build_type }} --verbose
+      run: ctest --test-dir project/build --output-on-failure --no-tests=error
+
+    # The lit tests (CNF) need a Unix shell's tools
+    - name: Test (Windows)
+      if: contains(matrix.os, 'windows')
+      shell: msys2 {0}
+      run: ctest --test-dir project/build --output-on-failure --no-tests=error -E '^CNF$'
 
     - name: Run to check it executes (non-Windows)
       if: "!contains(matrix.os, 'windows')"

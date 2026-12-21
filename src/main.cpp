@@ -140,6 +140,7 @@ int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
 int arjun_cms_sweep = 0;
+string arjun_cms_oracle_dump;
 int do_puura = 1;
 bool disconnected_allowed = false;
 uint32_t arjun_further_min_cutoff = 10;
@@ -177,6 +178,7 @@ string print_version()
     ss << "c o CadiBack SHA1: " << CMSat::SATSolver::get_cadiback_version_sha1() << endl;
     ss << "c o ApproxMC SHA1: " << ApproxMC::AppMC::get_version_sha1() << endl;
     ss << "c o TreeDecomp SHA1: " << TWD::get_version_sha1() << endl;
+    ss << "c o KaHyPar SHA1: " << GANAK::get_kahypar_version_sha1() << endl;
     ss << "c o BuDDy: " << (GANAK::buddy_enabled() ? "enabled" : "not compiled in") << endl;
     /* ss << "c o BreakID SHA1: " << BID::BreakID::get_version_sha1() << endl; */
     ss << ArjunNS::Arjun::get_thanks_info("c o ") << endl;
@@ -282,11 +284,25 @@ void add_ganak_options()
     add_arg("--arjuncmsmult", arjun_cms_glob_mult,  "Pass this multiplier to CMSat through Arjun");
     add_arg("--arjuncmsabsbudget", arjun_cms_abs_budget, "CMSat inside Arjun: absolute intree/distill budgets instead of search-relative ones");
     add_arg("--arjuncmssweep", arjun_cms_sweep, "CMSat inside Arjun: SAT sweeping (occ-sweep)");
+    add_arg("--arjunoracledump", arjun_cms_oracle_dump, "CMSat inside Arjun: write the CNF of every oracle-vivif/oracle-sparsify call to PREFIX-<n>-<token>.cnf, replayable with cryptominisat5 --oraclerun");
     add_arg("--arjunsamplcutoff", arjun_further_min_cutoff,  "Only perform further arjun-based minimization in case the minimized indep support is larger or equal to this");
     add_arg("--arjunextendccnr", arjun_extend_ccnr,  "Filter extend of ccnr gates via CCNR mems, in the millions");
     add_arg("--arjunweakenlim", simp_conf.weaken_limit,  "Arjun's weaken limitation");
 
     // TD options
+    add_arg("--hc", conf.do_hyper, "Hypergraph nested dissection branching score (KaHyPar). 0 = off, 2 = when the TD does not guide branching (or did not run), 4 = also on top of a guiding TD");
+    add_arg("--hcw", conf.hc_weight, "Weight of the hyper-cut score (in place of the TD weight)");
+    add_arg("--hcconf", conf.hc_conf, "KaHyPar preset: 0 = quality, 1 = fast");
+    add_arg("--hcdepth", conf.hc_max_depth, "Max nested dissection depth");
+    add_arg("--hcmincls", conf.hc_min_cls, "Don't bisect parts with fewer clauses than this");
+    add_arg("--hcimb", conf.hc_imbalance, "KaHyPar imbalance of each bisection");
+    add_arg("--hcnonindw", conf.hc_nonind_w, "Hyperedge weight of vars that are not branched on (--hcdual 0)");
+    add_arg("--hcflatpct", conf.hc_flat_pct, "Top cut >= this % of the hyperedges: HC does not guide branching. 0 = off");
+    add_arg("--hcdump", conf.hc_dump_fname, "Write the toplevel hypergraph in hMetis format to this file");
+    add_arg("--hcdual", conf.hc_dual, "Hypergraph model: 0 = vertex = clause, net = var; 1 = vertex = var, net = clause");
+    add_arg("--hcpins", conf.hc_pin_budget, "Total pins handed to KaHyPar, over all bisections");
+    add_arg("--hcsq", conf.hc_sq_budget, "Total sum of squared hyperedge sizes handed to KaHyPar, over all bisections");
+    add_arg("--hcmaxnet", conf.hc_max_net, "Vars in more clauses than this go into the separator without partitioning; with --hcdual 1, longer clauses are left out");
     add_arg("--td", conf.do_td, "Run TD decompose");
     add_arg("--tdmaxw", conf.td_maxweight, "TD max weight");
     add_arg("--tdminw", conf.td_minweight, "TD min weight");
@@ -299,13 +315,11 @@ void add_ganak_options()
     add_arg("--tdsepwpct", conf.td_sep_weight_pct, "TD: within one level of the TD, prefer vars that do more separating work (small adhesion in front of a large subtree). In % of one TD level. 0 = off");
     add_arg("--tdsplitwpct", conf.td_split_weight_pct, "TD: scale the TD branching weight by how well the TD splits the graph, by up to this %. 0 = off");
     add_arg("--tddensepct", conf.td_dense_pct, "TD: the split only decides when the width is over this % of the graph's nodes, below it the width alone does. 100 = never");
-    add_arg("--tdlook", conf.td_lookahead, "-1 means never");
-    add_arg("--tdlooktwcut", conf.td_lookahead_tw_cutoff, "TD lookahead only when TW of current comp is larger than this value");
-    add_arg("--tdlookiters", conf.td_lookahead_iters, "TD lookahead iterations");
     add_arg("--tdcontract", conf.do_td_contract, "TD contract over opt indep set");
     add_arg("--tdlimit", conf.td_limit, "If TD is over this, reduce weight to 0.1");
     add_arg("--tdoptindep", conf.do_td_use_opt_indep, "Use opt indep for TD computation");
     add_arg("--tdmaxdensity", conf.td_max_density, "Max density for TD computation");
+    add_arg("--tdmaxedges", conf.td_max_edges, "Max primal graph edges for TD computation");
     add_arg("--tdmaxedgeratio", conf.td_max_edge_var_ratio, "Max edge to var ratio for TD computation");
     add_arg("--tduseadj", conf.td_do_use_adj, "TD should use adjacency matrix for computing TD scores");
     add_arg("--tdreadfile", conf.td_read_file, "Read TD scores from this file");
@@ -475,6 +489,15 @@ void parse_supported_options(int argc, char** argv) {
       cerr << "ERROR: bitsjobs must be between 0 and 20, inclusive" << endl;
       exit(EXIT_FAILURE);
     }
+    // dropped: 1 (only when the TD did not run; 2 does that and more), 3 (in place of the TD)
+    if (conf.do_hyper != 0 && conf.do_hyper != 2 && conf.do_hyper != 4) {
+      cerr << "ERROR: --hc must be 0, 2 or 4" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (conf.hc_imbalance <= 0) {
+      cerr << "ERROR: --hcimb must be larger than 0" << endl;
+      exit(EXIT_FAILURE);
+    }
     if (num_threads < -1) {
       cerr << "ERROR: number of threads must not be less than -1" << endl;
       exit(EXIT_FAILURE);
@@ -551,6 +574,7 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_cms_glob_mult(arjun_cms_glob_mult);
   arjun.set_cms_abs_budget(arjun_cms_abs_budget);
   arjun.set_cms_sweep(arjun_cms_sweep);
+  arjun.set_cms_oracle_dump(arjun_cms_oracle_dump);
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   arjun.standalone_minimize_indep(cnf, iconf, etof_conf.all_indep);
   arjun.set_extend_ccnr(arjun_extend_ccnr);
@@ -1019,7 +1043,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
     } else if (mode == 4) {
       cout << "c s exact parity " << *cnt << endl;
     } else if (mode == 5) {
-      cout << "c s exact modprime " << *cnt << endl;
+      cout << "c s exact modprime " << *cnt << " mod " << prime_field << endl;
     }
     if (counter.get_is_approximate()) {
       cout << "c s pac guarantees epsilon: " << conf.appmc_epsilon << " delta: " << conf.delta << endl;
@@ -1286,6 +1310,7 @@ int main(int argc, char *argv[]) try {
       {"cadiback", CMSat::SATSolver::get_cadiback_version_sha1()},
       {"approxmc", ApproxMC::AppMC::get_version_sha1()},
       {"treedecomp", TWD::get_version_sha1()},
+      {"kahypar", GANAK::get_kahypar_version_sha1()},
     };
     const auto pdef = compile_proj_defined(cnf);
     if (conf.compile_projected) {
@@ -1302,6 +1327,7 @@ int main(int argc, char *argv[]) try {
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
   run_weighted_counter(counter, cnf, start_time);
+  mpfr_free_cache();
   return 0;
 } catch (const std::bad_alloc&) {
   std::fputs("ERROR: Ganak ran out of memory.\n", stderr);

@@ -100,6 +100,11 @@ target_link_libraries(ganak
     Threads::Threads
     cryptominisat5
 )
+if(KAHYPAR_FOUND)
+  target_compile_definitions(ganak PRIVATE KAHYPAR_ENABLED)
+  target_link_libraries(ganak PUBLIC ${kahypar} Boost::program_options)
+  target_include_directories(ganak PRIVATE ${KAHYPAR_DIR}/include)
+endif()
 
 set_target_properties(ganak PROPERTIES
   VERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}

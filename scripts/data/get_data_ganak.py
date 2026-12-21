@@ -170,7 +170,13 @@ _COMP_SUM_KEYS = ["newnvars", "indepsz", "optindepsz", "irred_bin", "irred_long"
 WORK_COLS = ["work_propK", "work_proplK", "work_anaK", "work_compK", "work_setupK", "work_btK", "work_branchK"]
 BUDDY_COLS = [("buddy_seen", "INT"), ("buddy_tried", "INT"), ("buddy_counted", "INT"), ("buddy_gaveup", "INT"),
               ("buddy_to_branch", "INT"), ("buddy_time", "FLOAT")]
-STAT_COLS = BUDDY_COLS + [("comps_recordK", "FLOAT")] + [(c, "FLOAT") for c in WORK_COLS]
+HC_COLS = [("hc_ran", "INT"), ("hc_result", "STRING"), ("hc_calls", "INT"), ("hc_max_depth", "INT"),
+           ("hc_top_cut", "INT"), ("hc_top_he", "INT"), ("hc_vars_cut", "INT"), ("hc_weight", "FLOAT"),
+           ("hc_budget_depth", "INT"), ("hc_cut_per_depth", "STRING"), ("hc_time", "FLOAT")]
+BR_HC_COLS = [("br_hc_obeyed_pct", "FLOAT"), ("br_hc_flat_pct", "FLOAT"), ("br_hc_used_pct", "FLOAT"),
+              ("br_share_hc", "FLOAT")]
+STAT_COLS = (BUDDY_COLS + [("comps_recordK", "FLOAT")] + [(c, "FLOAT") for c in WORK_COLS]
+             + HC_COLS + BR_HC_COLS)
 _BUDDY_BUCKET_RE = re.compile(r'^c o \[buddy\] \d+-\d+(?:/L\S+)?\s+(\S+)\s')
 
 
@@ -190,11 +196,13 @@ FORMULA_KEYS = {
 _COMP_LARGEST_KEYS = ["f_binfrac", "f_avglong", "f_clsvar", "f_occcv", "f_modallen", "f_horn", "f_polarity", "f_binonly", "f_span", "f_random", "f_cluster", "f_wbits", "primal_density", "primal_edge_var_ratio", "td_nodes", "td_split",
                       "td_bags", "td_src", "td_band", "td_cands", "td_accepts", "td_levels",
                       "td_centroid_bag", "td_soft_width", "td_ind_n", "td_ind_levels",
-                      "td_ind_top_pct", "td_weight"]
+                      "td_ind_top_pct", "td_weight", "hc_ran", "hc_result", "hc_calls", "hc_max_depth",
+                      "hc_top_cut", "hc_top_he", "hc_vars_cut", "hc_weight", "hc_budget_depth",
+                      "hc_cut_per_depth", "hc_time"]
 _COMP_BUSIEST_KEYS = ["cache_miss_rate", "cache_avg_hit_vars", "cache_avg_store_vars",
                       "br_multi_pct", "br_comps_per_split", "br_largest_pct", "br_td_ties",
                       "br_td_obeyed_pct", "br_td_flat_pct", "br_share_td", "br_share_act",
-                      "br_share_freq"]
+                      "br_share_freq", "br_hc_obeyed_pct", "br_hc_flat_pct", "br_hc_used_pct", "br_share_hc"]
 
 
 # Timed-out runs only have the components that were started, so sizes are partial
@@ -392,6 +400,31 @@ def parse_ganak_output(fname):
                 f = line.split()
                 comp()["br_td_obeyed_pct"] = float(f[6])
                 comp()["br_td_flat_pct"] = float(f[7])
+            elif line.startswith("c o br hc obeyed%/hc flat%/used%"):
+                f = line.split()
+                comp()["br_hc_obeyed_pct"] = float(f[6])
+                comp()["br_hc_flat_pct"] = float(f[7])
+                comp()["br_hc_used_pct"] = float(f[8])
+            elif line.startswith("c o br score share hc %"):
+                comp()["br_share_hc"] = float(line.split()[7])
+            elif line.startswith("c o [hc] decision:"):
+                w = line.split()
+                comp()["hc_ran"] = int(w[w.index("ran:") + 1])
+                comp()["hc_result"] = w[w.index("result:") + 1]
+            elif line.startswith("c o [hc] done."):
+                w = line.split()
+                val = lambda k: w[w.index(k) + 1]
+                c = comp()
+                c["hc_calls"] = int(val("calls:"))
+                c["hc_max_depth"] = int(val("depth:"))
+                c["hc_top_cut"], c["hc_top_he"] = (int(x) for x in val("cut:").split("/"))
+                c["hc_vars_cut"] = int(w[w.index("cut:", w.index("vars")) + 1].split("/")[0])
+                c["hc_weight"] = float(val("weight:"))
+                if "budget" in w:
+                    c["hc_budget_depth"] = int(w[w.index("budget") + 2])
+                if "cut/depth:" in w:
+                    c["hc_cut_per_depth"] = val("cut/depth:")
+                c["hc_time"] = float(val("T:"))
             elif line.startswith("c o br score share td/act/freq %"):
                 f = line.split()
                 comp()["br_share_td"] = float(f[7])

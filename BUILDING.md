@@ -32,6 +32,9 @@ one in this order:
 2. a sibling checkout next to `ganak/` (e.g. `../arjun`), built as part of Ganak;
 3. otherwise it is fetched from GitHub.
 
+KaHyPar (and Boost's program_options) is optional, for hyper-cut (`--hc`): it is
+used if `../../kahypar/build/lib` (or `-DKAHYPAR_DIR=...`) has the library.
+
 So a plain build needs only the system libraries:
 
 ```shell
@@ -115,5 +118,7 @@ against the wasm tools in Node (no browser needed).
 |---|---|
 | `-DCMAKE_BUILD_TYPE=Debug` / `Release` / `RelWithDebInfo` | build type |
 | `-DBUILD_SHARED_LIBS=OFF` | static binary |
-| `-DENABLE_TESTING=ON` | build the tests (`ctest`) |
+| `-DENABLE_TESTING=ON` | build the tests (`ctest`, needs `lit`) |
+| `-DBUILD_PYTHON_EXTENSION=ON` | build `pyganak`, and test it in `ctest` (needs `pytest`) |
+| `-DNOKAHYPAR=ON` | no KaHyPar (it is GPL) |
 | `-DSANITIZE=ON` | Clang sanitizers |

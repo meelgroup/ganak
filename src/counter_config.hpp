@@ -140,6 +140,19 @@ struct CounterConfiguration {
   double freq_score_divisor = 25.0;
   uint32_t tot_used_cutoff_vivif = 50;
 
+  int do_hyper = 2; // 2 = when the TD does not guide branching (or did not run), 4 = also on top of a guiding TD
+  double hc_weight = 200;
+  int hc_conf = 1; // 0 = KaHyPar quality preset, 1 = fast preset
+  int hc_max_depth = 2;
+  int hc_min_cls = 30;
+  double hc_imbalance = 0.1;
+  int hc_nonind_w = 1;
+  int hc_dual = 1; // 0 = vertex = clause, net = var; 1 = vertex = var, net = clause
+  std::string hc_dump_fname;
+  int hc_flat_pct = 20; // top cut >= this % of the hyperedges: HC does not guide branching. 0 = off
+  uint64_t hc_pin_budget = 20000000;
+  uint64_t hc_sq_budget = 100000000;
+  int hc_max_net = 2000;
   int do_td = 1;
   uint32_t td_varlim = 150000;
   double td_ratiolim = 100.0;
@@ -157,9 +170,6 @@ struct CounterConfiguration {
   int td_split_weight_pct = 100;
   int td_flat_pct = 50; // TD width >= this % of the TD graph's nodes: TD does not guide branching. 0 = off
   int td_sep_weight_pct = 0; // break TD-level ties by separator efficiency. 100 = up to one full level
-  int td_lookahead = -1;
-  int td_lookahead_tw_cutoff = 26;
-  int td_lookahead_iters = 10;
   int td_max_edges = 70000;
   int do_td_contract = 1;
   int td_limit = 100000;

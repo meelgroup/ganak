@@ -42,6 +42,9 @@ THE SOFTWARE.
 #include <tuple>
 #include <unordered_set>
 #include <memory>
+#include <mutex>
+#include <fstream>
+#include <deque>
 #include <utility>
 #include <arjun/arjun.h>
 #include "common.hpp"
@@ -57,6 +60,9 @@ THE SOFTWARE.
 #include "bdd.h"
 #endif
 #include <approxmc/approxmc.h>
+#ifdef KAHYPAR_ENABLED
+#include <libkahypar.h>
+#endif
 #include "timer.hpp"
 
 using std::set;
@@ -432,90 +438,6 @@ vector<double> Counter::compute_td_sep_frac(const uint32_t nodes,
   return ret;
 }
 
-uint32_t Counter::td_decompose_component(bool update_score) {
-  auto const& sup_at = decisions.top().super_comp();
-  const auto& c = comp_manager->at(sup_at);
-  const unordered_set<uint32_t> active(c->vars_begin(), c->vars_begin() + c->nVars());
-
-  TWD::Graph primal(nVars());
-  all_lits(i) {
-    Lit const l(i/2, i%2 == 0);
-    for(const auto& l2: watches[l].binaries) {
-      if (!l2.red() && l < l2.lit() && val(l) == X_TRI && val(l2.lit()) == X_TRI
-          && active.count(l.var()) && active.count(l2.lit().var())) {
-        /* debug_print("bin cl: " << l.var() << " " << l2.lit().var()); */
-        primal.addEdge(l.var()-1, l2.lit().var()-1);
-      }
-    }
-  }
-
-  for(const auto& off: long_irred_cls) {
-    Clause& cl = *alloc->ptr(off);
-    if (std::any_of(cl.begin(), cl.end(), [this](Lit l) { return val(l) == T_TRI; })) continue;
-
-    for(uint32_t i = 0; i < cl.sz; i++) {
-      const Lit l = cl[i];
-      if (!active.count(l.var())) continue;
-      if (val(l) == F_TRI) continue;
-
-      for(uint32_t i2 = i+1; i2 < cl.sz; i2++) {
-        const Lit l2 = cl[i2];
-        if (!active.count(l2.var())) continue;
-        if (val(l2) == F_TRI) continue;
-
-        debug_print("bin cl: " <<  l.var() << " " << l2.var());
-        primal.addEdge(l.var()-1, l2.var()-1);
-      }
-    }
-  }
-
-  auto nodes = opt_indep_support_end-1;
-  if (!conf.do_td_use_opt_indep) nodes = indep_support_end-1;
-  if (conf.do_td_contract) {
-    for(uint32_t i = nodes; i < nVars(); i++) {
-      primal.contract(i, conf.td_max_edges*100);
-      if (primal.numEdges() > conf.td_max_edges*100 ) break;
-    }
-  }
-  if (primal.numEdges() > conf.td_max_edges) {
-    verb_print(1, "[td] Too many edges, " << primal.numEdges() << " skipping TD");
-    return 100;
-  }
-
-  // Like td_decompose(): after contraction only the first "nodes" vertices
-  // are left in play, so the TD must be over exactly those. Handing over the
-  // full graph gave bags with vertex ids >= nodes, which compute_td_score()
-  // (told there are only "nodes" of them) then choked on.
-  std::unique_ptr<TWD::Graph> primal_alt = nullptr;
-  if (conf.do_td_contract) {
-    primal_alt = std::make_unique<TWD::Graph>(nodes);
-    for(uint32_t i = 0 ; i < nodes; i++)
-      for(const auto& i2: primal.get_adj_list()[i])
-        if (i2 < (int)nodes) primal_alt->addEdge(i, i2);
-  }
-  const TWD::Graph& g = conf.do_td_contract ? *primal_alt : primal;
-  if (g.numNodes() == 0) return 0;
-
-  // run FlowCutter
-  verb_print(2, "[td-cmp] FlowCutter is running...");
-  TWD::IFlowCutter fc(g.numNodes(), g.numEdges(), 0);
-  fc.importGraph(g);
-
-  // Notice that this graph returned is VERY different
-  auto td = TWD::TreeDecomposition(fc.constructTD(conf.td_steps, conf.td_lookahead_iters,
-        conf.td_band_pct, conf.td_dense_pct));
-  td.centroid(0);
-  verb_print(2, "[td] FlowCutter FINISHED, TD width: " << td.width());
-
-  if (update_score) {
-    // The toplevel TD may have been skipped (too dense, too few vars, ...),
-    // in which case there are no scores to update yet
-    if (tdscore.size() < nVars()+1) tdscore.resize(nVars()+1, 0);
-    compute_td_score(td, conf.do_td_contract ? nodes : nVars(), false);
-  }
-  return td.width();
-}
-
 void Counter::dump_td_cnf(const std::string& base_fname) const {
   // Every component gets its own Counter and TD, possibly on other threads
   static std::atomic<int> dump_num{0};
@@ -554,21 +476,41 @@ void Counter::dump_td_cnf(const std::string& base_fname) const {
   cout << "c o [td] Wrote TD-input CNF to file: " << fname << endl;
 }
 
-void Counter::td_decompose() {
+bool Counter::td_decompose() {
+  if (!conf.do_td) return false;
   double const my_time = cpu_time();
   if (indep_support_end <= 3 || nVars() <= 20 || nVars() > conf.td_varlim) {
     verb_print(1, "[td] too many/few vars, not running TD");
-    return;
+    return false;
   }
   if (!conf.td_dump_cnf_file.empty()) dump_td_cnf(conf.td_dump_cnf_file);
 
+  auto nodes = opt_indep_support_end-1;
+  if (!conf.do_td_use_opt_indep) nodes = indep_support_end-1;
+
+  // Contracting the vars >= nodes never removes an edge between two vars
+  // < nodes, so once those alone are over the limit, the TD is skipped below
+  // anyway: stop building a graph that can have 100M edges.
+  const uint32_t kept = conf.do_td_contract ? nodes : nVars();
+  uint64_t kept_edges = 0;
   auto primal = std::make_unique<TWD::Graph>(nVars());
+  auto add_edge = [&](const uint32_t a, const uint32_t b) {
+    const auto before = primal->numEdges();
+    primal->addEdge(a, b);
+    if (primal->numEdges() != before && a < kept && b < kept) kept_edges++;
+    return kept_edges <= (uint64_t)conf.td_max_edges;
+  };
+  auto too_many = [&]() {
+    verb_print(1, "[td] Too many edges, over " << conf.td_max_edges
+        << " among the TD's nodes already while building, skipping TD");
+    return false;
+  };
   all_lits(i) {
     Lit const l(i/2, i%2 == 0);
     for(const auto& l2: watches[l].binaries) {
       if (!l2.red() && l < l2.lit()) {
         debug_print("bin cl: " << l.var() << " " << l2.lit().var());
-        primal->addEdge(l.var()-1, l2.lit().var()-1);
+        if (!add_edge(l.var()-1, l2.lit().var()-1)) return too_many();
       }
     }
   }
@@ -578,13 +520,10 @@ void Counter::td_decompose() {
     for(uint32_t i = 0; i < cl.sz; i++) {
       for(uint32_t i2 = i+1; i2 < cl.sz; i2++) {
         debug_print("long cl: " <<  cl[i].var() << " " << cl[i2].var());
-        primal->addEdge(cl[i].var()-1, cl[i2].var()-1);
+        if (!add_edge(cl[i].var()-1, cl[i2].var()-1)) return too_many();
       }
     }
   }
-
-  auto nodes = opt_indep_support_end-1;
-  if (!conf.do_td_use_opt_indep) nodes = indep_support_end-1;
   if (conf.do_td_contract) {
     for(uint32_t i = nodes; i < nVars(); i++) {
       primal->contract(i, conf.td_max_edges*100);
@@ -603,15 +542,15 @@ void Counter::td_decompose() {
     << " edge/var: " << std::fixed << setprecision(3) << edge_var_ratio);
   if (primal->numEdges() > conf.td_max_edges) {
     verb_print(1, "[td] Too many edges, " << primal->numEdges() << " skipping TD");
-    return;
+    return false;
   }
   if (density > conf.td_max_density) {
     verb_print(1, "[td] Density is too high, " << density << " skipping TD");
-    return;
+    return false;
   }
   if (edge_var_ratio > conf.td_max_edge_var_ratio) {
     verb_print(1, "[td] edge/var ratio is too high (" << edge_var_ratio  << "), not running TD");
-    return;
+    return false;
   }
 
   std::unique_ptr<TWD::Graph> primal_alt = nullptr;
@@ -643,6 +582,7 @@ void Counter::td_decompose() {
 
   compute_td_score(td, conf.do_td_contract ? nodes : nVars(), true);
   verb_print(1, "[td] decompose time: " << cpu_time() - my_time);
+  return true;
 }
 
 template<typename Fn>
@@ -1158,8 +1098,9 @@ FF Counter::outer_count() {
     }
     verb_print(1, "[appmc] timeout set to: " << time_remain);
     if (time_remain == 0) {
-      verb_print(1, "[appmc] No time left, disabling TD, we'll run ApproxMC immediately, no need to compute it");
+      verb_print(1, "[appmc] No time left, disabling TD and HC, we'll run ApproxMC immediately, no need to compute it");
       conf.do_td = 0;
+      conf.do_hyper = 0;
     }
     t.set_timeout(appmc_timeout_fired, time_remain);
   }
@@ -1263,14 +1204,373 @@ vector<Cube> Counter::one_restart_count() {
   mini_cubes.clear();
   assert(opt_indep_support_end >= indep_support_end);
 
-  if (tdscore.empty() && nVars() > 10 && conf.do_td && indep_support_end-1 >= td_at_or_above_indep) {
+  if (tdscore.empty() && nVars() > 10 && (conf.do_td || conf.do_hyper)
+      && indep_support_end-1 >= td_at_or_above_indep) {
     tdscore.resize(nVars()+1, 0);
-    td_decompose();
+    const bool td_ran = td_decompose();
+    const bool td_guides = td_ran && td_weight > 0;
+    const bool hc = conf.do_hyper == 4 || (conf.do_hyper == 2 && !td_guides);
+    const char* hc_res = hc ? hyper_cut() : "td-guides";
+    if (conf.do_hyper) verb_print(1, "[hc] decision: ran: " << hc << " result: " << hc_res
+        << " td_ran: " << td_ran << " td_weight: " << (td_ran ? td_weight : 0));
+    td_scored = std::any_of(tdscore.begin(), tdscore.end(), [](double s) { return s != 0; });
   }
   count_loop();
   if (conf.verb >= 3) stats.print_short(this, comp_manager->get_cache());
   return mini_cubes;
 }
+
+#ifndef KAHYPAR_ENABLED
+const char* Counter::hyper_cut() { return "no-kahypar"; }
+#else
+static const char* hc_kahypar_conf_quality = R"(
+mode=recursive
+objective=km1
+seed=-1
+cmaxnet=-1
+vcycles=0
+p-use-sparsifier=true
+p-sparsifier-min-median-he-size=28
+p-sparsifier-max-hyperedge-size=1200
+p-sparsifier-max-cluster-size=10
+p-sparsifier-min-cluster-size=2
+p-sparsifier-num-hash-func=5
+p-sparsifier-combined-num-hash-func=100
+p-detect-communities=true
+p-detect-communities-in-ip=false
+p-reuse-communities=false
+p-max-louvain-pass-iterations=100
+p-min-eps-improvement=0.0001
+p-louvain-edge-weight=hybrid
+p-large-he-threshold=1000
+p-smallest-maxnet-threshold=50000
+p-maxnet-removal-factor=0.01
+c-type=heavy_lazy
+c-s=3.25
+c-t=160
+c-rating-score=heavy_edge
+c-rating-use-communities=true
+c-rating-heavy_node_penalty=multiplicative
+c-rating-acceptance-criterion=best
+c-fixed-vertex-acceptance-criterion=free_vertex_only
+i-mode=direct
+i-technique=flat
+i-algo=pool
+i-runs=20
+i-bp-algorithm=worst_fit
+i-bp-heuristic-prepacking=false
+i-bp-early-restart=true
+i-bp-late-restart=true
+i-r-type=twoway_fm
+i-r-runs=-1
+i-r-fm-stop=simple
+i-r-fm-stop-i=50
+r-type=twoway_fm_hyperflow_cutter
+r-runs=-1
+r-fm-stop=adaptive_opt
+r-fm-stop-alpha=1
+r-fm-stop-i=350
+r-flow-execution-policy=exponential
+r-hfc-size-constraint=mf-style
+r-hfc-scaling=16
+r-hfc-distance-based-piercing=true
+r-hfc-mbc=true)";
+
+// No sparsifier, no flows, fewer initial partitionings: the deeper, smaller
+// bisections don't need the quality preset.
+static const char* hc_kahypar_conf_fast = R"(
+mode=recursive
+objective=km1
+seed=-1
+cmaxnet=-1
+vcycles=0
+p-use-sparsifier=false
+p-detect-communities=true
+p-detect-communities-in-ip=false
+p-reuse-communities=false
+p-max-louvain-pass-iterations=100
+p-min-eps-improvement=0.0001
+p-louvain-edge-weight=hybrid
+p-large-he-threshold=1000
+p-smallest-maxnet-threshold=50000
+p-maxnet-removal-factor=0.01
+c-type=heavy_lazy
+c-s=3.25
+c-t=160
+c-rating-score=heavy_edge
+c-rating-use-communities=true
+c-rating-heavy_node_penalty=multiplicative
+c-rating-acceptance-criterion=best
+c-fixed-vertex-acceptance-criterion=free_vertex_only
+i-mode=direct
+i-technique=flat
+i-algo=pool
+i-runs=5
+i-bp-algorithm=worst_fit
+i-bp-heuristic-prepacking=false
+i-bp-early-restart=true
+i-bp-late-restart=true
+i-r-type=twoway_fm
+i-r-runs=-1
+i-r-fm-stop=simple
+i-r-fm-stop-i=50
+r-type=twoway_fm
+r-runs=-1
+r-fm-stop=adaptive_opt
+r-fm-stop-alpha=1
+r-fm-stop-i=350
+r-flow-execution-policy=exponential)";
+
+// KaHyPar keeps global timing state (Timer::instance()), so one call at a time.
+static std::mutex hc_kahypar_mutex;
+
+// Nested dissection of the irred clauses with KaHyPar. Vars in the separator
+// of the bisection at depth d get a score that falls with d, like the TD
+// score falls with the distance from the centroid. Work is capped by what is
+// handed to KaHyPar, never by time.
+const char* Counter::hyper_cut() {
+  if (nVars() > conf.td_varlim*50 || nVars() < 20 || indep_support_end <= 3) return "size-limit";
+  const double my_time = cpu_time();
+
+  vector<vector<uint32_t>> cls;
+  all_lits(i) {
+    const Lit l(i/2, i%2);
+    for(const auto& ws: watches[l].binaries)
+      if (ws.irred() && l < ws.lit()) cls.push_back({l.var(), ws.lit().var()});
+  }
+  for(const auto& off: long_irred_cls) {
+    const Clause& cl = *alloc->ptr(off);
+    vector<uint32_t> vs;
+    for(const auto& l: cl) vs.push_back(l.var());
+    cls.push_back(std::move(vs));
+  }
+
+  kahypar_context_t* context = kahypar_context_new();
+  kahypar_supress_output(context, true);
+  kahypar_configure_context_from_string(context,
+      conf.hc_conf == 0 ? hc_kahypar_conf_quality : hc_kahypar_conf_fast);
+  kahypar_set_seed(context, 42);
+
+  vector<int> cut_depth(nVars()+1, -1);
+  vector<uint32_t> he_of(nVars()+1, 0);
+  vector<uint32_t> pins_of(nVars()+1, 0);
+  struct Part { vector<uint32_t> cls; int depth; };
+  std::deque<Part> todo;
+  todo.push_back({vector<uint32_t>(cls.size()), 0});
+  std::iota(todo.back().cls.begin(), todo.back().cls.end(), 0);
+
+  uint64_t pins_used = 0;
+  uint64_t sq_used = 0;
+  uint32_t calls = 0;
+  int max_depth = -1;
+  int budget_depth = -1;
+  uint32_t top_cut = 0;
+  uint32_t top_he = 0;
+  bool flat = false;
+  vector<uint32_t> he_vars;
+  vector<uint32_t> he_vars_of(nVars()+1);
+  vector<size_t> h_indices;
+  vector<kahypar_hyperedge_id_t> pins;
+  vector<kahypar_hyperedge_weight_t> he_weights;
+  vector<kahypar_partition_id_t> partition;
+  while (!todo.empty()) {
+    Part p = std::move(todo.front());
+    todo.pop_front();
+    if (p.depth >= conf.hc_max_depth || p.cls.size() < (size_t)conf.hc_min_cls) continue;
+
+    he_vars.clear();
+    for(const auto& c: p.cls) for(const auto& v: cls[c]) {
+      if (cut_depth[v] != -1) continue;
+      if (pins_of[v]++ == 0) he_vars.push_back(v);
+    }
+    uint32_t n_he = 0;
+    uint64_t n_pins = 0;
+    uint64_t sq_pins = 0;
+    uint32_t n_big = 0;
+    for(const auto& v: he_vars) {
+      // A var in a huge share of the clauses is cut by any bisection, and it
+      // would dominate KaHyPar's work: put it into the separator up front
+      if (pins_of[v] > (uint32_t)conf.hc_max_net) {
+        cut_depth[v] = p.depth;
+        max_depth = std::max(max_depth, p.depth);
+        n_big++;
+        he_of[v] = std::numeric_limits<uint32_t>::max();
+      } else if (pins_of[v] >= 2) {
+        he_vars_of[n_he] = v;
+        he_of[v] = n_he++;
+        n_pins += pins_of[v];
+        sq_pins += (uint64_t)pins_of[v]*pins_of[v];
+      } else he_of[v] = std::numeric_limits<uint32_t>::max();
+    }
+    constexpr uint32_t none = std::numeric_limits<uint32_t>::max();
+    // Dual: vertex = var, net = clause. Far fewer vertices, small nets, cheap
+    // for KaHyPar. It minimizes cut clauses, the separator is then the vars
+    // of the cut clauses on one side.
+    if (conf.hc_dual) {
+      sq_pins = 0;
+      n_pins = 0;
+      for(const auto& c: p.cls) {
+        uint32_t k = 0;
+        for(const auto& v: cls[c]) k += cut_depth[v] == -1 && he_of[v] != none;
+        if (k >= 2 && k <= (uint32_t)conf.hc_max_net) { n_pins += k; sq_pins += (uint64_t)k*k; }
+      }
+    }
+    if (n_he < 2 || pins_used + n_pins > conf.hc_pin_budget || sq_used + sq_pins > conf.hc_sq_budget) {
+      for(const auto& v: he_vars) pins_of[v] = 0;
+      if (p.depth == 0) { flat = true; budget_depth = 0; break; }
+      if (n_he >= 2) {
+        budget_depth = p.depth;
+        break; // BFS order: nothing later is worth more
+      }
+      continue;
+    }
+    pins_used += n_pins;
+    sq_used += sq_pins;
+
+    uint32_t n_vert;
+    uint32_t n_nets;
+    if (!conf.hc_dual) {
+      n_vert = p.cls.size();
+      n_nets = n_he;
+      h_indices.assign(n_he+1, 0);
+      for(const auto& v: he_vars) if (he_of[v] != none) h_indices[he_of[v]+1] = pins_of[v];
+      for(uint32_t i = 0; i < n_he; i++) h_indices[i+1] += h_indices[i];
+      pins.resize(n_pins);
+      he_weights.resize(n_he);
+      vector<size_t> at(h_indices.begin(), h_indices.end()-1);
+      for(uint32_t ci = 0; ci < p.cls.size(); ci++) for(const auto& v: cls[p.cls[ci]]) {
+        if (cut_depth[v] != -1 || he_of[v] == none) continue;
+        pins[at[he_of[v]]++] = ci;
+      }
+      for(const auto& v: he_vars) if (he_of[v] != none)
+        he_weights[he_of[v]] = v < opt_indep_support_end ? 1 : conf.hc_nonind_w;
+    } else {
+      n_vert = n_he;
+      n_nets = 0;
+      h_indices.assign(1, 0);
+      pins.clear();
+      for(const auto& c: p.cls) {
+        const size_t start = pins.size();
+        for(const auto& v: cls[c]) if (cut_depth[v] == -1 && he_of[v] != none) pins.push_back(he_of[v]);
+        // a huge clause would be cut by any bisection, leave it out
+        if (pins.size()-start < 2 || pins.size()-start > (size_t)conf.hc_max_net) {
+          pins.resize(start);
+          continue;
+        }
+        h_indices.push_back(pins.size());
+        n_nets++;
+      }
+      he_weights.assign(n_nets, 1);
+    }
+
+    // KaHyPar before cb9b447e crashes on a hypergraph without nets
+    if (n_vert < 2 || n_nets == 0) {
+      for(const auto& v: he_vars) pins_of[v] = 0;
+      if (p.depth == 0) { flat = true; break; }
+      continue;
+    }
+    if (p.depth == 0 && !conf.hc_dump_fname.empty()) {
+      std::ofstream f(conf.hc_dump_fname);
+      f << n_nets << " " << n_vert << " 1" << endl;
+      for(uint32_t he = 0; he < n_nets; he++) {
+        f << he_weights[he];
+        for(size_t i = h_indices[he]; i < h_indices[he+1]; i++) f << " " << pins[i]+1;
+        f << endl;
+      }
+      verb_print(1, "[hc] wrote top hypergraph to " << conf.hc_dump_fname);
+    }
+    partition.assign(n_vert, -1);
+    kahypar_hyperedge_weight_t objective = 0;
+    {
+      std::lock_guard<std::mutex> lock(hc_kahypar_mutex);
+      kahypar_partition(n_vert, n_nets, conf.hc_imbalance, 2,
+          nullptr, he_weights.data(), h_indices.data(), pins.data(),
+          &objective, context, partition.data());
+    }
+    calls++;
+
+    uint32_t ncut = 0;
+    Part sides[2] = {{{}, p.depth+1}, {{}, p.depth+1}};
+    if (!conf.hc_dual) {
+      for(const auto& v: he_vars) {
+        if (he_of[v] == none) continue;
+        const uint32_t he = he_of[v];
+        const auto first = partition[pins[h_indices[he]]];
+        for(size_t i = h_indices[he]+1; i < h_indices[he+1]; i++) {
+          if (partition[pins[i]] != first) { cut_depth[v] = p.depth; ncut++; break; }
+        }
+      }
+      for(uint32_t ci = 0; ci < p.cls.size(); ci++)
+        sides[partition[ci] == 0 ? 0 : 1].cls.push_back(p.cls[ci]);
+    } else {
+      // pins_of[v] is reused as a mark: bit b = v is in block b and in a cut clause
+      for(const auto& v: he_vars) pins_of[v] = 0;
+      uint32_t side_sz[2] = {0, 0};
+      for(uint32_t he = 0; he < n_nets; he++) {
+        const auto first = partition[pins[h_indices[he]]];
+        bool cut = false;
+        for(size_t i = h_indices[he]+1; i < h_indices[he+1] && !cut; i++) cut = partition[pins[i]] != first;
+        if (!cut) continue;
+        for(size_t i = h_indices[he]; i < h_indices[he+1]; i++) {
+          const uint32_t v = he_vars_of[pins[i]];
+          const int b = partition[pins[i]];
+          if (!(pins_of[v] & (1U << b))) { pins_of[v] |= 1U << b; side_sz[b]++; }
+        }
+      }
+      const int sep = side_sz[1] < side_sz[0] ? 1 : 0;
+      for(const auto& v: he_vars) if (pins_of[v] & (1U << sep)) { cut_depth[v] = p.depth; ncut++; }
+      for(const auto& c: p.cls) {
+        int b = -1;
+        for(const auto& v: cls[c]) if (cut_depth[v] == -1 && he_of[v] != none) { b = partition[he_of[v]]; break; }
+        if (b != -1) sides[b].cls.push_back(c);
+      }
+    }
+    for(const auto& v: he_vars) pins_of[v] = 0;
+    verb_print((p.depth == 0 ? 1 : 2), "[hc] depth " << p.depth << " clauses: " << p.cls.size()
+        << " hyperedges: " << n_he << " big: " << n_big << " pins: " << n_pins << " sq pins: " << sq_pins << " cut: " << ncut
+        << " T: " << setprecision(2) << cpu_time() - my_time);
+    if (p.depth == 0) {
+      top_cut = ncut+n_big;
+      top_he = n_he+n_big;
+      if (conf.hc_flat_pct > 0 && (uint64_t)(ncut+n_big)*100 >= (uint64_t)conf.hc_flat_pct*(n_he+n_big)) {
+        verb_print(1, "[hc] top cut " << ncut << " is >= " << conf.hc_flat_pct << "% of the "
+            << n_he << " hyperedges, the cut will not guide the branching");
+        flat = true;
+        break;
+      }
+    }
+    if (ncut > 0) max_depth = std::max(max_depth, p.depth);
+    if (sides[0].cls.empty() || sides[1].cls.empty()) continue;
+    todo.push_back(std::move(sides[0]));
+    todo.push_back(std::move(sides[1]));
+  }
+  kahypar_context_free(context);
+
+  uint32_t num_cut = 0;
+  hcscore.assign(nVars()+1, 0);
+  if (flat) std::fill(cut_depth.begin(), cut_depth.end(), -1);
+  vector<uint32_t> cut_per_depth(std::max(conf.hc_max_depth, 0), 0);
+  for(uint32_t v = 1; v <= nVars(); v++) if (cut_depth[v] != -1) cut_per_depth[cut_depth[v]]++;
+  while (!cut_per_depth.empty() && cut_per_depth.back() == 0) cut_per_depth.pop_back();
+  for(uint32_t v = 1; v <= nVars(); v++) {
+    if (cut_depth[v] == -1) continue;
+    hcscore[v] = 1.0 - (double)cut_depth[v]/(double)(max_depth+1);
+    num_cut++;
+  }
+  hc_weight = num_cut > 0 ? conf.hc_weight : 0;
+  if (num_cut == 0) hcscore.clear();
+  std::stringstream per_depth;
+  for(uint32_t i = 0; i < cut_per_depth.size(); i++) per_depth << (i ? "," : "") << cut_per_depth[i];
+  verb_print(1, "[hc] done. calls: " << calls << " max depth: " << max_depth
+      << " top cut: " << top_cut << "/" << top_he << " vars cut: " << num_cut << "/" << nVars()
+      << " pins used: " << pins_used << " weight: " << hc_weight
+      << " budget depth: " << budget_depth
+      << " cut/depth: " << (cut_per_depth.empty() ? "-" : per_depth.str())
+      << " T: " << setprecision(2) << cpu_time() - my_time);
+  if (flat) return budget_depth == 0 ? "budget-at-top" : "flat-cut";
+  return num_cut == 0 ? "nothing-cut" : "ok";
+}
+#endif
 
 void Counter::print_all_levels() const {
   cout << COLORG "--- going through all decision levels now, printing comps --" << endl;
@@ -1859,6 +2159,7 @@ void Counter::decide_lit() {
 Counter::ScoreParts Counter::score_parts_of(const uint32_t v, bool ignore_td) const {
   ScoreParts p;
   if (!tdscore.empty() && !ignore_td) p.td = td_weight*tdscore[v];
+  if (!hcscore.empty() && !ignore_td) p.hc = hc_weight*hcscore[v];
   p.act = var_act(v)/conf.act_score_divisor;
   p.freq = (double)comp_manager->freq_score_of(v)/conf.freq_score_divisor;
   return p;
@@ -1884,55 +2185,15 @@ double Counter::score_of(const uint32_t v, bool ignore_td) const {
   return score;
 }
 
-double Counter::td_lookahead_score(const uint32_t v, const uint32_t base_comp_tw) {
-  double score = 0;
-  auto my_time = cpu_time();
-
-  int32_t w[2];
-  int tdiff[2];
-  // We are inside decide_lit(): the new decision level is already pushed but
-  // its var is not set yet. reactivate_comps_and_backtrack_trail() finds the
-  // start of the level's trail through that var, so it must be set while we
-  // probe, like the toplevel prober does.
-  const uint32_t orig_var = decisions.top().var;
-  decisions.top().var = v;
-  for(bool const b: {true, false}) {
-    set_lit(Lit(v, b), dec_level());
-    int const tsz = trail.size();
-    bool const ret = propagate();
-    if (!ret) {
-      score = 1e5;
-      reactivate_comps_and_backtrack_trail();
-      decisions.top().reset_act_branch();
-      decisions.top().var = orig_var;
-      return score;
-    }
-    tdiff[b] = trail.size()-tsz;
-    if (tdiff[b] < 3) w[b] = base_comp_tw;
-    else w[b] = td_decompose_component(false);
-    reactivate_comps_and_backtrack_trail();
-    // When weighted, unset_lit() multiplies the weight of every lit it unsets
-    // into this level's count. Right for a real backtrack, but this was only
-    // a probe and the level has counted nothing yet: wipe it. With --compile a
-    // zero weight is multiplied in too, marking the branch zero: reset that too.
-    decisions.top().reset_act_branch();
-  }
-  decisions.top().var = orig_var;
-  verb_print(1, "var: " << setw(4) << v << " w[0]: " << setw(4) << w[0]
-    << " w[1]: " << setw(4) << w[1]
-    << " trail diff: " << setw(3) << tdiff[0]
-    << " trail diff: " << setw(3) << tdiff[1]
-    << " T: " << (cpu_time()-my_time));
-  /* return tdiff[0]*tdiff[1]; */
-  return -1*std::max<int32_t>({w[0],w[1]})*w[0]*w[1];
-}
-
 uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_nonindep) {
   last_dec_candidates = 0;
   bool only_optional_indep = true;
   uint32_t best_var = 0;
   double best_var_score = -1e8;
-  ScoreParts best_parts; // all-zero when the td_lookahead path picked best_var
+  ScoreParts best_parts;
+  bool have_second = false; // runner-up, for the decider stats
+  double second_score = 0;
+  ScoreParts second_parts;
   uint64_t* at = nullptr;
   is_indep = false;
   bool couldnt_find_indep = false; // only used when also_nonindep is true
@@ -1947,14 +2208,16 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
     VERBOSE_DEBUG_DO(cout << "(at[0] = " << at[0] << ") ");
   }
 
-  int32_t tw = 0;
-  if (dec_level() < conf.td_lookahead) tw = td_decompose_component(false);
 
   // Branching stats, see statistics.hpp
-  const bool use_td = !tdscore.empty() && !ignore_td;
+  // a TD that ran but gave no score, or was dropped (weight 0), is not counted
+  const bool use_td = td_scored && td_weight > 0 && !ignore_td;
+  const bool use_hc = !hcscore.empty() && hc_weight > 0 && !ignore_td;
   double br_max_td = -1;
   double br_min_td = 1e9;
   uint32_t br_td_ties = 0;
+  double br_max_hc = -1;
+  double br_min_hc = 1e9;
 
   stats.work_branch += comp_manager->get_super_comp(decisions.top()).nVars();
   all_vars_in_comp(comp_manager->get_super_comp(decisions.top()), it) {
@@ -1978,22 +2241,27 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
 
     if (v < opt_indep_support_end) is_indep = true;
     if (v < indep_support_end) only_optional_indep = false;
-    double score;
-    ScoreParts parts;
-    if (dec_level() < conf.td_lookahead &&
-        tw > conf.td_lookahead_tw_cutoff)
-      score = td_lookahead_score(v, tw);
-    else { parts = score_parts_of(v, ignore_td); score = parts.total(); }
+    const ScoreParts parts = score_parts_of(v, ignore_td);
+    const double score = parts.total();
     if (use_td) {
       const double t = tdscore[v];
       if (t > br_max_td) { br_max_td = t; br_td_ties = 1; }
       else if (t == br_max_td) br_td_ties++;
       br_min_td = std::min(br_min_td, t);
     }
+    if (use_hc) {
+      br_max_hc = std::max(br_max_hc, hcscore[v]);
+      br_min_hc = std::min(br_min_hc, hcscore[v]);
+    }
     if (best_var == 0 || score > best_var_score) {
+      if (best_var != 0) { second_score = best_var_score; second_parts = best_parts; have_second = true; }
       best_var = v;
       best_var_score = score;
       best_parts = parts;
+    } else if (!have_second || score > second_score) {
+      second_score = score;
+      second_parts = parts;
+      have_second = true;
     }
   }
   VERBOSE_DEBUG_DO(cout << endl);
@@ -2010,21 +2278,36 @@ uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_noninde
     const double tot = best_parts.total();
     if (tot > 0) {
       stats.br_share_td += best_parts.td/tot;
+      stats.br_share_hc += best_parts.hc/tot;
       stats.br_share_act += best_parts.act/tot;
       stats.br_share_freq += best_parts.freq/tot;
     }
+    if (have_second) {
+      const int band = dec_level() < 10 ? 0 : (dec_level() < 50 ? 1 : 2);
+      int decider = 4;
+      if (best_var_score != second_score) {
+        const double d[4] = {best_parts.td - second_parts.td, best_parts.hc - second_parts.hc,
+          best_parts.act - second_parts.act, best_parts.freq - second_parts.freq};
+        decider = std::max_element(d, d+4) - d;
+      }
+      stats.br_decider[band][decider]++;
+      stats.br_decider_w[decider] += last_dec_candidates;
+      stats.br_dec_band[band]++;
+      if (best_var_score > 0) stats.br_margin[band] += (best_var_score - second_score)/best_var_score;
+    }
+    if (use_hc) {
+      stats.br_hc_decisions++;
+      stats.br_hc_obeyed += hcscore[best_var] == br_max_hc;
+      stats.br_hc_flat += br_max_hc == br_min_hc;
+    }
     if (use_td) {
+      stats.br_td_decisions++;
       stats.br_td_ties += br_td_ties;
       stats.br_td_obeyed += tdscore[best_var] == br_max_td;
       stats.br_td_flat += br_max_td == br_min_td;
     }
   }
 
-  if (dec_level() < conf.td_lookahead && tw > conf.td_lookahead_tw_cutoff) {
-    // Update scores (in case we don't do td lookahead later)
-    td_decompose_component(true);
-    verb_print(1, "best var: " << best_var << " score: " << best_var_score);
-  }
   return best_var;
 }
 
@@ -2227,6 +2510,9 @@ void Counter::readjust_for_restart() {
     td_weight *= conf.td_weight_restart_decay;
     td_weight = std::max(td_weight, floor_w);
     verb_print(2, "[rst] td_weight decayed to: " << td_weight);
+    const double hc_floor_w = std::min(hc_weight, (double)conf.td_minweight);
+    hc_weight *= conf.td_weight_restart_decay;
+    hc_weight = std::max(hc_weight, hc_floor_w);
   }
 
   // Readjust
@@ -4988,6 +5274,14 @@ void Counter::check_sat_solution() const {
   check(long_red_cls);
 
   assert(good);
+}
+
+const char* GANAK::get_kahypar_version_sha1() {
+#ifdef KAHYPAR_ENABLED
+  return kahypar_get_version_sha1();
+#else
+  return "not-built-in";
+#endif
 }
 
 bool GANAK::buddy_enabled() {

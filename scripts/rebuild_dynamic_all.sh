@@ -3,6 +3,7 @@ set -euxo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+KAHYPAR_DIR="$(cd "$BASE_DIR/../kahypar" && pwd)"
 echo "Rebuilding all in $BASE_DIR"
 
 cd "$BASE_DIR/cadical/build" || exit 1
@@ -30,6 +31,9 @@ cd "$BASE_DIR/arjun/build" || exit 1
 ./build_norm.sh
 
 cd "$BASE_DIR/approxmc/build" || exit 1
+./build_norm.sh
+
+cd "$KAHYPAR_DIR/build" || exit 1
 ./build_norm.sh
 
 cd "$BASE_DIR/ganak/build" || exit 1

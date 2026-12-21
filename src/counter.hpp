@@ -404,11 +404,14 @@ public:
   unsigned wide_misses = 0, wide_skip = 0; // backoff for components with more than 64 clauses
   void decide_lit();
   uint32_t find_best_branch(const bool ignore_td = false, const bool also_nonindep = false);
-  struct ScoreParts { double td = 0; double act = 0; double freq = 0;
-    double total() const { return td + act + freq; } };
+  struct ScoreParts { double td = 0; double hc = 0; double act = 0; double freq = 0;
+    double total() const { return td + hc + act + freq; } };
   ScoreParts score_parts_of(const uint32_t v, bool ignore_td) const;
   double score_of(const uint32_t v, bool ignore_td = false) const;
   void vsads_readjust();
+
+  // TD
+  const char* hyper_cut(); // what happened, for the [hc] decision line
   void compute_td_score(TWD::TreeDecomposition& tdec, const uint32_t nodes, bool print = true);
   void compute_td_score_using_adj(const uint32_t nodes,
     const std::vector<std::vector<int>>& bags,
@@ -420,17 +423,18 @@ public:
   void compute_td_score_using_raw(const uint32_t nodes,
       const std::vector<int>& dists, const int max_dist);
   void read_td_from_file(const std::string& fname);
-  void td_decompose();
-  uint32_t td_decompose_component(bool update_score);
+  bool td_decompose();
   void dump_td_cnf(const std::string& fname) const;
-  double td_lookahead_score(const uint32_t v, const uint32_t base_comp_tw);
   int td_width = 10000;
   void inc_act(const Lit lit);
   Heap<VarOrderLt> order_heap; // Only active during SAT solver mode
   bool standard_polarity(const uint32_t var) const;
   bool get_polarity(const uint32_t var) const;
   vector<double> tdscore;
+  vector<double> hcscore; // hyper-cut score, weighted by hc_weight
+  double hc_weight = 0;
   double td_weight = 1.0;
+  bool td_scored = false; // the TD gave some var a non-zero score
   double td_split = -1;
   uint64_t tstamp = 10;
   void bump_stamp() {

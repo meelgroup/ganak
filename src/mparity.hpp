@@ -95,7 +95,8 @@ public:
     }
 
     std::ostream& display(std::ostream& os) const final {
-        os << val << " mod " << field;
+        // bare value: this also writes weights to CNF files, which are re-read
+        os << val;
         return os;
     }
 

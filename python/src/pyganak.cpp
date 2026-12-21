@@ -73,8 +73,12 @@ using WCounter = PyCounter<WCounterState>;
 
 // Signed, 1-indexed Python integer -> CMSat::Lit. Sets a Python exception on error.
 static bool lit_from_py(PyObject* item, CMSat::Lit& lit) {
+    // Python < 3.10 would also truncate floats via __int__
+    PyObject* index = PyNumber_Index(item);
+    if (!index) return false;
     int overflow = 0;
-    const long long val = PyLong_AsLongLongAndOverflow(item, &overflow);
+    const long long val = PyLong_AsLongLongAndOverflow(index, &overflow);
+    Py_DECREF(index);
     if (val == -1 && PyErr_Occurred()) return false;
     if (overflow || val > (long long)MAX_VAR || val < -(long long)MAX_VAR) {
         PyErr_Format(PyExc_OverflowError, "Variable too large: %R, the maximum is %u", item, MAX_VAR);

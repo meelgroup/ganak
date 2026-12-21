@@ -19,7 +19,9 @@ pip install pyganak
 ```
 
 Pre-built wheels are available for Linux (x86-64, ARM64) and macOS (Apple
-Silicon, Intel).
+Silicon).  Elsewhere, `pip` builds the source package, which needs the system
+libraries listed under [Building from source](#building-from-source-venv),
+`git` and a C++20 compiler.
 
 ## Quick start
 
@@ -111,7 +113,7 @@ Declare extra variables, or query the current variable / clause count.
 |-----------|------|---------|-------------|
 | `verbose` | `int` | `0` | Verbosity level |
 | `seed`    | `int` | `0` | Random seed |
-| `prec`    | `int` | `128` | MPFR precision in bits (≥ 2) |
+| `prec`    | `int` | `128` | MPFR precision in bits (2 to 1000000) |
 
 The internal arithmetic is performed with MPFR at `prec` bits of precision
 (default 128 ≈ 38 significant decimal digits).  The final result is returned
@@ -128,12 +130,13 @@ as a Python `float` (double).
 Set the weight of a literal.
 
 - `lit` — nonzero signed integer (1-indexed; positive = positive literal).
-- `weight` — Python `float` (double).  Stored internally as an MPFR value at
+- `weight` — finite Python `float` (double).  Stored internally as an MPFR value at
   the precision given to the constructor.
 
-Always set weights for **both** a literal and its negation to get
-well-defined weighted counting.  Literals whose weights are not set default
-to weight `1.0`.
+If only one literal of a variable is given a weight `w`, the other one gets
+`1-w`, as in the Model Counting Competition's format.  Variables without any
+weight have weight `1.0` for both literals.  Weights of variables outside of
+the sampling set are ignored, as by the `ganak` binary.
 
 ```python
 c.set_lit_weight( 1, 0.3)   # weight of  x1 = 0.3
@@ -147,7 +150,7 @@ Identical to the `Counter` versions.
 ### `count() → float`
 
 Run Arjun preprocessing + Ganak weighted model counting.  Returns the
-weighted count as a Python `float`.  The internal computation uses MPFR at
+weighted count as a Python `float`, `inf` if it is too large for one.  The internal computation uses MPFR at
 the configured precision.  May only be called **once** per instance.
 
 ---
@@ -228,6 +231,13 @@ without a full `pip install` using a venv:
 python3 -m venv venv
 venv/bin/pip install pytest
 PYTHONPATH=build/lib venv/bin/pytest python/tests/ -v
+```
+
+After any change, also fuzz it against the `ganak` binary (uses the generators
+of `../count_fuzzer`, if it is there):
+
+```bash
+python/tests/fuzz_vs_cli.py --module build/lib
 ```
 
 To rebuild the extension after editing `python/src/pyganak.cpp`:

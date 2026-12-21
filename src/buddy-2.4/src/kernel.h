@@ -158,7 +158,15 @@ extern bddCacheStat bddcachestats;
 
    /* Stacking for garbage collector */
 #define INITREF    bddrefstacktop = bddrefstack
-#define PUSHREF(a) *(bddrefstacktop++) = (a)
+/* A function, not *(bddrefstacktop++) = (a): with the macro, the compiler may
+   bump the top before evaluating a, and if a recurses into a garbage
+   collection, bdd_gbc marks the still unwritten slot (seen with GCC on ARM). */
+static inline int bdd_pushref(int a)
+{
+   *(bddrefstacktop++) = a;
+   return a;
+}
+#define PUSHREF(a) bdd_pushref(a)
 #define READREF(a) *(bddrefstacktop-(a))
 #define POPREF(a)  bddrefstacktop -= (a)
 

@@ -420,6 +420,41 @@ option(ENABLE_TESTING "Enables testing" ON)
 set(ENABLE_TESTING OFF)
 set(BUILD_PYTHON_EXTENSION OFF)
 
+# Fixed versions, so building a release from source gets the code it was tested with: bump them
+# when releasing. FetchContent keeps the first declaration of a name, so these also override the
+# master branches that our dependencies fetch their own dependencies from.
+macro(declare_pinned_deps)
+    FetchContent_Declare(cryptominisat5
+        GIT_REPOSITORY https://github.com/msoos/cryptominisat
+        GIT_TAG        release/v5.19.0
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(arjun
+        GIT_REPOSITORY https://github.com/meelgroup/arjun.git
+        GIT_TAG        release/v2.12.0
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(approxmc
+        GIT_REPOSITORY https://github.com/meelgroup/ApproxMC.git
+        GIT_TAG        release/v4.4.4
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(treedecomp
+        GIT_REPOSITORY https://github.com/meelgroup/treedecomp.git
+        GIT_TAG        0495b40c220b0b97a0d7c8e8d86480b4060476a8)
+    FetchContent_Declare(cadical
+        GIT_REPOSITORY https://github.com/meelgroup/cadical
+        GIT_TAG        rel-3.0.1-meel.1
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(cadiback
+        GIT_REPOSITORY https://github.com/meelgroup/cadiback
+        GIT_TAG        rel-0.3.0
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(sbva
+        GIT_REPOSITORY https://github.com/meelgroup/SBVA.git
+        GIT_TAG        306d037a4f4d787312f99d2a139b66be741344d5)
+    FetchContent_Declare(EvalMaxSAT
+        GIT_REPOSITORY https://github.com/meelgroup/EvalMaxSAT.git
+        GIT_TAG        9587d6e215054bfc74d0c496c01a12afd7a92a6e)
+endmacro()
+
 # ---- cadical / cadiback (transitive deps of arjun/cryptominisat) ----
 # These are not used directly by ganak, but arjun's exported target lists
 # them in its INTERFACE_LINK_LIBRARIES.  Import them here so CMake resolves
@@ -446,10 +481,7 @@ if(NOT TARGET cryptominisat5)
                          "${CMAKE_CURRENT_BINARY_DIR}/cryptominisat-build")
         message(STATUS "CryptoMiniSat5: using sibling repo")
     else()
-        FetchContent_Declare(cryptominisat5
-            GIT_REPOSITORY https://github.com/msoos/cryptominisat
-            GIT_TAG        master
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(cryptominisat5)
         message(STATUS "CryptoMiniSat5: fetched from GitHub")
     endif()
@@ -466,10 +498,7 @@ if(NOT TARGET arjun)
                          "${CMAKE_CURRENT_BINARY_DIR}/arjun-build")
         message(STATUS "Arjun: using sibling repo")
     else()
-        FetchContent_Declare(arjun
-            GIT_REPOSITORY https://github.com/meelgroup/arjun.git
-            GIT_TAG        master
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(arjun)
         message(STATUS "Arjun: fetched from GitHub")
     endif()
@@ -486,10 +515,7 @@ if(NOT TARGET approxmc)
                          "${CMAKE_CURRENT_BINARY_DIR}/approxmc-build")
         message(STATUS "ApproxMC: using sibling repo")
     else()
-        FetchContent_Declare(approxmc
-            GIT_REPOSITORY https://github.com/meelgroup/ApproxMC.git
-            GIT_TAG        master
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(approxmc)
         message(STATUS "ApproxMC: fetched from GitHub")
     endif()
@@ -509,10 +535,7 @@ if(NOT TARGET treedecomp)
                          "${CMAKE_CURRENT_BINARY_DIR}/treedecomp-build")
         message(STATUS "TreeDecomp: using sibling repo")
     else()
-        FetchContent_Declare(treedecomp
-            GIT_REPOSITORY https://github.com/meelgroup/treedecomp.git
-            GIT_TAG        main
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(treedecomp)
         message(STATUS "TreeDecomp: fetched from GitHub")
     endif()

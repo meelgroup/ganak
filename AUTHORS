@@ -1,4 +1,4 @@
-This codebase has many authors. All authors licensed their works with MIT except BreakID, which is licensed with GPL.
+This codebase has many authors. All authors licensed their works with MIT except BreakID and KaHyPar, which are licensed with GPL.
 
 The authors are:
 * GANAK-specific code by: Mate Soos, Kuldeep S. Meel, Subhajit Roy, Shubham Sharma, Christian Reitwiessner
@@ -18,4 +18,7 @@ The authors are:
 * VSADS by Tian Sang, Paul Beame, and Henry Kautz
 * CCAnr by Shaowei Cai, Chuan Luo, Kaile Su
 * Based on SharpSAT by Marc Thurley
-* Randal Bryant for BDDs
+* BDD idea by Randal Bryant
+* BuDDy BDD library by Jorn Lind-Nielsen and others, see src/buddy-2.4/AUTHORS
+* KaHyPar hypergraph partitioner by Sebastian Schlag, Tobias Heuer, Lars Gottesbüren,
+  Robin Andre, Yaroslav Akhremtsev, Vitali Henne, Nikolai Maas, Tobias Fuchs

@@ -499,6 +499,57 @@ void random_cnfs() {
 // Several potential definitions share clauses of the exactly-one relation.
 // Any proof left unused must still be checked in the residual formula.
 void forward_circuits() {
+    // Overlapping pairs of words are each restricted to the same five
+    // values. Each word appears twice, but only one choice per word counts.
+    // The full-width clause rejects exactly the all-zero assignment.
+    for (const auto &widths : {std::vector<int>{5,5,5,5,5,5,5}, std::vector<int>{6,6,6,6,6,5},
+                               std::vector<int>{7,7,7,7,7,7}}) {
+        Clauses rows;
+        int inputs = 0;
+        for (int w : widths) inputs += w;
+        int vars = inputs, start = 1;
+        auto conjunction = [&](int x, int y) {
+            int v = ++vars;
+            rows.insert(rows.end(), {{-x,-y,v}, {x,-v}, {y,-v}});
+            return v;
+        };
+        std::vector<Clause> words;
+        mpz_class wanted = 1;
+        for (int w : widths) {
+            auto &values = words.emplace_back();
+            for (int a : {0, 3, 5, 14, 29}) {
+                int eq = 0;
+                for (int j = 0; j < w; ++j) {
+                    int bit = (a >> j & 1) ? start+j : -start-j;
+                    eq = eq ? conjunction(eq,bit) : bit;
+                }
+                values.push_back(eq);
+            }
+            start += w;
+            wanted *= 5;
+        }
+        for (unsigned i = 0; i < words.size(); ++i) {
+            int ok = 0;
+            for (int a : words[i]) for (int b : words[(i+1)%words.size()]) {
+                int term = conjunction(a,b);
+                ok = ok ? -conjunction(-ok,-term) : term;
+            }
+            rows.push_back({ok});
+        }
+        for (int late = 0; late <= 1; ++late) {
+            if (late) {
+                rows.emplace_back();
+                for (int x = 1; x <= inputs; ++x) rows.back().push_back(x);
+            }
+            gc::Budget budget(100000000);
+            std::string info;
+            auto got = gc::count_forward_join(unsigned(vars+2),rows,budget,info);
+            mpz_class expected = (wanted-late)*4;
+            if (!got || *got != expected || info.find(inputs > 35 ? "sensitivity BDD" : "support join") == std::string::npos)
+                fail("support join",vars+2,rows,expected,got);
+        }
+    }
+
     auto check = [](unsigned n, const Clauses &clauses, const mpz_class &expected) {
         for (int i = 0; i < 8; ++i) {
             const auto cnf = scramble(n, clauses);

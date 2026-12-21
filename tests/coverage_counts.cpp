@@ -104,7 +104,7 @@ void selector_routes() {
         require(cnf.selectors.size() == (single ? 2 : 1), "wrong number of distinct cuts");
         // With only one guard on row zero the first proposal joins the
         // two blocks. The relaxed proposal separates them correctly.
-        require(count(f.n, f.cls, budget, method) == brute(f) && method == "joint moments",
+        require(count(f.n, f.cls, budget, method) == as_mpz(brute(f)) && method == "joint moments",
                 "selector thresholds");
     }
 

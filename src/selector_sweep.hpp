@@ -22,6 +22,7 @@ THE SOFTWARE.
 // Recognize the complete CNF before running an exact grouped selector count.
 #pragma once
 #include "selector_search.hpp"
+#include <cstdlib>
 
 namespace GanakInt::selector {
 class Encoding {

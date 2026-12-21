@@ -11,8 +11,16 @@
 namespace GanakInt::root {
 
 struct Options {
-    composition::Limits limits{100'000'000'000, circuit::default_work_limit, coverage::default_work,
-                               400'000'000};
+    composition::Limits limits{
+        .finite = 100'000'000'000,
+        .circuit = circuit::default_work_limit,
+        .coverage = coverage::default_work,
+        .relations = 400'000'000,
+        .labels = 2'000'000'000,
+        .control = 2'000'000'000,
+        .elimination = 1'200'000'000,
+    };
+    uint64_t condition_work = 180'000'000'000;
     uint64_t compose_work = composition::default_work;
     uint64_t priced_work = priced::default_work;
     int placement = 1;

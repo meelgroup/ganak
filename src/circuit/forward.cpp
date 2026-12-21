@@ -4,12 +4,15 @@
 // may overlap. We retain all clauses that no chosen definition enforces.
 #include "forward.hpp"
 #include "binary_clauses.hpp"
+#include "bdd.hpp"
 #include "truth_table.hpp"
+#include "simplify.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
 #include <map>
+#include <random>
 #include <tuple>
 
 namespace GanakInt::circuit {
@@ -265,8 +268,318 @@ void execute(const Step *first, const Step *end, std::vector<Block> &values) {
         }
     }
 }
-mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, bool prefix = true) {
-    std::vector<unsigned> reads(p.op.size()), slot(p.op.size());
+// A schedule can be evaluated on either consecutive assignments or a
+// packed batch selected by the conjunction join below.
+struct Schedule {
+    std::vector<Step> steps;
+    unsigned used, result;
+    Schedule(const Program &p, int root, const std::vector<int> &leaves, std::vector<unsigned> reads) {
+        unsigned n = unsigned(leaves.size());
+        std::vector<unsigned> slot(p.op.size());
+        std::vector<unsigned> spare;
+        used = n;
+        for (unsigned i = 0; i < n; ++i) slot[leaves[i]] = i;
+        for (unsigned v = 2; v < p.op.size(); ++v)
+            if (reads[v] && p.op[v].a) {
+                auto [x, y, parity] = p.op[v];
+                auto a = slot[var_of(x)], b = slot[var_of(y)];
+                if (!--reads[var_of(x)]) spare.push_back(a);
+                if (!--reads[var_of(y)]) spare.push_back(b);
+                if (spare.empty()) spare.push_back(used++);
+                slot[v] = spare.back();
+                spare.pop_back();
+                steps.push_back({a, b, slot[v], parity ? 4u : unsigned((x < 0) + 2 * (y < 0))});
+            }
+        result = slot[var_of(root)];
+    }
+};
+
+mpz_class run(const Program &, int, Budget &, std::string &, bool = true, std::vector<Word> * = nullptr,
+              bool = false);
+
+// Called by the separate unweighted elimination route.
+// Local conjuncts are evaluated on exactly their supports. Inputs with
+// identical incidence across these conjuncts share a loop level. Each
+// assignment is still enumerated separately.
+struct JoinTable {
+    Word scope;
+    std::vector<Word> words;
+    Word read(Word index, unsigned size) const {
+        Word offset = index * size;
+        return words[offset / 64] >> (offset % 64);
+    }
+};
+struct JoinLevel {
+    unsigned start, bits;
+    std::vector<JoinTable> filters;
+};
+
+// If one conjunct exceeds the table limit, compile it once and evaluate
+// only the assignments surviving all table intersections.
+struct Join {
+    Budget &budget;
+    unsigned n, low;
+    std::vector<JoinLevel> levels;
+    std::optional<Schedule> tail;
+    bool invert = false;
+    std::vector<Block> values;
+    Word total = 0;
+    unsigned filled = 0;
+
+    Join(Budget &b, unsigned variables, unsigned bits) : budget(b), n(variables), low(bits) {}
+    void flush() {
+        if (!filled) return;
+        const auto &steps = tail->steps;
+        budget.charge(steps.size() + n);
+        if (!steps.empty()) execute(steps.data(), steps.data() + steps.size(), values);
+        auto &out = values[tail->result];
+        for (unsigned j = 0; j < filled; j += 64) {
+            Word mask = filled - j < 64 ? (Word(1) << (filled - j)) - 1 : ~Word(0);
+            total += std::popcount((invert ? ~out.w[j / 64] : out.w[j / 64]) & mask);
+        }
+        filled = 0;
+    }
+
+    void accept(Word assignment, Word choices) {
+        if (!tail) {
+            total += std::popcount(choices);
+            return;
+        }
+        while (choices) {
+            unsigned k = std::min<unsigned>(64 - filled % 64, std::popcount(choices));
+            budget.charge(1 + k / 8);
+            Word lane = k == 64 ? ~Word(0) : (Word(1) << k) - 1;
+            Word mask = lane << (filled % 64);
+            for (unsigned i = low; i < n; ++i) {
+                Word &w = values[i].w[filled / 64];
+                w = (w & ~mask) | ((assignment >> i & 1) ? mask : 0);
+            }
+            for (unsigned j = 0; j < k; ++j) {
+                unsigned v = std::countr_zero(choices);
+                choices &= choices - 1;
+                Word bit = Word(1) << (filled % 64 + j);
+                for (unsigned i = 0; i < low; ++i) {
+                    Word &w = values[i].w[filled / 64];
+                    w = (w & ~bit) | ((v >> i & 1) ? bit : 0);
+                }
+            }
+            filled += k;
+            if (filled == 1u << block_bits) flush();
+        }
+    }
+
+    void visit(int level, Word assignment, Word choices) {
+        const auto &here = levels[level];
+        unsigned count = 1u << here.bits;
+        std::array<Word, 64> masks;
+        std::fill_n(masks.begin(), count, choices);
+        budget.charge(1 + here.filters.size() * (1 + count / 16));
+        for (const auto &f : here.filters) {
+            // Higher groups have already been assigned. All members of
+            // this group occur, so their indices are consecutive.
+            Word index = 0;
+            Word more = f.scope >> (here.start + here.bits);
+            for (Word place = count; more; more &= more - 1, place <<= 1)
+                if (assignment >> (here.start + here.bits + std::countr_zero(more)) & 1) index |= place;
+            if (f.scope & 1) {
+                for (unsigned j = 0; j < count; ++j) masks[j] &= f.read(index + j, 1u << low);
+            } else {
+                for (unsigned j = 0; j < count; ++j)
+                    if (!(f.read(index + j, 1) & 1)) masks[j] = 0;
+            }
+        }
+        for (unsigned j = 0; j < count; ++j)
+            if (masks[j]) {
+                Word next = assignment | (Word(j) << here.start);
+                if (level)
+                    visit(level - 1, next, masks[j]);
+                else
+                    accept(next, masks[j]);
+            }
+    }
+};
+
+// Some predicates share all input words. Their conjunction can be far
+// less sensitive to an input than the individual predicates are. Rank
+// inputs by the number of predicate bits changed by complementing them.
+// The deterministic sample chooses *only* the variable order. Every gate
+// and every assignment is counted by the exact BDD below.
+mpz_class join_diagrams(const Program &p, int root, const std::vector<int> &leaves,
+                        const std::vector<int> &tests, Budget &budget, std::string &detail) {
+    const unsigned n = unsigned(leaves.size());
+    if (p.op.size() > 32768 || tests.size() < 2) throw Decline{};
+    const unsigned probes = std::min<unsigned>(64, 32000000 / ((n + 1) * p.op.size()));
+    budget.charge(uint64_t(probes) * (n + 1) * (p.op.size() + tests.size()));
+    std::vector<Word> v(p.op.size());
+    std::vector<unsigned> score(p.op.size());
+    auto lit = [&](int x) { return x < 0 ? ~v[-x] : v[x]; };
+    auto evaluate = [&] {
+        for (size_t j = 2; j < p.op.size(); ++j) {
+            auto [x, y, t] = p.op[j];
+            if (x) v[j] = t ? lit(x) ^ lit(y) : lit(x) & lit(y);
+        }
+    };
+    std::mt19937_64 random;
+    std::vector<Word> baseline(tests.size());
+    for (unsigned trial = 0; trial < probes; ++trial) {
+        for (int x : leaves) v[x] = random();
+        evaluate();
+        for (size_t j = 0; j < tests.size(); ++j) baseline[j] = lit(tests[j]);
+        for (int x : leaves) {
+            v[x] = ~v[x];
+            evaluate();
+            for (size_t j = 0; j < tests.size(); ++j) score[x] += std::popcount(baseline[j] ^ lit(tests[j]));
+            v[x] = ~v[x];
+        }
+    }
+    auto order = leaves;
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return score[a] > score[b]; });
+    Bdd bdd(n, 1u << 21, budget);
+    std::vector<Bdd::Ref> refs(p.op.size());
+    std::vector<bool> live(p.op.size());
+    live[var_of(root)] = true;
+    for (int i = int(p.op.size()) - 1; i >= 2; --i) {
+        auto [x, y, t] = p.op[i];
+        if (live[i] && x) live[var_of(x)] = live[var_of(y)] = true;
+    }
+    for (unsigned j = 0; j < n; ++j) refs[order[j]] = bdd.variable(j);
+    auto value = [&](int x) { return x < 0 ? bdd.lnot(refs[-x]) : refs[x]; };
+    for (size_t i = 2; i < p.op.size(); ++i) {
+        auto [x, y, t] = p.op[i];
+        if (!x || !live[i]) continue;
+        auto a = value(x);
+        auto b = value(y);
+        refs[i] = t ? bdd.ite(a, bdd.lnot(b), b) : bdd.land(a, b);
+        if (bdd.over()) throw Decline{};
+    }
+    auto out = value(root);
+    if (bdd.over()) throw Decline{};
+    budget.charge(bdd.size());
+    detail += " sensitivity BDD " + std::to_string(bdd.size());
+    return bdd.count(out);
+}
+
+mpz_class join_conjuncts(const Program &p, int root, const std::vector<int> &leaves, Budget &budget,
+                         std::string &detail) {
+    unsigned n = unsigned(leaves.size());
+    if (n > 64 || !n) throw Decline{};
+    std::vector<Word> support(p.op.size());
+    for (unsigned i = 0; i < n; ++i) support[leaves[i]] = Word(1) << i;
+    for (unsigned v = 2; v < p.op.size(); ++v) {
+        auto [x, y, t] = p.op[v];
+        if (x) support[v] = support[var_of(x)] | support[var_of(y)];
+    }
+    std::vector<int> tests, conjuncts, pending{root};
+    bool symbolic = n > 35;
+    int residual = 0;
+    std::vector<bool> expanded(p.op.size());
+    while (!pending.empty()) {
+        int v = pending.back();
+        pending.pop_back();
+        auto [x, y, t] = p.op[var_of(v)];
+        if (v > 0 && x && !t) {
+            if (expanded[v]) continue;
+            expanded[v] = true;
+            pending.push_back(x);
+            pending.push_back(y);
+            continue;
+        }
+        if (conjuncts.size() >= 64) throw Decline{};
+        conjuncts.push_back(v);
+        if (std::popcount(support[var_of(v)]) > 25) {
+            if (residual && v != residual) symbolic = true;
+            residual = v;
+        } else {
+            tests.push_back(v);
+        }
+    }
+    if (symbolic) return join_diagrams(p, root, leaves, conjuncts, budget, detail);
+    if (tests.size() < 2) throw Decline{};
+    budget.charge(p.op.size() * (tests.size() + 1));
+    std::map<Word, std::vector<int>> by_use;
+    for (unsigned i = 0; i < n; ++i) {
+        Word uses = 0;
+        for (unsigned j = 0; j < tests.size(); ++j)
+            if (support[var_of(tests[j])] >> i & 1) uses |= Word(1) << j;
+        by_use[uses].push_back(leaves[i]);
+    }
+    using Group = std::pair<int, std::vector<int>>;
+    std::vector<Group> groups;
+    for (auto &[uses, ids] : by_use) {
+        for (size_t j = 0; j < ids.size(); j += 6)
+            groups.emplace_back(std::popcount(uses),
+                                std::vector<int>(ids.begin() + j, ids.begin() + std::min(j + 6, ids.size())));
+    }
+    if (groups.size() < 2) throw Decline{};
+    std::sort(groups.begin(), groups.end());
+    auto best = std::max_element(groups.begin(), groups.end(), [](const Group &a, const Group &b) {
+        return a.second.size() * a.first < b.second.size() * b.first;
+    });
+    std::rotate(groups.begin(), best, best + 1);
+    unsigned low = groups.front().second.size();
+    if (low < 4) throw Decline{};
+    Join join(budget, n, low);
+    Program order;
+    order.op = p.op;
+    for (auto &[score, ids] : groups) {
+        if (!order.leaves.empty())
+            join.levels.push_back({unsigned(order.leaves.size()), unsigned(ids.size()), {}});
+        order.leaves.insert(order.leaves.end(), ids.begin(), ids.end());
+    }
+    Word choices = low == 6 ? ~Word(0) : (Word(1) << (1u << low)) - 1;
+    size_t storage = 0;
+    for (int v : tests) {
+        Word scope = 0;
+        for (unsigned j = 0; j < n; ++j)
+            if (support[order.leaves[j]] & support[var_of(v)]) scope |= Word(1) << j;
+        if (!scope) throw Decline{};
+        JoinTable table{scope, {}};
+        storage += size_t(1) << std::max(7, std::popcount(scope) - 6);
+        if (storage > 12000000) throw Decline{};
+        // The schedule drops unused leaves but preserves relative order.
+        // Its first 2^|scope| truth bits therefore index this exact table.
+        run(order, v, budget, detail, false, &table.words);
+        Word outer = scope >> low;
+        if (!outer) {
+            choices &= table.words.front();
+            continue;
+        }
+        for (auto &level : join.levels)
+            if (scope >> level.start & 1) {
+                auto &fs = level.filters;
+                auto same =
+                    std::find_if(fs.begin(), fs.end(), [&](const auto &f) { return f.scope == scope; });
+                if (same == fs.end())
+                    fs.push_back(std::move(table));
+                else {
+                    budget.charge(table.words.size());
+                    for (size_t j = 0; j < table.words.size(); ++j) same->words[j] &= table.words[j];
+                }
+                break;
+            }
+    }
+    if (residual) {
+        std::vector<unsigned> reads(p.op.size());
+        reads[var_of(residual)]++;
+        for (int i = int(p.op.size()) - 1; i >= 2; --i)
+            if (reads[i] && p.op[i].a) {
+                ++reads[var_of(p.op[i].a)];
+                ++reads[var_of(p.op[i].b)];
+            }
+        join.tail.emplace(p, residual, order.leaves, std::move(reads));
+        if (join.tail->used > 32768) throw Decline{};
+        join.values.resize(join.tail->used);
+        join.invert = residual < 0;
+    }
+    if (choices) join.visit(int(join.levels.size()) - 1, 0, choices);
+    join.flush();
+    detail += " support join " + std::to_string(tests.size()) + " tables";
+    return integer(join.total);
+}
+
+mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, bool prefix,
+              std::vector<Word> *table, bool join) {
+    std::vector<unsigned> reads(p.op.size());
     reads[var_of(root)]++;
     for (int v = int(p.op.size()) - 1; v >= 2; --v)
         if (reads[v] && p.op[v].a) {
@@ -275,32 +588,15 @@ mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, b
         }
     std::vector<int> leaves;
     for (int x : p.leaves)
-        if (reads[x])
-            leaves.push_back(x);
+        if (reads[x]) leaves.push_back(x);
     unsigned n = unsigned(leaves.size()), free = unsigned(p.leaves.size()) - n;
-    if (var_of(root) == 1)
-        return root > 0 ? mpz_class(1) << free : mpz_class(0);
+    if (var_of(root) == 1) return root > 0 ? mpz_class(1) << free : mpz_class(0);
+    if (join) return join_conjuncts(p, root, leaves, budget, detail) << free;
     const bool specialize = prefix && n >= 26 && p.op.size() <= 8192;
     const auto live = specialize ? reads : std::vector<unsigned>{};
-    std::vector<Step> steps;
-    std::vector<unsigned> spare;
-    unsigned used = n;
-    for (unsigned i = 0; i < n; ++i)
-        slot[leaves[i]] = i;
-    for (unsigned v = 2; v < p.op.size(); ++v)
-        if (reads[v] && p.op[v].a) {
-            auto [x, y, parity] = p.op[v];
-            auto a = slot[var_of(x)], b = slot[var_of(y)];
-            if (!--reads[var_of(x)])
-                spare.push_back(a);
-            if (!--reads[var_of(y)])
-                spare.push_back(b);
-            if (spare.empty())
-                spare.push_back(used++);
-            slot[v] = spare.back();
-            spare.pop_back();
-            steps.push_back({a, b, slot[v], parity ? 4u : unsigned((x < 0) + 2 * (y < 0))});
-        }
+    Schedule schedule(p, root, leaves, std::move(reads));
+    const auto &steps = schedule.steps;
+    unsigned used = schedule.used;
     if (prefix)
         detail += " active " + std::to_string(n) + " steps " + std::to_string(steps.size()) + " slots " +
                   std::to_string(used);
@@ -394,32 +690,58 @@ mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, b
             std::fill_n(values[i].w, std::size(values[i].w), -((b >> (i - block_bits)) & 1));
         if (!steps.empty())
             execute(steps.data(), steps.data() + steps.size(), values);
-        for (Word w : values[slot[var_of(root)]].w)
-            count += std::popcount(root < 0 ? ~w : w);
+        for (Word w : values[schedule.result].w) {
+            w = root < 0 ? ~w : w;
+            if (table) table->push_back(w);
+            count += std::popcount(w);
+        }
     }
-    if (n < block_bits)
-        count >>= block_bits - n;
+    if (n < block_bits) count >>= block_bits - n;
     return integer(count) << free;
 }
-} // namespace
-
-std::optional<mpz_class> count_forward(const Formula &f, Budget &budget, std::string &detail) {
-    if (!f.n || f.n > 60000 || f.clauses.size() > 250000 || !within_limits(f.n, f.clauses))
-        return {};
+std::optional<mpz_class> forward(const Formula &f, Budget &budget, std::string &detail, bool join) {
+    if (!f.n || f.n > 60000 || f.clauses.size() > 250000 || !within_limits(f.n, f.clauses)) return {};
     try {
         System s{f, budget, {}, {}, {}, {}};
         s.recover();
         s.orient();
         // Avoid spending a simulation budget on an arbitrary small CNF.
-        if (s.order.size() * 2 < f.n && s.leaves.size() > 20)
-            return {};
+        if (s.order.size() * 2 < f.n && s.leaves.size() > 20) return {};
         detail = "forward leaves " + std::to_string(s.leaves.size()) + " residual " +
                  std::to_string(s.other.size());
         Program p;
         int root = p.build(s);
-        return run(p, root, budget, detail);
+        return run(p, root, budget, detail, true, nullptr, join);
     } catch (const Decline &) {
         return {};
     }
+}
+} // namespace
+
+std::optional<mpz_class> count_forward(const Formula &f, Budget &budget, std::string &detail) {
+    return forward(f, budget, detail, false);
+}
+
+std::optional<mpz_class> count_forward_join(unsigned n, const Clauses &rows, Budget &budget,
+                                            std::string &detail) {
+    detail = "unsupported forward join";
+    if (!within_limits(n, rows) || n > 60000 || rows.size() > 250000) return {};
+    for (const auto &row : rows) {
+        budget.charge(row.size() + 1);
+        for (int l : row)
+            if (!l || l < -int(n) || l > int(n)) return {};
+    }
+    auto reduced = simplify({n, rows}, budget);
+    if (reduced.unsatisfiable) {
+        detail = "forward join propagation";
+        return mpz_class(0);
+    }
+    if (!reduced.formula.n) {
+        detail = "forward join simplified";
+        return mpz_class(1) << reduced.free;
+    }
+    auto answer = forward(reduced.formula, budget, detail, true);
+    if (answer) *answer <<= reduced.free;
+    return answer;
 }
 } // namespace GanakInt::circuit

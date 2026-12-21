@@ -24,6 +24,7 @@ THE SOFTWARE.
 #include <cryptominisat5/dimacsparser.h>
 #include <cryptominisat5/streambuffer.h>
 #include <cryptominisat5/solvertypesmini.h>
+#include <cstdlib>
 
 #include "ganak.hpp"
 #include "GitSHA1.hpp"
@@ -404,6 +405,10 @@ void add_ganak_options()
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
+    add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
+    add_arg("--controlwork", direct.limits.control, "Work limit for guarded counting, 0 = off");
+    add_arg("--conditionwork", direct.condition_work, "Extra work for shared guards, control prefixes and residual diagrams, 0 = off");
+    add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");

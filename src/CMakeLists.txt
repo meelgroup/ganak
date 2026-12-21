@@ -124,6 +124,9 @@ endif()
 # stand-alone exhaustive tests. They depend on GMP, not on solver state.
 add_library(ganak-direct STATIC
     composition/count.cpp
+    elimination/count.cpp
+    control/count.cpp
+    labels/count.cpp
     relations/count.cpp
     priced/count.cpp
     coverage/count.cpp
@@ -143,6 +146,10 @@ add_library(ganak-direct STATIC
     finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
 add_executable(ganak-bin main.cpp root_count.cpp)
+if(TARGET cadical)
+    target_link_libraries(ganak-bin PRIVATE cadical)
+    target_compile_definitions(ganak-bin PRIVATE GANAK_CONTROL_CADICAL)
+endif()
 add_executable(example-bin example.cpp)
 add_executable(example-c-bin example.c)
 add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_query.cpp

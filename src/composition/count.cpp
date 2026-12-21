@@ -2,10 +2,14 @@
 #include "count.hpp"
 
 #include "../circuit/simplify.hpp"
+#include "../circuit/forward.hpp"
 #include "../circuit/inline.hpp"
 #include "../coverage/count.hpp"
 #include "../finite_domain/count.hpp"
 #include "../relations/count.hpp"
+#include "../control/count.hpp"
+#include "../elimination/count.hpp"
+#include "../labels/count.hpp"
 
 #include <algorithm>
 
@@ -98,7 +102,7 @@ Result methods(unsigned n, const Clauses &rows, Limits &left, Budget *parent, co
         return answer;
     };
 
-    auto labels = [&]() -> Result {
+    auto label_relations = [&]() -> Result {
         if (!relations::within_limits(n, rows.size())) return {};
         return run("relations", left.relations, [&](Budget &work) -> Result {
             if (auto z = relations::count(n, rows, work, detail)) return z;
@@ -112,7 +116,10 @@ Result methods(unsigned n, const Clauses &rows, Limits &left, Budget *parent, co
     // Whole label systems can be expensive for the generic table solver.
     // Small local and pinned subproblems usually benefit from tables first.
     if (!parent)
-        if (auto z = labels()) return z;
+        if (auto z = label_relations()) return z;
+    if (auto z = run("labels", left.labels,
+                     [&](Budget &work) { return labels::count(n, rows, work, detail); }))
+        return z;
     if (left.finite && finite_domain::within_limits(n, rows))
         if (auto z = run("finite-domain", left.finite,
                          [&](Budget &work) { return finite_domain::count_cnf(n, rows, work, detail); }))
@@ -121,15 +128,36 @@ Result methods(unsigned n, const Clauses &rows, Limits &left, Budget *parent, co
                      [&](Budget &work) { return circuit::count_cnf(n, rows, work, detail); }))
         return z;
     if (parent)
-        if (auto z = labels()) return z;
+        if (auto z = label_relations()) return z;
     if (n <= coverage::max_variables && rows.size() <= coverage::max_clauses)
-        return run("coverage", left.coverage,
-                   [&](Budget &work) { return coverage::count(n, rows, work, detail); });
-    return {};
+        if (auto z = run("coverage", left.coverage,
+                         [&](Budget &work) { return coverage::count(n, rows, work, detail); }))
+            return z;
+    if (auto z = run("control", left.control, [&](Budget &work) -> Result {
+            // Reserve enough for enumeration when ordinary splitting would
+            // visit many impossible combinations of the same guards.
+            if (!parent && left.enumerate) {
+                auto split = work.limited(work.remaining() / 6, [&](Budget &b) {
+                    return control::count(n, rows, b, detail);
+                });
+                if (split) return split;
+                return control::count_with_patterns(n, rows, work, detail, left.enumerate);
+            }
+            return control::count(n, rows, work, detail);
+        }))
+        return z;
+    return run("elimination", left.elimination, [&](Budget &work) -> Result {
+        // A cheap first pass handles narrow CNFs. Large circuits can have
+        // narrow supports even when intermediate Boolean factors are wide.
+        auto z = work.limited(parent ? work.remaining() : work.remaining() / 100,
+                              [&](Budget &b) { return elimination::count(n, rows, b, detail); });
+        if (z || parent || !work.remaining()) return z;
+        return circuit::count_forward_join(n, rows, work, detail);
+    });
 }
 
 class Dispatch {
-    Limits left;
+    Limits &left;
     Budget &budget;
 
     Result local(const Formula &f) {
@@ -165,7 +193,7 @@ class Dispatch {
     }
 
   public:
-    Dispatch(Limits l, Budget &b) : left(l), budget(b) {}
+    Dispatch(Limits &l, Budget &b) : left(l), budget(b) {}
 
     Result run(unsigned n, const Clauses &rows, Remainder *partial, std::string &detail) {
         unsigned free = 0;
@@ -223,10 +251,9 @@ class Dispatch {
         return {};
     }
 };
-} // namespace
 
-Result count(unsigned n, const Clauses &rows, Limits limits, Budget &budget, std::string &detail,
-             Remainder *partial) {
+Result compose(unsigned n, const Clauses &rows, Limits &limits, Budget &budget, std::string &detail,
+               Remainder *partial) {
     detail.clear();
     if (partial) *partial = {};
     if (!limits.enabled() || !circuit::within_limits(n, rows)) return {};
@@ -247,14 +274,36 @@ Result count(unsigned n, const Clauses &rows, Limits limits, Budget &budget, std
     }
     return {};
 }
+} // namespace
+
+Result count(unsigned n, const Clauses &rows, Limits limits, Budget &budget, std::string &detail,
+             Remainder *partial) {
+    return compose(n, rows, limits, budget, detail, partial);
+}
+
 Result count_whole(unsigned n, const Clauses &rows, Limits limits, Budget &budget, Remainder &partial,
                    const Report &report) {
     partial = {};
+    // Give components and clause cuts a chance before a full guarded search.
+    // Charge their local trials to the same allowances as the final attempt.
+    const auto control = limits.control, elimination = limits.elimination;
+    limits.control = limits.elimination = 0;
     if (auto z = methods(n, rows, limits, nullptr, report)) return z;
-    if (!budget.remaining() || !limits.enabled()) return {};
-    std::string detail;
-    auto answer = count(n, rows, limits, budget, detail, &partial);
-    if (report) report("composition", bool(answer), detail, budget.used());
+    limits.control = control;
+    limits.elimination = elimination;
+    if (budget.remaining() && limits.enabled()) {
+        std::string detail;
+        auto answer = compose(n, rows, limits, budget, detail, &partial);
+        if (report) report("composition", bool(answer), detail, budget.used());
+        if (answer) return answer;
+    }
+
+    limits.finite = limits.circuit = limits.coverage = limits.relations = limits.labels = 0;
+    if (!limits.enabled()) return {};
+    if (!partial.completed) return methods(n, rows, limits, nullptr, report);
+    const auto &f = partial.formula;
+    auto answer = methods(f.n, f.clauses, limits, nullptr, report);
+    if (answer) *answer *= partial.multiplier;
     return answer;
 }
 

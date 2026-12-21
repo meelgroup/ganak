@@ -3,6 +3,11 @@
 #include "grouped_sweep.hpp"
 #include "placement_count.hpp"
 #include "selector_sweep.hpp"
+#include "labels/decode.hpp"
+#ifdef GANAK_CONTROL_CADICAL
+#include "control/enumerate.hpp"
+#include "control/prefix.hpp"
+#endif
 
 #include <algorithm>
 #include <numeric>
@@ -199,6 +204,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;
+#ifdef GANAK_CONTROL_CADICAL
+    if (ordinary) limits.enumerate = control::detail::enumerate;
+#endif
     if (!conf.grouped_sweep) limits.coverage = 0;
     const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0)
                                    : options.priced_work && f.get_weighted() && n <= priced::max_variables &&
@@ -206,6 +214,18 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
+        // Huge exclusion matrices exceed the signed-row copy limit. Stream
+        // the original immutable literals directly into the certificate.
+        if (ordinary && !retain && limits.labels) {
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(limits.labels, detail, &used, [&](circuit::Budget &work) {
+                return labels::count_raw(n, f.get_clauses(), work, detail);
+            });
+            verb_print((z ? 1 : 2), "[labels] " << (z ? "counted " : "declined ") << detail
+                                                << " | work " << used);
+            if (z) return integer_answer(*z);
+        }
         if (ordinary && options.placement)
             if (auto z = placements(f, options, conf)) return integer_answer(*z);
         if (!sweep && !retain) return {};
@@ -220,6 +240,22 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         if (ordinary) {
             if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
                 return integer_answer(*z);
+            if (limits.control && options.condition_work) {
+                control::PrefixCounter prefix = nullptr;
+#ifdef GANAK_CONTROL_CADICAL
+                prefix = control::prefix::extended;
+#endif
+                const auto &rest = remainder.formula;
+                std::string detail;
+                uint64_t used = 0;
+                auto z = circuit::with_budget(options.condition_work, detail, &used, [&](circuit::Budget &b) {
+                    if (remainder.completed)
+                        return control::extend(rest.n, rest.clauses, b, detail, prefix);
+                    return control::extend(n, rows, b, detail, prefix);
+                });
+                report("conditioning", bool(z), detail, used);
+                if (z) return integer_answer(remainder.completed ? *z * remainder.multiplier : *z);
+            }
         } else {
             circuit::Projection visible(n + 1);
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;

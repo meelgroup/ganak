@@ -1,7 +1,10 @@
 c c Bit-plane 4-coloring of the 5-cycle (vertex v = vars v+1, v+6): 3^5 - 3 = 240.
 c c The finite-domain recognizer counts it; the grouped sweep would count it first.
-c c RUN: %solver --groupedsweep 0 %s | %OutputCheck %s --check-prefix=DIRECT
-c c RUN: %solver --groupedsweep 0 --finitework 0 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c RUN: %solver --labelwork 0 --groupedsweep 0 %s | %OutputCheck %s --check-prefix=DIRECT
+c c RUN: %solver --labelwork 0 --groupedsweep 0 --finitework 0 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c RUN: %solver --groupedsweep 0 --finitework 0 --relationwork 0 %s | %OutputCheck %s --check-prefix=LABELS
+c c LABELS: ^c o \[labels\] counted
+c c LABELS: ^c s exact arb int 240$
 p cnf 10 20
 1 6 2 7 0
 -1 6 -2 7 0

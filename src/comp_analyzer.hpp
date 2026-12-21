@@ -29,7 +29,8 @@ THE SOFTWARE.
 #include "comp_types/comp.hpp"
 #include "comp_types/comp_archetype.hpp"
 
-#include <climits>
+#include <array>
+#include <span>
 #include <cstring>
 #include <cstdint>
 #include <memory>
@@ -48,9 +49,6 @@ namespace GanakInt {
 class ClauseAllocator;
 class Counter;
 
-constexpr uint32_t hstride = 10; // stamp(2), lev, 2*(start, size, orig_size) which is 9, but we round up to 10 for alignment
-/* #define ANALYZE_DEBUG */
-
 struct [[gnu::may_alias]] ClData {
   uint32_t id;
   uint32_t off;
@@ -60,60 +58,37 @@ struct [[gnu::may_alias]] ClData {
   }
   Lit get_lit1() const { return Lit::toLit(off); }
   Lit get_lit2() const { return blk_lit; }
-  bool operator<(const ClData& other) const { return id < other.id; }
-};
-struct MemData {
-  MemData(uint32_t _sz_bin, uint32_t _sz_long) :
-    sz_bin(_sz_bin), sz_long(_sz_long)  {}
-  MemData() = default;
-  uint32_t sz_bin = UINT_MAX;
-  uint32_t sz_long = UINT_MAX;
 };
 
-struct MyHolder {
-  MyHolder() = default;
-  MyHolder(const MyHolder&) = delete;
-  MyHolder& operator=(const MyHolder&) = delete;
+// Header offsets and the trailing occurrence lists share one allocation.
+// Binary neighbors are fixed because their indices identify BCE pairs.
+// Only the long list is shortened and restored during search.
+struct OccurrenceLists {
+  enum Slot : uint32_t {
+    Stamp = 0, Level = 2, BinStart, BinSize, LongStart, LongSize, OriginalLongSize, Stride
+  };
   std::unique_ptr<uint32_t[]> data;
-  // start_bin, sz_bin, start_long, sz_long, start_bin, sz_bin.... data...data.... data ... data...
-  // start is number of uint32_t-s! not ClData. not bytes.
 
-  // we HAVE to do this copying because of uint64 vs uint32_t type aliasing rules.
+  uint32_t& slot(uint32_t v, Slot field) { return data[size_t(v)*Stride + field]; }
+  const uint32_t& slot(uint32_t v, Slot field) const { return data[size_t(v)*Stride + field]; }
+
+  // Access the two-word timestamp without aliasing uint32_t as uint64_t.
   uint64_t tstamp(uint32_t v) const {
     uint64_t t;
-    memcpy(&t, data.get() + v*hstride, sizeof(t));
+    memcpy(&t, &slot(v, Stamp), sizeof(t));
     return t;
   }
-  void set_tstamp(uint32_t v, uint64_t t) {
-    memcpy(data.get() + v*hstride, &t, sizeof(t));
-  }
-  int32_t lev(uint32_t v) const {return (int32_t)data[v*hstride+2];}
-  void set_lev(uint32_t v, int32_t lev) {data[v*hstride+2] = lev;}
-  static constexpr uint32_t offset = 3;
+  void set_tstamp(uint32_t v, uint64_t t) { memcpy(&slot(v, Stamp), &t, sizeof(t)); }
+  int32_t lev(uint32_t v) const { return int32_t(slot(v, Level)); }
+  void set_lev(uint32_t v, int32_t lev) { slot(v, Level) = lev; }
 
-  // bin
-  uint32_t* begin_bin(uint32_t v) {
-    auto start = data[v*hstride+offset+0];
-    return data.get() + start;
-  }
-  uint32_t size_bin(uint32_t v) const { return data[v*hstride+offset+1];}
-  uint32_t& size_bin(uint32_t v) { return data[v*hstride+offset+1];}
-  uint32_t orig_size_bin(uint32_t v) const { return data[v*hstride+offset+2];}
-  uint32_t& orig_size_bin(uint32_t v) { return data[v*hstride+offset+2];}
-  void pop_back_bin(uint32_t v) { size_bin(v)--; }
-  void resize_bin(uint32_t v, uint32_t sz) { size_bin(v) = sz; }
-
-  // long
+  const uint32_t* begin_bin(uint32_t v) const { return data.get() + slot(v, BinStart); }
+  uint32_t size_bin(uint32_t v) const { return slot(v, BinSize); }
   ClData* begin_long(uint32_t v) {
-    auto start = data[v*hstride+offset+3];
-    return reinterpret_cast<ClData*>(data.get() + start);
+    return reinterpret_cast<ClData*>(data.get() + slot(v, LongStart));
   }
-  uint32_t size_long(uint32_t v) const { return data[v*hstride+offset+4];}
-  uint32_t& size_long(uint32_t v) { return data[v*hstride+offset+4];}
-  uint32_t orig_size_long(uint32_t v) const { return data[v*hstride+offset+5];}
-  uint32_t& orig_size_long(uint32_t v) { return data[v*hstride+offset+5];}
-  void pop_back_long(uint32_t v) { size_long(v)--; }
-  void resize_long(uint32_t v, uint32_t sz) { size_long(v) = sz; }
+  uint32_t& size_long(uint32_t v) { return slot(v, LongSize); }
+  uint32_t orig_size_long(uint32_t v) const { return slot(v, OriginalLongSize); }
 };
 
 // There is exactly ONE of this, inside CompManager, which is inside counter
@@ -126,7 +101,6 @@ public:
   auto freq_score_of(uint32_t v) const { return var_freq_scores[v]; }
 
   inline void bump_freq_score(uint32_t v) { var_freq_scores[v] ++; }
-  const CompArchetype& current_archetype() const { return archetype; }
 
   void initialize(const LiteralIndexedVector<LitWatchList> & literals,
       ClauseAllocator const* alloc, const vector<ClauseOfs>& long_irred_cls);
@@ -136,8 +110,7 @@ public:
     return archetype.var_unvisited_in_sup_comp(v);
   }
 
-  // manages the literal whenever it occurs in comp analysis
-  // returns true iff the underlying variable was unvisited before
+  // Queue a variable once when first reached in the current supercomponent.
   void manage_occ_of(const uint32_t v){
     // if unvisited, it MUST be unknown
     if (archetype.var_unvisited_in_sup_comp(v)) {
@@ -176,32 +149,33 @@ public:
   }
 
   uint32_t get_max_clid() const { return max_clid; }
-  // Literals of long irredundant clause `id`; only kept when a sweep is enabled
-  const std::vector<Lit>& frontier_clause(uint32_t id) const { return frontier_clauses.at(id); }
-  uint32_t get_bin_cls() const { return archetype.num_bin_cls; }
   uint32_t get_max_var() const { return max_var; }
-  CompArchetype& get_archetype() { return archetype; }
   BCE* get_bce() { return bce.get(); }
-  // Literals of long irredundant clause `id`, as the comps see them; only kept with --buddy
-  const vector<Lit>& long_cl_lits(uint32_t id) const { return buddy_cls.at(id); }
+
+  // The sweep and BuDDy inspect the same immutable clauses. IDs start at
+  // one, with all ternaries before the sentinel-delimited longer clauses.
+  std::span<const Lit> long_cl_lits(uint32_t id) const {
+    if (id < max_tri_clid) return ternaries.at(id - 1);
+    const auto index = id - max_tri_clid;
+    const auto start = long_offsets.at(index);
+    return {long_clauses_data.data() + start, long_offsets.at(index + 1) - start - 1};
+  }
 
 private:
-  std::vector<std::vector<Lit>> frontier_clauses;
-  // the id of the last clause
-  // note that clause ID is the clause number,
-  // different from the offset of the clause in the literal pool
+  // Exclusive upper bound on the clause IDs, independent of pool offsets.
   uint32_t max_clid = 0;
   uint32_t max_tri_clid = 0;
   uint32_t max_var = 0;
   DataAndStatistics& stats;
 
-  MyHolder holder;
+  OccurrenceLists holder;
   vector<Lit> long_clauses_data;
-  vector<vector<Lit>> buddy_cls;
+  // Ternaries normally live only as pairs in the occurrence lists.
+  vector<std::array<Lit, 3>> ternaries;
+  vector<size_t> long_offsets;
   const LiteralIndexedVector<TriValue> & values;
 
   const CounterConfiguration& conf;
-  const uint32_t indep_support_end;
   vector<uint32_t> var_freq_scores;
 
   CompArchetype archetype;
@@ -218,35 +192,24 @@ private:
     return bce_pair_blocked[p] < bin_pair_total[p];
   }
 
-  // Quick lookup of cl based on ID
-
-  // Used to figure out which vars are in a component
-  // used in  record_comp
-  // its size is the number of variables in the component
+  // The traversal queue is also the list of variables in this component.
   vector<uint32_t> comp_vars;
-
 
   bool is_false(const Lit lit) const { return tri_is_false(values[lit]); }
   bool is_true(const Lit lit) const { return tri_is_true(values[lit]); }
   bool is_unknown(const Lit lit) const { return tri_is_unknown(values[lit]); }
   bool is_unknown(const uint32_t v) const { return tri_is_unknown(values[Lit(v, true)]); }
-  void bump_var_occs(const uint32_t v);
-  void init_bce(const LiteralIndexedVector<LitWatchList>& watches,
-      const vector<vector<uint32_t>>& unif_occ_bin, vector<vector<Lit>>& bce_cls);
+  BCEStats init_bce(const LiteralIndexedVector<LitWatchList>& watches,
+      const vector<vector<uint32_t>>& unif_occ_bin, BCE::Clauses& bce_cls);
 
-  // stores all information about the comp of var
-  // in variables_seen_, clauses_seen_ and
-  // comp_search_stack
-  // we have an isolated variable iff
-  // after execution comp_search_stack.size()==1
+  // An isolated variable leaves exactly one entry in comp_vars.
   void record_comp(const uint32_t var, const uint32_t sup_comp_cls, const uint32_t sup_comp_bin_cls);
 
-  // This is called from record_comp, i.e. during figuring out what
-  // belongs to a component. It's called on every long clause.
-  // The clause is _definitely_ in the supercomponent
-  bool search_clause(ClData& d, Lit const* cl_start) {
+  // Return true for a satisfied clause. Otherwise visit its unassigned variables.
+  bool search_clause(const ClData& d) {
+    const Lit* cl_start = long_clauses_data.data() + d.off;
     for (auto it_l = cl_start; *it_l != SENTINEL_LIT; it_l++) {
-      if (is_true(*it_l)) { archetype.set_cl_clear(d.id); return true; }
+      if (is_true(*it_l)) return true;
     }
 
     for (auto it_l = cl_start; *it_l != SENTINEL_LIT; it_l++) {
@@ -257,7 +220,6 @@ private:
       manage_occ_and_score_of(*it_l);
     }
 
-    archetype.set_clause_visited(d.id);
     return false;
   }
 };

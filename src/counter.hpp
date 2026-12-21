@@ -70,10 +70,7 @@ inline vector<CMSat::Lit> ganak_to_cms_cl(const Lit& l) {
 
 // Explicit overload needed for brace-enclosed initializer lists (not deducible by templates)
 inline vector<CMSat::Lit> ganak_to_cms_cl(const std::initializer_list<Lit>& cl) {
-  vector<CMSat::Lit> cms_cl;
-  cms_cl.reserve(cl.size());
-  std::ranges::transform(cl, std::back_inserter(cms_cl), ganak_to_cms_lit);
-  return cms_cl;
+  return ganak_to_cms_cl<std::initializer_list<Lit>>(cl);
 }
 
 enum class RetState {
@@ -157,7 +154,6 @@ public:
   void new_vars(const uint32_t n);
   void set_indep_support(const std::set<uint32_t>& indeps);
   void set_optional_indep_support(const std::set<uint32_t>& indeps);
-  void print_indep_distrib() const;
   bool add_irred_cl(const vector<Lit>& lits);
   bool add_red_cl(const vector<Lit>& lits, int lbd = -1);
   // Filters out true lits, keeps unknown lits. Returns false if empty (UNSAT).
@@ -217,7 +213,7 @@ private:
   std::unique_ptr<CompManager> comp_manager;
   BCE* bce = nullptr; // owned by comp_manager's analyzer
   void collect_bce_stats();
-  FF count_using_cms();
+  FF enumerate_cms(CMSat::SATSolver& solver) const;
 
   // ReduceDB
   bool is_antec_of(ClauseOfs ante_cl, Lit lit) const {
@@ -268,9 +264,8 @@ private:
   void cube_strengthen_by_flp(vector<Cube>& cubes);
   enum class ExtendResult { CANNOT_EXTEND, REMOVE, REMOVE_AND_DOUBLE };
   ExtendResult cube_try_extend_by_lit(const Lit torem, const Cube& c);
-  template<typename Fn> void deal_with_irred_cls(const Cube& c, Fn fn);
+  template<typename Sink> void add_irred_to(Sink& sink) const;
   vector<Cube> one_restart_count();
-  static bool clash_cubes(const std::set<Lit>& c1, const std::set<Lit>& c2);
   bool compute_cube(Cube& cube, const int side);
   vector<std::map<Lit, Lit>> generators;
   void symm_cubes(vector<Cube>& cubes);
@@ -279,7 +274,7 @@ private:
 public:
   void check_trail(bool check_entail = true, bool force_check_units = false) const;
   void check_opt_sampling_determined() const;
-  FF check_count_cms(const Cube& c);
+  FF check_count_cms(const Cube& c) const;
   void check_cls_deriveable() const;
   FF check_count(const bool also_incl_curr_and_later_dec = false);
   bool is_implied(const vector<Lit>& cp);
@@ -291,9 +286,6 @@ public:
   void check_all_propagated_conflicted() const;
   void print_all_levels() const;
   void check_cl_unsat(Lit* c, uint32_t size) const;
-  static bool find_offs_in_watch(const vec<ClOffsBlckL>& ws, ClauseOfs off);
-  void check_all_cl_in_watchlists() const;
-  void dump_current_state(const std::string fname) const;
   void check_current_state_unsat() const;
 #ifdef SLOW_DEBUG
   vector<vector<Lit>> debug_irred_cls;
@@ -390,7 +382,7 @@ public:
   static int sweep_bucket_of(unsigned n, unsigned num_clauses) {
     return int((n-4)/4)*4 + (num_clauses <= 64 ? 0 : num_clauses <= 128 ? 1 : num_clauses <= 256 ? 2 : 3);
   }
-  struct SweepCost { uint64_t picks = 0, tab_n = 0, br_n = 0, tab_picked = 0; double tab = 0, giveup = 0, br = 0; };
+  struct SweepCost { uint64_t picks = 0, tab_n = 0, br_n = 0; double tab = 0, giveup = 0, br = 0; };
   std::array<SweepCost, sweep_nbuckets> sweep_cost{};
   int sweep_pending_bucket = -1;
   uint64_t sweep_work_now() const {
@@ -407,7 +399,6 @@ public:
   struct ScoreParts { double td = 0; double hc = 0; double act = 0; double freq = 0;
     double total() const { return td + hc + act + freq; } };
   ScoreParts score_parts_of(const uint32_t v, bool ignore_td) const;
-  double score_of(const uint32_t v, bool ignore_td = false) const;
   void vsads_readjust();
 
   // TD
@@ -603,7 +594,6 @@ public:
   int64_t v_tout;
   vector<Lit> v_tmp;
   vector<Lit> v_tmp2;
-  vector<Lit> v_cl;
   uint64_t last_confl_vivif = 0;
   struct SavedCl {
     SavedCl (Lit _first, Lit _second, bool _currently_propagating) :
@@ -629,13 +619,11 @@ public:
   void v_shrink(Clause& c) const;
   template<class T2> bool v_unsat(const T2& lits);
   template<class T2> bool v_satisfied(const T2& lits);
-  void v_fix_watch(Clause& cl, uint32_t i);
   template<class T2> bool propagating_cl(T2& cl) const;
   template<class T2> bool conflicting_cl(T2& cl) const;
   template<class T2> bool propagation_correctness_of_vivified(const T2& cl) const;
   template<class T2> bool currently_propagating_cl(T2& cl) const;
   template<class T2> bool v_cl_satisfied(const T2& cl) const;
-  void vivif_backtrack();
   void toplevel_vivify_subsume_fullprobe();
 #ifdef CHECK_VIVIF
   struct VivifSnap {

@@ -585,96 +585,51 @@ bool Counter::td_decompose() {
   return true;
 }
 
-template<typename Fn>
-void Counter::deal_with_irred_cls(const Cube& c, Fn fn) {
-  vector<Lit> tmp;
-  // Long cls
-  for(const auto& off: long_irred_cls) {
-    const Clause& cl = *alloc->ptr(off);
-    tmp.assign(cl.begin(), cl.end());
-    fn(tmp);
-  }
-  // Bin cls
+// Build the same irredundant formula for the CMS and Arjun checks.
+// Watch lists contain each binary at both endpoints. Emit it once.
+template<typename Sink>
+void Counter::add_irred_to(Sink& sink) const {
+  for (const auto off : long_irred_cls)
+    sink.add_clause(ganak_to_cms_cl(*alloc->ptr(off)));
   all_lits(i) {
-    Lit const l(i/2, i%2);
-    for(const auto& l2: watches[l].binaries) {
-      if (l2.irred() && l < l2.lit()) {
-        tmp = {l, l2.lit()};
-        fn(tmp);
-      }
-    }
+    const Lit l(i/2, i%2);
+    for (const auto& w : watches[l].binaries)
+      if (w.irred() && l < w.lit()) sink.add_clause(ganak_to_cms_cl({l, w.lit()}));
   }
-  // Unit cls
-  for(const auto& l: unit_cls) {
-    tmp = {l};
-    fn(tmp);
-  }
-  // The cube (negated)
-  for(const auto& l: c.cnf) {
-    tmp = {l.neg()};
-    fn(tmp);
-  }
+  for (Lit l : unit_cls) sink.add_clause(ganak_to_cms_cl(l));
 }
 
-// Self-check count with CMS only
-FF Counter::check_count_cms(const Cube& c) {
+FF Counter::check_count_cms(const Cube& c) const {
   verb_print(1, "Checking cube count with CMS (no verb, no restart)");
   CMSat::SATSolver test_solver;
   test_solver.new_vars(nVars());
-  deal_with_irred_cls(c, [&](const vector<Lit>& tmp) {
-    test_solver.add_clause(ganak_to_cms_cl(tmp));
-  });
-  auto cnt = fg->zero();
-  vector<CMSat::Lit> ban;
-  while(true) {
-    auto ret = test_solver.solve();
-    if (ret == CMSat::l_False) break;
-    auto this_cnt = fg->one();
-    if (weighted()) {
-      for(uint32_t i = 0; i < opt_indep_support_end-1; i++) {
-        Lit const l(i+1, test_solver.get_model()[i] == CMSat::l_True);
-        *this_cnt *= *get_weight(l);
-      }
-    }
-    *cnt += *this_cnt;
-    ban.clear();
-    for(uint32_t i = 0; i < indep_support_end-1; i++) {
-      ban.emplace_back(i, test_solver.get_model()[i] == CMSat::l_True);
-    }
-    test_solver.add_clause(ban);
-  }
-  return cnt;
+  add_irred_to(test_solver);
+  for (Lit l : c.cnf) test_solver.add_clause(ganak_to_cms_cl(l.neg()));
+  return enumerate_cms(test_solver);
 }
 
 void Counter::disable_smaller_cube_if_overlap(uint32_t i, uint32_t i2, vector<Cube>& cubes) {
   if (cubes[i].cnf.size() < cubes[i2].cnf.size()) std::swap(i, i2);
-  auto c1 = ganak_to_cms_cl(cubes[i].cnf);
-  auto c2 = ganak_to_cms_cl(cubes[i2].cnf);
+  const auto& c1 = cubes[i].cnf;
+  const auto& c2 = cubes[i2].cnf;
   std::set<CMSat::Lit> assumps;
-  bool unsat = false;
-  for(const auto& l: c1) {
-    if (assumps.count(~l)) continue;
-    if (assumps.count(l)) {unsat = true; break;}
-    assumps.insert(~l);
-  }
-  auto sz = assumps.size();
-  if (unsat) return;
-  for(const auto& l: c2) {
-    if (assumps.count(~l)) continue;
-    if (assumps.count(l)) {unsat = true; break;}
-    assumps.insert(~l);
-  }
-  if (unsat) return;
+  auto assume_cube = [&](const vector<Lit>& cube) {
+    for (Lit l : cube) {
+      const auto lit = ganak_to_cms_lit(l);
+      if (assumps.count(lit)) return false;
+      assumps.insert(~lit);
+    }
+    return true;
+  };
+  if (!assume_cube(c1)) return;
+  const auto size = assumps.size();
+  if (!assume_cube(c2)) return;
 
-  bool overlap = false;
-  if (assumps.size() == sz) {
-    // We didn't add anything to it, so it's definitely SAT
-    overlap = true;
-  }
+  // If the second cube adds no assumptions, the first is already a witness.
+  bool overlap = assumps.size() == size;
   if (!overlap) {
-    vector<CMSat::Lit> const ass(assumps.begin(), assumps.end());
-    auto ret = sat_solver->solve(&ass);
-    if (ret != CMSat::l_False) overlap = true;
+    const vector<CMSat::Lit> ass(assumps.begin(), assumps.end());
+    overlap = sat_solver->solve(&ass) != CMSat::l_False;
   }
 
   if (overlap) {
@@ -757,10 +712,6 @@ Counter::ExtendResult Counter::cube_try_extend_by_lit(const Lit torem, const Cub
   return ExtendResult::REMOVE_AND_DOUBLE;
 }
 
-bool Counter::clash_cubes(const set<Lit>& c1, const set<Lit>& c2) {
-  return std::any_of(c1.begin(), c1.end(), [&](Lit l) { return c2.count(l.neg()); });
-}
-
 void Counter::symm_cubes(vector<Cube>& cubes) {
   vector<Cube> extra_cubes;
   for(const auto& c: cubes) {
@@ -770,19 +721,16 @@ void Counter::symm_cubes(vector<Cube>& cubes) {
     for(const auto& gen: generators) {
       set<Lit> symm_cube;
       vector<Lit> tmp;
-      uint32_t mapped = 0;
       for(const auto& l: orig_cube) {
         auto it = gen.find(l);
         if (it != gen.end()) {
-          mapped++;
           tmp.push_back(l);
           symm_cube.insert(it->second);
         } else {
           symm_cube.insert(l);
         }
       }
-      if (mapped <= 0) continue; // need at least 1 for clash
-      if (symm_cube == orig_cube) continue; // same no clash
+      if (symm_cube == orig_cube) continue;
 
       if (conf.verb >= 2) {
         cout << "c o [rst-symm-map] generator applied: ";
@@ -792,7 +740,6 @@ void Counter::symm_cubes(vector<Cube>& cubes) {
         cout << endl;
       }
 
-      /* if (!clash_cubes(symm_cube, orig_cube)) continue; // must clash */
       verb_print(2, "[rst-symm-map] mapped lits: " << tmp);
       verb_print(2, " -->> Old cube:" << orig_cube);
       verb_print(2, " -->> New cube:" << symm_cube);
@@ -1021,30 +968,32 @@ FF Counter::do_appmc_count() {
   return std::make_unique<ArjunNS::FMpz>(num_sols);
 }
 
-FF Counter::count_using_cms() {
-  auto cnt = fg->zero();
-  auto ret = sat_solver->solve();
-  assert(ret != CMSat::l_Undef);
-  while(ret == CMSat::l_True) {
-    auto this_cnt = fg->one();
-    auto sol = sat_solver->get_model();
-    if (weighted())
-      for(int i = 0; i < (int)opt_indep_support_end-1; i++) {
-        assert(sol[i] != CMSat::l_Undef);
-        Lit const l = Lit(i+1, (sol[i] == CMSat::l_True));
+// Enumerate distinct independent assignments. Optional variables can
+// contribute weights but never distinguish two blocking clauses.
+FF Counter::enumerate_cms(CMSat::SATSolver& solver) const {
+  auto count = fg->zero();
+  vector<CMSat::Lit> ban;
+  ban.reserve(indep_support_end - 1);
+  while (true) {
+    const auto ret = solver.solve();
+    release_assert(ret != CMSat::l_Undef);
+    if (ret == CMSat::l_False) return count;
+    const auto& model = solver.get_model();
+    auto weight = fg->one();
+    if (weighted()) {
+      for (uint32_t v = 1; v < opt_indep_support_end; ++v) {
+        assert(model[v - 1] != CMSat::l_Undef);
+        const Lit l(v, model[v - 1] == CMSat::l_True);
         assert(get_weight(l) != nullptr);
-        *this_cnt *= *get_weight(l);
+        *weight *= *get_weight(l);
       }
-    *cnt += *this_cnt;
-    vector<CMSat::Lit> ban;
-    for(int j = 0; j < (int)indep_support_end-1; j++)
-      ban.emplace_back(j, sol[j] == CMSat::l_True);
-    sat_solver->add_clause(ban);
-    ret = sat_solver->solve();
-    assert(ret != CMSat::l_Undef);
+    }
+    *count += *weight;
+    ban.clear();
+    for (uint32_t v = 1; v < indep_support_end; ++v)
+      ban.emplace_back(v - 1, model[v - 1] == CMSat::l_True);
+    solver.add_clause(ban);
   }
-  if (conf.verb > 0) sat_solver->print_stats();
-  return cnt;
 }
 
 void Counter::fix_weights() {
@@ -1109,7 +1058,11 @@ FF Counter::outer_count() {
   verb_print(1, "Opt sampling set size: " << ((opt_indep_support_end>0) ? (opt_indep_support_end-1) : 0));
   init_activity_scores();
   if (conf.verb) stats.print_short_formula_info(this);
-  if (indep_support_end <= 6 && compiler->allows_cms_shortcut()) return count_using_cms();
+  if (indep_support_end <= 6 && compiler->allows_cms_shortcut()) {
+    auto count = enumerate_cms(*sat_solver);
+    if (conf.verb > 0) sat_solver->print_stats();
+    return count;
+  }
   auto ret = sat_solver->solve();
 
   start_time = cpu_time();
@@ -1136,31 +1089,24 @@ FF Counter::outer_count() {
     }
 
     // Add cubes to count, Ganak & CMS
-    auto cubes_cnt_this_rst = fg->zero();
     uint32_t num_cubes_final_this_rst = 0;
     for(const auto&c: cubes) {
       if (!c.enabled) continue;
       num_cubes_final_this_rst++;
       *cnt += *c.cnt;
-      *cubes_cnt_this_rst += *c.cnt;
       stats.num_cubes_final++;
     }
     verb_print(1,"[rst-cube] Num restarts: " << stats.num_restarts
         << " orig cubes this rst: " << cubes.size()
         << " final cubes this rst: " << num_cubes_final_this_rst
         << " total orig cubes: " << stats.num_cubes_orig
-        << " total final cubes: " << stats.num_cubes_final
-        /* << " total so far: " << *cnt */
-        /* << " this rst: " << *cubes_cnt_this_rst */
-    );
+        << " total final cubes: " << stats.num_cubes_final);
 
     // Add cubes to counter
     for(auto it = cubes.rbegin(); it != cubes.rend(); it++) if (it->enabled) {
       add_irred_cl(it->cnf);
       verb_print(2,  "[rst-cube] added cube CL to GANAK: " << it->cnf
-          << " -- symm: " << it->symm
-          /* << " cnt: " << *it->cnt */
-          );
+          << " -- symm: " << it->symm);
     }
     ret = sat_solver->solve();
     if (ret == CMSat::l_False) {ok = false; done = true; break;}
@@ -1826,7 +1772,7 @@ bool Counter::try_sweep() {
   const auto& analyzer = comp_manager->get_ana();
   for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
     frontier::Clause clause;
-    for (Lit l : analyzer.frontier_clause(*it)) {
+    for (Lit l : analyzer.long_cl_lits(*it)) {
       if (val(l) == T_TRI) return false;
       if (val(l) == X_TRI && !add_lit(clause, l)) return false;
     }
@@ -2146,7 +2092,6 @@ void Counter::decide_lit() {
   }
 
   Lit const lit = Lit(v, get_polarity(v));
-  /* cout << "decided on: " << setw(4) << lit.var() << " sign:" << lit.sign() <<  endl; */
   debug_print(COLYEL "decide_lit() is deciding: " << lit << " dec level: "
       << dec_level());
   set_lit(lit, dec_level());
@@ -2163,26 +2108,6 @@ Counter::ScoreParts Counter::score_parts_of(const uint32_t v, bool ignore_td) co
   p.act = var_act(v)/conf.act_score_divisor;
   p.freq = (double)comp_manager->freq_score_of(v)/conf.freq_score_divisor;
   return p;
-}
-
-// The higher, the better. It is never below 0.
-double Counter::score_of(const uint32_t v, bool ignore_td) const {
-  bool const print = false;
-  /* if (stats.decisions % 40000 == 0) print = 1; */
-  /* print = true; */
-  /* print = false; */
-  const ScoreParts p = score_parts_of(v, ignore_td);
-  double const score = p.total();
-  if (print) cout << "v: " << setw(4) << v
-    << setw(3) << " conflK: " << stats.conflicts/1000
-    << setw(5) << " decK: " << stats.decisions/1000
-    << setw(6) << " act_score: " << safe_div(p.act, score)
-    << setw(6) << " freq_score: " << safe_div(p.freq, score)
-    << setw(6) << " td_score: " << safe_div(p.td, score)
-    << setw(6) << " total: " << score
-    << setw(6) << endl;
-
-  return score;
 }
 
 uint32_t Counter::find_best_branch(const bool ignore_td, const bool also_nonindep) {
@@ -2808,7 +2733,6 @@ FF Counter::check_count(const bool also_incl_curr_and_later_dec) {
             cl.push_back(~l);
           }
         }
-        /* cout << "banning sol: " << cl << endl; */
         s2.add_clause(cl);
       } else if (ret == CMSat::l_False) break;
       else assert(false);
@@ -3381,16 +3305,6 @@ bool Counter::propagate(bool out_of_order) {
     //Propagate long clauses
     auto& ws = watches[plit].watch_list_;
 
-#if 0
-    cout << "prop-> will go through norm cl:" << endl;
-    for(const auto& w: ws) {
-      cout << "norm cl offsets: " << w.ofs << " cl: ";
-      const auto ofs = w.ofs;
-      for(Lit* c = beginOf(ofs); *c != NOT_A_LIT; c++) { cout << *c << " "; }
-    }
-    cout << "--> will do it now... " << endl;
-#endif
-
     auto* it2 = ws.begin();
     auto* it = ws.begin();
     for (; it != ws.end(); it++) {
@@ -3796,18 +3710,6 @@ void Counter::v_cl_repair(ClauseOfs off) {
   watches[cl[1]].add_cl(off, blk);
 }
 
-// We could have removed a TRUE. This may be an issue.
-void Counter::v_fix_watch(Clause& cl, uint32_t i) {
-  if (val(cl[i]) == X_TRI || val(cl[i]) == T_TRI) return;
-  auto off = alloc->get_offset(&cl);
-  watches[cl[i]].del_c(off);
-  auto* it2 = std::find_if(cl.begin() + 2, cl.end(),
-      [this](Lit l){ return val(l) == X_TRI || val(l) == T_TRI; });
-  assert(it2 != cl.end());
-  std::swap(cl[i], *it2);
-  watches[cl[i]].add_cl(off, cl[cl.sz/2]);
-}
-
 void Counter::v_new_lev() {
   assert(v_lev == 0);
   v_lev++;
@@ -4083,7 +3985,6 @@ bool Counter::vivify_cl(const ClauseOfs off) {
   bool fun_ret = false;
   Clause& cl = *alloc->ptr(off);
 
-  /* cout << "orig CL: " << endl; v_print_cl(cl); */
   auto it = off_to_lit12.find(off);
   if (it->second.currently_propagating) return false;
   v_tmp.clear();
@@ -4763,24 +4664,6 @@ void Counter::create_uip_cl() {
 
 bool Counter::check_watchlists() const {
   bool ret = true;
-#if 0
-  // All watchlists
-  cout << "All watchlists: " << endl;
-  all_lits(i) {
-    Lit lit = Lit(i/2, i%2);
-    cout << "->Watchlist for lit " << lit << " (val: " << lit_val_str(lit) << ") " << endl;
-    auto& ws = watches[lit].watch_list_;
-    for(const auto& w: ws) {
-      const auto ofs = w.ofs;
-      cout << "--> Cl ofs " << ofs << " lits: ";
-      for(Lit const* c = beginOf(ofs); *c != NOT_A_LIT; c++) {
-        cout << *c << " (val: " << lit_val_str(*c) << ") ";
-      }
-      cout << endl;
-    }
-  }
-#endif
-
   // Also check that after propagation, if the clause is not satisfied,
   // it's NOT the case that prop queue contains
   // FALSE & UNK. Must be UNK & UNK
@@ -5343,7 +5226,6 @@ bool Counter::try_buddy() {
   // after a give-up, its children usually give up too: back off per size bucket
   if (buddy_skip[b] > 0) {
     buddy_skip[b]--;
-    bs.backoff_skipped++;
     stats.buddy_backoff_skipped++;
     return false;
   }
@@ -6241,7 +6123,6 @@ void Counter::set_lit(const Lit lit, int32_t dec_lev, Antecedent ant) {
       if (vars_act_dec.size() <= (size_t)i*(nVars()+1)) break;
       uint64_t const* at = vars_act_dec.data()+(size_t)i*(nVars()+1);
       bool const in_comp = (at[0] == at[lit.var()]);
-      /* debug_print("dec val compare: " << at[0]); */
       // Not in parent, so not in any children for sure
       if (!in_comp) {
         debug_print("Var not found in parent, so not in children for sure. Exiting");
@@ -6285,71 +6166,11 @@ bool Counter::clause_falsified(const T2& cl) const {
   return std::all_of(cl.begin(), cl.end(), [this](Lit l){ return val(l) == F_TRI; });
 }
 
-void Counter::dump_current_state(const std::string fname) const {
-  std::ofstream out(fname);
-  vector<array<Lit, 2>> bin_cls;
-  all_lits(i) {
-    Lit const lit(i/2, i%2);
-    for(const auto& ws: watches[lit].binaries) {
-      if (ws.red() || ws.lit() < lit) continue;
-      bin_cls.push_back({lit, ws.lit()});
-    }
-  }
-
-  out << "p cnf " << nVars() << " "
-    << long_irred_cls.size() + unit_cls.size() + bin_cls.size()+trail.size()
-    << endl;
-  out << "c p show ";
-  for(uint32_t i = 1; i < indep_support_end; i++) out << i << " ";
-  out << "0" << endl;
-  out << "c p optshow ";
-  for(uint32_t i = 1; i < opt_indep_support_end; i++) out << i << " ";
-  out << "0" << endl;
-
-  if (weighted()) {
-    for(uint32_t i = 1; i < opt_indep_support_end; i++) {
-      auto l = Lit(i, true);
-      out << "c p weight " << l << " " << *get_weight(l) << " 0" << endl;
-      l = l.neg();
-      out << "c p weight " << l << " " << *get_weight(l) << " 0" << endl;
-    }
-  }
-
-  for(const auto& t: unit_cls) {
-    out << t << " 0" << endl;
-  }
-  for(const auto& bin: bin_cls) {
-    out << bin[0] << " " << bin[1] << " 0" << endl;
-  }
-  for(const auto& off: long_irred_cls) {
-    const Clause& cl = *alloc->ptr(off);
-    for(const auto& l: cl) out << l << " ";
-    out << "0" << endl;
-  }
-  out << "c trail below" << endl;
-  for(const auto& t: trail) out << t << " 0" << endl;
-  debug_print("Dumped current state to file, with trail: " << fname);
-}
-
 void Counter::check_current_state_unsat() const {
   auto debug_sat = std::make_unique<CMSat::SATSolver>();
   debug_sat->set_prefix("c o ");
   debug_sat->new_vars(nVars());
-
-  for(const auto& off: long_irred_cls) {
-    const Clause& cl = *alloc->ptr(off);
-    debug_sat->add_clause(ganak_to_cms_cl(cl));
-  }
-  all_lits(i) {
-    Lit const lit(i/2, i%2);
-    for(const auto& ws: watches[lit].binaries) {
-      if (ws.red() || ws.lit() < lit) continue;
-      debug_sat->add_clause(ganak_to_cms_cl({lit, ws.lit()}));
-    }
-  }
-  for(const auto& t: unit_cls) {
-    debug_sat->add_clause(ganak_to_cms_cl({t}));
-  }
+  add_irred_to(*debug_sat);
 
   vector<CMSat::Lit> assumps;
   assumps.reserve(trail.size());
@@ -6363,20 +6184,7 @@ void Counter::check_current_state_unsat() const {
 void Counter::check_opt_sampling_determined() const {
   ArjunNS::SimplifiedCNF cnf(fg);
   cnf.new_vars(nVars());
-  for(const auto& off: long_irred_cls) {
-    const Clause& cl = *alloc->ptr(off);
-    cnf.add_clause(ganak_to_cms_cl(cl));
-  }
-  all_lits(i) {
-    Lit const lit(i/2, i%2);
-    for(const auto& ws: watches[lit].binaries) {
-      if (ws.red() || ws.lit() < lit) continue;
-      cnf.add_clause(ganak_to_cms_cl({lit, ws.lit()}));
-    }
-  }
-  for(const auto& t: unit_cls) {
-    cnf.add_clause(ganak_to_cms_cl({t}));
-  }
+  add_irred_to(cnf);
   set<uint32_t> indep;
   for(uint32_t i = 1; i < indep_support_end; i++) indep.insert(i-1);
   cnf.set_sampl_vars(indep);
@@ -6557,30 +6365,6 @@ void Counter::init_activity_scores() {
   }
 }
 
-void Counter::check_all_cl_in_watchlists() const {
-  auto red_cls2 = long_red_cls;
-  // check for duplicates
-  std::sort(red_cls2.begin(), red_cls2.end());
-  assert(std::adjacent_find(red_cls2.begin(), red_cls2.end()) == red_cls2.end());
-
-  for(const auto& offs: long_red_cls) {
-    const auto& cl = *alloc->ptr(offs);
-    if (!find_offs_in_watch(watches[cl[0]].watch_list_, offs)) {
-      cerr << "ERROR: Did not find watch cl[0]!!" << endl;
-      release_assert(false);
-    }
-    if (!find_offs_in_watch(watches[cl[1]].watch_list_, offs)) {
-      cerr << "ERROR: Did not find watch cl[1]!!" << endl;
-      release_assert(false);
-    }
-  }
-}
-
-bool Counter::find_offs_in_watch(const vec<ClOffsBlckL>& ws, ClauseOfs off)
-{
-  return std::any_of(ws.begin(), ws.end(), [off](const ClOffsBlckL& w){ return w.ofs == off; });
-}
-
 struct ClSorter {
   ClSorter(std::unique_ptr<ClauseAllocator> const& _alloc, uint32_t _lbd_cutoff) :
     alloc(_alloc), lbd_cutoff(_lbd_cutoff) {}
@@ -6753,7 +6537,6 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
   }));
   if (!remove_duplicates(lits)) return ok;
 
-  stats.incorporateIrredClauseData(lits);
   Clause const* cl = add_cl(lits, false);
   if (cl) {
     auto off = alloc->get_offset(cl);

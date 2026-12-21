@@ -181,8 +181,7 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
 } // namespace
 
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
-                            CounterConfiguration &conf) {
-    conf.control_priority_work = 0;
+                            const CounterConfiguration &conf) {
     if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};
@@ -205,15 +204,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;
-    if (ordinary) {
-        // Reserve a small part for a single branching probe after preprocessing.
-        // The original sampling set may no longer be recoverable at that point.
-        conf.control_priority_work = std::min<uint64_t>(32'000'000, limits.control / 8);
-        limits.control -= conf.control_priority_work;
 #ifdef GANAK_CONTROL_CADICAL
-        limits.enumerate = control::detail::enumerate;
+    if (ordinary) limits.enumerate = control::detail::enumerate;
 #endif
-    }
     if (!conf.grouped_sweep) limits.coverage = 0;
     const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0)
                                    : options.priced_work && f.get_weighted() && n <= priced::max_variables &&

@@ -157,7 +157,7 @@ unweighted, w = weighted, proj = projected):
 | [`--composework`](src/composition/README.md) | unw | Components, each by one of the counters below |
 | [`--labelwork`](src/labels/README.md) | unw | Interchangeable labels, permutation orders, two-bit colorings |
 | [`--elimwork`](src/elimination/README.md) | unw | Integer factors, joins on circuit inputs |
-| [`--controlwork`](src/control/README.md) | unw | Guards, feasible patterns, residual branches |
+| [`--controlwork`](src/control/README.md) | unw | Guards, feasible patterns |
 | [`--relationwork`](src/relations/README.md) | unw | Set-valued choices, label symmetries |
 | [`--finitework`](src/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
 | [`--circuitwork`](src/circuit/README.md) | unw, proj | Affine constraints, circuits |

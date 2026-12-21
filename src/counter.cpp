@@ -21,7 +21,6 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "counter.hpp"
-#include "control/priority.hpp"
 #include "frontier_tables.hpp"
 #include "grouped_sweep.hpp"
 #include "GitSHA1.hpp"
@@ -1143,36 +1142,6 @@ void Counter::toplevel_vivify_subsume_fullprobe() {
     }
 }
 
-void Counter::init_control_priority() {
-  if (weighted() || !conf.compile_fname.empty() || conf.appmc_timeout >= 0
-      || conf.decide != static_cast<int>(DecideType::td) || !conf.td_read_file.empty()) return;
-  auto visit = [&](auto emit) {
-    for (Lit l : unit_cls) emit(std::array{l.val()});
-    for (Lit l : trail) emit(std::array{l.val()});
-    all_lits(i) {
-      Lit l(i/2, i%2);
-      for (const auto& b : watches[l].binaries)
-        if (b.irred() && l < b.lit()) emit(std::array{l.val(), b.lit().val()});
-    }
-    vector<int> row;
-    for (auto off : long_irred_cls) {
-      const auto& cl = *alloc->ptr(off);
-      row.clear();
-      if (cl.size() <= 1024) for (Lit l : cl) row.push_back(l.val());
-      emit(row); // oversized clause causes an immediate decline
-    }
-  };
-  auto r = control::analyze(nVars(), opt_indep_support_end, visit, conf.control_priority_work);
-  verb_print(1, "[control] candidates " << r.candidates << " train " << r.training
-      << " early conflicts frequency " << r.baseline << " guided " << r.guided
-      << " assumptions " << r.base_steps << " to " << r.guided_steps
-      << " work " << r.work << " enabled " << !r.score.empty());
-  // Match the scale of the active static scores without displacing them.
-  control_score = std::move(r.score);
-  const double weight = std::max({32.0, td_scored ? td_weight*50 : 0.0, hc_weight*0.5});
-  for (auto& s : control_score) s *= weight;
-}
-
 vector<Cube> Counter::one_restart_count() {
   if (indep_support_end == std::numeric_limits<uint32_t>::max()) {
     indep_support_end = nVars()+1;
@@ -1192,7 +1161,6 @@ vector<Cube> Counter::one_restart_count() {
         << " td_ran: " << td_ran << " td_weight: " << (td_ran ? td_weight : 0));
     td_scored = std::any_of(tdscore.begin(), tdscore.end(), [](double s) { return s != 0; });
   }
-  if (conf.control_priority_work && !stats.num_restarts) init_control_priority();
   count_loop();
   if (conf.verb >= 3) stats.print_short(this, comp_manager->get_cache());
   return mini_cubes;
@@ -2138,7 +2106,6 @@ Counter::ScoreParts Counter::score_parts_of(const uint32_t v, bool ignore_td) co
   if (!tdscore.empty() && !ignore_td) p.td = td_weight*tdscore[v];
   if (!hcscore.empty() && !ignore_td) p.hc = hc_weight*hcscore[v];
   p.act = var_act(v)/conf.act_score_divisor;
-  if (v < control_score.size() && !ignore_td && !sat_mode()) p.act += control_score[v];
   p.freq = (double)comp_manager->freq_score_of(v)/conf.freq_score_divisor;
   return p;
 }
@@ -2460,7 +2427,6 @@ Counter::RstRet Counter::restart_in_search() {
 }
 
 void Counter::readjust_for_restart() {
-  for (auto& s : control_score) s *= 0.5;
   // Decay TD weight so stale scores have less influence after each restart
   if (conf.td_weight_restart_decay < 1.0) {
     // The floor must never RAISE the weight: it may have been set below the

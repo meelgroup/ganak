@@ -79,7 +79,6 @@ struct CounterConfiguration {
   int cache_time_update = 2;
   int lru_eviction = 0; // 0 = evict most-recently-used (old default), 1 = evict least-recently-used
 
-  uint64_t control_priority_work = 0; // one-time propagation budget per counter, 0 disables
   int decide = 0; // 0 = TD, 1 = ignore TD
   uint32_t rdb_cls_target = 15000;
   int rdb_keep_used = 0; // quite a bit faster on lower time cut-off

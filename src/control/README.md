@@ -44,20 +44,17 @@ is exact even if the remaining clauses do not form a gate.
 
 ## Limits and branching
 
-After reserving up to 32 million work units for residual probes, a root
-attempt with SAT enumeration gives one sixth of the remaining allowance
-to direct splitting. Unused units carry over to the next attempt.
+At the root, SAT enumeration reserves one sixth of the remaining
+allowance for direct splitting. Unused units carry over to the next attempt.
 Enumeration stops after at most 4,096 patterns and has its own ceiling
 of 120 million work units. Solver calls have decision and conflict limits.
 Incomplete results, exhausted limits and unsupported shapes fall through
 to the other routes. Component calls use direct splitting only.
 
-The optional branching probe samples controls using a fixed seed.
-It compares the guided order with occurrence order on the same held-out
-partial assignments. A score can change the next branch only after the
-guided order passes the conflict and propagation checks. It never removes
-a branch. The public counter configuration defaults this hint to zero.
-The CLI enables it only after checking the original mode and sampling set.
+Probing can prioritize guards inside the direct counter. If the direct
+counters decline, ordinary search keeps its existing
+branching order. Early propagation conflicts alone do not predict how
+well the search will decompose or reuse cached components.
 
 Use `--controlwork 0` to disable these attempts. Setting `--elimwork 0`
 disables the stand-alone factor counter. Leaf calls inside the control

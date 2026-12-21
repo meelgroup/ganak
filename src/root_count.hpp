@@ -37,6 +37,6 @@ struct Answer {
 // Before preprocessing, try the routes compatible with the original
 // sampling set. A decline leaves an equivalent CNF and multiplier.
 std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
-                            CounterConfiguration &conf);
+                            const CounterConfiguration &conf);
 
 } // namespace GanakInt::root

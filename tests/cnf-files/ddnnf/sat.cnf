@@ -7,11 +7,11 @@ c c RUN: %bdnnf verify %t.bdnnf --cnf %s --expect-count 4
 c c RUN: %bdnnf sample %t.bdnnf --cnf %s -n 300 -o %t.samples
 c c RUN: %bdnnf dot %t.bdnnf %t.dot
 c c RUN: %bdnnf enum %t.bdnnf --cnf %s -o %t.enum
-c c RUN: sort -u %t.enum | wc -l | %OutputCheck %s --check-prefix=ENUM
+c c RUN: sort -u %t.enum | wc -l | tr -d " " | %OutputCheck %s --check-prefix=ENUM
 c c RUN: %bdnnf enum %t.bdnnf --start 1 -n 2 -o %t.win
 c c RUN: sed -n 2,3p %t.enum | diff - %t.win
 c c RUN: %bdnnf enum %t.bdnnf --cnf %s --assume -2 -o %t.a
-c c RUN: wc -l < %t.a | %OutputCheck %s --check-prefix=ASSUME
+c c RUN: wc -l < %t.a | tr -d " " | %OutputCheck %s --check-prefix=ASSUME
 c c RUN: grep -c -- "-2 " %t.a | %OutputCheck %s --check-prefix=ASSUME
 c c RUN: %bdnnf twise %t.bdnnf -t 2 -o %t.tw
 c c RUN: %bdnnf twise-check %t.bdnnf %t.tw -t 2

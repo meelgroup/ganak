@@ -143,19 +143,32 @@ c = WeightedCounter(prec=256)   # 256-bit internal precision
 
 ### Direct counting options
 
-The CLI can certify structure and count before preprocessing. These paths
-are optional and preserve the original count. Set an option to zero to
-disable its path. Work allowances count operations and never select a
-strategy by elapsed time. Apply the deadline outside Ganak when benchmarking.
+Besides the normal Arjun → search path, Ganak has counters that recognize
+structure and count it directly. A counter that does not recognize its
+structure, or runs out of budget, declines, and counting continues normally
+with the count unchanged. Set an option to 0 to turn its counter off. Work
+budgets count operations, never time.
 
-| Option | Default units | Purpose |
+These try the whole input before preprocessing, in this order:
+
+| Option | Default | Input | Counts |
+| --- | ---: | --- | --- |
+| [`--placementcnt`](src/placement_count.hpp) | 1 | unweighted, unprojected | Labeled exact covers (Sudoku, Latin squares) by whole placements of a label; budget `--placementbudget` (30,000,000,000) |
+| [`--groupedsweep`](src/grouped_sweep.hpp) | 1 | unweighted, unprojected | Selector blocks, or groups of clauses with equal scope, by a table sweep |
+| [`--composework`](src/composition/README.md) | 300,000,000 | unweighted, unprojected | Compacts unused variables, runs the next four counters on the whole input and on its components, and leaves what they do not count to normal counting |
+| [`--relationwork`](src/relations/README.md) | 400,000,000 | unweighted, unprojected | Set-valued choices and verified label symmetries |
+| [`--finitework`](src/finite_domain/README.md) | 100,000,000,000 | unweighted, unprojected | Finite domains (colorings, small-domain CSPs), including nested OR encodings |
+| [`--circuitwork`](src/circuit/README.md) | 3,000,000,000 | unweighted, projected too | Affine constraints, circuits and projected witnesses |
+| [`--coveragework`](src/coverage/README.md) | 36,000,000,000 | unweighted, unprojected, needs `--groupedsweep` | Local models combined across crossing clauses |
+| [`--pricedwork`](src/priced/README.md) | 100,000,000 | rational and complex weights (`--mode 1`, `2`), projected too | Exact weighted factors |
+
+These count components during search:
+
+| Option | Default | Counts |
 | --- | ---: | --- |
-| [`--composework`](src/composition/README.md) | 300,000,000 | Compact unused variables and combine exact ordinary component counts |
-| [`--relationwork`](src/relations/README.md) | 400,000,000 | Count set-valued choices and verified label symmetries |
-| [`--pricedwork`](src/priced/README.md) | 100,000,000 | Count exact rational and complex weights, including projected inputs |
-| [`--finitework`](src/finite_domain/README.md) | 100,000,000,000 | Recover finite domains, including nested OR encodings |
-| [`--circuitwork`](src/circuit/README.md) | 3,000,000,000 | Recover affine constraints and count circuits and projected witnesses |
-| [`--coveragework`](src/coverage/README.md) | 36,000,000,000 | Combine local models across crossing clauses with grouped sweep enabled |
+| [`--frontierstates`](src/frontier.hpp) | 8192 | Components of at most 62 independent variables, by word tables, bucket elimination or a clause-frontier sweep; weighted ones via `--frontierfieldstates` |
+| [`--groupedsweep`](src/grouped_sweep.hpp) | 1 | Components with more than 64 clauses, as at the root |
+| [`--buddy`](src/buddy-2.4/) | 0 | Small components with BDDs, weighted too; needs `cmake -DBUDDY=ON` |
 
 Use `--verb 1` to see which method succeeded and `--verb 2` to inspect
 declines. Exact weighted modes distinguish zero total weight from

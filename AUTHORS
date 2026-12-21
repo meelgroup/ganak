@@ -5,6 +5,10 @@ The authors are:
 * Specialized solvers for structured inputs (graph coloring; Sudoku, Latin square and other labeled exact covers) by Christian Reitwiessner
 * CryptoMiniSat maintained by Mate Soos, see CryptoMiniSat's AUTHORS file for list of authors
 * Arjun preprocessor by Mate Soos and Kuldeep S. Meel.
+* CaDiCaL SAT solver by Armin Biere, Katalin Fazekas, Mathias Fleury, Nils Froleyks,
+  Florian Pollitt, Tobias Faller
+* CadiBack backbone extractor by Armin Biere
+* SBVA by Andrew Haberlandt and Harrison Green, with advice from Marijn Heule
 * Top-down search idea by Davis, Putnam, Logemann, and Loveland
 * Decomposition d-dNNF idea by Adnan Darwiche
 * TD idea&code by Korhonen and Jarvisalo

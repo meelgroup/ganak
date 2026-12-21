@@ -121,6 +121,7 @@ if(WIN32)
 endif()
 
 add_executable(ganak-bin main.cpp
+    coverage/count.cpp
     circuit/affine.cpp
     circuit/and_tables.cpp
     circuit/forward.cpp

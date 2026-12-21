@@ -1,0 +1,28 @@
+c c Ten equal pairs, at least one pair true. A 20-literal clause exceeds the grouped scope limit.
+c c RUN: %solver --finitework 0 --circuitwork 0 %s | %OutputCheck %s --check-prefix=COUNT
+c c RUN: %solver --coveragework 1 --finitework 0 --circuitwork 0 %s | %OutputCheck %s --check-prefix=LIMIT
+c c COUNT: ^c s exact arb int 1023$
+c c LIMIT-NOT: \[coverage\] counted
+c c LIMIT: ^c s exact arb int 1023$
+p cnf 20 21
+1 -2 0
+-1 2 0
+3 -4 0
+-3 4 0
+5 -6 0
+-5 6 0
+7 -8 0
+-7 8 0
+9 -10 0
+-9 10 0
+11 -12 0
+-11 12 0
+13 -14 0
+-13 14 0
+15 -16 0
+-15 16 0
+17 -18 0
+-17 18 0
+19 -20 0
+-19 20 0
+1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 0

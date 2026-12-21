@@ -165,8 +165,6 @@ unweighted, w = weighted, proj = projected):
 | [`--pricedwork`](src/priced/README.md) | w, proj | Rational and complex weights |
 | [`--conditionwork`](src/control/README.md) | unw | Shared guards, SAT prefixes, ordered words, residual diagrams |
 
-`--controlwork 0` also turns off `--conditionwork`.
-
 
 These count components during search:
 

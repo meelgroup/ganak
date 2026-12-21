@@ -34,15 +34,7 @@ THE SOFTWARE.
 
 using namespace GanakInt;
 
-std::ostream& operator<<(std::ostream& os, const ClData& d)
-{
-  os << "[id: " << d.id << " off: " << d.off << "]";
-  /* os << "id: " << d.id; */
-  return os;
-}
-
-// Builds occ lists and sets things up, Done exactly ONCE for a whole counting run
-// this sets up unif_occ
+// Build occurrence lists for the irredundant input after preprocessing.
 void CompAnalyzer::initialize(
     const LiteralIndexedVector<LitWatchList> & watches, // binary clauses
     ClauseAllocator const* alloc, const vector<ClauseOfs>& _long_irred_cls) // longer-than-2-long clauses
@@ -62,27 +54,31 @@ void CompAnalyzer::initialize(
   auto long_irred_cls = _long_irred_cls;
   std::sort(long_irred_cls.begin(), long_irred_cls.end(), mysorter);
 
-  const bool sweep_enabled = conf.frontier_states > 0 || conf.grouped_sweep;
-  frontier_clauses.clear();
-  if (sweep_enabled) frontier_clauses.emplace_back(); // clause IDs start at one
+  const bool keep_literals = conf.frontier_states > 0 || conf.grouped_sweep || conf.do_buddy;
+  const bool bce_enabled = conf.do_bce && conf.compile_fname.empty();
+  // Only a variable outside both support sets can block a clause.
+  // With no such variables BCE would build all its tables then discard them.
+  const bool use_bce = bce_enabled && counter->get_opt_indep_support_end() <= max_var;
+  BCE::Clauses bce_cls;
+  if (use_bce) {
+    bce_cls.reserve(long_irred_cls.size() + 1);
+    bce_cls.emplace_back(); // clause IDs start at one
+  }
   max_clid = 1;
   max_tri_clid = 1;
-  const bool use_bce = conf.do_bce && conf.compile_fname.empty();
-  vector<vector<Lit>> bce_cls;
-  if (use_bce) bce_cls.emplace_back();
   vector<vector<ClData>> unif_occ_long(n);
   long_clauses_data.clear();
-  long_clauses_data.push_back(SENTINEL_LIT); // MUST start with a sentinel!
-  buddy_cls.clear();
-  if (conf.do_buddy) buddy_cls.emplace_back(); // clause IDs start at one
-  for (const auto& off: long_irred_cls) {
+  long_clauses_data.push_back(SENTINEL_LIT);
+  ternaries.clear();
+  long_offsets.clear();
+  for (const auto& off : long_irred_cls) {
     const Clause& cl = *alloc->ptr(off);
     assert(cl.size() > 2);
-    if (conf.do_buddy) buddy_cls.emplace_back(cl.begin(), cl.end());
-    const uint32_t long_cl_off = long_clauses_data.size();
-    if (sweep_enabled) frontier_clauses.emplace_back(cl.begin(), cl.end());
-    if (use_bce) bce_cls.emplace_back(cl.begin(), cl.end());
+    // The allocator is stable until init_bce returns.
+    if (use_bce) bce_cls.emplace_back(cl.begin(), cl.size());
     if (cl.size() > 3) {
+      const uint32_t long_cl_off = long_clauses_data.size();
+      if (keep_literals) long_offsets.push_back(long_cl_off);
       Lit const blk_lit = cl[cl.size()/2];
       for(const auto&l: cl) long_clauses_data.push_back(l);
       long_clauses_data.push_back(SENTINEL_LIT);
@@ -98,6 +94,7 @@ void CompAnalyzer::initialize(
       }
     } else {
       assert(cl.size() == 3);
+      if (keep_literals) ternaries.push_back({cl[0], cl[1], cl[2]});
       for(const auto& l: cl) {
         uint32_t at = 0;
         Lit lits[2];
@@ -112,12 +109,9 @@ void CompAnalyzer::initialize(
       assert(max_tri_clid == max_clid && "it's sorted by clause size!");
       max_tri_clid++;
     }
-    /* cout << "cl id: " << max_clid << " size: " << cl.size() << " cl: "; */
-    /* for(const auto& l: cl) cout << " " << l; */
-    /* cout << endl; */
     max_clid++;
   }
-  /* cout << "max clid: " << max_clid << " max_tri_clid: " << max_tri_clid << endl;; */
+  if (keep_literals) long_offsets.push_back(long_clauses_data.size());
   debug_print(COLBLBACK "Built occ list in CompAnalyzer::initialize.");
 
   archetype.init_data(max_var, max_clid);
@@ -126,43 +120,51 @@ void CompAnalyzer::initialize(
 
   // data for binary clauses
   vector<vector<uint32_t>> unif_occ_bin(n);
-  vector<uint32_t> tmp2;
+  size_t binary_occurrences = 0;
   for (uint32_t v = 1; v < n; v++) {
-    tmp2.clear();
+    auto& neighbors = unif_occ_bin[v];
     for(bool const sign : {false, true}) {
       for (const auto& bincl: watches[Lit(v, sign)].binaries) {
-        if (bincl.irred()) tmp2.push_back(bincl.lit().var());
+        if (bincl.irred()) neighbors.push_back(bincl.lit().var());
       }
     }
-    // No duplicates, please -- note we converted to VARs so it maybe unique in LIT but not in VAR
-    std::sort(tmp2.begin(), tmp2.end());
-    tmp2.erase(std::unique(tmp2.begin(), tmp2.end()), tmp2.end());
-
-    unif_occ_bin[v] = tmp2;
+    // Opposite signs on the same variable give the same graph neighbor.
+    binary_occurrences += neighbors.size();
+    std::sort(neighbors.begin(), neighbors.end());
+    neighbors.erase(std::unique(neighbors.begin(), neighbors.end()), neighbors.end());
   }
 
-  if (use_bce) init_bce(watches, unif_occ_bin, bce_cls);
+  if (bce_enabled) {
+    const auto s = use_bce ? init_bce(watches, unif_occ_bin, bce_cls) : BCEStats{};
+    verb_print(1, "[bce] blk vars from: " << counter->get_opt_indep_support_end()
+        << " cls: " << long_irred_cls.size() + binary_occurrences / 2
+        << " bins: " << binary_occurrences / 2
+        << " triples: " << s.triples << " cand entries: " << s.cand_entries
+        << " tracked cls: " << s.rel_cls
+        << " skipped lits: " << s.skipped_lits << " T: " << s.init_time);
+  }
 
   // fill holder
   assert(unif_occ_bin.size() == unif_occ_long.size());
   assert(unif_occ_bin.size() == n);
 
-  size_t const total_sz = hstride * n
+  using Lists = OccurrenceLists;
+  const size_t header_size = size_t(Lists::Stride) * n;
+  size_t const total_sz = header_size
     + std::accumulate(unif_occ_long.begin(), unif_occ_long.end(), size_t{0},
         [](size_t acc, const auto& u) { return acc + u.size() * (sizeof(ClData)/sizeof(uint32_t)); })
     + std::accumulate(unif_occ_bin.begin(), unif_occ_bin.end(), size_t{0},
         [](size_t acc, const auto& u) { return acc + u.size(); });
   holder.data = std::make_unique<uint32_t[]>(total_sz);
   uint32_t* const data = holder.data.get();
-  uint32_t* data_start = data + n*hstride;
+  uint32_t* data_start = data + header_size;
 
   for(uint32_t v = 0; v < n; v++) {
     // fill bins
     const auto& u_bins = unif_occ_bin[v];
-    holder.size_bin(v) = u_bins.size();
-    holder.orig_size_bin(v) = u_bins.size();
+    holder.slot(v, Lists::BinSize) = u_bins.size();
     uint32_t offs = data_start - data;
-    holder.data[v*hstride+holder.offset] = offs;
+    holder.slot(v, Lists::BinStart) = offs;
     assert(offs <= total_sz);
     if (!u_bins.empty()) {
       memcpy(data_start, u_bins.data(), u_bins.size()*sizeof(uint32_t));
@@ -171,10 +173,10 @@ void CompAnalyzer::initialize(
 
     // fill longs
     const auto& u_longs = unif_occ_long[v];
-    holder.orig_size_long(v) = u_longs.size();
+    holder.slot(v, Lists::OriginalLongSize) = u_longs.size();
     holder.size_long(v) = u_longs.size();
     offs = data_start - data;
-    holder.data[v*hstride+holder.offset+3] = offs;
+    holder.slot(v, Lists::LongStart) = offs;
     assert(offs <= total_sz);
     if (!u_longs.empty()) {
       memcpy(data_start, u_longs.data(), u_longs.size()*sizeof(ClData));
@@ -231,8 +233,8 @@ bool CompAnalyzer::explore_comp(const uint32_t v, const uint32_t sup_comp_long_c
   return true;
 }
 
-void CompAnalyzer::init_bce(const LiteralIndexedVector<LitWatchList>& watches,
-    const vector<vector<uint32_t>>& unif_occ_bin, vector<vector<Lit>>& bce_cls) {
+BCEStats CompAnalyzer::init_bce(const LiteralIndexedVector<LitWatchList>& watches,
+    const vector<vector<uint32_t>>& unif_occ_bin, BCE::Clauses& bce_cls) {
   const uint32_t n = max_var+1;
   std::unordered_map<uint64_t, uint32_t> pair_of;
   auto pkey = [](uint32_t a, uint32_t b) {
@@ -256,6 +258,7 @@ void CompAnalyzer::init_bce(const LiteralIndexedVector<LitWatchList>& watches,
 
   const uint32_t first_bin = bce_cls.size();
   vector<uint32_t> bin_pair;
+  vector<std::array<Lit, 2>> binaries;
   for (uint32_t v = 1; v < n; v++) for (const bool sign : {false, true}) {
     const Lit l(v, sign);
     for (const auto& bincl : watches[l].binaries) {
@@ -263,28 +266,27 @@ void CompAnalyzer::init_bce(const LiteralIndexedVector<LitWatchList>& watches,
       const uint32_t p = pair_of.at(pkey(v, bincl.lit().var()));
       bin_pair_total[p]++;
       bin_pair.push_back(p);
-      bce_cls.push_back({l, bincl.lit()});
+      binaries.push_back({l, bincl.lit()});
     }
   }
 
+  // Form the binary views only after the backing vector stops growing.
+  bce_cls.reserve(first_bin + binaries.size());
+  for (const auto& pair : binaries) bce_cls.emplace_back(pair);
   bce = std::make_unique<BCE>();
   bce->init(&values, max_var, counter->get_opt_indep_support_end(), bce_cls, first_bin,
       bin_pair, pair_of.size(), conf.bce_occ_lim, conf.bce_cand_lim);
-  const auto& s = bce->get_stats();
-  verb_print(1, "[bce] blk vars from: " << counter->get_opt_indep_support_end()
-      << " cls: " << bce_cls.size()-1 << " bins: " << bce_cls.size()-first_bin
-      << " triples: " << s.triples << " cand entries: " << s.cand_entries
-      << " tracked cls: " << s.rel_cls
-      << " skipped lits: " << s.skipped_lits << " T: " << s.init_time);
+  const auto summary = bce->get_stats();
   if (bce->useless()) {
     bce.reset();
     bin_pair_ids.clear();
     bin_pair_start.clear();
     bin_pair_total.clear();
-    return;
+  } else {
+    bce_st = bce->state();
+    bce_pair_blocked = bce->pair_blocked_data();
   }
-  bce_st = bce->state();
-  bce_pair_blocked = bce->pair_blocked_data();
+  return summary;
 }
 
 // Each variable knows the level it was visited at, and the stimestamp at the time
@@ -322,7 +324,6 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
       << " counter->dec_lev(): " << counter->dec_level()
       << " counter->get_tstamp(holder.lev(v))): " << counter->get_tstamp(holder.lev(v))));
     if (holder.tstamp(v) < counter->get_tstamp(holder.lev(v))) {
-      /* holder.size_bin(v) = holder.orig_size_bin(v); */
       holder.size_long(v) = holder.orig_size_long(v);
       stats.comps_reset++;
       reset = true;
@@ -342,22 +343,6 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
           << " holder.tstamp(v): " << holder.tstamp(v)));
     }
 
-    SLOW_DEBUG_DO(
-      // checks that bins between size and orig_size are all satisfied
-      uint32_t* bins = holder.begin_bin(v);
-      uint32_t* bins_end2 = bins+holder.size_bin(v);
-      uint32_t* bins_end3 = bins+holder.orig_size_bin(v);
-      while (bins_end2 != bins_end3) {
-        const uint32_t v2 = *bins_end2;
-        if (is_unknown(v2)) {
-          cerr << "ERROR: bin clause var: " << v2 << " unknown, but we thought it's set (and in the bin, true)!" << endl;
-          release_assert(false);
-        }
-        bins_end2++;
-      }
-      if (reset) assert(holder.size_bin(v) == holder.orig_size_bin(v));
-    );
-
     // Stopping at the super comp's bin count is fine with BCE too: nothing blocked when the
     // super comp was analysed can be unblocked while we are inside it. SLOW_DEBUG traverses
     // all bins so the assert below checks exactly that.
@@ -368,34 +353,16 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
 #endif
     work++;
     if (all_bins || sup_comp_bin_cls != archetype.num_bin_cls) {
-      // we have not seen all binary clauses
-      // traverse binary clauses
-      work += holder.size_bin(v);
-      uint32_t* bins = holder.begin_bin(v);
-      uint32_t const* bins_end = bins + holder.size_bin(v);
-      uint32_t bin_i = 0;
-      while(bins != bins_end) {
-        uint32_t const v2 = *(bins++);
-        const uint32_t this_i = bin_i++;
-        // v2 must be true or unknown, because if it's false, this variable would be TRUE, and that' not the case
-        // assigned vars are never marked unvisited-in-sup-comp, so manage_occ_of()
-        // is a no-op for them
-        if (is_unknown(v2)) {
-          if (bce_st && !bin_pair_alive(v, this_i)) continue;
-          manage_occ_of(v2);
-          archetype.num_bin_cls++;
-          bump_freq_score(v2);
-          bump_freq_score(v);
-        } else {
-          /* if (update) { */
-          /*   // it's satisfied */
-          /*   bins--; */
-          /*   bins_end--; */
-          /*   std::swap(*bins, *bins_end); */
-          /*   holder.size_bin(v)--; */
-          /*   analyze_verb(verb_debug("analyze remove bin, var: "<< *bins_end)); */
-          /* } */
-        }
+      const uint32_t* bins = holder.begin_bin(v);
+      const uint32_t count = holder.size_bin(v);
+      work += count;
+      for (uint32_t j = 0; j < count; ++j) {
+        const uint32_t v2 = bins[j];
+        if (!is_unknown(v2) || (bce_st && !bin_pair_alive(v, j))) continue;
+        manage_occ_of(v2);
+        archetype.num_bin_cls++;
+        bump_freq_score(v2);
+        bump_freq_score(v);
       }
     }
     SLOW_DEBUG_DO(assert(archetype.num_bin_cls <= sup_comp_bin_cls));
@@ -407,34 +374,18 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
 
 #ifdef SLOW_DEBUG
     {
-      // checks that longs between size and orig_size are all satisfied
-      /* cout << "holder.size_long(v): " << holder.size_long(v) << endl; */
-      /* cout << "holder.orig_size_long(v): " << holder.orig_size_long(v) << endl; */
-      ClData* longs = holder.begin_long(v);
-      ClData* longs_end2 = longs+holder.size_long(v);
-      ClData* longs_end3 = longs+holder.orig_size_long(v);
-      while (longs_end2 != longs_end3) {
-        const ClData& d = *longs_end2;
-        const Lit* start = long_clauses_data.data()+d.off;
+      // Inactive occurrences must be satisfied. For ternaries, d.off
+      // encodes a literal rather than an offset in the long clause pool.
+      const ClData* longs = holder.begin_long(v);
+      for (uint32_t j = holder.size_long(v); j < holder.orig_size_long(v); ++j) {
+        const auto& d = longs[j];
         if (d.id < max_tri_clid) {
-          const Lit l1 = d.get_lit1();
-          const Lit l2 = d.get_lit2();
-          assert(is_true(l1) || is_true(l2));
+          assert(is_true(d.get_lit1()) || is_true(d.get_lit2()));
         } else {
-          bool sat = false;
-          for (auto it_l = start; *it_l != SENTINEL_LIT; it_l++) {
-            if (is_true(*it_l)) sat = true;
-          }
-          if (!sat) {
-            cout << "long clause id: " << d.id << " not satisfied: ";
-            for (auto it_l = start; *it_l != SENTINEL_LIT; it_l++) {
-              cout << *it_l << " ";
-            }
-            cout << endl;
-            assert(sat);
-          }
+          const Lit* lit = long_clauses_data.data() + d.off;
+          while (*lit != SENTINEL_LIT && !is_true(*lit)) ++lit;
+          assert(*lit != SENTINEL_LIT);
         }
-        longs_end2++;
       }
     }
 #endif
@@ -443,56 +394,40 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
     work += holder.size_long(v);
     while (longs != longs_end) {
       SLOW_DEBUG_DO(assert(archetype.num_long_cls <= sup_comp_long_cls));
-      ClData& d = *longs;
-      longs++;
-      if (bce_st && (bce_st[d.id] & BCE::BLOCKED)) continue;
-      bool sat = false;
+      const ClData& d = *longs;
+      if ((bce_st && (bce_st[d.id] & BCE::BLOCKED)) ||
+          !archetype.clause_unvisited_in_sup_comp(d.id)) {
+        ++longs;
+        continue;
+      }
+
+      bool sat;
       if (d.id < max_tri_clid) {
-        // traverse ternary clauses
-        if (archetype.clause_unvisited_in_sup_comp(d.id)) {
-          const Lit l1 = d.get_lit1();
-          const Lit l2 = d.get_lit2();
-          if (is_true(l1) || is_true(l2)) {
-            archetype.set_cl_clear(d.id);
-            sat = true;
-            goto end_sat;
-          }
+        const Lit l1 = d.get_lit1(), l2 = d.get_lit2();
+        sat = is_true(l1) || is_true(l2);
+        if (!sat) {
           bump_freq_score(v);
           manage_occ_and_score_of(l1);
           manage_occ_and_score_of(l2);
-          archetype.set_clause_visited(d.id);
-        } else continue;
+        }
       } else {
-        if (archetype.clause_unvisited_in_sup_comp(d.id)) {
-          if (is_true(d.blk_lit)) {
-            archetype.set_cl_clear(d.id);
-            sat = true;
-            goto end_sat;
-          }
-          const Lit* start = long_clauses_data.data()+d.off;
-          sat = search_clause(d, start);
-          if (sat) goto end_sat;
-        } else continue;
+        sat = is_true(d.blk_lit) || search_clause(d);
       }
-      if (!sat) archetype.num_long_cls++;
-      continue;
 
-end_sat:;
-      if (update) {
-        longs--;
-        longs_end--;
-        analyze_verb(
-          const ClData& d2 = *longs;
-          cout << "analyze remove SAT clause id: " << d2.id << " cl:";
-          for (auto it_l = long_clauses_data.data()+d2.off; *it_l != SENTINEL_LIT; it_l++) {
-            cout << *it_l << " ";
-          } cout << endl);
-        std::swap(*longs, *longs_end);
-        holder.size_long(v)--;
+      if (!sat) {
+        archetype.set_clause_visited(d.id);
+        archetype.num_long_cls++;
+      } else {
+        archetype.set_cl_clear(d.id);
+        if (update) {
+          analyze_verb(cout << "analyze remove SAT clause id: " << d.id << endl);
+          std::swap(*longs, *--longs_end);
+          holder.size_long(v)--;
+          continue; // inspect the occurrence swapped into this position
+        }
       }
+      ++longs;
     }
-    /* cout << "AFTER holder.size_long(v): " << holder.size_long(v) << endl; */
-    /* cout << "AFTER holder.orig_size_long(v): " << holder.orig_size_long(v) << endl; */
   }
   stats.work_ana += work;
   debug_print(COLWHT "-> Went through all bin/tri/long and now comp_vars is "
@@ -506,6 +441,5 @@ CompAnalyzer::CompAnalyzer(
       stats(_counter->get_stats()),
       values(lit_values),
       conf(_counter->get_conf()),
-      indep_support_end(_counter->get_indep_support_end()),
       counter(_counter)
 {}

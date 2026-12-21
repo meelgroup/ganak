@@ -37,6 +37,7 @@ THE SOFTWARE.
 // there the result is pinned by an event of the current group.
 
 #include <cstdint>
+#include <span>
 #include <vector>
 #include "lit.hpp"
 #include "containers.hpp"
@@ -62,16 +63,18 @@ public:
   static constexpr uint8_t INACT = 1;
   static constexpr uint8_t BLOCKED = 2;
 
+  // These views are borrowed only during init. Keep clause IDs in the
+  // occurrence lists and candidate triples, never pointers to the input.
+  using Clauses = std::vector<std::span<const Lit>>;
   // cls[id] for id in [1, cls.size()), cls[0] unused. Ids >= first_bin are binary
   // clauses, and bin_pair[id-first_bin] is the analyzer's var-pair id of that clause.
   void init(const LiteralIndexedVector<TriValue>* vals, uint32_t nvars, uint32_t blk_var_start,
-      const std::vector<std::vector<Lit>>& cls, uint32_t first_bin,
+      const Clauses& cls, uint32_t first_bin,
       const std::vector<uint32_t>& bin_pair, uint32_t num_pairs,
       uint64_t occ_prod_lim, uint64_t cand_lim);
 
   const uint8_t* state() const { return st.data(); }
   const uint32_t* pair_blocked_data() const { return pair_blocked.data(); }
-  bool is_blocked(uint32_t id) const { return st[id] & BLOCKED; }
 
   void note_unset(uint32_t v) {
     if (proc_grp[v] != NONE && proc_grp[v] < min_grp) min_grp = proc_grp[v];
@@ -82,7 +85,6 @@ public:
 
   const BCEStats& get_stats() const { return stats; }
   bool useless() const { return tri.empty(); }
-  uint32_t num_blocked_now() const { return cur_blocked; }
 
 private:
   enum EvKind : uint8_t { EV_PROC, EV_SAT, EV_BLOCK, EV_RECHECK };
@@ -108,8 +110,6 @@ private:
 
   const LiteralIndexedVector<TriValue>* vals = nullptr;
   uint32_t first_bin = 0;
-  std::vector<uint32_t> cl_off;    // lits of clause id: lits[cl_off[id] .. cl_off[id+1])
-  std::vector<Lit> lits;
   std::vector<uint32_t> occ_off;   // by lit raw
   std::vector<uint32_t> occ;
   std::vector<uint8_t> st;
@@ -131,7 +131,6 @@ private:
   std::vector<uint32_t> q;
   std::vector<uint32_t> to_recheck;
   std::vector<uint32_t> tmp_recheck;
-  uint32_t cur_blocked = 0;
   BCEStats stats;
 };
 

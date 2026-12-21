@@ -64,14 +64,16 @@ before-all = """
 set -e
 yum install -y epel-release && yum install -y ccache curl gcc-c++ mpfr-devel
 GMP_VER=6.3.0
+# Tuning for the runner's CPU (-march=native, ADX assembly) makes the wheel crash on other CPUs
+if [ "$(uname -m)" = x86_64 ]; then GMP_FAT=--enable-fat; FLINT_ASM=--disable-assembly; else GMP_FAT=; FLINT_ASM=; fi
 curl -fL -o gmp-${GMP_VER}.tar.xz https://gmplib.org/download/gmp/gmp-${GMP_VER}.tar.xz || \
   curl -fL -o gmp-${GMP_VER}.tar.xz https://ftp.gnu.org/gnu/gmp/gmp-${GMP_VER}.tar.xz
 tar xf gmp-${GMP_VER}.tar.xz
-cd gmp-${GMP_VER} && ./configure --prefix=/usr --enable-cxx --disable-static && make -j$(nproc) && make install && cd ..
+cd gmp-${GMP_VER} && ./configure --prefix=/usr --enable-cxx --disable-static $GMP_FAT && make -j$(nproc) && make install && cd ..
 FLINT_VER=3.1.2
 curl -fL -o flint-${FLINT_VER}.tar.gz https://github.com/flintlib/flint/releases/download/v${FLINT_VER}/flint-${FLINT_VER}.tar.gz
 tar xf flint-${FLINT_VER}.tar.gz
-cd flint-${FLINT_VER} && ./configure --prefix=/usr --disable-static --with-gmp=/usr --with-mpfr=/usr && make -j$(nproc) && make install && cd ..
+cd flint-${FLINT_VER} && ./configure --prefix=/usr --disable-static --with-gmp=/usr --with-mpfr=/usr --disable-arch $FLINT_ASM && make -j$(nproc) && make install && cd ..
 ldconfig
 """
 # CCACHE_DIR must be under /project so the host-side actions/cache step can reach it.

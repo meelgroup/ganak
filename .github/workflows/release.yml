@@ -102,6 +102,9 @@ jobs:
         cd flint-3.2.0-rc1
         if [ "$RUNNER_OS" = macOS ]; then
           ./configure --enable-static --enable-shared --with-gmp=$(brew --prefix gmp) --with-mpfr=$(brew --prefix mpfr)
+        elif [ "$(uname -m)" = x86_64 ]; then
+          # A generic host: otherwise configure tunes for the runner's CPU (-march=znver4), and the binary crashes elsewhere
+          ./configure --enable-static --enable-shared --build=x86_64-pc-linux-gnu --host=x86_64-pc-linux-gnu
         else
           ./configure --enable-static --enable-shared
         fi

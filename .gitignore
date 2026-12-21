@@ -44,6 +44,7 @@ fuzz-color-out/
 fuzz-sweep-out/
 /build-*
 fuzz-placement-out/
+fuzz-structure-out/
 /CaraSolver
 /Hydra
 /cudd

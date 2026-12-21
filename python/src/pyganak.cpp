@@ -28,6 +28,9 @@ THE SOFTWARE.
 #include <cryptominisat5/solvertypesmini.h>
 #include <mpfr.h>
 
+#include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <vector>
 #include <set>
 #include <string>
@@ -38,8 +41,12 @@ THE SOFTWARE.
 #define PYGANAK_VERSION "1.1.0"
 #endif
 
+// Highest variable CryptoMiniSat can represent, same limit as the DIMACS parser's
+static constexpr uint32_t MAX_VAR = 1U << 28;
+static constexpr unsigned long MAX_PREC = 1000000;
+
 // -------------------------------------------------------------------------
-// Internal state stored per Counter object
+// State and methods shared by Counter and WeightedCounter
 // -------------------------------------------------------------------------
 struct CounterState {
     int verbose = 0;
@@ -51,58 +58,69 @@ struct CounterState {
     bool counted = false;  // count() may only be called once
 };
 
-typedef struct {
+struct WCounterState : CounterState {
+    mpfr_prec_t prec = 128;
+    std::vector<std::pair<CMSat::Lit, double>> weights;
+};
+
+template<class State>
+struct PyCounter {
     PyObject_HEAD
-    CounterState* state;
-} Counter;
+    State* state;
+};
+using Counter = PyCounter<CounterState>;
+using WCounter = PyCounter<WCounterState>;
 
-// -------------------------------------------------------------------------
-// Helpers
-// -------------------------------------------------------------------------
-
-// Convert a Python integer literal value (signed, 1-indexed) to CMSat::Lit.
-// Returns false and sets a Python exception on error.
-static bool lit_from_py_long(PyObject* item, CMSat::Lit& out_lit, uint32_t& max_var) {
-    long val = PyLong_AsLong(item);
-    if (val == -1L && PyErr_Occurred()) return false;
-    if (val == 0) {
-        PyErr_SetString(PyExc_ValueError, "Clause contains 0; literals must be nonzero integers");
+// Signed, 1-indexed Python integer -> CMSat::Lit. Sets a Python exception on error.
+static bool lit_from_py(PyObject* item, CMSat::Lit& lit) {
+    // Python < 3.10 would also truncate floats via __int__
+    PyObject* index = PyNumber_Index(item);
+    if (!index) return false;
+    int overflow = 0;
+    const long long val = PyLong_AsLongLongAndOverflow(index, &overflow);
+    Py_DECREF(index);
+    if (val == -1 && PyErr_Occurred()) return false;
+    if (overflow || val > (long long)MAX_VAR || val < -(long long)MAX_VAR) {
+        PyErr_Format(PyExc_OverflowError, "Variable too large: %R, the maximum is %u", item, MAX_VAR);
         return false;
     }
-    uint32_t var = (uint32_t)((val < 0) ? -val : val) - 1;  // convert to 0-indexed
-    bool sign = (val < 0);                                    // true = negative literal
-    out_lit = CMSat::Lit(var, sign);
-    if (var + 1 > max_var) max_var = var + 1;
+    if (val == 0) {
+        PyErr_SetString(PyExc_ValueError, "Literals and variables must be nonzero integers");
+        return false;
+    }
+    lit = CMSat::Lit((uint32_t)(val < 0 ? -val : val) - 1, val < 0);
     return true;
 }
 
-// Parse an iterable of signed integers into a vector of CMSat::Lit.
-static bool parse_clause(PyObject* clause_obj,
-                          std::vector<CMSat::Lit>& lits,
-                          uint32_t& max_var) {
-    PyObject* iter = PyObject_GetIter(clause_obj);
+// Calls f(item) for each item, until it returns false
+template<class F>
+static bool for_each(PyObject* iterable, F f) {
+    PyObject* iter = PyObject_GetIter(iterable);
     if (!iter) return false;
-
-    PyObject* item;
-    while ((item = PyIter_Next(iter)) != nullptr) {
-        CMSat::Lit lit;
-        bool ok = lit_from_py_long(item, lit, max_var);
+    while (PyObject* item = PyIter_Next(iter)) {
+        const bool ok = f(item);
         Py_DECREF(item);
         if (!ok) { Py_DECREF(iter); return false; }
-        lits.push_back(lit);
     }
     Py_DECREF(iter);
     return !PyErr_Occurred();
 }
 
-// -------------------------------------------------------------------------
-// Counter.__new__ / __init__ / __dealloc__
-// -------------------------------------------------------------------------
+static bool parse_clause(PyObject* obj, std::vector<CMSat::Lit>& lits, uint32_t& max_var) {
+    return for_each(obj, [&](PyObject* item) {
+        CMSat::Lit lit;
+        if (!lit_from_py(item, lit)) return false;
+        lits.push_back(lit);
+        max_var = std::max(max_var, lit.var() + 1);
+        return true;
+    });
+}
 
-static PyObject* Counter_new(PyTypeObject* type, PyObject* /*args*/, PyObject* /*kwds*/) {
-    Counter* self = (Counter*)type->tp_alloc(type, 0);
+template<class State>
+static PyObject* counter_new(PyTypeObject* type, PyObject* /*args*/, PyObject* /*kwds*/) {
+    auto* self = (PyCounter<State>*)type->tp_alloc(type, 0);
     if (self) {
-        self->state = new (std::nothrow) CounterState();
+        self->state = new (std::nothrow) State();
         if (!self->state) {
             Py_DECREF(self);
             return PyErr_NoMemory();
@@ -111,127 +129,104 @@ static PyObject* Counter_new(PyTypeObject* type, PyObject* /*args*/, PyObject* /
     return (PyObject*)self;
 }
 
-static int Counter_init(Counter* self, PyObject* args, PyObject* kwds) {
-    static const char* kwlist[] = {"verbose", "seed", nullptr};
-    int verbose = 0;
-    unsigned long long seed = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iK",
-                                      const_cast<char**>(kwlist),
-                                      &verbose, &seed))
-        return -1;
-    self->state->verbose = verbose;
-    self->state->seed = (uint64_t)seed;
-    return 0;
-}
-
-static void Counter_dealloc(Counter* self) {
+template<class State>
+static void counter_dealloc(PyCounter<State>* self) {
     delete self->state;
     self->state = nullptr;
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
-// -------------------------------------------------------------------------
-// Counter.add_clause(clause)
-// -------------------------------------------------------------------------
+// The methods below change the state only once all of the input was accepted
 
-static PyObject* Counter_add_clause(Counter* self, PyObject* args) {
-    PyObject* clause_obj = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &clause_obj)) return nullptr;
-
+template<class State>
+static PyObject* counter_add_clause(PyCounter<State>* self, PyObject* clause) {
     std::vector<CMSat::Lit> lits;
-    if (!parse_clause(clause_obj, lits, self->state->max_var)) return nullptr;
-
+    uint32_t max_var = self->state->max_var;
+    if (!parse_clause(clause, lits, max_var)) return nullptr;
     self->state->clauses.push_back(std::move(lits));
+    self->state->max_var = std::max(self->state->max_var, max_var);
     Py_RETURN_NONE;
 }
 
-// -------------------------------------------------------------------------
-// Counter.add_clauses(clauses)   -- iterable of clauses
-// -------------------------------------------------------------------------
-
-static PyObject* Counter_add_clauses(Counter* self, PyObject* args) {
-    PyObject* clauses_obj = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &clauses_obj)) return nullptr;
-
-    PyObject* outer_iter = PyObject_GetIter(clauses_obj);
-    if (!outer_iter) return nullptr;
-
-    PyObject* clause_obj;
-    while ((clause_obj = PyIter_Next(outer_iter)) != nullptr) {
-        std::vector<CMSat::Lit> lits;
-        bool ok = parse_clause(clause_obj, lits, self->state->max_var);
-        Py_DECREF(clause_obj);
-        if (!ok) { Py_DECREF(outer_iter); return nullptr; }
-        self->state->clauses.push_back(std::move(lits));
-    }
-    Py_DECREF(outer_iter);
-    if (PyErr_Occurred()) return nullptr;
+template<class State>
+static PyObject* counter_add_clauses(PyCounter<State>* self, PyObject* clauses) {
+    std::vector<std::vector<CMSat::Lit>> cls;
+    uint32_t max_var = self->state->max_var;
+    if (!for_each(clauses, [&](PyObject* clause) {
+            cls.emplace_back();
+            return parse_clause(clause, cls.back(), max_var);
+        })) return nullptr;
+    auto& to = self->state->clauses;
+    to.insert(to.end(), std::make_move_iterator(cls.begin()), std::make_move_iterator(cls.end()));
+    self->state->max_var = std::max(self->state->max_var, max_var);
     Py_RETURN_NONE;
 }
 
-// -------------------------------------------------------------------------
-// Counter.set_sampling_set(vars)
-// vars: iterable of 1-indexed variable numbers
-// -------------------------------------------------------------------------
-
-static PyObject* Counter_set_sampling_set(Counter* self, PyObject* args) {
-    PyObject* vars_obj = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &vars_obj)) return nullptr;
-
-    PyObject* iter = PyObject_GetIter(vars_obj);
-    if (!iter) return nullptr;
-
+template<class State>
+static PyObject* counter_set_sampling_set(PyCounter<State>* self, PyObject* vars) {
     std::vector<uint32_t> sampl;
-    PyObject* item;
-    while ((item = PyIter_Next(iter)) != nullptr) {
-        long v = PyLong_AsLong(item);
-        Py_DECREF(item);
-        if (v == -1L && PyErr_Occurred()) { Py_DECREF(iter); return nullptr; }
-        if (v <= 0) {
-            PyErr_SetString(PyExc_ValueError, "Sampling set variables must be positive integers (1-indexed)");
-            Py_DECREF(iter);
-            return nullptr;
-        }
-        uint32_t var0 = (uint32_t)v - 1;   // 0-indexed
-        sampl.push_back(var0);
-        if (var0 + 1 > self->state->max_var) self->state->max_var = var0 + 1;
-    }
-    Py_DECREF(iter);
-    if (PyErr_Occurred()) return nullptr;
-
+    uint32_t max_var = self->state->max_var;
+    if (!for_each(vars, [&](PyObject* item) {
+            CMSat::Lit lit;
+            if (!lit_from_py(item, lit)) return false;
+            if (lit.sign()) {
+                PyErr_SetString(PyExc_ValueError, "Sampling set variables must be positive integers (1-indexed)");
+                return false;
+            }
+            sampl.push_back(lit.var());
+            max_var = std::max(max_var, lit.var() + 1);
+            return true;
+        })) return nullptr;
     self->state->sampling_set = std::move(sampl);
     self->state->sampling_set_given = true;
+    self->state->max_var = std::max(self->state->max_var, max_var);
     Py_RETURN_NONE;
 }
 
-// -------------------------------------------------------------------------
-// Counter.count()
-// Returns a Python int (exact model count).
-// Arjun preprocessing is run automatically.
-// -------------------------------------------------------------------------
+template<class State>
+static PyObject* counter_new_vars(PyCounter<State>* self, PyObject* arg) {
+    const unsigned long n = PyLong_AsUnsignedLong(arg);
+    if (PyErr_Occurred()) return nullptr;
+    if (n > MAX_VAR - self->state->max_var) {
+        PyErr_Format(PyExc_OverflowError, "new_vars: too many variables, the maximum is %u", MAX_VAR);
+        return nullptr;
+    }
+    self->state->max_var += (uint32_t)n;
+    Py_RETURN_NONE;
+}
 
-// Worker: runs entirely outside the GIL.  Returns the count or throws.
-static std::unique_ptr<CMSat::Field> do_count(
-        int verbose, uint64_t seed, uint32_t max_var,
-        const std::vector<std::vector<CMSat::Lit>>& clauses,
-        const std::vector<uint32_t>& sampl_set, bool ss_given)
+template<class State>
+static PyObject* counter_nof_vars(PyCounter<State>* self, PyObject*) {
+    return PyLong_FromUnsignedLong(self->state->max_var);
+}
+
+template<class State>
+static PyObject* counter_nof_clauses(PyCounter<State>* self, PyObject*) {
+    return PyLong_FromSize_t(self->state->clauses.size());
+}
+
+// Runs without the GIL
+static std::unique_ptr<CMSat::Field> do_count(const CounterState& st,
+        std::unique_ptr<CMSat::FieldGen> fg,
+        const std::vector<std::pair<CMSat::Lit, std::unique_ptr<CMSat::Field>>>& weights)
 {
-    std::unique_ptr<CMSat::FieldGen> fg = std::make_unique<ArjunNS::FGenMpz>();
-
-    // Trivial case: no variables → 1 satisfying assignment (empty assignment).
-    if (max_var == 0) return fg->one();
+    // Without variables, the only possible clause is the empty one
+    if (st.max_var == 0) return st.clauses.empty() ? fg->one() : fg->zero();
 
     ArjunNS::SimplifiedCNF cnf(fg);
-    cnf.new_vars(max_var);
-    for (const auto& cl : clauses) cnf.add_clause(cl);
+    cnf.new_vars(st.max_var);
+    for (const auto& cl : st.clauses) cnf.add_clause(cl);
 
-    if (ss_given) {
-        cnf.set_sampl_vars(sampl_set);
-    } else {
-        std::vector<uint32_t> all_vars;
-        all_vars.reserve(max_var);
-        for (uint32_t i = 0; i < max_var; i++) all_vars.push_back(i);
-        cnf.set_sampl_vars(all_vars);
+    std::set<uint32_t> sampl(st.sampling_set.begin(), st.sampling_set.end());
+    if (!st.sampling_set_given)
+        for (uint32_t i = 0; i < st.max_var; i++) sampl.insert(sampl.end(), i);
+    cnf.set_sampl_vars(sampl);
+
+    if (!weights.empty()) {
+        cnf.set_weighted(true);
+        // Arjun calls exit() on a weight outside of the sampling set. The ganak binary ignores them too
+        for (const auto& [lit, w] : weights)
+            if (sampl.count(lit.var())) cnf.set_lit_weight(lit, w);
     }
 
     ArjunNS::Arjun arjun;
@@ -243,43 +238,51 @@ static std::unique_ptr<CMSat::Field> do_count(
     arjun.standalone_elim_to_file(cnf, etof_conf, simp_conf, iconf);
 
     GanakInt::CounterConfiguration conf;
-    conf.verb = verbose;
-    conf.seed = seed;
+    conf.verb = st.verbose;
+    conf.seed = st.seed;
     Ganak counter(conf, fg);
     setup_ganak(cnf, counter);
 
-    const auto& mw = cnf.get_multiplier_weight();
-    auto cnt = mw->dup();
-    if (!mw->is_zero()) {
-        *cnt *= *counter.count();
-    }
+    auto cnt = cnf.get_multiplier_weight()->dup();
+    if (!cnt->is_zero()) *cnt *= *counter.count();
     return cnt;
 }
 
-static PyObject* Counter_count(Counter* self, PyObject*) {
+static std::unique_ptr<CMSat::Field> do_count(const CounterState& st) {
+    return do_count(st, std::make_unique<ArjunNS::FGenMpz>(), {});
+}
+
+static std::unique_ptr<CMSat::Field> do_count(const WCounterState& st) {
+    std::vector<std::pair<CMSat::Lit, std::unique_ptr<CMSat::Field>>> weights;
+    for (const auto& [lit, w] : st.weights)
+        weights.emplace_back(lit, std::make_unique<ArjunNS::FMpfr>(w, st.prec));
+    return do_count(st, std::make_unique<ArjunNS::FGenMpfr>(st.prec), weights);
+}
+
+static PyObject* to_py(const CounterState&, const CMSat::Field& cnt) {
+    const std::string s = static_cast<const ArjunNS::FMpz&>(cnt).val.get_str(16);
+    return PyLong_FromString(s.c_str(), nullptr, 16);
+}
+
+static PyObject* to_py(const WCounterState&, const CMSat::Field& cnt) {
+    return PyFloat_FromDouble(mpfr_get_d(static_cast<const ArjunNS::FMpfr&>(cnt).val, MPFR_RNDN));
+}
+
+template<class State>
+static PyObject* counter_count(PyCounter<State>* self, PyObject*) {
     if (self->state->counted) {
-        PyErr_SetString(PyExc_RuntimeError, "count() may only be called once per Counter instance");
+        PyErr_SetString(PyExc_RuntimeError, "count() may only be called once per instance");
         return nullptr;
     }
     self->state->counted = true;
 
-    // Snapshot all state with GIL held, then release GIL for the slow work.
-    const int      verbose  = self->state->verbose;
-    const uint64_t seed     = self->state->seed;
-    const uint32_t max_var  = self->state->max_var;
-    const bool     ss_given = self->state->sampling_set_given;
-    auto clauses_copy   = self->state->clauses;
-    auto sampl_set_copy = self->state->sampling_set;
-
-    std::unique_ptr<CMSat::Field> result_field;
+    // Other Python threads may change self->state while the GIL is released
+    const State st = *self->state;
+    std::unique_ptr<CMSat::Field> result;
     std::string error_msg;
-    bool success = false;
-
     Py_BEGIN_ALLOW_THREADS
     try {
-        result_field = do_count(verbose, seed, max_var,
-                                clauses_copy, sampl_set_copy, ss_given);
-        success = true;
+        result = do_count(st);
     } catch (const std::exception& e) {
         error_msg = e.what();
     } catch (...) {
@@ -287,47 +290,29 @@ static PyObject* Counter_count(Counter* self, PyObject*) {
     }
     Py_END_ALLOW_THREADS
 
-    if (!success) {
+    if (!result) {
         PyErr_SetString(PyExc_RuntimeError, error_msg.c_str());
         return nullptr;
     }
-
-    auto& mpz_result = static_cast<ArjunNS::FMpz&>(*result_field);
-    std::string s = mpz_result.val.get_str(10);
-    return PyLong_FromString(s.c_str(), nullptr, 10);
+    return to_py(st, *result);
 }
 
 // -------------------------------------------------------------------------
-// Counter.new_vars(n)  -- declare n additional variables
-// (Useful to force the variable count without adding clauses.)
+// Counter
 // -------------------------------------------------------------------------
 
-static PyObject* Counter_new_vars(Counter* self, PyObject* args) {
-    unsigned int n = 0;
-    if (!PyArg_ParseTuple(args, "I", &n)) return nullptr;
-    uint32_t new_max = self->state->max_var + n;
-    if (new_max < self->state->max_var) {
-        PyErr_SetString(PyExc_OverflowError, "new_vars: variable count overflow");
-        return nullptr;
-    }
-    self->state->max_var = new_max;
-    Py_RETURN_NONE;
-}
-
-// -------------------------------------------------------------------------
-// Counter.nof_vars()  -- number of variables declared so far
-// -------------------------------------------------------------------------
-
-static PyObject* Counter_nof_vars(Counter* self, PyObject*) {
-    return PyLong_FromUnsignedLong((unsigned long)self->state->max_var);
-}
-
-// -------------------------------------------------------------------------
-// Counter.nof_clauses()
-// -------------------------------------------------------------------------
-
-static PyObject* Counter_nof_clauses(Counter* self, PyObject*) {
-    return PyLong_FromSize_t(self->state->clauses.size());
+static int Counter_init(Counter* self, PyObject* args, PyObject* kwds) {
+    static const char* kwlist[] = {"verbose", "seed", nullptr};
+    int verbose = 0;
+    unsigned long long seed = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iK",
+                                      const_cast<char**>(kwlist),
+                                      &verbose, &seed))
+        return -1;
+    *self->state = CounterState();
+    self->state->verbose = verbose;
+    self->state->seed = (uint64_t)seed;
+    return 0;
 }
 
 // -------------------------------------------------------------------------
@@ -335,7 +320,7 @@ static PyObject* Counter_nof_clauses(Counter* self, PyObject*) {
 // -------------------------------------------------------------------------
 
 static PyMethodDef counter_methods[] = {
-    {"add_clause",       (PyCFunction)Counter_add_clause,       METH_VARARGS,
+    {"add_clause",       (PyCFunction)counter_add_clause<CounterState>, METH_O,
      "add_clause(clause)\n\n"
      "Add a clause. *clause* is an iterable of nonzero signed integers;\n"
      "positive integers represent positive literals, negative integers\n"
@@ -343,12 +328,12 @@ static PyMethodDef counter_methods[] = {
      "Example::\n\n"
      "    c.add_clause([1, -2, 3])   # x1 OR NOT x2 OR x3\n"},
 
-    {"add_clauses",      (PyCFunction)Counter_add_clauses,      METH_VARARGS,
+    {"add_clauses",      (PyCFunction)counter_add_clauses<CounterState>, METH_O,
      "add_clauses(clauses)\n\n"
      "Add multiple clauses at once. *clauses* is an iterable of clauses,\n"
      "where each clause is an iterable of nonzero signed integers.\n"},
 
-    {"set_sampling_set", (PyCFunction)Counter_set_sampling_set, METH_VARARGS,
+    {"set_sampling_set", (PyCFunction)counter_set_sampling_set<CounterState>, METH_O,
      "set_sampling_set(vars)\n\n"
      "Set the *sampling set* (also called the independent support).\n"
      "*vars* is an iterable of positive integers (1-based variable indices).\n"
@@ -359,7 +344,7 @@ static PyMethodDef counter_methods[] = {
      "If any variable index in *vars* exceeds the current variable count,\n"
      "the variable universe is extended automatically to accommodate it.\n"},
 
-    {"count",            (PyCFunction)Counter_count,            METH_NOARGS,
+    {"count",            (PyCFunction)counter_count<CounterState>, METH_NOARGS,
      "count() -> int\n\n"
      "Run Arjun preprocessing followed by the Ganak model counter and\n"
      "return the exact model count as a Python integer.\n\n"
@@ -367,16 +352,16 @@ static PyMethodDef counter_methods[] = {
      "a second time raises RuntimeError.  To count a modified formula,\n"
      "create a new Counter and add the desired clauses to it.\n"},
 
-    {"new_vars",         (PyCFunction)Counter_new_vars,         METH_VARARGS,
+    {"new_vars",         (PyCFunction)counter_new_vars<CounterState>, METH_O,
      "new_vars(n)\n\n"
      "Declare *n* new variables.  Equivalent to extending the variable\n"
      "universe without adding any clauses.  Useful when you want to count\n"
      "over a known number of variables without adding tautological clauses.\n"},
 
-    {"nof_vars",         (PyCFunction)Counter_nof_vars,         METH_NOARGS,
+    {"nof_vars",         (PyCFunction)counter_nof_vars<CounterState>, METH_NOARGS,
      "nof_vars() -> int\n\nReturn the number of variables seen so far.\n"},
 
-    {"nof_clauses",      (PyCFunction)Counter_nof_clauses,      METH_NOARGS,
+    {"nof_clauses",      (PyCFunction)counter_nof_clauses<CounterState>, METH_NOARGS,
      "nof_clauses() -> int\n\nReturn the number of clauses added so far.\n"},
 
     {nullptr, nullptr, 0, nullptr}
@@ -391,7 +376,7 @@ static PyTypeObject counter_type = {
     "pyganak.Counter",                           /* tp_name */
     sizeof(Counter),                             /* tp_basicsize */
     0,                                           /* tp_itemsize */
-    (destructor)Counter_dealloc,                 /* tp_dealloc */
+    (destructor)counter_dealloc<CounterState>,                 /* tp_dealloc */
     0,                                           /* tp_vectorcall_offset */
     nullptr,                                     /* tp_getattr */
     nullptr,                                     /* tp_setattr */
@@ -432,7 +417,7 @@ static PyTypeObject counter_type = {
     0,                                           /* tp_dictoffset */
     (initproc)Counter_init,                      /* tp_init */
     nullptr,                                     /* tp_alloc */
-    Counter_new,                                 /* tp_new */
+    counter_new<CounterState>, /* tp_new */
 };
 
 // =========================================================================
@@ -440,89 +425,6 @@ static PyTypeObject counter_type = {
 // Accepts weights as Python floats (doubles); uses MPFR internally.
 // count() returns a Python float (the MPFR result converted to double).
 // =========================================================================
-
-struct WCounterState {
-    int verbose = 0;
-    uint64_t seed = 0;
-    uint32_t max_var = 0;
-    mpfr_prec_t prec = 128;   // default 128-bit precision
-    std::vector<std::vector<CMSat::Lit>> clauses;
-    std::vector<uint32_t> sampling_set;
-    bool sampling_set_given = false;
-    std::vector<std::pair<CMSat::Lit, double>> weights;
-    bool counted = false;
-};
-
-typedef struct {
-    PyObject_HEAD
-    WCounterState* state;
-} WCounter;
-
-// -------------------------------------------------------------------------
-// WeightedCounter helpers (reuse parse_clause / lit_from_py_long above)
-// -------------------------------------------------------------------------
-
-static std::unique_ptr<CMSat::Field> do_count_weighted(
-    int verbose, uint64_t seed, uint32_t max_var, mpfr_prec_t prec,
-    const std::vector<std::vector<CMSat::Lit>>& clauses,
-    const std::vector<uint32_t>& sampl_set, bool ss_given,
-    const std::vector<std::pair<CMSat::Lit, double>>& weights)
-{
-    std::unique_ptr<CMSat::FieldGen> fg = std::make_unique<ArjunNS::FGenMpfr>(prec);
-
-    if (max_var == 0) return fg->one();
-
-    ArjunNS::SimplifiedCNF cnf(fg);
-    cnf.new_vars(max_var);
-    for (const auto& cl : clauses) cnf.add_clause(cl);
-
-    if (!weights.empty()) {
-        cnf.set_weighted(true);
-        for (const auto& [lit, w] : weights)
-            cnf.set_lit_weight(lit, ArjunNS::FMpfr(w, prec));
-    }
-
-    if (ss_given) {
-        cnf.set_sampl_vars(sampl_set);
-    } else {
-        std::vector<uint32_t> all_vars;
-        all_vars.reserve(max_var);
-        for (uint32_t i = 0; i < max_var; i++) all_vars.push_back(i);
-        cnf.set_sampl_vars(all_vars);
-    }
-
-    ArjunNS::Arjun arjun;
-    arjun.set_verb(0);
-    ArjunNS::Arjun::ElimToFileConf etof_conf;
-    ArjunNS::SimpConf simp_conf;
-    ArjunNS::Arjun::InterpConf iconf;
-    arjun.standalone_minimize_indep(cnf, iconf, /*all_indep=*/false);
-    arjun.standalone_elim_to_file(cnf, etof_conf, simp_conf, iconf);
-
-    GanakInt::CounterConfiguration conf;
-    conf.verb = verbose;
-    conf.seed = seed;
-    Ganak counter(conf, fg);
-    setup_ganak(cnf, counter);
-
-    const auto& mw = cnf.get_multiplier_weight();
-    auto cnt = mw->dup();
-    if (!mw->is_zero()) *cnt *= *counter.count();
-    return cnt;
-}
-
-// -------------------------------------------------------------------------
-// WeightedCounter.__new__ / __init__ / __dealloc__
-// -------------------------------------------------------------------------
-
-static PyObject* WCounter_new(PyTypeObject* type, PyObject* /*args*/, PyObject* /*kwds*/) {
-    WCounter* self = (WCounter*)type->tp_alloc(type, 0);
-    if (self) {
-        self->state = new (std::nothrow) WCounterState();
-        if (!self->state) { Py_DECREF(self); return PyErr_NoMemory(); }
-    }
-    return (PyObject*)self;
-}
 
 static int WCounter_init(WCounter* self, PyObject* args, PyObject* kwds) {
     static const char* kwlist[] = {"verbose", "seed", "prec", nullptr};
@@ -533,170 +435,30 @@ static int WCounter_init(WCounter* self, PyObject* args, PyObject* kwds) {
                                       const_cast<char**>(kwlist),
                                       &verbose, &seed, &prec))
         return -1;
-    if (prec < 2) {
-        PyErr_SetString(PyExc_ValueError, "prec must be at least 2 bits");
+    if (prec < 2 || prec > MAX_PREC) {
+        PyErr_Format(PyExc_ValueError, "prec must be between 2 and %lu bits", MAX_PREC);
         return -1;
     }
+    *self->state = WCounterState();
     self->state->verbose = verbose;
     self->state->seed = (uint64_t)seed;
     self->state->prec = (mpfr_prec_t)prec;
     return 0;
 }
 
-static void WCounter_dealloc(WCounter* self) {
-    delete self->state;
-    self->state = nullptr;
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-// -------------------------------------------------------------------------
-// WeightedCounter.add_clause / add_clauses / set_sampling_set / new_vars
-// -------------------------------------------------------------------------
-
-static PyObject* WCounter_add_clause(WCounter* self, PyObject* args) {
-    PyObject* clause_obj = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &clause_obj)) return nullptr;
-    std::vector<CMSat::Lit> lits;
-    if (!parse_clause(clause_obj, lits, self->state->max_var)) return nullptr;
-    self->state->clauses.push_back(std::move(lits));
-    Py_RETURN_NONE;
-}
-
-static PyObject* WCounter_add_clauses(WCounter* self, PyObject* args) {
-    PyObject* clauses_obj = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &clauses_obj)) return nullptr;
-    PyObject* outer_iter = PyObject_GetIter(clauses_obj);
-    if (!outer_iter) return nullptr;
-    PyObject* clause_obj;
-    while ((clause_obj = PyIter_Next(outer_iter)) != nullptr) {
-        std::vector<CMSat::Lit> lits;
-        bool ok = parse_clause(clause_obj, lits, self->state->max_var);
-        Py_DECREF(clause_obj);
-        if (!ok) { Py_DECREF(outer_iter); return nullptr; }
-        self->state->clauses.push_back(std::move(lits));
-    }
-    Py_DECREF(outer_iter);
-    if (PyErr_Occurred()) return nullptr;
-    Py_RETURN_NONE;
-}
-
-static PyObject* WCounter_set_sampling_set(WCounter* self, PyObject* args) {
-    PyObject* vars_obj = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &vars_obj)) return nullptr;
-    PyObject* iter = PyObject_GetIter(vars_obj);
-    if (!iter) return nullptr;
-    std::vector<uint32_t> sampl;
-    PyObject* item;
-    while ((item = PyIter_Next(iter)) != nullptr) {
-        long v = PyLong_AsLong(item);
-        Py_DECREF(item);
-        if (v == -1L && PyErr_Occurred()) { Py_DECREF(iter); return nullptr; }
-        if (v <= 0) {
-            PyErr_SetString(PyExc_ValueError, "Sampling set variables must be positive integers (1-indexed)");
-            Py_DECREF(iter); return nullptr;
-        }
-        uint32_t var0 = (uint32_t)v - 1;
-        sampl.push_back(var0);
-        if (var0 + 1 > self->state->max_var) self->state->max_var = var0 + 1;
-    }
-    Py_DECREF(iter);
-    if (PyErr_Occurred()) return nullptr;
-    self->state->sampling_set = std::move(sampl);
-    self->state->sampling_set_given = true;
-    Py_RETURN_NONE;
-}
-
-// -------------------------------------------------------------------------
-// WeightedCounter.set_lit_weight(lit, weight)
-//   lit    -- signed 1-indexed integer (positive = positive literal)
-//   weight -- Python float (double); stored and later passed to FMpfr
-// -------------------------------------------------------------------------
-
 static PyObject* WCounter_set_lit_weight(WCounter* self, PyObject* args) {
-    int lit_val = 0;
+    PyObject* lit_obj = nullptr;
     double weight = 0.0;
-    if (!PyArg_ParseTuple(args, "id", &lit_val, &weight)) return nullptr;
-    if (lit_val == 0) {
-        PyErr_SetString(PyExc_ValueError, "Literal must be nonzero");
+    if (!PyArg_ParseTuple(args, "Od", &lit_obj, &weight)) return nullptr;
+    CMSat::Lit lit;
+    if (!lit_from_py(lit_obj, lit)) return nullptr;
+    if (!std::isfinite(weight)) {
+        PyErr_SetString(PyExc_ValueError, "Weights must be finite");
         return nullptr;
     }
-    uint32_t var = (uint32_t)((lit_val < 0) ? -lit_val : lit_val) - 1;
-    bool sign = (lit_val < 0);
-    CMSat::Lit lit(var, sign);
-    if (var + 1 > self->state->max_var) self->state->max_var = var + 1;
+    self->state->max_var = std::max(self->state->max_var, lit.var() + 1);
     self->state->weights.emplace_back(lit, weight);
     Py_RETURN_NONE;
-}
-
-// -------------------------------------------------------------------------
-// WeightedCounter.new_vars / nof_vars / nof_clauses
-// -------------------------------------------------------------------------
-
-static PyObject* WCounter_new_vars(WCounter* self, PyObject* args) {
-    unsigned int n = 0;
-    if (!PyArg_ParseTuple(args, "I", &n)) return nullptr;
-    uint32_t new_max = self->state->max_var + n;
-    if (new_max < self->state->max_var) {
-        PyErr_SetString(PyExc_OverflowError, "new_vars: variable count overflow");
-        return nullptr;
-    }
-    self->state->max_var = new_max;
-    Py_RETURN_NONE;
-}
-
-static PyObject* WCounter_nof_vars(WCounter* self, PyObject*) {
-    return PyLong_FromUnsignedLong((unsigned long)self->state->max_var);
-}
-
-static PyObject* WCounter_nof_clauses(WCounter* self, PyObject*) {
-    return PyLong_FromSize_t(self->state->clauses.size());
-}
-
-// -------------------------------------------------------------------------
-// WeightedCounter.count() -> float
-// -------------------------------------------------------------------------
-
-static PyObject* WCounter_count(WCounter* self, PyObject*) {
-    if (self->state->counted) {
-        PyErr_SetString(PyExc_RuntimeError, "count() may only be called once per WeightedCounter instance");
-        return nullptr;
-    }
-    self->state->counted = true;
-
-    const int       verbose  = self->state->verbose;
-    const uint64_t  seed     = self->state->seed;
-    const uint32_t  max_var  = self->state->max_var;
-    const mpfr_prec_t prec   = self->state->prec;
-    const bool      ss_given = self->state->sampling_set_given;
-    auto clauses_copy   = self->state->clauses;
-    auto sampl_set_copy = self->state->sampling_set;
-    auto weights_copy   = self->state->weights;
-
-    std::unique_ptr<CMSat::Field> result_field;
-    std::string error_msg;
-    bool success = false;
-
-    Py_BEGIN_ALLOW_THREADS
-    try {
-        result_field = do_count_weighted(verbose, seed, max_var, prec,
-                                         clauses_copy, sampl_set_copy, ss_given,
-                                         weights_copy);
-        success = true;
-    } catch (const std::exception& e) {
-        error_msg = e.what();
-    } catch (...) {
-        error_msg = "Unknown C++ exception in count()";
-    }
-    Py_END_ALLOW_THREADS
-
-    if (!success) {
-        PyErr_SetString(PyExc_RuntimeError, error_msg.c_str());
-        return nullptr;
-    }
-
-    auto& mpfr_result = static_cast<ArjunNS::FMpfr&>(*result_field);
-    double d = mpfr_get_d(mpfr_result.val, MPFR_RNDN);
-    return PyFloat_FromDouble(d);
 }
 
 // -------------------------------------------------------------------------
@@ -704,11 +466,11 @@ static PyObject* WCounter_count(WCounter* self, PyObject*) {
 // -------------------------------------------------------------------------
 
 static PyMethodDef wcounter_methods[] = {
-    {"add_clause",       (PyCFunction)WCounter_add_clause,       METH_VARARGS,
+    {"add_clause",       (PyCFunction)counter_add_clause<WCounterState>, METH_O,
      "add_clause(clause)\n\nAdd a clause (iterable of nonzero signed integers).\n"},
-    {"add_clauses",      (PyCFunction)WCounter_add_clauses,      METH_VARARGS,
+    {"add_clauses",      (PyCFunction)counter_add_clauses<WCounterState>, METH_O,
      "add_clauses(clauses)\n\nAdd multiple clauses at once.\n"},
-    {"set_sampling_set", (PyCFunction)WCounter_set_sampling_set, METH_VARARGS,
+    {"set_sampling_set", (PyCFunction)counter_set_sampling_set<WCounterState>, METH_O,
      "set_sampling_set(vars)\n\nSet the projection set (1-indexed variable numbers).\n"},
     {"set_lit_weight",   (PyCFunction)WCounter_set_lit_weight,   METH_VARARGS,
      "set_lit_weight(lit, weight)\n\n"
@@ -716,22 +478,24 @@ static PyMethodDef wcounter_methods[] = {
      "*lit* is a nonzero signed integer (1-indexed, positive = positive literal).\n"
      "*weight* is a Python float (double) — stored internally as an MPFR value\n"
      "at the precision specified in the constructor (default 128 bits).\n\n"
-     "Call this for both a literal and its negation to get well-defined weighted\n"
-     "counting; unspecified literals default to weight 1.\n\n"
+     "If only one literal of a variable is given a weight w, the other one gets\n"
+     "1-w, as in the Model Counting Competition's format. Variables without any\n"
+     "weight have weight 1 for both literals. Weights of variables outside of the\n"
+     "sampling set are ignored.\n\n"
      "Example::\n\n"
      "    c.set_lit_weight( 1, 0.3)   # weight of x1  = 0.3\n"
      "    c.set_lit_weight(-1, 0.7)   # weight of ¬x1 = 0.7\n"},
-    {"count",            (PyCFunction)WCounter_count,            METH_NOARGS,
+    {"count",            (PyCFunction)counter_count<WCounterState>, METH_NOARGS,
      "count() -> float\n\n"
      "Run Arjun preprocessing followed by Ganak weighted model counting.\n"
-     "Returns the exact weighted count as a Python float.\n"
+     "Returns the weighted count as a Python float, inf if it is too large for one.\n"
      "The internal computation uses MPFR at the precision set in the constructor.\n"
      "count() may only be called once per instance.\n"},
-    {"new_vars",         (PyCFunction)WCounter_new_vars,         METH_VARARGS,
+    {"new_vars",         (PyCFunction)counter_new_vars<WCounterState>, METH_O,
      "new_vars(n)\n\nDeclare n new variables.\n"},
-    {"nof_vars",         (PyCFunction)WCounter_nof_vars,         METH_NOARGS,
+    {"nof_vars",         (PyCFunction)counter_nof_vars<WCounterState>, METH_NOARGS,
      "nof_vars() -> int\n\nReturn the number of variables seen so far.\n"},
-    {"nof_clauses",      (PyCFunction)WCounter_nof_clauses,      METH_NOARGS,
+    {"nof_clauses",      (PyCFunction)counter_nof_clauses<WCounterState>, METH_NOARGS,
      "nof_clauses() -> int\n\nReturn the number of clauses added so far.\n"},
     {nullptr, nullptr, 0, nullptr}
 };
@@ -745,7 +509,7 @@ static PyTypeObject wcounter_type = {
     "pyganak.WeightedCounter",                    /* tp_name */
     sizeof(WCounter),                             /* tp_basicsize */
     0,                                            /* tp_itemsize */
-    (destructor)WCounter_dealloc,                 /* tp_dealloc */
+    (destructor)counter_dealloc<WCounterState>,                 /* tp_dealloc */
     0,                                            /* tp_vectorcall_offset */
     nullptr,                                      /* tp_getattr */
     nullptr,                                      /* tp_setattr */
@@ -791,7 +555,7 @@ static PyTypeObject wcounter_type = {
     0,                                            /* tp_dictoffset */
     (initproc)WCounter_init,                      /* tp_init */
     nullptr,                                      /* tp_alloc */
-    WCounter_new,                                 /* tp_new */
+    counter_new<WCounterState>, /* tp_new */
 };
 
 // -------------------------------------------------------------------------

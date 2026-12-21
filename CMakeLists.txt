@@ -357,6 +357,11 @@ if(BUILD_PYTHON_EXTENSION AND UNIX AND NOT APPLE)
     set(CMAKE_FIND_LIBRARY_SUFFIXES "${_saved_find_suffixes}")
 endif()
 
+# MSYS2's gmp.h declares the DLL symbols unless told that we link libgmp.a
+if(WIN32 AND NOT BUILD_SHARED_LIBS)
+    add_compile_definitions(GMP_STATICLIB)
+endif()
+
 option(BUDDY "Build with BuDDy BDD counting of small components (--buddy)" OFF)
 
 option(NOZLIB "Don't use zlib" OFF)
@@ -416,6 +421,47 @@ if(POLICY CMP0169)
 endif()
 
 
+option(ENABLE_TESTING "Enables testing" ON)
+# Shadow the cache variables, or our dependencies would build their own tests and
+# Python modules too, and the pyganak wheel would install pyapproxmc and pycryptosat
+set(ENABLE_TESTING OFF)
+set(BUILD_PYTHON_EXTENSION OFF)
+
+# Fixed versions, so building a release from source gets the code it was tested with: bump them
+# when releasing. FetchContent keeps the first declaration of a name, so these also override the
+# master branches that our dependencies fetch their own dependencies from.
+macro(declare_pinned_deps)
+    FetchContent_Declare(cryptominisat5
+        GIT_REPOSITORY https://github.com/msoos/cryptominisat
+        GIT_TAG        release/v5.19.0
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(arjun
+        GIT_REPOSITORY https://github.com/meelgroup/arjun.git
+        GIT_TAG        release/v2.12.0
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(approxmc
+        GIT_REPOSITORY https://github.com/meelgroup/ApproxMC.git
+        GIT_TAG        release/v4.4.4
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(treedecomp
+        GIT_REPOSITORY https://github.com/meelgroup/treedecomp.git
+        GIT_TAG        0495b40c220b0b97a0d7c8e8d86480b4060476a8)
+    FetchContent_Declare(cadical
+        GIT_REPOSITORY https://github.com/meelgroup/cadical
+        GIT_TAG        rel-3.0.1-meel.1
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(cadiback
+        GIT_REPOSITORY https://github.com/meelgroup/cadiback
+        GIT_TAG        rel-0.3.0
+        GIT_SHALLOW    TRUE)
+    FetchContent_Declare(sbva
+        GIT_REPOSITORY https://github.com/meelgroup/SBVA.git
+        GIT_TAG        306d037a4f4d787312f99d2a139b66be741344d5)
+    FetchContent_Declare(EvalMaxSAT
+        GIT_REPOSITORY https://github.com/meelgroup/EvalMaxSAT.git
+        GIT_TAG        9587d6e215054bfc74d0c496c01a12afd7a92a6e)
+endmacro()
+
 # ---- cadical / cadiback (transitive deps of arjun/cryptominisat) ----
 # These are not used directly by ganak, but arjun's exported target lists
 # them in its INTERFACE_LINK_LIBRARIES.  Import them here so CMake resolves
@@ -442,10 +488,7 @@ if(NOT TARGET cryptominisat5)
                          "${CMAKE_CURRENT_BINARY_DIR}/cryptominisat-build")
         message(STATUS "CryptoMiniSat5: using sibling repo")
     else()
-        FetchContent_Declare(cryptominisat5
-            GIT_REPOSITORY https://github.com/msoos/cryptominisat
-            GIT_TAG        master
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(cryptominisat5)
         message(STATUS "CryptoMiniSat5: fetched from GitHub")
     endif()
@@ -462,10 +505,7 @@ if(NOT TARGET arjun)
                          "${CMAKE_CURRENT_BINARY_DIR}/arjun-build")
         message(STATUS "Arjun: using sibling repo")
     else()
-        FetchContent_Declare(arjun
-            GIT_REPOSITORY https://github.com/meelgroup/arjun.git
-            GIT_TAG        master
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(arjun)
         message(STATUS "Arjun: fetched from GitHub")
     endif()
@@ -482,10 +522,7 @@ if(NOT TARGET approxmc)
                          "${CMAKE_CURRENT_BINARY_DIR}/approxmc-build")
         message(STATUS "ApproxMC: using sibling repo")
     else()
-        FetchContent_Declare(approxmc
-            GIT_REPOSITORY https://github.com/meelgroup/ApproxMC.git
-            GIT_TAG        master
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(approxmc)
         message(STATUS "ApproxMC: fetched from GitHub")
     endif()
@@ -505,36 +542,33 @@ if(NOT TARGET treedecomp)
                          "${CMAKE_CURRENT_BINARY_DIR}/treedecomp-build")
         message(STATUS "TreeDecomp: using sibling repo")
     else()
-        FetchContent_Declare(treedecomp
-            GIT_REPOSITORY https://github.com/meelgroup/treedecomp.git
-            GIT_TAG        main
-            GIT_SHALLOW    TRUE)
+        declare_pinned_deps()
         FetchContent_MakeAvailable(treedecomp)
         message(STATUS "TreeDecomp: fetched from GitHub")
     endif()
 endif()
 
-set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, with the library built in build/lib")
-find_library(kahypar
-  NAMES libkahypar kahypar
-  PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu ${KAHYPAR_DIR}/build/lib)
-find_path(KAHYPAR_INCLUDE_DIR libkahypar.h HINTS ${KAHYPAR_DIR}/include)
-if(kahypar AND KAHYPAR_INCLUDE_DIR)
-    set(KAHYPAR_FOUND ON)
-else()
-    set(KAHYPAR_FOUND OFF)
-endif()
-option(USE_KAHYPAR "Enable hyper-cut branching with KaHyPar" ${KAHYPAR_FOUND})
-if(USE_KAHYPAR)
-    if(NOT KAHYPAR_FOUND)
-        message(FATAL_ERROR "USE_KAHYPAR requires libkahypar and libkahypar.h")
+unset(ENABLE_TESTING)
+unset(BUILD_PYTHON_EXTENSION)
+
+option(NOKAHYPAR "Don't use KaHyPar (hyper-cut, --hc, is then off)" OFF)
+set(KAHYPAR_FOUND OFF)
+if(NOT NOKAHYPAR)
+    set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, with the library built in build/lib")
+    find_library(kahypar
+      NAMES libkahypar kahypar
+      PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu ${KAHYPAR_DIR}/build/lib)
+    if(kahypar)
+        set(KAHYPAR_FOUND ON)
+        message(STATUS "OK, Found KaHyPar: ${kahypar}")
+        if(NOT BUILD_SHARED_LIBS)
+            set(Boost_USE_STATIC_LIBS ON)
+        endif()
+        find_package(Boost COMPONENTS program_options REQUIRED)
+    else()
+        message(WARNING "Did not find KaHyPar, hyper-cut (--hc) will be off")
     endif()
-    if(NOT BUILD_SHARED_LIBS)
-        set(Boost_USE_STATIC_LIBS ON)
-    endif()
-    find_package(Boost COMPONENTS program_options REQUIRED)
 endif()
-message(STATUS "KaHyPar hyper-cut branching: ${USE_KAHYPAR}")
 
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
@@ -616,15 +650,10 @@ add_custom_target(uninstall_ganak
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake
 )
 
-option(ENABLE_TESTING "Enables testing" ON)
 if(ENABLE_TESTING)
-  find_package(Python3 COMPONENTS NumPy Interpreter Development REQUIRED)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
   message(STATUS "Python 3 -- Python3_EXECUTABLE=${Python3_EXECUTABLE}")
-  message(STATUS "Python 3 -- Python3_LIBRARIES=${Python3_LIBRARIES}")
-  message(STATUS "Python 3 -- Python3_INCLUDE_DIRS=${Python3_INCLUDE_DIRS}")
   message(STATUS "Python 3 -- Python3_VERSION=${Python3_VERSION}")
-  message(STATUS "Python 3 -- Python3_NumPy_INCLUDE_DIRS=${Python3_NumPy_INCLUDE_DIRS}")
-  message(STATUS "Python 3 -- Python3_NumPy_VERSION=${Python3_NumPy_VERSION}")
   enable_testing()
   add_subdirectory(tests/cnf-files)
   add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 500 --seed 1)
@@ -672,6 +701,19 @@ if(ENABLE_TESTING)
   target_link_libraries(and-tables-test PRIVATE PkgConfig::GMP)
   add_test(NAME and_tables COMMAND and-tables-test)
 
+  if(BUILD_PYTHON_EXTENSION)
+    find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+    add_test(NAME python
+      COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider ${PROJECT_SOURCE_DIR}/python/tests)
+    set_tests_properties(python PROPERTIES ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:pyganak>")
+    add_test(NAME python_vs_cli
+      COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/fuzz_vs_cli.py
+        --ganak $<TARGET_FILE:ganak-bin>
+        --module $<TARGET_FILE_DIR:pyganak>
+        --out ${PROJECT_BINARY_DIR}/fuzz-python
+        --seed 1 -n 500)
+    set_tests_properties(python_vs_cli PROPERTIES RUN_SERIAL ON)
+  endif()
 endif()
 
 # -----------------------------------------------------------------------------

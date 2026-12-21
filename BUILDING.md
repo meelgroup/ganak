@@ -33,11 +33,6 @@ tar xzf flint-3.2.0-rc1.tar.gz && cd flint-3.2.0-rc1
 make -j$(nproc) && sudo make install
 ```
 
-For hyper-cut branching (`--hc`), CMake enables KaHyPar when it finds both
-`libkahypar.h` and the library. This also requires Boost.Program_options.
-Use `-DUSE_KAHYPAR=ON -DKAHYPAR_DIR=/path/to/kahypar` to require a local
-build, or `-DUSE_KAHYPAR=OFF` to build without hyper-cut branching.
-
 The SAT-side dependencies are CryptoMiniSat, Arjun, ApproxMC and treedecomp,
 which bring their own (SBVA, CaDiCaL, CaDiBack, EvalMaxSAT). CMake finds each
 one in this order:
@@ -45,6 +40,9 @@ one in this order:
 1. a pre-built tree given as `-D<name>_DIR=...` (e.g. `-Darjun_DIR=../arjun/build`);
 2. a sibling checkout next to `ganak/` (e.g. `../arjun`), built as part of Ganak;
 3. otherwise it is fetched from GitHub.
+
+KaHyPar (and Boost's program_options) is optional, for hyper-cut (`--hc`): it is
+used if `../../kahypar/build/lib` (or `-DKAHYPAR_DIR=...`) has the library.
 
 So a plain build needs only the system libraries:
 
@@ -129,5 +127,7 @@ against the wasm tools in Node (no browser needed).
 |---|---|
 | `-DCMAKE_BUILD_TYPE=Debug` / `Release` / `RelWithDebInfo` | build type |
 | `-DBUILD_SHARED_LIBS=OFF` | static binary |
-| `-DENABLE_TESTING=ON` | build the tests (`ctest`) |
+| `-DENABLE_TESTING=ON` | build the tests (`ctest`, needs `lit`) |
+| `-DBUILD_PYTHON_EXTENSION=ON` | build `pyganak`, and test it in `ctest` (needs `pytest`) |
+| `-DNOKAHYPAR=ON` | no KaHyPar (it is GPL) |
 | `-DSANITIZE=ON` | Clang sanitizers |

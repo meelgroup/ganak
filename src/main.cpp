@@ -302,7 +302,6 @@ void add_ganak_options()
     add_arg("--arjunweakenlim", simp_conf.weaken_limit,  "Arjun's weaken limitation");
 
     // TD options
-#ifdef GANAK_HAVE_KAHYPAR
     add_arg("--hc", conf.do_hyper, "Hypergraph nested dissection branching score (KaHyPar). 0 = off, 2 = when the TD does not guide branching (or did not run), 4 = also on top of a guiding TD");
     add_arg("--hcw", conf.hc_weight, "Weight of the hyper-cut score (in place of the TD weight)");
     add_arg("--hcconf", conf.hc_conf, "KaHyPar preset: 0 = quality, 1 = fast");
@@ -316,9 +315,6 @@ void add_ganak_options()
     add_arg("--hcpins", conf.hc_pin_budget, "Total pins handed to KaHyPar, over all bisections");
     add_arg("--hcsq", conf.hc_sq_budget, "Total sum of squared hyperedge sizes handed to KaHyPar, over all bisections");
     add_arg("--hcmaxnet", conf.hc_max_net, "Vars in more clauses than this go into the separator without partitioning; with --hcdual 1, longer clauses are left out");
-#else
-    conf.do_hyper = 0;
-#endif
     add_arg("--td", conf.do_td, "Run TD decompose");
     add_arg("--tdmaxw", conf.td_maxweight, "TD max weight");
     add_arg("--tdminw", conf.td_minweight, "TD min weight");

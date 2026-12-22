@@ -202,7 +202,7 @@ private:
   // DDNNFCompiler reads private search state (trail, decisions, components).
   friend class DDNNFCompiler;
   std::unique_ptr<Compiler> compiler;
-  std::unique_ptr<LratLog> lrat;  // null without --lrat
+  std::unique_ptr<LratLog> lrat;  // null without --certify
   void lrat_set_id(const vector<Lit>& cl, const Clause* long_cl, int64_t id);
 
   FG fg;
@@ -212,11 +212,7 @@ private:
   DataAndStatistics stats;
   bool num_vars_set = false;
   std::mt19937_64 mtrand;
-  struct SatProof {
-    std::string name;
-    std::FILE* f = nullptr;
-    ~SatProof() { if (f) { std::fclose(f); std::remove(name.c_str()); } }
-  } sat_proof;  // before sat_solver, which writes to it until it is gone
+  SatProof sat_proof;  // before sat_solver, which writes to it until it is gone
   std::unique_ptr<CMSat::SATSolver> sat_solver;
   void refute();
   std::unique_ptr<CompManager> comp_manager;

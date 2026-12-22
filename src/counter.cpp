@@ -1026,12 +1026,12 @@ void Counter::fix_weights() {
 }
 
 void Counter::refute() {
-  if (!conf.lrat_nodes) return;
+  if (!lrat) return;
   if (sat_solver->solve() != CMSat::l_False) {
     cerr << "ERROR: --certify: the SAT solver does not agree that there is no solution" << endl;
     exit(EXIT_FAILURE);
   }
-  lrat->refutation(sat_proof.f);
+  lrat->refutation(sat_proof);
 }
 
 FF Counter::outer_count() {
@@ -1785,7 +1785,7 @@ bool Counter::try_sweep() {
   };
   const auto& analyzer = comp_manager->get_ana();
   SweptComp swept;
-  const bool certify = compiling && conf.lrat_nodes;
+  const bool certify = compiling && lrat;
   for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
     frontier::Clause clause;
     if (certify) {
@@ -3233,7 +3233,7 @@ RetState Counter::resolve_conflict() {
   // --compile: a flip sets the lit at backj-1 without resetting that level, so
   // what it implies in a sibling comp not yet searched is on no arc (issue #132)
   if (!flipped_declit || (sat_mode() && backj-1 >= sat_start_dec_level)
-      || (compiler->active() && (!sat_mode() || conf.lrat_nodes))) {
+      || (compiler->active() && (!sat_mode() || lrat))) {
     debug_print("---- NOT FLIPPED DECLIT ----------");
     VERBOSE_DEBUG_DO(print_trail(true, false));
     VERBOSE_DEBUG_DO(print_conflict_info());
@@ -6345,7 +6345,7 @@ void Counter::init_and_preproc() {
   comp_manager->get_cache_if().set_anchor_source([this](vector<CacheEntryID*>& a) {
     for (auto& lev : decisions) if (lev.kept_from != 0) a.push_back(&lev.kept_from);
   });
-  if (conf.lrat_nodes)
+  if (lrat)
     comp_manager->get_cache_if().node_usable = [this](int node) { return compiler->node_usable(node); };
   bce = comp_manager->get_ana().get_bce();
   for(const auto& l: unit_cls) {
@@ -6526,20 +6526,11 @@ void Counter::new_vars(const uint32_t n) {
     cerr << "ERROR: you can only call new_vars() once!" << endl;
     exit(EXIT_FAILURE);
   }
-  if (conf.lrat_nodes) {
-    sat_proof.name = conf.lrat_fname + ".sat.tmp";
-    sat_proof.f = std::fopen(sat_proof.name.c_str(), "w+b");
-    if (!sat_proof.f) {
-      cerr << "ERROR: --certify cannot create " << sat_proof.name << endl;
-      exit(EXIT_FAILURE);
-    }
-    std::remove(sat_proof.name.c_str());  // now, so that a killed run leaves nothing; Windows does it at the end
-    sat_solver->set_find_xors(false);  // else its proof has XOR steps
-    sat_solver->set_xlrup(sat_proof.f);
-    sat_solver->reserve_input_clause_ids(conf.lrat_input_ids.size());
+  if (!conf.certify_fname.empty()) {
+    sat_proof.start(*sat_solver, conf.certify_fname + ".sat.tmp", conf.lrat_input_ids.size());
+    lrat = std::make_unique<LratLog>(conf, *alloc, n);
   }
   sat_solver->new_vars(n);
-  if (!conf.lrat_fname.empty()) lrat = std::make_unique<LratLog>(conf, *alloc, n);
 
   assert(var_data.empty());
   assert(values.empty());

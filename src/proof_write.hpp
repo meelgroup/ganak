@@ -30,7 +30,7 @@ THE SOFTWARE.
 
 #include "bdnnf.hpp"
 
-// Proofs of --lrat and --certify, as text or in the binary form of
+// Proofs of --certify, as text or in the binary form of
 // spec-proof.md. The IDs of the steps follow those of the CNF's clauses, without gaps.
 class ProofWriter {
 public:

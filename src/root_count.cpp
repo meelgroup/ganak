@@ -8,19 +8,24 @@
 #include "circuit/circuit_proof.hpp"
 #include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
-#include "count_proof/search.hpp"
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
 #include "labels/decode.hpp"
+#include "count_proof/problem.hpp"
+#include "sat_proof.hpp"
 #ifdef GANAK_CONTROL_CADICAL
 #include "control/enumerate.hpp"
 #include "control/prefix.hpp"
 #endif
 
+#include <cryptominisat5/cryptominisat.h>
+
 #include <algorithm>
+#include <functional>
 #include <numeric>
 #include <sstream>
+#include <unordered_map>
 
 namespace GanakInt::root {
 namespace {
@@ -310,6 +315,52 @@ static void check_count(const circuit::CountProof &proof, const circuit::Formula
     }
 }
 
+// Rule `z`: CryptoMiniSat finds that there is no solution. The budget is in thousandths of a conflict.
+static std::optional<circuit::CountProof> prove_unsat(const circuit::Formula &formula, circuit::Budget &budget,
+                                                      std::string &detail, const std::string &temp_file) {
+    std::vector<int64_t> number; // in the proof, of each clause given to the solver
+    std::vector<std::vector<CMSat::Lit>> rows;
+    for (size_t i = 0; i < formula.clauses.size(); ++i) {
+        std::vector<CMSat::Lit> row;
+        for (int l : formula.clauses[i]) row.emplace_back(circuit::var_of(l) - 1, l < 0);
+        if (row.empty()) {
+            detail = "empty clause";
+            return circuit::CountProof{0, count_proof::keep_all(formula.clauses.size()) + "f\n"};
+        }
+        if (!SimplifiedCNF::normalize_clause(row)) continue;
+        number.push_back(int64_t(i));
+        rows.push_back(std::move(row));
+    }
+    SatProof log;
+    CMSat::SATSolver solver;
+    log.start(solver, temp_file, rows.size());
+    solver.new_vars(formula.n);
+    for (const auto &row : rows)
+        if (!solver.add_clause(row)) break;
+    solver.set_max_confl(budget.remaining() / 1000);
+    const auto answer = solver.solve();
+    if (answer == CMSat::l_True) {
+        detail = "there is a solution";
+        return {};
+    }
+    if (answer == CMSat::l_Undef) budget.charge(budget.remaining() + 1);
+
+    std::unordered_map<int64_t, int64_t> step;
+    std::string steps;
+    int64_t next = int64_t(formula.clauses.size());
+    log.read([&](int64_t id, const std::vector<int> &row, const SatProof::Ids &hints) {
+        for (int l : row) steps += std::to_string(l) + ' ';
+        steps += "0 " + std::to_string(hints.size());
+        for (int64_t h : hints)
+            steps += ' ' + std::to_string(h <= int64_t(rows.size()) ? number.at(size_t(h) - 1) : step.at(h));
+        steps += '\n';
+        step[id] = next++;
+    });
+    const auto n = std::to_string(size_t(next) - formula.clauses.size());
+    detail = "no solution, " + n + " steps";
+    return circuit::CountProof{0, count_proof::keep_all(formula.clauses.size()) + "z " + n + '\n' + steps};
+}
+
 std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const Options &options,
                                          const CounterConfiguration &conf) {
     if (formula.n && !circuit::within_limits(formula.n, formula.clauses)) {
@@ -318,11 +369,15 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
     }
     struct Prover {
         const char *name;
-        std::optional<circuit::CountProof> (*run)(const circuit::Formula &, circuit::Budget &, std::string &);
+        std::function<std::optional<circuit::CountProof>(const circuit::Formula &, circuit::Budget &, std::string &)> run;
         uint64_t limit; // 0: not to be used, as the counter itself
         bool hopeless = false;
     };
+    auto sat = [&](const circuit::Formula &f, circuit::Budget &budget, std::string &detail) {
+        return prove_unsat(f, budget, detail, options.temp_file);
+    };
     std::vector<Prover> provers = {
+        {"sat", sat, 10'000'000'000},
         {"blocks", selector::prove_blocks, options.limits.circuit},
         {"domains", finite_domain::prove_domains, options.limits.finite},
         {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
@@ -332,7 +387,6 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         {"parity", circuit::prove_affine, options.limits.circuit},
         {"inputs", circuit::prove_forward, options.limits.circuit},
         {"relations", relations::prove_relations, options.limits.relations},
-        {"search", count_proof::prove_search, options.limits.elimination},
     };
     if (!options.prover.empty()) {
         std::erase_if(provers, [&](const Prover &p) { return p.name != options.prover; });

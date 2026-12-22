@@ -386,7 +386,7 @@ private:
   std::unordered_map<int, LratLog::Lemma> cached_lemmas;  // by node
   uint64_t hits = 0;
   uint64_t refused = 0;  // cache entries whose lemma did not apply
-  [[nodiscard]] bool proving() const { return counter.lrat && counter.conf.lrat_nodes; }
+  [[nodiscard]] bool proving() const { return counter.lrat != nullptr; }
 
   // Of an arc, the lits that the proof sees: those on the projection
   [[nodiscard]] std::vector<Lit> counted_lits(const std::vector<int>& ls) const {

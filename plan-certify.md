@@ -147,7 +147,7 @@ pass without it, and has to pass them again.
 | Feature | First version | Switched on |
 |---|---|---|
 | Restarts, chronological backtracking, BCE, threads | off (already so with `--compile`) | not planned |
-| Clause minimization with binaries | off with `--lrat` | `[todo]` follow-up |
+| Clause minimization with binaries | off with `--certify` | `[todo]` follow-up |
 | Block-wise shrinking, recursive minimization | on: the hint walk covers them | - |
 | Component cache | off: every component is solved anew, no lemma is reused | `[done]` step 3 |
 | Top-level probing, subsumption | off (they only run after a restart) | not planned |
@@ -207,8 +207,8 @@ generated from a fixed seed, no large CNFs in the repository.
   by `lake build`
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
-- `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`--lrat`,
-  `bdnnf verify`, `verify-proof`, `to-cpog`, `verify-cpog`), `ctest -R certify_cpog` (CPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
+- `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`bdnnf verify`,
+  `verify-proof`, `to-cpog`), `ctest -R certify_cpog` (CPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
   not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
@@ -239,7 +239,8 @@ Off by default; normal counting must not get slower.
 2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
    level-0 unit with the IDs of all clauses it follows from, in propagation order;
    `bdnnf verify-proof P --cnf F` checks them, without search. `src/lrat_log.cpp`:
-   - IDs are in side tables, so the clause layout is unchanged; without `--lrat` it is off.
+   - IDs are in side tables, so the clause layout is unchanged; without `--certify` it is off.
+   - The option `--lrat` alone is **removed again** (2026-12-22), `--certify` writes the same steps.
    - The hints come from a walk from the conflict to the final clause, so `create_uip_cl()`
      is unchanged, and shrinking and recursive minimization are covered.
 2b. `[done]` **Lean checker**, in `lean/`: core Lean 4 only (no Mathlib), no `sorry`, only the
@@ -285,8 +286,7 @@ Off by default; normal counting must not get slower.
      needed, not certified. `bdnnf verify-proof P --cnf F [--circuit C]`: syntax, IDs that grow,
      literals, nodes, arcs and hints that exist, every step follows, the empty clause is reached;
      the first error with its line, and figures. Replaces `bdnnf lrat`.
-   - `[done]` `bdnnf verify-cpog G --cnf F`, the same for CPOG files: also disjoint products,
-     exclusive sums, every deletion follows, only the root is left, the model count.
+   - `bdnnf verify-cpog` is **removed again** (2026-12-22): CPOG's C checker does this.
    - `[done]` Fuzz and unit tests for each: good files pass, each kind of damage is named
      (`check_messages` in `tests/certify.py`).
 5. `[wip]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
@@ -296,7 +296,7 @@ Off by default; normal counting must not get slower.
    needed, in the others 27-97% of the bytes are (`track1_047` 27%, `_051` 41%, `_079` 69%).
    - `[done]` Binary format, `spec-proof.md`: 2.5-3.6x smaller than the text on these CNFs, and
      the Lean checker reads it itself. `bdnnf dump-proof` converts to text, the checkers read
-     both. `--lrat` stays text. Fuzzed with bytes changed, tested with every byte changed or cut.
+     both. Fuzzed with bytes changed, tested with every byte changed or cut.
    - `[done]` `bdnnf trim-proof` drops unused steps in a backward pass: 6 of the 15 CNFs get
      smaller, `track1_047` 3.4x and checked in 0.08 s instead of 0.18 s, `_051` 2.5x. It holds
      the hints in memory. Tried: deleting each clause after its last use costs 12-19% of the
@@ -415,8 +415,10 @@ Off by default; normal counting must not get slower.
    - `[wip]` **9c. Proof writers for the other counters**, tried in turn (`--prover NAME`: only one).
      - `[done]` labels, with pigeonholes and equal forms (`finite_domain/proof.cpp`); circuits
        (`circuit/circuit_proof.cpp`), also with wide AND gates by their guards (`--prover control`); circuits on all inputs (`circuit/forward_proof.cpp`); relations;
-       selector blocks (`blocks_proof.cpp`); a general search with tables and reuse, the fallback
-       (`count_proof/search.cpp`).
+       selector blocks (`blocks_proof.cpp`); no solution: CryptoMiniSat's proof, first in turn.
+     - The general search (the fallback) is **removed again** (2026-12-22). Only it proved 5 of the files,
+       in 3-40 s: 2024_010, 013, 052, 055, 183. `--compile --certify` proves each in under 3 s,
+       and 2023_014 in 11 s. Open: 2024_053, over 40 s with the search and over 55 s with `--compile`.
        Placements (`placement_proof.cpp`); 2023_104 and 149: 393 MB, 3 min to write, 5 min to check.
      - Of 2023+2024 track 1 (400 files) the direct counters count 113 in 8 s; 75 files were certified
        with 45 s to write and 40 s to check, and 12 more since: 5 by `control`, 6 by `domains` and `labels`, and

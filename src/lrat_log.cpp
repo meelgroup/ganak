@@ -27,7 +27,6 @@ THE SOFTWARE.
 #include <cstdlib>
 #include <cstdlib>
 #include <iostream>
-#include <sstream>
 
 #include "clauseallocator.hpp"
 #include "common.hpp"
@@ -44,9 +43,8 @@ namespace {
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
     : conf(_conf), alloc(_alloc), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
-  // LRAT is a text format
-  if (!out.open(conf.lrat_fname, conf.lrat_nodes, conf.compile_nvars, conf.lrat_num_input)) {
-    std::cerr << "ERROR: cannot write the LRAT proof to " << conf.lrat_fname << std::endl;
+  if (!out.open(conf.certify_fname, true, conf.compile_nvars, conf.lrat_num_input)) {
+    std::cerr << "ERROR: cannot write the proof to " << conf.certify_fname << std::endl;
     std::exit(EXIT_FAILURE);
   }
 }
@@ -54,7 +52,7 @@ LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _allo
 LratLog::~LratLog() {
   out.close();
   if (out.failed) {
-    std::cerr << "ERROR: writing the LRAT proof failed" << std::endl;
+    std::cerr << "ERROR: writing the proof failed" << std::endl;
     std::_Exit(EXIT_FAILURE);
   }
 }
@@ -88,70 +86,28 @@ int64_t LratLog::input(const std::vector<Lit>& orig, const std::vector<Lit>& cl)
   return step(cl);
 }
 
-void LratLog::refutation(std::FILE* proof) {
+void LratLog::refutation(SatProof& proof) {
   if (refuted) return;
   const auto num_inputs = (int64_t)conf.lrat_input_ids.size();
   std::unordered_map<int64_t, int64_t> num;  // CryptoMiniSat's IDs of derived clauses to ours
   auto ours = [&](int64_t id) {
-    if (id >= 1 && id <= num_inputs) return conf.lrat_input_ids[id - 1];
+    if (id >= 1 && id <= num_inputs) return conf.lrat_input_ids[(size_t)id - 1];
     const auto it = num.find(id);
     if (it == num.end()) lrat_fail("CryptoMiniSat's proof uses the unknown clause " + std::to_string(id));
     return it->second;
   };
-  std::rewind(proof);
-  std::string line;
-  auto next_line = [&]() {
-    line.clear();
-    char buf[4096];
-    while (std::fgets(buf, sizeof(buf), proof)) {
-      line += buf;
-      if (line.back() == '\n') return true;
-    }
-    return !line.empty();
-  };
-  bool empty = false;
-  while (!empty && next_line()) {
-    std::istringstream in(line);
-    auto fail = [&]() { lrat_fail("CryptoMiniSat's proof has the unexpected line " + line); };
-    auto list = [&](std::vector<int64_t>& to) {
-      to.clear();
-      for (int64_t x; ; to.push_back(x)) {
-        if (!(in >> x)) fail();
-        if (x == 0) return;
-      }
-    };
-    std::vector<int64_t> ids;
-    int64_t id;
-    // each unit is also written as an XOR, which nothing uses: a clause from an XOR starts with "i" and fails below
-    if (line[0] == 'c' || line.compare(0, 4, "i x ") == 0 || line.compare(0, 2, "x ") == 0) continue;
-    if (!(in >> id)) fail();
-    if ((in >> std::ws).peek() == 'd') {
-      in.get();
-      list(ids);
-      for (int64_t& x : ids) {
-        const int64_t old = x;
-        x = ours(old);
-        num.erase(old);
-      }
-      out.del(ids);
-      continue;
-    }
-    list(ids);
+  proof.read([&](int64_t id, const std::vector<int>& lits, const SatProof::Ids& why) {
     std::vector<Lit> cl;
-    for (const int64_t l : ids) cl.emplace_back((uint32_t)std::abs(l), l > 0);
-    list(hints);
-    for (int64_t& h : hints) h = ours(h);
+    for (const int l : lits) cl.emplace_back((uint32_t)std::abs(l), l > 0);
+    hints.clear();
+    for (const int64_t h : why) hints.push_back(ours(h));
     num[id] = step(cl);
-    empty = cl.empty();
-  }
-  if (!empty) lrat_fail("CryptoMiniSat's proof does not reach the empty clause");
+  });
 }
 
 void LratLog::del_long(const ClauseOfs off) {
   const auto it = long_id.find(off);
   if (it == long_id.end()) lrat_fail("deleted clause has no ID");
-  // a closed left branch still needs the clauses it was derived from
-  if (!conf.lrat_nodes) out.del({it->second});
   long_id.erase(it);
 }
 

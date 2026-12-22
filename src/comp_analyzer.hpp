@@ -174,7 +174,7 @@ private:
   // Ternaries normally live only as pairs in the occurrence lists.
   vector<std::array<Lit, 3>> ternaries;
   vector<size_t> long_offsets;
-  vector<ClauseOfs> cls_by_id; // clause ID - 1 -> its offset at initialize(), for --lrat
+  vector<ClauseOfs> cls_by_id; // clause ID - 1 -> its offset at initialize(), for --certify
   const LiteralIndexedVector<TriValue> & values;
 
   const CounterConfiguration& conf;

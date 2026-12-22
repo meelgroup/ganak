@@ -51,9 +51,8 @@ struct CounterConfiguration {
   std::vector<uint32_t> compile_proj;  // input projection vars (may be empty)
   std::vector<std::pair<uint64_t, uint64_t>> compile_def_nodes;
   std::vector<std::pair<uint32_t, uint64_t>> compile_defs;
-  // With compile_fname: write every derived clause to this file as LRAT.
-  std::string lrat_fname;
-  bool lrat_nodes = false;  // --certify: also why no model is missing from any node
+  // With compile_fname: write to this file why no model is missing from the circuit
+  std::string certify_fname;
   std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file
   int64_t lrat_num_input = 0;
   // d-DNNF: check every node as it is written, abort at the first wrong one.

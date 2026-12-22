@@ -236,9 +236,8 @@ void add_ganak_options()
     add_arg("--compilestates", conf.compile_states, "With --compile, compile residual components of at most 62 independent vars from a clause-frontier sweep of at most this many states per variable. 0 = off");
     add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
-    add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of blocks, domains, labels, placement, circuit, control, parity, inputs, relations, search");
+    add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, relations");
     add_arg("--certify", certify_fname, "With --arjun 0: write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF. Without: of the count, if a direct counter can prove it, otherwise it is an error");
-    add_arg("--lrat", conf.lrat_fname, "With --compile and --arjun 0: write every clause the search learns to this file, as an LRAT proof (`bdnnf verify-proof` checks it)");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -497,19 +496,12 @@ void parse_supported_options(int argc, char** argv) {
       num_threads = 1;
       cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
-    if (!certify_fname.empty() && !conf.lrat_fname.empty()) {
-        cerr << "ERROR: give only one of --lrat and --certify" << endl;
-        exit(EXIT_FAILURE);
-    }
-    certify_count = !certify_fname.empty() && conf.compile_fname.empty() && !do_arjun;
-    if (!certify_fname.empty() && !certify_count) {
-      conf.lrat_fname = certify_fname;
-      conf.lrat_nodes = true;
-    }
-    if (!conf.lrat_fname.empty() && (conf.compile_fname.empty() || do_arjun)) {
-      cerr << "ERROR: --lrat needs --compile and --arjun 0, --certify needs --arjun 0" << endl;
+    if (!certify_fname.empty() && do_arjun) {
+      cerr << "ERROR: --certify needs --arjun 0" << endl;
       exit(EXIT_FAILURE);
     }
+    certify_count = !certify_fname.empty() && conf.compile_fname.empty();
+    if (!certify_count) conf.certify_fname = certify_fname;
     if (bits_jobs < 0 || bits_jobs > 20) {
       cerr << "ERROR: bitsjobs must be between 0 and 20, inclusive" << endl;
       exit(EXIT_FAILURE);
@@ -747,7 +739,7 @@ void set_compile_map(const ArjunNS::SimplifiedCNF& cnf, const bool with_arjun) {
 // gives the clauses as they are in the file.
 void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& cls, vector<vector<int>>* raw = nullptr) {
   auto fail = [&](const string& m) {
-    cerr << "ERROR: " << (raw ? "--certify: " : "--lrat: ") << fname << ": " << m << endl;
+    cerr << "ERROR: --certify: " << fname << ": " << m << endl;
     exit(EXIT_FAILURE);
   };
   LineFile f(fname);
@@ -788,6 +780,7 @@ mpz_class write_count_proof(const ArjunNS::SimplifiedCNF& cnf, const string& in_
   if (in_fname == "-") fail("needs the CNF as a file");
   GanakInt::circuit::Formula f{cnf.nVars(), {}};
   set_lrat_input_ids(in_fname, cnf.get_clauses(), &f.clauses);
+  direct.temp_file = certify_fname + ".sat.tmp";
   const auto proof = root::prove(f, direct, conf);
   if (!proof) fail("no direct counter can prove the count of this CNF, use --compile");
   std::ofstream out(certify_fname, std::ios::binary);
@@ -1329,7 +1322,7 @@ int main(int argc, char *argv[]) try {
     }
   }
 
-  if (!conf.lrat_fname.empty()) {
+  if (!conf.certify_fname.empty()) {
     // ORs on optional vars are exclusive only given the CNF
     strip_opt_indep = 1;
     set_lrat_input_ids(in_fname, cnf.get_clauses());

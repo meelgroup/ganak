@@ -100,7 +100,7 @@ def lean(what, want, *files):
 
 
 def verify(what, message, *args):
-    """A bdnnf verify-* command: message is None if all is fine, else part of what it says is wrong."""
+    """A bdnnf verify command: message is None if all is fine, else part of what it says is wrong."""
     rc, out, err = run(BDNNF, *args)
     if message is None:
         if rc != 0 or "s VERIFIED\n" not in out:
@@ -171,22 +171,18 @@ def check_cpog(name, n, cls, want):
 
 
 def check_tools(name, n, cls, want, projected=False):
-    """The circuit is right, every learnt clause follows, and damage is noticed."""
-    rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c", "--lrat", "p", "f.cnf")
-    if rc != 0 or count(out) != want:
-        die(f"{name}: --lrat, exit {rc}:\n{out}{err}")
+    """The circuit is right, every step of its proof follows, and damage is noticed."""
+    own_proof(name, want)
     rc, out, err = run(BDNNF, "verify", "c", "--cnf", "f.cnf")
     if rc != 0:
         die(f"{name}: bdnnf verify, exit {rc}:\n{out}{err}")
-    out = verify(name, None, "verify-proof", "p", "--cnf", "f.cnf")
+    out = verify(name, None, "verify-proof", "p", "--cnf", "f.cnf", "--circuit", "c")
     steps = int(re.search(r"^c steps (\d+)", out, re.M)[1])
     if steps:
-        with open("p") as f:
-            lines = f.read().splitlines()
-        i = next(i for i, line in enumerate(lines) if line.split()[1] != "d")
-        lines[i] = " ".join(lines[i].split()[:-2] + ["0"])
+        lines = proof_text(name, "p")
+        lines[-1] = " ".join(lines[-1].split()[:-2] + ["0"])
         write("bad", "\n".join(lines) + "\n")
-        verify(name, "not implied by its hints", "verify-proof", "bad", "--cnf", "f.cnf")
+        verify(name, "not implied by its hints", "verify-proof", "bad", "--cnf", "f.cnf", "--circuit", "c")
     if want and n and not projected:
         # one clause more, which some of the models violate
         for v in (1, -1):
@@ -194,13 +190,7 @@ def check_tools(name, n, cls, want, projected=False):
             fewer = count(run(GANAK, "--arjun", "0", "more.cnf")[1]) != want
             if (run(BDNNF, "verify", "c", "--cnf", "more.cnf")[0] == 1) != fewer:
                 die(f"{name}: bdnnf verify is wrong about an additional clause")
-    own_proof(name, want)
     dropped = trimmed(name, "p")
-    verify(name, None, "verify-proof", "p", "--cnf", "f.cnf", "--circuit", "c")
-    if n and not projected:
-        to_cpog(name, "p")
-        if count(verify(name, None, "verify-cpog", "g", "--cnf", "f.cnf")) != want:
-            die(f"{name}: verify-cpog has another count than {want}")
     return {"steps": steps, "dropped": dropped}
 
 
@@ -232,7 +222,7 @@ def check_lean(name, n, cls, want, projected=False):
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
-PROVERS = ["blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "search"]
+PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations"]
 
 
 def check_count(name, n, cls, want):
@@ -295,7 +285,7 @@ def check_projection(n, cls):
 
 
 def check_messages():
-    """Each kind of damage to a proof and to a CPOG file is named."""
+    """Each kind of damage to a proof is named."""
     write_cnf("f.cnf", 2, [[1, 2]])
     if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0:
         die("messages: no circuit")
@@ -330,31 +320,6 @@ def check_messages():
     ]:
         write("bad", proof + "\n")
         verify(f"proof {proof!r}", message, "verify-proof", "bad", *with_circuit)
-
-    # 1, or not 1 and 2
-    good = ["2 p 3 -1 2 0", "5 s 4 1 3 3 0", "r 4", "8 a 1 4 0 1 2 7 0", "9 a 4 0 8 6 0",
-            "d 8 9 0", "d 1 9 5 4 0"]
-    for at, line, message in [
-        (0, good[0], None),
-        (0, "2 p 3 -1 1 0", "line 1: the children of product 3 share a variable"),
-        (0, "2 p 2 -1 2 0", "line 1: node 2 is not new"),
-        (0, "2 p 3 -1 9 0", "line 1: no variable or node for literal 9"),
-        (0, "1 p 3 -1 2 0", "line 1: ID 1 does not grow"),
-        (1, "5 s 4 1 3 0", "line 2: the children of sum 4 may both be true"),
-        (1, "5 s 4 1 3 1 0", "line 2: hint 1 is not a defining clause"),
-        (2, "", "no root"),
-        (2, "r 3", "the last clause is not the root"),
-        (4, "9 a 4 0 8 0", "line 5: clause 9 is not implied by its hints"),
-        (5, "", "clauses other than the root are left"),
-        (5, "d 77 9 0", "line 6: deletes clause 77"),
-        (5, "d 2 9 0", "line 6: deletes the defining clause 2"),
-        (6, "d 1 9 0", "line 7: clause 1 does not follow from what is left"),
-        (6, "x 1 9 0", "line 7: unknown step 'x'"),
-    ]:
-        write("bad", "\n".join(good[:at] + [line] + good[at + 1:]) + "\n")
-        out = verify(f"CPOG line {line!r}", message, "verify-cpog", "bad", "--cnf", "f.cnf")
-        if message is None and count(out) != 3:
-            die(f"verify-cpog counts wrong:\n{out}")
 
 
 def check_gzip():

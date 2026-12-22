@@ -29,6 +29,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include "proof_write.hpp"
+#include "sat_proof.hpp"
 #include "structures.hpp"
 
 namespace GanakInt {
@@ -36,7 +37,7 @@ namespace GanakInt {
 struct CounterConfiguration;
 class ClauseAllocator;
 
-// Writes every clause the counter derives as an LRAT step (--lrat).
+// The proof of --certify --compile: each clause and node lemma that the counter derives is a step.
 class LratLog {
 public:
   LratLog(const CounterConfiguration& conf, const ClauseAllocator& alloc, uint32_t nvars);
@@ -68,7 +69,7 @@ public:
   int64_t learnt(const std::vector<Lit>& cl, const Antecedent& conflict, Lit other,
                  const std::vector<VarData>& var_data);
 
-  // --- node lemmas (--certify): "node, or one of `lits`", all of them false when it is derived
+  // --- node lemmas: "node, or one of `lits`", all of them false when it is derived
   struct Lemma {
     int node = 0;
     int64_t id = 0;
@@ -90,8 +91,8 @@ public:
   Lemma branch_lemma(int node, const Branch& b, const std::vector<int64_t>& defs);
   Lemma join(const Lemma& a, const Lemma& b, Lit dec);
   void root(const Lemma& l);
-  // UNSAT: CryptoMiniSat's proof in text form, without XORs, on the clauses in the order of the inputs
-  void refutation(std::FILE* proof);
+  // UNSAT: on the clauses in the order of the inputs
+  void refutation(SatProof& proof);
   // "node (if not 0), or one of cl", with given hints
   int64_t derive(int node, const std::vector<Lit>& cl, const std::vector<int64_t>& why) {
     hints = why;

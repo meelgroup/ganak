@@ -22,7 +22,6 @@ inductive Rule where
   | unused (xs : List Nat)
   | define (x : Nat) (help : List Nat) (cons : List Con)
   | replace (out help : List Nat) (cons : List Con)
-  | orOf (x i : Nat) (is : List Nat)
   /-- See `Pigeon.lean`. -/
   | pigeons (ps : List Pigeon)
   | twins (ts : List Twin)
@@ -35,7 +34,6 @@ def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
   | .unused xs => Define.removeVars xs
   | .define x help cons => Define.removeVar x help cons
   | .replace out help cons => Define.replace out help cons
-  | .orOf x i is => Define.substOr x i is
   | .pigeons ps => Pigeon.run ps
   | .twins ts => Twin.run ts
   | .units => Units.run
@@ -46,7 +44,6 @@ theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run 
   | .unused _, h, hf, ho => Define.removeVars_ok h hf ho
   | .define .., h, hf, ho => Define.removeVar_ok h hf ho
   | .replace .., h, hf, ho => Define.replace_ok h hf ho
-  | .orOf .., h, hf, ho => Define.substOr_ok h hf ho
   | .pigeons _, h, hf, ho => Pigeon.run_ok h hf ho
   | .twins _, h, hf, ho => Twin.run_ok h hf ho
   | .units, h, hf, ho => Units.run_ok h hf ho
@@ -69,8 +66,6 @@ inductive Tree where
   | sub (i : Nat) (without fails : Tree)
   /-- The constraints over the variables `vs`, times the others. -/
   | parts (vs : List Nat) (first second : Tree)
-  /-- All of `C` is true, or not. -/
-  | cube (C : List Form) (yes no : Tree)
   /-- The clauses among the constraints have no solution. -/
   | refute (steps : List RupStep)
   /-- Lemma `j`, whose variables become `images`. -/
@@ -129,12 +124,6 @@ def Tree.run (E : Array Lemma) :
     if R2.all (·.within fun v => !member a v) then
       match first.run E 0 (V.filter (member a)) R1, second.run E 0 (V.filter fun v => !member a v) R2 with
       | some a, some b => some (a * b)
-      | _, _ => none
-    else none
-  | .cube C yes no, _, V, R =>
-    if C.all fun f => f.vars.all V.contains then
-      match yes.run E 0 V (cubeYes C R), no.run E 0 V (cubeNo C R) with
-      | some a, some b => some (a + b)
       | _, _ => none
     else none
   | .refute steps, _, V, R => Refute.run steps V R
@@ -327,19 +316,6 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
           · exact h1 c (List.mem_filter.mpr ⟨hc, e⟩)
       · cases h
     · cases h
-  | .cube C yes no, _, V, R, k, h, hf, ho, σ => by
-    unfold Tree.run at h
-    split at h
-    · rename_i hv
-      have hv : ∀ f ∈ C, ∀ v ∈ f.vars, v ∈ V := fun f hf v m => by
-        simpa using List.all_eq_true.mp (List.all_eq_true.mp hv f hf) v m
-      split at h
-      · rename_i a b ha hb
-        cases h
-        rw [count_cube C, Tree.run_ok hE ha hf (cubeYes_over hv ho),
-          Tree.run_ok hE hb hf (cubeNo_over hv ho)]
-      · cases h
-    · cases h
   | .refute steps, _, V, R, k, h, hf, ho, σ => Refute.sound steps V R k h hf ho σ
   | .use j images, _, V, R, k, h, hf, ho, σ => useLemma_sound hE j images V R k h hf ho σ
   | .elims xs t, _, V, R, k, h, hf, ho, σ => by
@@ -499,9 +475,8 @@ private def par : Stated := ⟨3, [[⟨[1, 2, 3], false⟩], [L 1, L 2]], .elim 
 private def neq : List Con := [[L 1, L 2], [N 1, N 2]]
 private def one : Tree := .elim 1 0 (.elim 2 0 .done)
 private def rest : List RupStep := [⟨[p 1], [0, 2]⟩, ⟨[], [4, 1, 3]⟩]
-#guard run [] (.cube [L 1, N 2] one (.cube [N 1, L 2] one (.refute rest))) [1, 2] neq = some 2
--- a case is missing, a case not over the variables
-#guard run [] (.cube [L 1, N 2] one (.refute rest)) [1, 2] neq = none
-#guard run [] (.cube [L 3] one (.refute rest)) [1, 2] neq = none
+#guard run [] (.split ⟨[1], false⟩ one one) [1, 2] neq = some 2
+#guard run [] (.refute rest) [1, 2] ([[L 1, N 2], [N 1, L 2]] ++ neq) = some 0
+#guard run [] (.refute rest) [1, 2] neq = none
 
 end Certify

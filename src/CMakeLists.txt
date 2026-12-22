@@ -60,6 +60,7 @@ set(SOURCES
     counter.cpp
     lrat_log.cpp
     outer_counter.cpp
+    sat_proof.cpp
     statistics.cpp
     clauseallocator.cpp
     MurmurHash3.cpp
@@ -139,7 +140,6 @@ add_library(ganak-direct STATIC
     circuit/forward_proof.cpp
     circuit/gate_proof.cpp
     count_proof/problem.cpp
-    count_proof/search.cpp
     elimination/proof.cpp
     finite_domain/domains_proof.cpp
     finite_domain/proof.cpp

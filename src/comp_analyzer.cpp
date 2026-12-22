@@ -53,7 +53,7 @@ void CompAnalyzer::initialize(
   };
   auto long_irred_cls = _long_irred_cls;
   std::sort(long_irred_cls.begin(), long_irred_cls.end(), mysorter);
-  if (!conf.lrat_fname.empty()) cls_by_id = long_irred_cls;
+  if (!conf.certify_fname.empty()) cls_by_id = long_irred_cls;
 
   const bool keep_literals = conf.frontier_states > 0 || conf.grouped_sweep || conf.do_buddy
     || !conf.compile_fname.empty();

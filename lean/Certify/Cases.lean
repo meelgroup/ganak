@@ -38,12 +38,6 @@ def maxVar (R : List Con) : Nat :=
 def Refute.run (ss : List RupStep) (_ : List Nat) (R : List Con) : Option Nat :=
   if runRup ss (ofList (R.map Con.clause?)) (Marks.empty (2 * maxVar R + 2)) then some 0 else none
 
-/-- All of `C` is true. Constraints that share a form with `C` go, so also the negations of exclusive cubes. -/
-def cubeYes (C : List Form) (R : List Con) : List Con :=
-  C.map (fun f => [f]) ++ R.filter fun c => !c.any C.contains
-
-def cubeNo (C : List Form) (R : List Con) : List Con := C.map Form.not :: R
-
 theorem Form.lit?_eval {f : Form} {l : Lit} (h : f.lit? = some l) (σ : Assign) : l.eval σ = f.eval σ := by
   unfold Form.lit? at h
   split at h
@@ -118,55 +112,6 @@ theorem eval_map_not (σ : Assign) : ∀ C : List Form, Con.eval (C.map Form.not
   | f :: C => by
     show (f.not.eval σ || Con.eval (C.map _) σ) = !(f.eval σ && C.all _)
     rw [eval_map_not σ C, Form.eval_not]; cases f.eval σ <;> rfl
-
-theorem cubeYes_eval (C : List Form) (R : List Con) (σ : Assign) :
-    evalAll (cubeYes C R) σ = (C.all (·.eval σ) && evalAll R σ) := by
-  unfold cubeYes
-  rw [evalAll_append, evalAll_units]
-  cases hC : C.all (·.eval σ)
-  · rfl
-  · show evalAll _ σ = evalAll R σ
-    apply Bool.eq_iff_iff.mpr
-    rw [evalAll_iff, evalAll_iff]
-    refine ⟨fun h c hc => ?_, fun h c hc => h c (List.mem_filter.mp hc).1⟩
-    cases e : c.any C.contains
-    · exact h c (List.mem_filter.mpr ⟨hc, by simp only [e]; rfl⟩)
-    · obtain ⟨f, hf, hm⟩ := List.any_eq_true.mp e
-      exact List.any_eq_true.mpr ⟨f, hf, List.all_eq_true.mp hC f (by simpa using hm)⟩
-
-theorem cubeNo_eval (C : List Form) (R : List Con) (σ : Assign) :
-    evalAll (cubeNo C R) σ = (!C.all (·.eval σ) && evalAll R σ) := by
-  show (Con.eval (C.map Form.not) σ && evalAll R σ) = _
-  rw [eval_map_not]
-
-theorem count_cube (C : List Form) (R : List Con) (V : List Nat) (σ : Assign) :
-    count V (evalAll R) σ = count V (evalAll (cubeYes C R)) σ + count V (evalAll (cubeNo C R)) σ := by
-  rw [← count_or]
-  · congr 1
-    funext τ
-    rw [cubeYes_eval, cubeNo_eval]
-    cases C.all (·.eval τ) <;> simp
-  · intro τ
-    rw [cubeYes_eval, cubeNo_eval]
-    cases C.all (·.eval τ) <;> simp
-
-theorem cubeYes_over {C : List Form} {R : List Con} {V : List Nat} (hC : ∀ f ∈ C, ∀ v ∈ f.vars, v ∈ V)
-    (h : Over V R) : Over V (cubeYes C R) := fun c hc g hg v hv => by
-  cases List.mem_append.mp hc with
-  | inl hc =>
-    obtain ⟨f, hf, rfl⟩ := List.mem_map.mp hc
-    cases List.mem_singleton.mp hg
-    exact hC _ hf v hv
-  | inr hc => exact h c (List.mem_filter.mp hc).1 g hg v hv
-
-theorem cubeNo_over {C : List Form} {R : List Con} {V : List Nat} (hC : ∀ f ∈ C, ∀ v ∈ f.vars, v ∈ V)
-    (h : Over V R) : Over V (cubeNo C R) := fun c hc g hg v hv => by
-  cases List.mem_cons.mp hc with
-  | inl hc =>
-    subst hc
-    obtain ⟨f, hf, rfl⟩ := List.mem_map.mp hg
-    exact hC _ hf v hv
-  | inr hc => exact h c hc g hg v hv
 
 private def cls (c : List Int) : Con := c.map fun i => ⟨[i.natAbs], i < 0⟩
 private def unsat : List Con := [cls [1, 2], cls [1, -2], [⟨[1, 2], false⟩], cls [-1]]

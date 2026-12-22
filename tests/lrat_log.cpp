@@ -51,9 +51,8 @@ struct State {
   std::vector<VarData> vars = std::vector<VarData>(5);
   ClauseOfs c1 = 0;
 
-  explicit State(bool nodes) {
-    conf.lrat_fname = fname;
-    conf.lrat_nodes = nodes;
+  State() {
+    conf.certify_fname = fname;
     conf.lrat_num_input = 3;
     conf.lrat_input_ids = {1, 2, 3};
     conf.compile_nvars = 4;
@@ -88,7 +87,7 @@ struct State {
   void expect(const char* what, const std::string& want) {
     log.reset();
     const std::string text = std::string(fname) + ".txt";
-    proof_to_text(fname, text);  // --certify writes binary
+    proof_to_text(fname, text);
     std::ifstream f(text);
     std::stringstream ss;
     ss << f.rdbuf();
@@ -102,48 +101,47 @@ struct State {
 
 int main() {
   {
-    State s(false);
+    State s;
     s.conflict_state();
     s.learn();
     s.expect("learnt clause: reasons first, the conflict last", "4 1 3 0 1 2 3 0\n");
   }
   {
-    State s(false);
+    State s;
     s.conflict_state();
     s.set(-3, 0);
-    s.log->set_unit(lit(-3), 9);
+    s.log->set_unit(lit(-3), 3);
     s.log->learnt({lit(1)}, Antecedent(lit(-4)), lit(-2), s.vars);
-    s.expect("a level-0 literal is explained by its unit", "4 1 0 9 1 2 3 0\n");
+    s.expect("a level-0 literal is explained by its unit", "4 1 0 3 1 2 3 0\n");
   }
   {
-    State s(false);
-    s.log->set_unit(lit(-1), 8);
-    s.log->set_unit(lit(-3), 9);
+    State s;
+    s.log->set_unit(lit(-1), 2);
+    s.log->set_unit(lit(-3), 3);
     s.log->unit_propagated(lit(2), Antecedent(s.c1));
     s.log->unit_propagated(lit(2), Antecedent(s.c1));
     s.log->unit_propagated(lit(4), Antecedent(lit(-2)));
-    s.expect("units propagated at level 0, once each", "4 2 0 8 9 1 0\n5 4 0 4 2 0\n");
+    s.expect("units propagated at level 0, once each", "4 2 0 2 3 1 0\n5 4 0 4 2 0\n");
   }
   {
     // the clause moves in memory
-    State s(false);
+    State s;
     const auto ids = s.log->ids_of({s.c1});
     s.log->clear_long();
     s.c1 = s.new_123();
     s.log->renumber({s.c1}, ids);
     s.conflict_state();
     s.learn();
-    s.log->del_long(s.c1);
-    s.expect("IDs survive compaction, then the clause is deleted", "4 1 3 0 1 2 3 0\n4 d 1 0\n");
+    s.expect("IDs survive compaction", "4 1 3 0 1 2 3 0\n");
   }
   {
-    State s(true);
+    State s;
     s.log->del_long(s.c1);
-    s.expect("--certify deletes nothing", "");
+    s.expect("a deleted clause stays in the proof", "");
   }
   {
     // node 2: "1 free 4 ; -1 3", under decision 1 at level 2, with 2 false at level 1
-    State s(true);
+    State s;
     s.set(-2, 1);
     s.set(1, 2);
     const auto left = s.log->close_branch(2, lit(1), {lit(1)}, {}, s.vars);
@@ -170,7 +168,7 @@ int main() {
         "10 6 2 0 8 9 0\n");
   }
   {
-    State s(true);
+    State s;
     s.log->root({2, 3, {}});
     s.expect("the root", "4 r 0\n5 0 3 4 0\n");
   }

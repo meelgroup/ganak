@@ -308,10 +308,13 @@ for parity equations and few other clauses, unprojected. Format: [spec-count-pro
 lean/.lake/build/bin/certify --count in.cnf c.proof           # s CERTIFIED COUNT, and the count
 ```
 
+If no direct counter can prove the count, use `--compile`.
+
 The checker shows its progress, and at the end how much it checked of what, also per second.
 
-It tries several proof writers in turn; `--prover NAME` picks one: `blocks`, `domains`, `labels`, `placement`,
-`circuit`, `control`, `parity`, `inputs`, `relations` or `search`.
+It tries several proof writers in turn; `--prover NAME` picks one: `sat`
+(CryptoMiniSat, if there is no solution), `blocks`, `domains`, `labels`, `placement`,
+`circuit`, `control`, `parity`, `inputs` or `relations`.
 
 `--compilestates N` lets `--compile` build small components (at most 62 variables) from a table
 of at most `N` states per variable, also with `--certify`. It can make compiling much faster and
@@ -323,7 +326,6 @@ the circuit much larger; off by default.
 | `trim-proof P --cnf F OUT` | drops the steps that are not needed: smaller, and faster to check |
 | `dump-proof P [OUT]` | the binary proof as text, see [spec-proof.md](spec-proof.md) |
 | `to-cpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [CPOG](https://github.com/rebryant/cpog); not projected |
-| `verify-cpog G --cnf F` | quick check of each step of a CPOG file, prints its count |
 
 ## Probabilistic models: `ganak-model`
 

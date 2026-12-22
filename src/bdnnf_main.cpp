@@ -30,7 +30,6 @@ THE SOFTWARE.
 
 int bdnnf_verify(int argc, char** argv);
 int bdnnf_verify_proof(int argc, char** argv);
-int bdnnf_verify_cpog(int argc, char** argv);
 int bdnnf_dump_proof(int argc, char** argv);
 int bdnnf_trim_proof(int argc, char** argv);
 int bdnnf_query(int argc, char** argv);
@@ -50,8 +49,7 @@ struct Cmd {
 };
 const Cmd cmds[] = {
   {"verify", bdnnf_verify, "check the format, every claimed property, and (--cnf) the CNF"},
-  {"verify-proof", bdnnf_verify_proof, "check each step of a proof of ganak --lrat or ganak --certify"},
-  {"verify-cpog", bdnnf_verify_cpog, "check each step of a to-cpog file, print the model count"},
+  {"verify-proof", bdnnf_verify_proof, "check each step of a proof of ganak --certify"},
   {"count", bdnnf_query, "weighted/projected model count, under --assume"},
   {"sample", bdnnf_query, "weighted/uniform random models, under --assume"},
   {"enum", bdnnf_query, "enumerate the models, from --start I, -n at most"},

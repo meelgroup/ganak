@@ -88,7 +88,7 @@ FAMILIES = {
 }
 
 
-PROVERS = ["blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "search"]
+PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations"]
 
 
 def write_cnf(path, nv, rows):

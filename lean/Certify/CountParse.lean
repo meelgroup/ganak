@@ -283,9 +283,6 @@ def readRule : Reader Tree := fun b i => do
   else if c = 'E'.toUInt8 then
     let (xs, j) ← readPairs b j
     return (.elims xs .done, j)
-  else if c = 'q'.toUInt8 then
-    let (fs, j) ← readCon b j
-    return (.cube fs .done .done, j)
   else if c = 'z'.toUInt8 then
     let (n, j) ← readNat b j
     let (ss, j) ← readSteps b j n
@@ -347,11 +344,6 @@ def readRule : Reader Tree := fun b i => do
     let (n, j) ← readNat b j
     let (cons, j) ← readCons b j n
     return (.step (.replace out help cons) .done, j)
-  else if c = 'r'.toUInt8 then
-    let (x, j) ← readPos b j
-    let (k, j) ← readNat b j
-    let (is, j) ← readCounted b j
-    return (.step (.orOf x k is) .done, j)
   else if c = 'U'.toUInt8 then return (.step .units .done, j)
   else if c = 'j'.toUInt8 then
     let (n, j) ← readNat b j
@@ -393,7 +385,6 @@ def build : Tree → List Tree → List Tree
   | .elim x i _, t :: l => .elim x i t :: l
   | .elims xs _, t :: l => .elims xs t :: l
   | .split f _ _, t :: u :: l => .split f t u :: l
-  | .cube fs _ _, t :: u :: l => .cube fs t u :: l
   | .sub i _ _, t :: u :: l => .sub i t u :: l
   | .parts vs _ _, t :: u :: l => .parts vs t u :: l
   | .step s _, t :: l => .step s t :: l
@@ -455,8 +446,8 @@ private def bad (s msg : String) : Bool :=
 #guard ok "count 1\nk 0\ns 1 2 7 0\ne 3 0\nt\nm 4\np 5 1 0\nf\nt\ne 6 1\nf\n" ⟨[], [], []⟩
   (.split ⟨[2, 7], true⟩ (.elim 3 0 .done) (.sub 4 (.parts [5, 1] .zero .done) (.elim 6 1 .zero)))
 
-#guard ok "count 1 k 0 l 2 1 1 0 1 2 0 b 3 1 2 0 l 0 0 t E 5 0 7 3 0 q 1 1 2 0 c 0 3 -4 0 z 2 1 -2 0 2 0 3 0 1 4"
-  ⟨[], [], []⟩ (.elims [(5, 0), (7, 3)] (.cube [⟨[2], true⟩] (.use 0 [⟨3, true⟩, ⟨4, false⟩])
+#guard ok "count 1 k 0 l 2 1 1 0 1 2 0 b 3 1 2 0 l 0 0 t E 5 0 7 3 0 s 1 2 0 c 0 3 -4 0 z 2 1 -2 0 2 0 3 0 1 4"
+  ⟨[], [], []⟩ (.elims [(5, 0), (7, 3)] (.split ⟨[2], true⟩ (.use 0 [⟨3, true⟩, ⟨4, false⟩])
     (.refute [⟨[⟨1, true⟩, ⟨2, false⟩], [0, 3]⟩, ⟨[], [4]⟩])))
   [⟨2, [[⟨[1, 2], false⟩]], .tables ⟨3, [1, 2]⟩⟩, ⟨0, [], .done⟩]
 
@@ -487,8 +478,8 @@ private def bad (s msg : String) : Bool :=
   ⟨[], [], []⟩ (.orbit ⟨[[(1, 2, false), (2, 1, true)]], ⟨[1], false⟩, [⟨⟨[2], true⟩, 0, 0, [7]⟩]⟩ 2
     (.orbitRest ⟨[], ⟨[1], false⟩, []⟩ .done
       (.binom ⟨[⟨[1], false⟩, ⟨[2], false⟩], [[(1, 2, false)]]⟩ (.pick .done (.pick .zero .done)))))
-#guard ok "count 1 k 0 g 3 2 0 u 5 1 0 1 1 0 2 0 w 2 0 3 0 0 r 7 1 2 0 2 y 4 1 0" ⟨[], [], []⟩
-  (.step (.unused [3, 2]) (.step (.define 5 [0] [[⟨[2], false⟩]]) (.step (.replace [0, 3] [] []) (.step (.orOf 7 1 [0, 2]) (.sweep ⟨[4, 1]⟩)))))
+#guard ok "count 1 k 0 g 3 2 0 u 5 1 0 1 1 0 2 0 w 2 0 3 0 0 y 4 1 0" ⟨[], [], []⟩
+  (.step (.unused [3, 2]) (.step (.define 5 [0] [[⟨[2], false⟩]]) (.step (.replace [0, 3] [] []) (.sweep ⟨[4, 1]⟩))))
 #guard ok "count 1 k 0 x 1 2 1 0 2 0 1 2 0 5 2 0 1 7 t" ⟨[], [], []⟩ (.step (.pigeons [⟨2, 1, false, [(0, [1, 2]), (5, [2])], [7]⟩]) .done)
 #guard ok "count 1 k 0 U U t" ⟨[], [], []⟩ (.step .units (.step .units .done))
 #guard ok "count 1 k 0 A 1 3 2 0 1 0 1 2 0 t" ⟨[], [], []⟩ (.step (.extend [(3, [⟨[1], false⟩, ⟨[2], true⟩])]) .done)

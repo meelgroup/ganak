@@ -39,6 +39,26 @@ def dropItem (P : Nat → Bool) : Item → Item
 def dropArc (P : Nat → Bool) (a : Arc) : Arc := a.map (dropItem P)
 def dropNode (P : Nat → Bool) (n : Node) : Node := n.map (dropArc P)
 
+/-- All of them; the nodes themselves, not a copy, if nothing is projected out. -/
+def dropNodes (P : Nat → Bool) (ns : List Node) : List Node :=
+  if ns.all (·.all (·.all fun | .lit l => P l.var | _ => true)) then ns else ns.map (dropNode P)
+
+theorem map_same {α} {f : α → α} : ∀ {l : List α}, (∀ x ∈ l, f x = x) → l.map f = l
+  | [], _ => rfl
+  | x :: l, h => by
+    rw [List.map_cons, h x (List.mem_cons_self _ _), map_same fun y hy => h y (List.mem_cons_of_mem _ hy)]
+
+theorem dropNodes_eq (P : Nat → Bool) (ns : List Node) : dropNodes P ns = ns.map (dropNode P) := by
+  unfold dropNodes
+  split
+  · rename_i h
+    refine (map_same fun n hn => map_same fun a ha => map_same fun x hx => ?_).symm
+    have := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp h n hn) a ha) x hx
+    cases x with
+    | lit l => exact if_pos this
+    | _ => rfl
+  · rfl
+
 /-- The variables below a node, ascending, and its count over those in `P`. -/
 abbrev Info := List Nat × Nat
 

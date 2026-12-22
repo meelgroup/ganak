@@ -168,13 +168,28 @@ def pick (w : Work) : Clause → Option Nat
     | some (j + 1) => if w.kids.has j then some j else pick w c
     | _ => pick w c
 
+/-- `c.any fun l => m.has l.code`, faster. -/
+def anyIn (m : Marks) : Clause → Bool
+  | [] => false
+  | l :: c => m.has l.code || anyIn m c
+
+theorem anyIn_ok {m : Marks} : ∀ {c : Clause}, anyIn m c = true → ∃ l ∈ c, m.has l.code = true
+  | l :: c, h => by
+    unfold anyIn at h
+    cases hl : m.has l.code with
+    | true => exact ⟨l, List.mem_cons_self _ _, hl⟩
+    | false =>
+      rw [hl, Bool.false_or] at h
+      obtain ⟨k, hk, e⟩ := anyIn_ok h
+      exact ⟨k, List.mem_cons_of_mem _ hk, e⟩
+
 def route (F : Array Clause) (i : Nat) (w : Work) : List Nat → Todo → Option Todo
   | [], t => some t
   | x :: xs, t =>
     match F[x]? with
     | none => none
     | some c =>
-      if c.any (fun l => w.lits.has l.code) then route F i w xs t
+      if anyIn w.lits c then route F i w xs t
       else match pick w c with
         | none => none
         | some j =>
@@ -200,7 +215,8 @@ def descend (F : Array Clause) (infos : Array Stored) (nodes : Array Node) : Nat
       | some nd =>
         let xs := t[i]
         let t := t.set ⟨i, h⟩ []
-        match dedup c.clear [] xs with
+        if xs.isEmpty then descend F infos nodes i t ⟨c, l, k, o⟩
+        else match dedup c.clear [] xs with
         | (xs, c) =>
           match routeArcs F infos i xs nd ⟨c, l, k, o⟩ t with
           | none => false
@@ -294,7 +310,7 @@ theorem route_ok {F i a} {w : Work} (hw : WorkOk a w) : ∀ {xs : List Nat} {t t
         | inr hy => exact h y hy
         | inl hy =>
           subst hy
-          obtain ⟨l, hl, hm⟩ := List.any_eq_true.mp hsat
+          obtain ⟨l, hl, hm⟩ := anyIn_ok hsat
           exact ⟨c, hc, .inl ⟨l, hl, hw.1 l hm⟩⟩
       · split at e
         · cases e
@@ -355,6 +371,16 @@ theorem descend_ok {F : Array Clause} {infos : Array Stored} {nodes : Array Node
       · rename_i nd hnd
         simp only at h
         split at h
+        · rename_i he
+          by_cases e : i = j
+          · subst e
+            obtain ⟨m, hm, hx⟩ := hx
+            rw [Array.getElem?_eq_getElem _ _ hi] at hm
+            cases hm
+            have hn : t[i] = [] := by cases hq : t[i] with | nil => rfl | cons y l => rw [hq] at he; cases he
+            rw [hn] at hx; cases hx
+          · exact descend_ok hs h j (by omega) x (hx.set hi fun e' => absurd e' e) hS cl hcl
+        split at h
         · cases h
         · rename_i t' w' hr
           obtain ⟨g, r⟩ := routeArcs_ok hr
@@ -379,5 +405,24 @@ theorem descend_ok {F : Array Clause} {infos : Array Stored} {nodes : Array Node
               exact ih j hj x ht (List.all_eq_true.mp hae _ hja) cl hcl
           · exact ih j (by omega) x (g j x (hx.set hi fun e' => absurd e' e)) hS cl hcl
     · cases h
+
+/-- `test` for all of the list, at most `size` at a time: fewer clauses wait at the nodes. -/
+def batches (test : List Nat → Bool) (size : Nat) : Nat → List Nat → Bool
+  | 0, xs => test xs
+  | k + 1, xs => xs.isEmpty || (test (xs.take size) && batches test size k (xs.drop size))
+
+theorem batches_ok {test : List Nat → Bool} {size : Nat} : ∀ {k : Nat} {xs : List Nat}, batches test size k xs = true →
+    ∀ x ∈ xs, ∃ b, x ∈ b ∧ test b = true
+  | 0, xs, h, x, hx => ⟨xs, hx, h⟩
+  | k + 1, xs, h, x, hx => by
+    unfold batches at h
+    cases xs with
+    | nil => cases hx
+    | cons y l =>
+      simp only [List.isEmpty_cons, Bool.false_or, Bool.and_eq_true] at h
+      rw [← List.take_append_drop size (y :: l)] at hx
+      cases List.mem_append.mp hx with
+      | inl hx => exact ⟨_, hx, h.1⟩
+      | inr hx => exact batches_ok h.2 x hx
 
 end Certify

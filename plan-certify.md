@@ -319,9 +319,11 @@ Off by default; normal counting must not get slower.
      micro-optimizing, features first. Later, if needed:
      - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply.
        SCPOG's C checker goes from the clause up instead (`rup_run_input`)
-     - `[done]` memory, 9.2 GB to 3.2 GB in the same time. The proof is read twice: first for the last use of each
-       clause, then a few steps at a time, with deletions added after the last uses. The variable list of a node
-       is kept as bytes (`Packed.lean`). Of the rest, 1.5 GB are the clauses waiting at the nodes
+     - `[done]` memory: MC2023 `track1_081` 1690 MB to 245 MB, MC2024 `track1_054` 606 MB to 132 MB, as fast as before.
+       Use these two to work on the checker, 5-6 s each. The proof is read twice: first for the last use of each clause,
+       then 64 KB at a time, with deletions added after the last uses. The variable list of a node is kept as
+       bytes (`Packed.lean`), each literal is one shared object, the circuit is only copied if something is
+       projected out, and the clauses go down the circuit in batches.
 6. `[done]` **In-search counters.** `--frontierstates` and `--groupedsweep`; `--buddy` is left
    out (decided), it is off by default.
    - `[done]` `--compilestates N`: `--compile`, also with `--certify`, builds small components
@@ -508,7 +510,6 @@ Off by default; normal counting must not get slower.
 - `[wip]` Speed of the Lean checker. Done: constant-time sets (`Marks.lean`), a merge sort for
   the variables, and one pass from the root for the reverse direction (`Descend.lean`) in place
   of one per clause. MC2023 track1_146 (86k clauses, 51 MB circuit as text): 9 s, was over 30 s.
-  4.7M steps (track1_092) take 76 s and 3.2 GB.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

@@ -183,13 +183,13 @@ def checkIO (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : 
     match hF : inRange n F with
     | false => return ⟨.error "the CNF has a variable that is out of range", fun _ e => nomatch e⟩
     | true =>
-      let ⟨e, he⟩ ← stepsIO n (ofList (nodes.data.map (dropNode P))) (some root) src src.start (inputs F)
+      let ⟨e, he⟩ ← stepsIO n (ofList (dropNodes P nodes.data)) (some root) src src.start (inputs F)
         (Marks.empty (2 * (n + nodes.size) + 4))
       match e with
       | none => return ⟨.ok c, fun d hd => by
           cases hd
           obtain ⟨proof, hp⟩ := he rfl
-          exact check_sound (nodes := nodes) (root := root) (proof := proof) (by simp only [check, h, hF, hp]; rfl)⟩
+          exact check_sound (nodes := nodes) (root := root) (proof := proof) (by rw [dropNodes_eq] at hp; simp only [check, h, hF, hp]; rfl)⟩
       | some m => return ⟨.error m, fun _ e => nomatch e⟩
 
 /-- For a circuit that is just "false". -/

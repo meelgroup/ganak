@@ -129,6 +129,12 @@ def packs (l : List Nat) : Bool := (pack l).each (fun a x => x :: a) [] = l && f
 #guard packs [] && packs [0] && packs [1, 2, 3] && packs [5, 132, 133, 260, 100000] && packs (List.range 300)
 #guard (pack [3, 3, 2]).list = [3, 3, 2] -- not ascending, kept as it is
 
+/-! ### nothing projected out, batches -/
+#guard dropNodes all two.data = two.data && dropNodes (only [1]) nodes.data = nodes.data.map (dropNode (only [1]))
+#guard batches (fun b => b.length ≤ 2 && !b.contains 9) 2 5 [1, 2, 3, 4, 5]
+#guard !batches (fun b => !b.contains 9) 2 5 [1, 2, 3, 4, 9]
+#guard !batches (fun b => !b.contains 9) 2 1 [1, 2, 3, 4, 9] -- the rest at once
+
 /-! ### parsers -/
 def good {α} : Parse α → Bool | .ok _ => true | .error _ => false
 def cnfIs (r : Input) : Parse Input → Bool | .ok q => q = r | .error _ => false

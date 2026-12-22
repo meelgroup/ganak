@@ -117,11 +117,10 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let readMs := (← IO.monoMsNow) - start
   state.set "circuit against the CNF"
   let source := fun (p : Proof) => show Source from
-    { At := At × Nat, start := (p.start, 0), next := fun (a, k) => do
-        state.set s!"steps {k}/{p.steps}"
-        let size := 4096
-        match p.next size a with
-        | .ok (ss, a) => return (ss, a, k + size)
+    { At := At, start := p.start, next := fun a => do
+        state.set s!"steps {a.last - p.start.last}/{p.steps}"
+        match p.next 65536 a with
+        | .ok r => return r
         | .error e => throw (IO.userError e) }
   let report := fun (ms : Nat) => do
     say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"

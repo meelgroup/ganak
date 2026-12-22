@@ -129,9 +129,17 @@ structure At where
   last : Nat
   node : Nat := 0
 
+/-- `f 0`, `f 1`, ... once each. Readers take their literals from such a table, so that a literal is one object
+however often it is in the file. The file has `size` bytes, a wrong `k` must not cost memory. -/
+def objects {α} (f : Nat → α) (k size : Nat) : Array α := (Array.range (min k (8 * size + 8))).map f
+
+@[inline] def shared {α} (t : Array α) (f : Nat → α) (i : Nat) : α := if h : i < t.size then t[i] else f i
+
+def codeLit (c : Nat) : Lit := ⟨c / 2, c % 2 = 0⟩
+
 /-- Reads one step of a proof, `spec-proof.md`, for a CNF with `n` variables. Nothing has to be trusted here:
 a proof that is read wrongly can only be rejected. -/
-def readStep (b : ByteArray) (n : Nat) (a : At) : Parse (Step × At) := do
+def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step × At) := do
   let (x, start) ← number b a.i
   let rest := x / 4
   let id := a.last + 1
@@ -147,7 +155,7 @@ def readStep (b : ByteArray) (n : Nat) (a : At) : Parse (Step × At) := do
       if l % 2 = 1 then
         node ← nextNode node v
         v := n + node - 1
-      c := c.push ⟨v, l / 2 % 2 = 0⟩
+      c := c.push (shared lits codeLit (2 * v + l / 2 % 2))
     let (hints, j) ← idList b id i
     return (.add id c.toList hints, ⟨j, id, node⟩)
   | 1 =>
@@ -163,6 +171,7 @@ def readStep (b : ByteArray) (n : Nat) (a : At) : Parse (Step × At) := do
 structure Proof where
   file : ByteArray
   vars : Nat
+  lits : Array Lit
   start : At
   /-- For each clause the last step that uses it. -/
   lastUse : Array Nat
@@ -180,9 +189,10 @@ def openProof (b : ByteArray) : Parse Proof := do
   let mut a := start
   -- a wrong number of clauses must not cost memory
   let mut use := mkArray (min m b.size + 1) 0
-  let mut p : Proof := { file := b, vars := n, start, lastUse := #[] }
+  let lits := objects codeLit (2 * n + 2) b.size
+  let mut p : Proof := { file := b, vars := n, lits, start, lastUse := #[] }
   while a.i < b.size do
-    let (s, a') ← readStep b n a
+    let (s, a') ← readStep b n lits a
     a := a'
     if s matches .delete _ then pure () else use := use.push 0
     p := { p with steps := p.steps + 1 }
@@ -195,13 +205,12 @@ def openProof (b : ByteArray) : Parse Proof := do
     | .delete ids => p := { p with dels := p.dels + ids.length }
   return { p with lastUse := use }
 
-/-- The next steps, at most `k`, and after each the deletion of the clauses that no later step uses. -/
-def Proof.next (p : Proof) (k : Nat) (a : At) : Parse (List Step × At) := do
-  let mut a := a
+/-- The steps in the next `k` bytes, and after each the deletion of the clauses that no later step uses. -/
+def Proof.next (p : Proof) (k : Nat) (start : At) : Parse (List Step × At) := do
+  let mut a := start
   let mut out : Array Step := #[]
-  for _ in [0:k] do
-    if a.i ≥ p.file.size then break
-    let (s, a') ← readStep p.file p.vars a
+  while a.i < p.file.size && a.i < start.i + k do
+    let (s, a') ← readStep p.file p.vars p.lits a
     a := a'
     out := out.push s
     let hints := match s with | .add _ _ hs => hs | _ => []
@@ -234,7 +243,12 @@ def gaps (b : ByteArray) (i : Nat) : Parse (Array Nat × Nat) := do
     a := a.push last
   return (a, i)
 
-def litItem (c : Nat) : Item := .lit ⟨c / 2, c % 2 = 0⟩
+def litItem (c : Nat) : Item := .lit (codeLit c)
+
+/-- One object for each literal and each free variable, see `objects`. -/
+structure Items where
+  lits : Array Item
+  frees : Array Item
 
 /-- A child of node `self`, how far back. -/
 def childAt (b : ByteArray) (self i : Nat) : Parse (Arc × Nat) := do
@@ -244,7 +258,7 @@ def childAt (b : ByteArray) (self i : Nat) : Parse (Arc × Nat) := do
   if self < r + 1 then .error "bad node"
   return ([.node (self - r - 1)], i)
 
-def readNode (b : ByteArray) (self i : Nat) : Parse (Node × Nat) := do
+def readNode (items : Items) (b : ByteArray) (self i : Nat) : Parse (Node × Nat) := do
   let (tag, j) ← number b i
   let (k, j) ← number b j
   let mut i := j
@@ -254,7 +268,7 @@ def readNode (b : ByteArray) (self i : Nat) : Parse (Node × Nat) := do
       let (ls, j) ← gaps b i
       let (c, j) ← childAt b self j
       i := j
-      arcs := arcs.push ((ls.map litItem).toList ++ c)
+      arcs := arcs.push ((ls.map (shared items.lits litItem)).toList ++ c)
     return (arcs.toList, i)
   if tag % 4 ≠ 0 || tag ≥ 16 then .error "unknown kind of node"
   let mut a : Array Item := #[]
@@ -265,17 +279,19 @@ def readNode (b : ByteArray) (self i : Nat) : Parse (Node × Nat) := do
   if tag / 4 % 2 = 1 then
     let (ls, j) ← gaps b i
     i := j
-    a := a ++ ls.map litItem
+    a := a ++ ls.map (shared items.lits litItem)
   if tag / 8 % 2 = 1 then
     let (vs, j) ← gaps b i
     i := j
-    a := a ++ vs.map Item.free
+    a := a ++ vs.map (shared items.frees .free)
   return ([a.toList], i)
 
 /-- The nodes and the root. Root 0: false, 1: true, i + 2: node i. -/
 def parseCircuit (b : ByteArray) : Parse (Array Node × Nat) := do
   if !isCircuit b then .error "not a circuit"
   if (← u32 b 8) ≠ 2 then .error "unknown version of the circuit format"
+  let n := (← number b 16).1
+  let items : Items := ⟨objects litItem (2 * n + 2) b.size, objects .free (n + 1) b.size⟩
   let mut i := 16 + (← u32 b 12)
   let mut nodes : Array Node := #[]
   while i + 20 ≤ b.size do
@@ -289,7 +305,7 @@ def parseCircuit (b : ByteArray) : Parse (Array Node × Nat) := do
       return (nodes, (← number b j).1)
     if kind ≠ 1 then .error "the circuit has definitions"
     for _ in [0:← u32 b (i + 4)] do
-      let (n, k) ← readNode b (nodes.size + 2) j
+      let (n, k) ← readNode items b (nodes.size + 2) j
       j := k
       nodes := nodes.push n
     if j ≠ i + 20 + size then .error "a block of nodes has the wrong size"

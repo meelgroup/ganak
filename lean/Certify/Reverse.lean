@@ -102,8 +102,11 @@ def impliesAll (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Stored) (root
   let xs := (List.range F.length).filter fun x => !(match Fa[x]? with | some c => tautology c | none => false)
   let k := ns.length
   let w : Work := ⟨.empty F.length, .empty (2 * n + 2), .empty k, mkArray (n + 1) 0⟩
-  (if h : root < (mkArray k ([] : List Nat)).size
-    then descend Fa infos (ofList ns) k ((mkArray k []).set ⟨root, h⟩ xs) w else false) ||
+  let nodes := ofList ns
+  -- a waiting clause takes up to 24 bytes
+  let size := max 32 (2 ^ 24 / k)
+  batches (fun xs => if h : root < (mkArray k ([] : List Nat)).size
+    then descend Fa infos nodes k ((mkArray k []).set ⟨root, h⟩ xs) w else false) size xs.length xs ||
     F.all (implies ns root)
 
 theorem impliesAll_ok {P n F ns infos root} (hi : checkNodes P ns #[] = some infos)
@@ -115,26 +118,27 @@ theorem impliesAll_ok {P n F ns infos root} (hi : checkNodes P ns #[] = some inf
   cases h with
   | inr h => exact implies_ok (List.all_eq_true.mp h c hc) σ e
   | inl h =>
-    split at h
-    · rename_i hr
-      have hk : root < ns.length := by simpa using hr
-      obtain ⟨x, hx, hxc⟩ := List.getElem_of_mem hc
-      cases ht : tautology c
-      · have hFx : (⟨F⟩ : Array Clause)[x]? = some c := by
-          rw [Array.getElem?_eq_getElem _ _ hx]; exact congrArg some hxc
+    obtain ⟨x, hx, hxc⟩ := List.getElem_of_mem hc
+    cases ht : tautology c
+    · have hFx : (⟨F⟩ : Array Clause)[x]? = some c := by
+        rw [Array.getElem?_eq_getElem _ _ hx]; exact congrArg some hxc
+      obtain ⟨b, hb, h⟩ := batches_ok h x (by
+        rw [List.mem_filter]
+        refine ⟨mem_range hx, ?_⟩
+        rw [hFx]; simp only [ht]; rfl)
+      split at h
+      · rename_i hr
+        have hk : root < ns.length := by simpa using hr
         refine descend_ok (S := sem ns) (fun i nd hnd => ?_) h root hk x
-          ⟨_, Array.getElem?_set_eq _ _ _, ?_⟩ e c hFx
-        · have hlt := lt_of_get hnd
-          have hl : ns[i]? = some nd := by
-            rw [Array.getElem?_eq_getElem _ _ hlt] at hnd
-            rw [List.getElem?_eq_getElem hlt]; exact hnd
-          have := semFrom_node σ (k := 0) (S := fun _ _ => false) (checkNodes_below hi) i nd hl
-          simpa [sem] using this
-        · rw [List.mem_filter]
-          refine ⟨mem_range hx, ?_⟩
-          rw [hFx]; simp only [ht]; rfl
-      · exact tautology_ok ht σ
-    · cases h
+          ⟨_, Array.getElem?_set_eq _ _ _, hb⟩ e c hFx
+        have hlt := lt_of_get hnd
+        have hl : ns[i]? = some nd := by
+          rw [Array.getElem?_eq_getElem _ _ hlt] at hnd
+          rw [List.getElem?_eq_getElem hlt]; exact hnd
+        have := semFrom_node σ (k := 0) (S := fun _ _ => false) (checkNodes_below hi) i nd hl
+        simpa [sem] using this
+      · cases h
+    · exact tautology_ok ht σ
 
 /-- The circuit's structure, its projected count, and that all its models satisfy the CNF. -/
 def checkReverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) : Option Nat :=

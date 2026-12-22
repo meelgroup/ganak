@@ -362,7 +362,7 @@ def check_binary_circuit():
     with open("bad", "wb") as f:
         f.write(good[:start + 1] + b"\1" + good[start + 2:])
     rc, out, err = run(LEAN, "f.cnf", "bad", "p")
-    if rc != 2 or "use ganak --uncompressed" not in err:
+    if rc != 2 or "bdnnf dump" not in err or "--uncompressed" not in err:
         die(f"compressed circuit: exit {rc}:\n{out}{err}")
 
 

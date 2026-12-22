@@ -331,7 +331,7 @@ def parseCircuit (b : ByteArray) : Parse Dump := do
   while i + 20 ≤ b.size do
     let kind := b.get! i
     if b.get! (i + 1) ≠ 0 then
-      .error "the circuit is compressed: use ganak --uncompressed, or the output of bdnnf dump"
+      .error "the circuit is compressed. Convert it with 'bdnnf dump CIRCUIT CIRCUIT.txt' and check CIRCUIT.txt with the same proof, or run ganak with --uncompressed"
     let size ← u32 b (i + 8)
     let mut j := i + 20
     if kind = 2 then

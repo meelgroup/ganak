@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of certified counting. Usage: certify.py tools|lean GANAK BDNNF [LEAN_CHECKER]"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|cpog GANAK BDNNF LEAN_CHECKER CPOG_CHECK"""
 
 import os
 import re
@@ -8,8 +8,7 @@ import sys
 import tempfile
 
 SKIP = 77
-MODE, GANAK, BDNNF = sys.argv[1:4]
-LEAN = sys.argv[4] if len(sys.argv) > 4 else ""
+MODE, GANAK, BDNNF, LEAN, CPOG = sys.argv[1:6]
 
 
 def clauses(s):
@@ -83,6 +82,57 @@ def lean(what, want, *files):
         die(f"{what}: Lean checker, expected {want}, exit {rc}:\n{out}{err}")
 
 
+def verify(what, message, *args):
+    """A bdnnf verify-* command: message is None if all is fine, else part of what it says is wrong."""
+    rc, out, err = run(BDNNF, *args)
+    if message is None:
+        if rc != 0 or "s VERIFIED\n" not in out:
+            die(f"{what}: bdnnf {args[0]}, exit {rc}:\n{out}{err}")
+    elif rc != 1 or not out.startswith("s NOT VERIFIED\nc ") or message not in out:
+        die(f"{what}: bdnnf {args[0]} should say '{message}', exit {rc}:\n{out}{err}")
+    return out
+
+
+def own_proof(name, want):
+    """Compiles f.cnf to c with the proof p, from the SAT solver if there are no models."""
+    rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c", "--certify", "p", "f.cnf")
+    if rc != 0 or count(out) != want:
+        die(f"{name}: --certify, exit {rc}:\n{out}{err}")
+    if run(BDNNF, "certify", "c", "--cnf", "f.cnf", "--proof", "sat.p")[0] != 0:
+        die(f"{name}: bdnnf certify --proof")
+    if want == 0:
+        os.replace("sat.p", "p")
+    return out
+
+
+def to_cpog(name, proof):
+    rc, out, err = run(BDNNF, "to-cpog", "c", "--cnf", "f.cnf", "--proof", proof, "g")
+    if rc != 0:
+        die(f"{name}: bdnnf to-cpog, exit {rc}:\n{out}{err}")
+
+
+def check_cpog(name, n, cls, want):
+    """CPOG's own checker accepts our export, with the right count, and rejects a damaged one."""
+    if n == 0 and want == 0:
+        return {}
+    own_proof(name, want)
+    for proof in ["p"] + (["sat.p"] if want else []):
+        to_cpog(name, proof)
+        rc, out, err = run(CPOG, "f.cnf", "g")
+        if rc != 0 or "FULL-PROOF SUCCESS" not in out or f"Regular model count = {want}\n" not in out:
+            die(f"{name}: cpog-check on {proof}, expected {want}, exit {rc}:\n{out}{err}")
+    with open("g") as f:
+        lines = f.read().splitlines()
+    dels = [i for i, line in enumerate(lines) if line[0] == "d"]
+    if not dels:
+        return {}
+    write("bad", "\n".join(lines[:dels[-1]] + lines[dels[-1] + 1:]) + "\n")
+    rc, out, err = run(CPOG, "f.cnf", "bad")
+    if "FULL-PROOF SUCCESS" in out:
+        die(f"{name}: cpog-check accepts a clause that was not deleted")
+    return {"judged": 1}
+
+
 def check_tools(name, n, cls, want):
     """The circuit is right, every learnt clause follows, and damage is noticed."""
     rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c", "--lrat", "p", "f.cnf")
@@ -91,9 +141,7 @@ def check_tools(name, n, cls, want):
     rc, out, err = run(BDNNF, "certify", "c", "--cnf", "f.cnf")
     if rc != 0 or count(out) != want:
         die(f"{name}: bdnnf certify, exit {rc}:\n{out}{err}")
-    rc, out, err = run(BDNNF, "lrat", "p", "--cnf", "f.cnf")
-    if rc != 0 or "s VERIFIED\n" not in out:
-        die(f"{name}: bdnnf lrat, exit {rc}:\n{out}{err}")
+    out = verify(name, None, "verify-proof", "p", "--cnf", "f.cnf")
     steps = int(re.search(r"^c steps (\d+)", out, re.M)[1])
     if steps:
         with open("p") as f:
@@ -101,8 +149,7 @@ def check_tools(name, n, cls, want):
         i = next(i for i, line in enumerate(lines) if line.split()[1] != "d")
         lines[i] = " ".join(lines[i].split()[:-2] + ["0"])
         write("bad", "\n".join(lines) + "\n")
-        if run(BDNNF, "lrat", "bad", "--cnf", "f.cnf")[0] != 1:
-            die(f"{name}: bdnnf lrat accepts a missing hint")
+        verify(name, "not implied by its hints", "verify-proof", "bad", "--cnf", "f.cnf")
     if want and n:
         # one clause more, which some of the models violate
         for v in (1, -1):
@@ -110,31 +157,93 @@ def check_tools(name, n, cls, want):
             fewer = count(run(GANAK, "--arjun", "0", "more.cnf")[1]) != want
             if (run(BDNNF, "certify", "c", "--cnf", "more.cnf")[0] == 1) != fewer:
                 die(f"{name}: bdnnf certify is wrong about an additional clause")
+    own_proof(name, want)
+    for proof in ["p"] + (["sat.p"] if want else []):
+        verify(f"{name}, {proof}", None, "verify-proof", proof, "--cnf", "f.cnf", "--circuit", "c")
+        if n:
+            to_cpog(name, proof)
+            if count(verify(name, None, "verify-cpog", "g", "--cnf", "f.cnf")) != want:
+                die(f"{name}: verify-cpog has another count than {want}")
     return {"steps": steps}
 
 
 def check_lean(name, n, cls, want):
     """Ganak's own proof convinces the Lean checker, a damaged one does not."""
-    rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c", "--certify", "p", "f.cnf")
-    if rc != 0 or count(out) != want:
-        die(f"{name}: --certify, exit {rc}:\n{out}{err}")
+    out = own_proof(name, want)
     m = re.search(r"cache hits: (\d+) entries refused: (\d+)", out)
     if run(BDNNF, "dump", "c", "t")[0] != 0:
         die(f"{name}: bdnnf dump")
-    if run(BDNNF, "certify", "c", "--cnf", "f.cnf", "--proof", "sat.p")[0] != 0:
-        die(f"{name}: bdnnf certify --proof")
-    lean(f"{name}, proof from the SAT solver", want, "f.cnf", "t", "sat.p")
+    lean(name, want, "f.cnf", "t", "p")
     if want:
-        lean(name, want, "f.cnf", "t", "p")
+        lean(f"{name}, proof from the SAT solver", want, "f.cnf", "t", "sat.p")
     rc, out, err = run(LEAN, "f.cnf", "t")
     if rc != 0 or f"c s lower bound {want}\n" not in out:
         die(f"{name}: lower bound, exit {rc}:\n{out}{err}")
-    with open("p" if want else "sat.p") as f:
+    with open("p") as f:
         lines = f.read().splitlines()
     if lines:
         write("bad", "".join(x + "\n" for x in lines if x.split()[1] != "0"))
         lean(f"{name}, empty clause missing", None, "f.cnf", "t", "bad")
     return {"hits": int(m[1]), "refused": int(m[2])} if m else {}
+
+
+def check_messages():
+    """Each kind of damage to a proof and to a CPOG file is named."""
+    write_cnf("f.cnf", 2, [[1, 2]])
+    if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0:
+        die("messages: no circuit")
+    with_circuit = ("--cnf", "f.cnf", "--circuit", "c")
+    for proof, message in [
+        ("5 1 2 0 1 0\n6 d 5 0", None),
+        ("5 1 2 0 1", "line 1: the line ends too early"),
+        ("5 1 x 0 1 0", "line 1: not a number"),
+        ("5 1 2 0 1 0 7", "line 1: text after the end"),
+        ("5 q 0", "line 1: unknown step 'q'"),
+        ("5 1 2 0 -1 0", "line 1: negative ID"),
+        ("5 1 99999999999 0 1 0", "line 1: literal too large"),
+        ("5 1 2 0 1 0\n5 1 2 0 1 0", "line 2: ID 5 does not grow"),
+        ("5 1 3 0 1 0", "line 1: no variable or node for literal 3"),
+        ("5 1 2 0 4 0", "hint 4 does not exist"),
+        ("1 d 1 0\n5 1 2 0 1 0", "line 2: clause 5 is not implied by its hints: hint 1 does not exist"),
+        ("1 d 4 0", "line 1: deletes clause 4"),
+        ("5 1 0 1 0", "no conflict at the end"),
+        ("5 r 0", "line 1: a step about the circuit"),
+    ]:
+        write("bad", proof + "\n")
+        verify(f"proof {proof!r}", message, "verify-proof", "bad", "--cnf", "f.cnf")
+    for proof, message in [
+        ("5 r 0", "does not end in the empty clause"),
+        ("5 n 99 0 0", "line 1: no node 99"),
+        ("5 n 2 99 0", "line 1: node 2 has no arc 99"),
+        ("5 1 99 0 1 0", "line 1: no variable or node for literal 99"),
+    ]:
+        write("bad", proof + "\n")
+        verify(f"proof {proof!r}", message, "verify-proof", "bad", *with_circuit)
+
+    # 1, or not 1 and 2
+    good = ["2 p 3 -1 2 0", "5 s 4 1 3 3 0", "r 4", "8 a 1 4 0 1 2 7 0", "9 a 4 0 8 6 0",
+            "d 8 9 0", "d 1 9 5 4 0"]
+    for at, line, message in [
+        (0, good[0], None),
+        (0, "2 p 3 -1 1 0", "line 1: the children of product 3 share a variable"),
+        (0, "2 p 2 -1 2 0", "line 1: node 2 is not new"),
+        (0, "2 p 3 -1 9 0", "line 1: no variable or node for literal 9"),
+        (0, "1 p 3 -1 2 0", "line 1: ID 1 does not grow"),
+        (1, "5 s 4 1 3 0", "line 2: the children of sum 4 may both be true"),
+        (1, "5 s 4 1 3 1 0", "line 2: hint 1 is not a defining clause"),
+        (2, "", "no root"),
+        (2, "r 3", "the last clause is not the root"),
+        (4, "9 a 4 0 8 0", "line 5: clause 9 is not implied by its hints"),
+        (5, "", "clauses other than the root are left"),
+        (5, "d 77 9 0", "line 6: deletes clause 77"),
+        (5, "d 2 9 0", "line 6: deletes the defining clause 2"),
+        (6, "d 1 9 0", "line 7: clause 1 does not follow from what is left"),
+        (6, "x 1 9 0", "line 7: unknown step 'x'"),
+    ]:
+        write("bad", "\n".join(good[:at] + [line] + good[at + 1:]) + "\n")
+        out = verify(f"CPOG line {line!r}", message, "verify-cpog", "bad", "--cnf", "f.cnf")
+        if message is None and count(out) != 3:
+            die(f"verify-cpog counts wrong:\n{out}")
 
 
 def check_long_lists():
@@ -157,6 +266,10 @@ def main():
     if MODE == "lean" and not os.path.exists(LEAN):
         print("SKIPPED: no Lean checker, build it with: cd lean && lake build")
         sys.exit(SKIP)
+    if MODE == "cpog" and not os.path.exists(CPOG):
+        print("SKIPPED: no cpog-check, configure with -DCPOG_DIR=<checkout of github.com/rebryant/cpog>")
+        sys.exit(SKIP)
+    check = {"tools": check_tools, "lean": check_lean, "cpog": check_cpog}[MODE]
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
@@ -164,15 +277,17 @@ def main():
             write_cnf("f.cnf", n, cls)
             if want is None:
                 want = count(run(GANAK, "--arjun", "0", "--cache", "0", "f.cnf")[1])
-            for k, v in (check_lean if MODE == "lean" else check_tools)(name, n, cls, want).items():
+            for k, v in check(name, n, cls, want).items():
                 total[k] = total.get(k, 0) + v
         if MODE == "lean":
             check_long_lists()
+        if MODE == "tools":
+            check_messages()
         os.chdir("/")
     print(f"{len(CASES)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in (["hits"] if MODE == "lean" else ["steps"])):
-        die("nothing was learnt or cached")
+    if not all(total.get(k) for k in {"tools": ["steps"], "lean": ["hits"], "cpog": ["judged"]}[MODE]):
+        die("nothing was learnt, cached or judged")
 
 
 main()

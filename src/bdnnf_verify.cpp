@@ -42,7 +42,7 @@ THE SOFTWARE.
 
 #include "bdnnf.hpp"
 #include "bdnnf_certify.hpp"
-#include "rup_check.hpp"
+#include "cnf_strict.hpp"
 
 namespace {
 
@@ -380,64 +380,6 @@ std::string check_clean(const std::string& path, const Streamed& st) {
   return err;
 }
 
-struct Cnf {
-  uint32_t nvars = 0;
-  std::vector<std::vector<int>> clauses;
-};
-
-// Strict: a certificate is only worth what was read as its CNF.
-Cnf read_cnf(const std::string& path) {
-  std::ifstream f(path);
-  if (!f.good()) throw bdnnf::Error("cannot open " + path);
-  Cnf c;
-  uint64_t want = 0;
-  bool header = false, has_show = false;
-  std::vector<char> shown;
-  std::vector<int> cl;
-  std::string line;
-  auto bad = [&](const std::string& m) { throw bdnnf::Error(path + ": " + m + ": " + line); };
-  while (std::getline(f, line)) {
-    std::istringstream ss(line);
-    std::string tok;
-    if (!(ss >> tok)) continue;
-    if (tok == "c") {
-      std::string p, show;
-      if (!(ss >> p >> show) || p != "p" || show != "show") continue;
-      if (!header) bad("'c p show' before the header");
-      has_show = true;
-      long v;
-      while (ss >> v && v != 0) {
-        if (v < 0 || v > (long)c.nvars) bad("bad variable");
-        shown[(size_t)v] = 1;
-      }
-      continue;
-    }
-    if (tok[0] == 'c') continue;
-    if (tok == "p") {
-      std::string kind, rest;
-      if (header || !(ss >> kind >> c.nvars >> want) || kind != "cnf" || ss >> rest) bad("bad header");
-      header = true;
-      shown.assign((size_t)c.nvars + 1, 0);
-      continue;
-    }
-    if (!header) bad("clause before the header");
-    do {
-      char* end = nullptr;
-      const long l = std::strtol(tok.c_str(), &end, 10);
-      if (*end != 0 || std::labs(l) > (long)c.nvars) bad("bad literal");
-      if (l != 0) { cl.push_back((int)l); continue; }
-      c.clauses.push_back(cl);
-      cl.clear();
-    } while (ss >> tok);
-  }
-  if (!header) throw bdnnf::Error(path + ": no header");
-  if (!cl.empty()) throw bdnnf::Error(path + ": last clause does not end in 0");
-  if (c.clauses.size() != want) throw bdnnf::Error(path + ": wrong number of clauses in the header");
-  if (has_show && std::count(shown.begin(), shown.end(), 1) != (long)c.nvars)
-    throw bdnnf::Error(path + ": projected CNFs are not supported yet");
-  return c;
-}
-
 }  // namespace
 
 int bdnnf_certify(int argc, char** argv) {
@@ -482,64 +424,6 @@ int bdnnf_certify(int argc, char** argv) {
               << "s CERTIFIED\nc s exact arb int " << model_count(path).get_str() << "\n";
   } catch (const bdnnf::Error& e) {
     std::cerr << "bdnnf certify: " << e.what() << "\n";
-    return EXIT_FAILURE;
-  }
-  return EXIT_SUCCESS;
-}
-
-int bdnnf_lrat(int argc, char** argv) {
-  if (argc != 4 || std::string(argv[2]) != "--cnf") {
-    std::cerr << "Usage: bdnnf lrat <proof> --cnf F\n\n"
-      "Checks that every clause of an LRAT proof (ganak --lrat) follows from F.\n";
-    return EXIT_FAILURE;
-  }
-  try {
-    const Cnf cnf = read_cnf(argv[3]);
-    RupChecker rup;
-    int64_t last = 0;
-    for (const auto& cl : cnf.clauses) rup.add_input(++last, cl);
-    std::ifstream f(argv[1]);
-    if (!f.good()) throw bdnnf::Error(std::string("cannot open ") + argv[1]);
-    std::string line, tok;
-    std::vector<int> cl;
-    std::vector<int64_t> hints;
-    uint64_t deleted = 0, nhints = 0;
-    while (std::getline(f, line)) {
-      std::istringstream ss(line);
-      auto bad = [&]() { throw bdnnf::Error("bad proof line: " + line); };
-      int64_t id = 0, x = 1;
-      if (!(ss >> id)) bad();
-      cl.clear();
-      hints.clear();
-      ss >> std::ws;
-      const bool del = ss.peek() == 'd';
-      if (del) ss >> tok;
-      if (!del) {
-        while (ss >> x && x != 0) {
-          if (std::llabs(x) > (long long)cnf.nvars) bad();
-          cl.push_back((int)x);
-        }
-        if (!ss) bad();
-      }
-      while (ss >> x && x != 0) hints.push_back(x);
-      if (!ss || ss >> tok) bad();
-      if (del) {
-        for (int64_t h : hints) rup.del(h);
-        deleted += hints.size();
-        continue;
-      }
-      if (id <= last) bad();
-      last = id;
-      nhints += hints.size();
-      if (!rup.add_derived(id, cl, hints)) {
-        std::cout << "s NOT VERIFIED\nc " << rup.err << "\n";
-        return EXIT_FAILURE;
-      }
-    }
-    std::cout << "c steps " << rup.num_checked << " hints " << nhints << " deleted " << deleted
-              << " empty-clause " << rup.have_empty << "\ns VERIFIED\n";
-  } catch (const bdnnf::Error& e) {
-    std::cerr << "bdnnf lrat: " << e.what() << "\n";
     return EXIT_FAILURE;
   }
   return EXIT_SUCCESS;

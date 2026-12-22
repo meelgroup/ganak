@@ -30,11 +30,13 @@ THE SOFTWARE.
 
 int bdnnf_verify(int argc, char** argv);
 int bdnnf_certify(int argc, char** argv);
-int bdnnf_lrat(int argc, char** argv);
+int bdnnf_verify_proof(int argc, char** argv);
+int bdnnf_verify_cpog(int argc, char** argv);
 int bdnnf_query(int argc, char** argv);
 int bdnnf_stream(int argc, char** argv);
 int bdnnf_dump(int argc, char** argv);
 int bdnnf_to_d4(int argc, char** argv);
+int bdnnf_to_cpog(int argc, char** argv);
 int bdnnf_dot(int argc, char** argv);
 int bdnnf_compact(int argc, char** argv);
 int bdnnf_stats(int argc, char** argv);
@@ -48,7 +50,8 @@ struct Cmd {
 const Cmd cmds[] = {
   {"verify", bdnnf_verify, "check the format, every claimed property, and (--cnf) the CNF"},
   {"certify", bdnnf_certify, "prove that the circuit is equivalent to a CNF, print the model count"},
-  {"lrat", bdnnf_lrat, "check the learnt clauses of ganak --lrat"},
+  {"verify-proof", bdnnf_verify_proof, "check each step of a proof of ganak --lrat, ganak --certify or certify"},
+  {"verify-cpog", bdnnf_verify_cpog, "check each step of a to-cpog file, print the model count"},
   {"count", bdnnf_query, "weighted/projected model count, under --assume"},
   {"sample", bdnnf_query, "weighted/uniform random models, under --assume"},
   {"enum", bdnnf_query, "enumerate the models, from --start I, -n at most"},
@@ -64,6 +67,7 @@ const Cmd cmds[] = {
   {"stats", bdnnf_stats, "the circuit's shape (node kinds, arcs, depth, sharing, ...) as key value lines"},
   {"dump", bdnnf_dump, "print as text"},
   {"to-d4", bdnnf_to_d4, "convert to d4 .nnf"},
+  {"to-cpog", bdnnf_to_cpog, "convert a certified circuit and its proof to CPOG"},
   {"dot", bdnnf_dot, "render as Graphviz DOT"},
 };
 }  // namespace

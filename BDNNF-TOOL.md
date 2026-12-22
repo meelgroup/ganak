@@ -43,7 +43,9 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `stream` | a stream of the queries above from stdin, one per line, the circuit opened once |
 | `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims;  |
 | `certify --cnf F [--proof P]` | prove that the circuit has exactly the models of F and print their number, and write the proof for the Lean checker (`lean/`); F unprojected, compiled with `ganak --arjun 0` |
-| `lrat --cnf F` | check the learnt clauses that `ganak --compile C --lrat P --arjun 0` wrote to P |
+| `verify-proof --cnf F [--circuit C]` | check each step of a proof: of `ganak --lrat`, or with its circuit C of `ganak --certify` and `certify --proof` |
+| `to-cpog --cnf F --proof P [OUT]` | the circuit and its proof P (`ganak --certify`, `certify --proof`) as a CPOG file, for [its checkers](https://github.com/rebryant/cpog) |
+| `verify-cpog --cnf F` | check each step of a CPOG file, and print its model count |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `stats` | the circuit's shape as `key value` lines: node kinds, arcs, literals, depth, shared and dead nodes, definitions, frames |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` |

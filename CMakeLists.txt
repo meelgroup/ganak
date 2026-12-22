@@ -709,10 +709,19 @@ if(ENABLE_TESTING)
   # Without Lean, certify_lean is reported as skipped
   if(TARGET cadical AND NOT WIN32)
     set(CERTIFY_LEAN ${CMAKE_CURRENT_SOURCE_DIR}/lean/.lake/build/bin/certify)
-    foreach(mode tools lean)
+    # certify_cpog too, without a checkout of https://github.com/rebryant/cpog
+    set(CPOG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../cpog CACHE PATH "Checkout of CPOG, for its checker")
+    set(CPOG_CHECK ${PROJECT_BINARY_DIR}/cpog-check)
+    if(EXISTS ${CPOG_DIR}/src/cpog-check.c)
+      enable_language(C)
+      add_executable(cpog-check ${CPOG_DIR}/src/cpog-check.c ${CPOG_DIR}/src/q25.c)
+      target_compile_options(cpog-check PRIVATE -w)
+      set_target_properties(cpog-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+    endif()
+    foreach(mode tools lean cpog)
       add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}
-        $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN})
+        $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN} ${CPOG_CHECK})
       set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     endforeach()
   endif()

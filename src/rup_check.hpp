@@ -36,15 +36,13 @@ public:
   std::string err;  // of the first failure
   uint64_t num_checked = 0;
   bool have_empty = false;
+  bool strict = false;  // each hint before the conflict gives a new literal
 
   void add_input(int64_t id, const std::vector<int>& cl) { store(id, cl); }
 
   bool add_derived(int64_t id, const std::vector<int>& cl, const std::vector<int64_t>& hints) {
     if (!err.empty()) return false;
-    const bool ok = implied(cl, hints);
-    for (int v : trail) val[(size_t)v] = 0;
-    trail.clear();
-    if (!ok) {
+    if (!follows(cl, hints)) {
       err = "clause " + std::to_string(id) + " is not implied by its hints: " + why;
       return false;
     }
@@ -53,7 +51,21 @@ public:
     return err.empty();
   }
 
-  void del(int64_t id) { db.erase(id); }
+  bool del(int64_t id) { return db.erase(id) != 0; }
+  [[nodiscard]] const std::vector<int>* find(int64_t id) const {
+    const auto it = db.find(id);
+    return it == db.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] size_t size() const { return db.size(); }
+
+  // Does the clause follow, without adding it? If not, reason() says what is wrong.
+  bool follows(const std::vector<int>& cl, const std::vector<int64_t>& hints) {
+    const bool ok = implied(cl, hints);
+    for (int v : trail) val[(size_t)v] = 0;
+    trail.clear();
+    return ok;
+  }
+  [[nodiscard]] const std::string& reason() const { return why; }
 
 private:
   std::unordered_map<int64_t, std::vector<int>> db;
@@ -100,6 +112,7 @@ private:
       if (unit == 0) return true;
       // CaDiCaL lists units that the clause itself already assumes
       if (value(unit) == 0) set_true(unit);
+      else if (strict) return no("hint " + std::to_string(h) + " is already true");
     }
     return no("no conflict at the end");
   }

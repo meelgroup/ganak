@@ -165,7 +165,7 @@ pass without it, and has to pass them again.
 
 One checker, in Lean 4, proven correct: if it accepts a CNF, a circuit and a proof, the
 circuit is equivalent to the CNF and the printed count is right. A fast C++ checker may
-come much later. `bdnnf certify` and `bdnnf lrat` stay as test tools only.
+come much later. `bdnnf certify` and `bdnnf verify-proof` stay as test tools only.
 
 - The rules and their soundness come first (the pieces compose), then the program that reads
   files, proven to accept only what the rules allow.
@@ -204,7 +204,7 @@ generated from a fixed seed, no large CNFs in the repository.
   compaction, branch lemmas, joins, the root
 - `[wip]` cache: an entry whose lemma does not apply is refused (a case of `certify_lean`); still
   to add: a second entry for the same component is found, both survive eviction
-- `[todo]` `bdnnf certify`, `bdnnf lrat`, `--proof`: hand-written circuits and proofs, numbering
+- `[wip]` `bdnnf certify`, `--proof` (`verify-proof` is done): hand-written circuits and proofs, numbering
 - `[done]` Lean, parsers: CNF, circuit and proof, malformed ones included
 - `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
   exclusive), `descend` and its fallback, `runSteps`; `#guard`s in `lean/Certify/Test.lean`, run
@@ -212,7 +212,7 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
 - `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`--lrat`,
-  `bdnnf certify`, `bdnnf lrat`) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
+  `bdnnf certify`, `verify-proof`, `to-cpog`, `verify-cpog`), `ctest -R certify_cpog` (CPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
   not run yet, CI only starts on pull requests and `master`
@@ -227,7 +227,7 @@ Off by default; normal counting must not get slower.
    steps goes through `src/rup_check.hpp`, which steps 2 and 3 reuse.
 2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
    level-0 unit with the IDs of all clauses it follows from, in propagation order;
-   `bdnnf lrat P --cnf F` checks them, without search. `src/lrat_log.cpp`:
+   `bdnnf verify-proof P --cnf F` checks them, without search. `src/lrat_log.cpp`:
    - IDs are in side tables, so the clause layout is unchanged; without `--lrat` it is off.
    - The hints come from a walk from the conflict to the final clause, so `create_uip_cl()`
      is unchanged, and shrinking and recursive minimization are covered.
@@ -256,23 +256,24 @@ Off by default; normal counting must not get slower.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
 4. `[wip]` **Outside judge and sanity checks.**
-   - `[wip]` **CPOG export**, in our `bdnnf` tool like `to-d4`:
+   - `[done]` **CPOG export**, in our `bdnnf` tool like `to-d4`:
      `bdnnf to-cpog C --cnf F --proof P [out.cpog]`, for the proof of `ganak --certify` or of
      `bdnnf certify --proof`. The refutation assumes that the root is false, CPOG cannot: each
      clause that depends on it gets the literal `root`, so the empty clause becomes the unit
-     clause `root`. Hints are filtered by replaying them, unused clauses are dropped.
-   - `[todo]` **Their tools judge it**: `cpog-check` (C) in `fuzz.py --proof` and in a small
-     `ctest`, count included; damaged exports must be rejected. Skipped, and says so, where it
-     is not built. Their verified Lean checker on a few small cases, it needs Lean 4.4 + Mathlib.
-   - `[todo]` **Sanity checks of what we write**, as `bdnnf verify` is for circuits: small, fast,
-     no Lean needed, not certified. `bdnnf verify-proof P --cnf F [--circuit C]`: syntax, IDs that
-     grow, literals in range, hints that exist and are not deleted, nodes and arcs that exist,
-     every step follows, the end is reached; the first error with its line. Also figures: steps
-     by kind, hints, unused steps, size. Replaces `bdnnf lrat`.
-   - `[todo]` The same for CPOG files, `bdnnf verify-cpog`: syntax, IDs, children defined before
-     use, disjoint products, everything deleted but the root. Our tests then notice a bad export
-     also where CPOG's tools are missing.
-   - `[todo]` Fuzz and unit tests for each: good files pass, each kind of damage is named.
+     clause `root`. Hints are filtered by replaying them, unused clauses are dropped. About 10x
+     the size of our proof on the CNFs in `tests/`. Not for UNSAT without variables, CPOG cannot say that.
+   - `[done]` **Their C checker judges it**: `build/cpog-check`, built from `../cpog`
+     (`-DCPOG_DIR`), in `fuzz.py --proof` and in `ctest -R certify_cpog`, the count included.
+     Without that checkout the test is skipped. First fuzz: 263 of 263 accepted.
+   - `[todo]` Their verified Lean checker on a few small cases, it needs Lean 4.4 + Mathlib.
+   - `[done]` **Sanity checks of what we write**, as `bdnnf verify` is for circuits: small, no Lean
+     needed, not certified. `bdnnf verify-proof P --cnf F [--circuit C]`: syntax, IDs that grow,
+     literals, nodes, arcs and hints that exist, every step follows, the empty clause is reached;
+     the first error with its line, and figures. Replaces `bdnnf lrat`.
+   - `[done]` `bdnnf verify-cpog G --cnf F`, the same for CPOG files: also disjoint products,
+     exclusive sums, every deletion follows, only the root is left, the model count.
+   - `[done]` Fuzz and unit tests for each: good files pass, each kind of damage is named
+     (`check_messages` in `tests/certify.py`).
 5. `[todo]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
    only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.

@@ -58,7 +58,7 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
 | `src/labels/`, `src/control/`, `src/elimination/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
-| `src/bdnnf_certify.*`, `src/rup_check.hpp`, `src/lrat_log.*`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
+| `src/bdnnf_certify.*`, `src/bdnnf_to_cpog.cpp`, `src/bdnnf_verify_proof.cpp`, `src/rup_check.hpp`, `src/lrat_log.*`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
 | `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DNOKAHYPAR=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
 | `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 
@@ -86,7 +86,7 @@ hence the dedicated fuzzers.
 ### Certified checker (`lean/`, plan in `plan-certify.md`)
 
 `cd lean && lake build`: checks every proof, runs the unit tests (`Test.lean`) and
-builds the checker, which `ctest -R certify` and `count_fuzzer/fuzz.py --proof` then use. By hand: `bdnnf dump C C.txt`,
+builds the checker, which `ctest -R certify` and `count_fuzzer/fuzz.py --proof` then use. Both also use `build/cpog-check`, built if `../cpog` is there (`-DCPOG_DIR`). By hand: `bdnnf dump C C.txt`,
 `bdnnf certify C --cnf F --proof P` (or `ganak --compile C --certify P --arjun 0 F`), `lean/.lake/build/bin/certify F C.txt P`. Core Lean only, never `sorry` or new axioms.
 
 ## Tests

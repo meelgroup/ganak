@@ -41,7 +41,7 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "bdnnf.hpp"
-#include "cnf_strict.hpp"
+#include "line_file.hpp"
 
 namespace {
 
@@ -316,7 +316,7 @@ CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
     cls.clear();
   };
 
-  std::ifstream f(cnf_path);
+  LineFile f(cnf_path);
   if (!f.good()) throw bdnnf::Error("cannot open " + cnf_path);
   std::string line;
   std::vector<int> cl;
@@ -339,13 +339,13 @@ CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
     cl.clear();
     if (qs.size() == 64) run_chunk();
   };
-  while (std::getline(f, line) && out.err.empty()) {
+  while (out.err.empty() && f.next(line)) {
     if (line.empty() || line[0] == 'c' || line[0] == 'p') continue;
     std::istringstream ss(line);
     long x;
     while (ss >> x) {
       if (x == 0) {
-        if (!cl.empty()) add_clause();
+        add_clause();
         continue;
       }
       if ((uint64_t)std::labs(x) > nv)
@@ -353,7 +353,9 @@ CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
                            std::to_string(nv) + " vars");
       cl.push_back((int)x);
     }
+    if (!ss.eof()) throw bdnnf::Error("not a clause in " + cnf_path + ": " + line);
   }
+  if (f.broken()) throw bdnnf::Error("damaged gzip file " + cnf_path);
   if (!cl.empty()) add_clause();
   run_chunk();
   return out;

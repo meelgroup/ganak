@@ -231,8 +231,8 @@ From a review of the whole branch (2026-12-22):
 - `[done]` `bdnnf verify-proof` and `rup_check.hpp` are removed: Lean checks all of it, and now also says which step
   is wrong and why.
 - `[done]` `bdnnf trim-proof` is removed: no step of the pipeline used it, and it rarely paid.
-- `[todo]` After these two: C++ no longer has to read proofs in text form, only `dump-proof` writes it.
-- `[todo]` `set_lrat_input_ids()` in `main.cpp` parses the CNF by itself, `read_cnf()` in `cnf_strict.hpp` can do it.
+- `[done]` C++ reads and writes only binary proofs, `dump-proof` turns them into text.
+- `[done]` `set_lrat_input_ids()` in `main.cpp` no longer parses the CNF itself, `read_cnf()` in `cnf_strict.hpp` does.
 - `[todo]` Rule `e` of the count proofs is `E` with one variable. Only the parity prover writes it. Time it first.
 - `[todo]` The circuit, parity and relations provers have their own versions of what is in `count_proof/problem.*`
   (components, renaming, keys, writing numbers and forms).

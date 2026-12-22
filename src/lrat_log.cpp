@@ -43,7 +43,7 @@ namespace {
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
     : conf(_conf), alloc(_alloc), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
-  if (!out.open(conf.certify_fname, true, conf.compile_nvars, conf.lrat_num_input)) {
+  if (!out.open(conf.certify_fname, conf.compile_nvars, conf.lrat_num_input)) {
     std::cerr << "ERROR: cannot write the proof to " << conf.certify_fname << std::endl;
     std::exit(EXIT_FAILURE);
   }

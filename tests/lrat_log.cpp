@@ -86,12 +86,8 @@ struct State {
 
   void expect(const char* what, const std::string& want) {
     log.reset();
-    const std::string text = std::string(fname) + ".txt";
-    proof_to_text(fname, text);
-    std::ifstream f(text);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    std::remove(text.c_str());
+    std::ostringstream ss;
+    proof_to_text(fname, ss);
     if (ss.str() == want) return;
     failures++;
     std::cerr << "FAILED: " << what << "\n--- wrote\n" << ss.str() << "--- expected\n" << want;

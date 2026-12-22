@@ -113,7 +113,13 @@ int bdnnf_dump_proof(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   try {
-    proof_to_text(argv[1], argc == 3 ? argv[2] : "-");
+    const std::string to = argc == 3 ? argv[2] : "-";
+    std::ofstream f;
+    if (to != "-") f.open(to);
+    std::ostream& out = to == "-" ? std::cout : f;
+    proof_to_text(argv[1], out);
+    out.flush();
+    if (!out) throw bdnnf::Error("cannot write " + to);
   } catch (const bdnnf::Error& e) {
     std::cerr << "bdnnf dump-proof: " << e.what() << "\n";
     return EXIT_FAILURE;

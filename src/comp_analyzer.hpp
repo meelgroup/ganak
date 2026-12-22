@@ -154,6 +154,7 @@ public:
 
   // The sweep and BuDDy inspect the same immutable clauses. IDs start at
   // one, with all ternaries before the sentinel-delimited longer clauses.
+  const vector<ClauseOfs>& get_cls_by_id() const { return cls_by_id; }
   std::span<const Lit> long_cl_lits(uint32_t id) const {
     if (id < max_tri_clid) return ternaries.at(id - 1);
     const auto index = id - max_tri_clid;
@@ -173,6 +174,7 @@ private:
   // Ternaries normally live only as pairs in the occurrence lists.
   vector<std::array<Lit, 3>> ternaries;
   vector<size_t> long_offsets;
+  vector<ClauseOfs> cls_by_id; // clause ID - 1 -> its offset at initialize(), for --lrat
   const LiteralIndexedVector<TriValue> & values;
 
   const CounterConfiguration& conf;

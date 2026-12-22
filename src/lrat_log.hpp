@@ -56,6 +56,8 @@ public:
   void set_unit(Lit l, int64_t id) { unit_id[l.var()] = id; }
   void del_long(ClauseOfs off);
 
+  [[nodiscard]] int64_t unit_of(uint32_t var) const;
+
   // Clause offsets change when the allocator compacts
   [[nodiscard]] std::vector<int64_t> ids_of(const std::vector<ClauseOfs>& offs) const;
   void renumber(const std::vector<ClauseOfs>& offs, const std::vector<int64_t>& ids);
@@ -88,6 +90,12 @@ public:
   Lemma branch_lemma(int node, const Branch& b, const std::vector<int64_t>& defs);
   Lemma join(const Lemma& a, const Lemma& b, Lit dec);
   void root(const Lemma& l);
+  // "node (if not 0), or one of cl", with given hints
+  int64_t derive(int node, const std::vector<Lit>& cl, const std::vector<int64_t>& why) {
+    hints = why;
+    return step(cl, node);
+  }
+  [[nodiscard]] int64_t long_or_bin(const Antecedent& cl, Lit other = Lit()) const { return id_of(cl, other); }
 
 private:
   const CounterConfiguration& conf;
@@ -115,7 +123,6 @@ private:
     return ((uint64_t)a.raw() << 32) | b.raw();
   }
   [[nodiscard]] int64_t id_of(const Antecedent& ante, Lit other) const;
-  [[nodiscard]] int64_t unit_of(uint32_t var) const;
   template <class Fn> void for_each_lit(const Antecedent& ante, Fn&& fn) const;
   int64_t step(const std::vector<Lit>& cl, int node = 0);
 };

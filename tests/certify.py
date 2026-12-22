@@ -93,9 +93,9 @@ def verify(what, message, *args):
     return out
 
 
-def own_proof(name, want):
+def own_proof(name, want, *opts):
     """Compiles f.cnf to c with the proof p, from the SAT solver if there are no models."""
-    rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c", "--certify", "p", "f.cnf")
+    rc, out, err = run(GANAK, "--arjun", "0", *opts, "--compile", "c", "--certify", "p", "f.cnf")
     if rc != 0 or count(out) != want:
         die(f"{name}: --certify, exit {rc}:\n{out}{err}")
     if run(BDNNF, "certify", "c", "--cnf", "f.cnf", "--proof", "sat.p")[0] != 0:
@@ -196,6 +196,13 @@ def check_tools(name, n, cls, want):
 
 def check_lean(name, n, cls, want):
     """Ganak's own proof convinces the Lean checker, a damaged one does not."""
+    swept = 0
+    for states in ("2", "1000"):
+        out = own_proof(name, want, "--compilestates", states, "--compilecheck", "1")
+        swept += int(re.search(r"residual attempts \d+ finished (\d+)", out)[1]) if want else 0
+        if run(BDNNF, "dump", "c", "t")[0] != 0:
+            die(f"{name}: bdnnf dump")
+        lean(f"{name}, --compilestates {states}", want, "f.cnf", "t", "p")
     out = own_proof(name, want)
     m = re.search(r"cache hits: (\d+) entries refused: (\d+)", out)
     if run(BDNNF, "dump", "c", "t")[0] != 0:
@@ -214,7 +221,7 @@ def check_lean(name, n, cls, want):
         lean(f"{name}, the proof as text", want, "f.cnf", "t", "p.txt")
         write("bad", "".join(x + "\n" for x in lines if x.split()[1] != "0"))
         lean(f"{name}, empty clause missing", None, "f.cnf", "t", "bad")
-    return {"hits": int(m[1]), "refused": int(m[2])} if m else {}
+    return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
 def check_messages():
@@ -341,8 +348,8 @@ def main():
         os.chdir("/")
     print(f"{len(CASES)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits"], "cpog": ["judged"]}[MODE]):
-        die("nothing was learnt, cached or judged")
+    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept"], "cpog": ["judged"]}[MODE]):
+        die("nothing was learnt, cached, swept or judged")
 
 
 main()

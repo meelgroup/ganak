@@ -1645,7 +1645,7 @@ struct FieldRing {
 
 void Counter::print_sweep_stats() const {
   const auto& s = sweep_stats;
-  if (conf.frontier_states > 0)
+  if (conf.frontier_states > 0 || compiler->active())
     verb_print(1, "[sweep] residual attempts " << s.attempts << " finished " << s.finished
       << " (words " << s.word << " buckets " << s.bucket << " sparse " << s.sparse << ")"
       << " peak states " << s.peak << " field recounts " << s.field << " T: " << s.cpu);
@@ -1720,18 +1720,20 @@ bool Counter::try_sweep() {
   const auto& comp = *comp_manager->at(index);
   const unsigned n = comp.nVars();
   // run 2963257: the field recounts lost 4-14 solves on track2/4, off by default
-  if (compiler->active() || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
+  const bool compiling = compiler->active();
+  if ((compiling && conf.compile_states <= 0) || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
   const unsigned num_clauses = comp.num_long_cls() + comp.num_bin_cls()/2;
-  const bool sweep_enabled = conf.frontier_states > 0 && int(n) >= conf.frontier_min_vars;
+  const bool sweep_enabled = (compiling || conf.frontier_states > 0) && int(n) >= conf.frontier_min_vars;
   bool wide_candidate = sweep_enabled && num_clauses > 64 && num_clauses <= 256;
   if (wide_candidate && wide_skip) {
     --wide_skip;
     wide_candidate = false;
   }
   const bool sweep_candidate = (sweep_enabled && num_clauses <= 64) || wide_candidate;
-  const bool grouped_candidate = conf.grouped_sweep && sweep_stats.grouped_attempts < 32 && num_clauses > 64;
+  const bool grouped_candidate = !compiling && conf.grouped_sweep && sweep_stats.grouped_attempts < 32 && num_clauses > 64;
   if (!sweep_candidate && !grouped_candidate) return false;
-  const unsigned limit = weighted() ? std::min(conf.frontier_states, conf.frontier_field_states) : conf.frontier_states;
+  const int max_states = compiling ? conf.compile_states : conf.frontier_states;
+  const unsigned limit = weighted() ? std::min(max_states, conf.frontier_field_states) : max_states;
   const auto* vars = comp.vars_begin();
   if (vars[n-1] >= indep_support_end) return false;
   if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
@@ -1771,8 +1773,18 @@ bool Counter::try_sweep() {
     return true;
   };
   const auto& analyzer = comp_manager->get_ana();
+  SweptComp swept;
+  const bool certify = compiling && conf.lrat_nodes;
   for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
     frontier::Clause clause;
+    if (certify) {
+      auto& c = swept.cls.emplace_back();
+      for (Lit l : analyzer.long_cl_lits(*it)) {
+        if (val(l) == F_TRI && var(l).decision_level == 0) c.hints.push_back(lrat->unit_of(l.var()));
+        else c.lits.push_back(l);
+      }
+      c.hints.push_back(sweep_cl_ids.at(*it - 1));
+    }
     for (Lit l : analyzer.long_cl_lits(*it)) {
       if (val(l) == T_TRI) return false;
       if (val(l) == X_TRI && !add_lit(clause, l)) return false;
@@ -1790,6 +1802,7 @@ bool Counter::try_sweep() {
         frontier::Clause clause;
         if (!add_lit(clause,l) || !add_lit(clause,w.lit())) return false;
         clauses.push_back(clause);
+        if (certify) swept.cls.push_back({{l, w.lit()}, {lrat->long_or_bin(Antecedent(w.lit()), l)}});
       }
     }
   }
@@ -1870,11 +1883,12 @@ bool Counter::try_sweep() {
     done(exact, recount);
     return true;
   };
-  if (auto r = frontier::word_count(n, clauses, limit, iring)) {
+  // only the sweep's states make a circuit
+  if (!compiling) if (auto r = frontier::word_count(n, clauses, limit, iring)) {
     ++sweep_stats.word;
     return finish_int(*r, [&] { return frontier::word_count(n, clauses, limit, *ring); });
   }
-  if (conf.frontier_bucket && (wide_candidate || n >= 20)) {
+  if (!compiling && conf.frontier_bucket && (wide_candidate || n >= 20)) {
     if (auto r = frontier::bucket_count(n, clauses, limit, iring)) {
       ++sweep_stats.bucket;
       return finish_int(*r, [&] { return frontier::bucket_count(n, clauses, limit, *ring); });
@@ -1889,8 +1903,18 @@ bool Counter::try_sweep() {
     // states or blow up; a small cap keeps the failed attempts cheap.
     const unsigned wide_limit = std::min(limit, frontier::wide_sweep_states);
     const unsigned lim = num_clauses > 64 ? wide_limit : limit;
-    if (auto r = frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring)) {
+    const auto r = compiling ? frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring, swept.trace)
+                             : frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring);
+    // the proof of an UNSAT comp needs a learnt clause: left to the search
+    if (r && !(compiling && *r == 0)) {
       ++sweep_stats.sparse;
+      if (compiling) {
+        swept.comp = index;
+        swept.vars = vars;
+        swept.nvars = n;
+        if (!weighted()) swept.count = std::to_string(*r);
+        compiler->swept(swept);
+      }
       return finish_int(*r, [&] {
         uint64_t peak = 0;
         return frontier::sweep(n, clauses, lim, peak, variable_bound, *ring); });
@@ -1921,7 +1945,7 @@ void Counter::count_loop() {
         if (run_sat_solver(state, true)) continue;
         goto start11;
       }
-      if ((conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
+      if ((compiler->active() || conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
           && try_sweep()) {
         if (decisions.top().branch_found_unsat()) goto backtrack;
         continue;
@@ -6306,6 +6330,7 @@ void Counter::init_and_preproc() {
 
   // This below will initialize the disjoint component analyzer (ana)
   comp_manager->initialize(watches, alloc.get(), long_irred_cls);
+  if (lrat) sweep_cl_ids = lrat->ids_of(comp_manager->get_ana().get_cls_by_id());
   comp_manager->get_cache_if().set_anchor_source([this](vector<CacheEntryID*>& a) {
     for (auto& lev : decisions) if (lev.kept_from != 0) a.push_back(&lev.kept_from);
   });

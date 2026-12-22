@@ -204,6 +204,113 @@ public:
     if (proving()) lemmas[counter.dec_level()][counter.decisions.top().is_right_branch()].push_back(cached_lemmas.at(node));
   }
 
+  // What a state of the sweep computes: `units` and `node`, given that `lits` are
+  // false. `hints` derive the units and the node, or a conflict if it is false_node.
+  struct Swept {
+    int node = 0;
+    std::vector<int> units;
+    std::vector<Lit> lits;
+    std::vector<int64_t> hints;
+  };
+
+  // a's lits, then b's, each once and without those of var v
+  std::vector<Lit> join_lits(const std::vector<Lit>& a, const std::vector<Lit>& b, const uint32_t v) {
+    new_mark();
+    comp_mark[v] = mark;
+    std::vector<Lit> r;
+    for (const auto* ls : {&a, &b}) for (const Lit l : *ls) if (comp_mark[l.var()] != mark) {
+      comp_mark[l.var()] = mark;
+      r.push_back(l);
+    }
+    return r;
+  }
+
+  Swept sweep_state(const uint32_t v, const std::array<const Swept*, 2>& to) {
+    const Lit dec[2] = {Lit(v, true), Lit(v, false)};
+    const bool dead[2] = {to[0]->node == circuit->false_node, to[1]->node == circuit->false_node};
+    Swept r;
+    if (proving()) r.lits = join_lits(to[0]->lits, to[1]->lits, v);
+    if (dead[0] != dead[1]) {
+      const Swept& live = *to[dead[0]];
+      r.node = live.node;
+      r.units = live.units;
+      r.units.push_back(dec[dead[0]].to_visual_int());
+      if (proving()) {
+        r.hints = to[dead[1]]->hints;
+        const size_t before = r.hints.size();
+        // clauses can share a level-0 unit
+        for (const int64_t h : live.hints)
+          if (std::find(r.hints.begin(), r.hints.begin() + before, h) == r.hints.begin() + before) r.hints.push_back(h);
+      }
+      return r;
+    }
+    if (dead[0]) r.node = circuit->false_node;
+    else {
+      std::vector<DDNNFCircuit::Arc> arcs(2);
+      for (int b = 0; b < 2; b++) {
+        arcs[b].child = to[b]->node;
+        arcs[b].lits = to[b]->units;
+        arcs[b].lits.push_back(dec[b].to_visual_int());
+      }
+      r.node = circuit->mk_or(std::move(arcs));
+    }
+    if (proving()) {
+      auto& lr = *counter.lrat;
+      const int node = dead[0] ? 0 : r.node;
+      auto hints = to[0]->hints;
+      if (node != 0) hints.push_back(lr.define(node, 0));
+      auto first = join_lits(to[0]->lits, {}, v);
+      first.push_back(dec[1]);
+      const int64_t id = lr.derive(node, first, hints);
+      hints = {id};
+      hints.insert(hints.end(), to[1]->hints.begin(), to[1]->hints.end());
+      if (node != 0) hints.push_back(lr.define(node, 1));
+      r.hints = {lr.derive(node, r.lits, hints)};
+    }
+    return r;
+  }
+
+  // Each state becomes a decision node, or only a literal if one side is dead.
+  // The lemmas follow from the component's own clauses, so they hold at every cache hit.
+  void do_swept(const SweptComp& c) override {
+    std::vector<Swept> broken(c.cls.size() + 1);
+    for (auto& s : broken) s.node = circuit->false_node;
+    for (size_t i = 0; i < c.cls.size(); i++) { broken[i].lits = c.cls[i].lits; broken[i].hints = c.cls[i].hints; }
+    std::vector<Swept> below(1);
+    below[0].node = circuit->true_node;
+    for (auto layer = c.trace.rbegin(); layer != c.trace.rend(); ++layer) {
+      std::vector<Swept> cur;
+      cur.reserve(layer->next.size());
+      for (const auto& next : layer->next) {
+        std::array<const Swept*, 2> to;
+        for (int b = 0; b < 2; b++)
+          to[b] = next[b] >= 0 ? &below[next[b]] : &broken[proving() ? ~next[b] : 0];
+        cur.push_back(sweep_state(c.vars[layer->var], to));
+      }
+      below = std::move(cur);
+    }
+    const Swept& top = below.at(0);
+    release_assert(top.node != circuit->false_node);
+    const int node = circuit->wrap_lits(top.node, top.units);
+    if (circuit->checker()) {
+      circuit->check_covers(node, {}, {}, std::vector<int>(c.vars, c.vars + c.nvars), "swept comp");
+      if (!c.count.empty()) circuit->checker()->expect_count((uint64_t)node, c.count);
+    }
+    if (proving()) {
+      LratLog::Lemma l{node, 0, top.lits};
+      if (top.units.empty()) l.id = top.hints.at(0);
+      else {
+        auto hints = top.hints;
+        hints.push_back(counter.lrat->define(node, 0));
+        l.id = counter.lrat->derive(node, top.lits, hints);
+      }
+      lemmas[counter.dec_level()][counter.decisions.top().is_right_branch()].push_back(l);
+      if (counter.conf.do_use_cache) cached_lemmas[node] = std::move(l);
+    }
+    circuit->add_child(counter.dec_level(), counter.decisions.top().is_right_branch(), node);
+    if (counter.conf.do_use_cache) counter.comp_manager->set_comp_node(c.comp, node);
+  }
+
   // A learnt clause can make a lemma depend on literals that are not false at every hit
   bool node_usable(const int node) override {
     const auto it = cached_lemmas.find(node);
@@ -306,8 +413,7 @@ private:
   // branch UNSAT or C2 entail y: C2's own subtree has y, and recording it here
   // too would break decomposability.
   std::vector<int> cur_level_lits() {
-    if (comp_mark.size() <= counter.nVars()) comp_mark.resize(counter.nVars() + 1, 0);
-    if (++mark == 0) { std::fill(comp_mark.begin(), comp_mark.end(), 0); mark = 1; }
+    new_mark();
     all_vars_in_comp(counter.comp_manager->get_super_comp(counter.decisions.top()), vp)
       comp_mark[*vp] = mark;
     // Level 0 has no decision var: top_declevel_trail_begin() would read var 0's
@@ -327,6 +433,10 @@ private:
       }
     }
     return r;
+  }
+  void new_mark() {
+    if (comp_mark.size() <= counter.nVars()) comp_mark.resize(counter.nVars() + 1, 0);
+    if (++mark == 0) { std::fill(comp_mark.begin(), comp_mark.end(), 0); mark = 1; }
   }
   std::vector<uint32_t> comp_mark;
   uint32_t mark = 0;

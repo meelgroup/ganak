@@ -380,6 +380,7 @@ public:
     double cpu = 0;
   } sweep_stats;
   int sweep_int_field = -1; // the field is FMpz
+  vector<int64_t> sweep_cl_ids; // --certify: the proof's IDs of the analyzer's clauses
   // The cost model for weighted comps, in calibrated cycle units per work counter (field op 600)
   static constexpr int sweep_nbuckets = 60;
   static int sweep_bucket_of(unsigned n, unsigned num_clauses) {

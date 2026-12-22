@@ -296,6 +296,10 @@ lean/.lake/build/bin/certify in.cnf c.txt c.proof             # s CERTIFIED, and
 | either | `s NOT CERTIFIED` and why | 1 |
 | either | a file cannot be read | 2 |
 
+`--compilestates N` lets `--compile` build small components (at most 62 variables) from a table
+of at most `N` states per variable, also with `--certify`. It can make compiling much faster and
+the circuit much larger; off by default.
+
 | `bdnnf` command | What it does |
 |---|---|
 | `certify C --cnf F [--proof P]` | proves the same with a SAT solver and writes the proof; for UNSAT CNFs the only way, there `ganak --certify` writes none |

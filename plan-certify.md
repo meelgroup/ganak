@@ -135,8 +135,8 @@ The question for each: does its run describe a circuit of similar size?
 | `--placementcnt`, `--labelwork`, `--relationwork` | not soon | their speed is symmetry (`q!` orbits), which needs a count-only proof rule nobody has yet |
 
 `--frontierstates` is first because its lemmas never use learnt clauses, so they always
-apply at a cache hit. It is off under `--compile` today, so this also speeds up plain
-`--compile`. Cost: all layers must be kept, not just the last one.
+apply at a cache hit. It can also speed up plain `--compile`. Cost: all layers must be kept,
+not just the last one.
 
 ## Start small, then switch things on
 
@@ -151,7 +151,8 @@ pass without it, and has to pass them again.
 | Component cache | off: every component is solved anew, no lemma is reused | `[done]` step 3 |
 | Top-level probing, subsumption | off (they only run after a restart) | not planned |
 | Vivification | off (already so with `--compile`) | `[todo]` after step 3 |
-| `--frontierstates`, `--groupedsweep`, `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
+| `--frontierstates` | off (already so with `--compile`) | `[done]` as `--compilestates`, step 6 |
+| `--groupedsweep`, `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
 
 ## The checker is in Lean 4
 
@@ -292,7 +293,18 @@ Off by default; normal counting must not get slower.
      - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply
      - `[todo]` stream the proof and free clauses: about 4 GB of the 9
      - `[todo]` variable sets as bit masks instead of lists: memory, hardly time
-6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
+6. `[wip]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
+   - `[done]` `--compilestates N`: `--compile`, also with `--certify`, builds small components
+     from the states of the clause-frontier sweep. A state with one dead side is only a
+     literal. Two proof steps per node, hints are input clauses and the children's lemmas. The word table
+     and bucket elimination of `--frontierstates` are not used, they have no such states. UNSAT
+     components are left to the search, their proof needs a learnt clause.
+   - Off by default, it can blow up the circuit. MC2023/24 track 1 with Arjun, no proof, limit
+     7-9 s, 1024 states: three CNFs compile only with it (`2023_128` 0.1 s, `2024_186` 3.6 s,
+     `2024_190` 3.1 s), but `2024_118` gets 4.8M nodes instead of 109k. On the CPOG paper's
+     CNFs it saves no time; `track1_047` with 256 states has a proof 5x as large.
+   - `[todo]` Cluster run to choose a default, or a rule for when to use it.
+   - `[todo]` `--groupedsweep`, `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.
 8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's

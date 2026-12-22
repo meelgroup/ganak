@@ -25,10 +25,29 @@ THE SOFTWARE.
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
+
+#include "frontier.hpp"
+#include "structures.hpp"
 
 namespace GanakInt {
 
 class Counter;
+
+// A component counted by the clause-frontier sweep, to be compiled from its states
+struct SweptComp {
+  uint64_t comp;                      // on the comp stack
+  const uint32_t* vars;               // local var -> var
+  unsigned nvars;
+  frontier::Trace trace;
+  std::string count;                  // empty if weighted
+  // per clause, only filled for --certify
+  struct Cl {
+    std::vector<Lit> lits;            // all its lits but those false at level 0
+    std::vector<int64_t> hints;       // its level-0 units, then its ID
+  };
+  std::vector<Cl> cls;
+};
 
 // Observer the counting engine notifies at every search event relevant to
 // d-DNNF compilation. Default NullCompiler is a no-op; the public hooks are
@@ -52,6 +71,7 @@ struct Compiler {
   void comps_split()           { if (active_) do_comps_split(); }
   void free_var(uint32_t v)    { if (active_) do_free_var(v); }
   void free_proj_var(uint32_t v) { if (active_) do_free_proj_var(v); }
+  void swept(const SweptComp& c) { if (active_) do_swept(c); }
   void cache_hit(int node)     { if (active_) do_cache_hit(node); }
   // --certify: is the proof of this node valid under the current assignment?
   virtual bool node_usable(int /*node*/) { return true; }
@@ -79,6 +99,7 @@ protected:
   virtual void do_free_var(uint32_t /*v*/) {}
   virtual void do_free_proj_var(uint32_t /*v*/) {}
   virtual void do_cache_hit(int /*node*/) {}
+  virtual void do_swept(const SweptComp& /*c*/) {}
   virtual void do_sat_witness_capture(int /*sat_start_dec_level*/) {}
   virtual void do_sat_witness_apply() {}
   virtual void do_finalize_root() {}

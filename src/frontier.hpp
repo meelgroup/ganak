@@ -96,6 +96,12 @@ template <unsigned Words> int popcount(const WideMask<Words>& m) {
   for (auto x : m.w) total += std::popcount(x);
   return total;
 }
+inline unsigned first_bit(uint64_t m) { return std::countr_zero(m); }
+template <unsigned Words> unsigned first_bit(const WideMask<Words>& m) {
+  unsigned i = 0;
+  while (!m.w[i]) ++i;
+  return i*64 + std::countr_zero(m.w[i]);
+}
 template <class M> M clause_bit(unsigned j) {
   if constexpr (std::is_same_v<M, uint64_t>) return Mask{1} << j;
   else { M m; m.w[j / 64] = Mask{1} << (j % 64); return m; }
@@ -144,14 +150,14 @@ public:
     used = 0;
     std::fill(slots.begin(), slots.end(), 0);
   }
-  // Adds count*w (count if R is unweighted) to the state of key
-  void add(const Key& key, const V& count, const V& w) {
+  // Adds count*w (count if R is unweighted) to the state of key; returns its index
+  std::size_t add(const Key& key, const V& count, const V& w) {
     std::size_t slot = find_slot(key);
     if (slots[slot]) {
       auto& e = entries[slots[slot] - 1].second;
       if constexpr (R::weighted) ring->muladd(e, count, w);
       else ring->add(e, count);
-      return;
+      return slots[slot] - 1;
     }
     if (used >= slots.size() / 4) {
       slots.assign(slots.size() * 2, 0);
@@ -166,16 +172,28 @@ public:
     }
     if constexpr (R::weighted) ring->mul(entries[used].second, w);
     slots[slot] = ++used;
+    return used - 1;
   }
 };
+
+// The states of a finished sweep, to compile them. State 0 of layer 0 is the start,
+// and the only state after the last layer is "true".
+struct Layer {
+  unsigned var;
+  // per state, var true then false: the state it leads to, or ~(a clause it makes false)
+  std::vector<std::array<int32_t, 2>> next;
+};
+using Trace = std::vector<Layer>;
+struct NoTrace {};
 
 // Bits in a DP key are open clauses whose processed literals are all false.
 // With at most 62 variables, even an unconstrained count fits in uint64_t.
 // CM holds one bit per clause.
-template <class CM, class R>
+template <class CM, class R, class T>
 std::optional<typename R::V> sweep_impl(unsigned n, const std::vector<Clause>& clauses,
                                unsigned state_limit, uint64_t& peak, bool use_variable_bound,
-                               const R& ring) {
+                               const R& ring, T& trace) {
+  constexpr bool tracing = std::is_same_v<T, Trace>;
   std::array<CM, 62> pos{}, neg{}, others{};
   std::array<Mask, 62> neighbors{};
   for (unsigned j = 0; j < clauses.size(); ++j) {
@@ -236,11 +254,18 @@ std::optional<typename R::V> sweep_impl(unsigned n, const std::vector<Clause>& c
     CM opened = touched & ~seen, closed = touched & ~others[best];
     next.clear();
     ring.work(2*counts.size() + std::popcount(remaining)*sizeof(CM)/8);
+    if constexpr (tracing) trace.push_back({best, {}});
     for (const auto& [owed, count] : counts) {
+      std::array<int32_t, 2> to{};
       for (const bool value : {true, false}) {
         CM pending = (owed | opened) & ~(value ? pos[best] : neg[best]);
-        if (!(pending & closed)) next.add(pending, count, ring.lit(best, value));
+        const CM broken = pending & closed;
+        if (!broken) {
+          const auto s = next.add(pending, count, ring.lit(best, value));
+          if constexpr (tracing) to[!value] = int32_t(s);
+        } else if constexpr (tracing) to[!value] = ~int32_t(first_bit(broken));
       }
+      if constexpr (tracing) trace.back().next.push_back(to);
       if (next.size() > state_limit) return {};
     }
     peak = std::max<uint64_t>(peak, next.size());
@@ -254,15 +279,15 @@ std::optional<typename R::V> sweep_impl(unsigned n, const std::vector<Clause>& c
 
 constexpr unsigned max_sweep_clauses = 256;
 constexpr unsigned wide_sweep_states = 128; // state cap with more than 64 clauses
-template <class R = IntRing>
+template <class R = IntRing, class T = NoTrace>
 std::optional<typename R::V> sweep(unsigned n, const std::vector<Clause>& clauses,
                                    unsigned state_limit, uint64_t& peak, bool use_variable_bound = false,
-                                   const R& ring = R{}) {
+                                   const R& ring = R{}, T&& trace = T{}) {
   if (n > 62 || !state_limit) return {};
   const auto m = clauses.size();
-  if (m <= 64) return sweep_impl<Mask>(n, clauses, state_limit, peak, use_variable_bound, ring);
-  if (m <= 128) return sweep_impl<WideMask<2>>(n, clauses, state_limit, peak, use_variable_bound, ring);
-  if (m <= max_sweep_clauses) return sweep_impl<WideMask<4>>(n, clauses, state_limit, peak, use_variable_bound, ring);
+  if (m <= 64) return sweep_impl<Mask>(n, clauses, state_limit, peak, use_variable_bound, ring, trace);
+  if (m <= 128) return sweep_impl<WideMask<2>>(n, clauses, state_limit, peak, use_variable_bound, ring, trace);
+  if (m <= max_sweep_clauses) return sweep_impl<WideMask<4>>(n, clauses, state_limit, peak, use_variable_bound, ring, trace);
   return {};
 }
 }

@@ -4,7 +4,8 @@ Goal: next to the circuit, Ganak writes a proof that the circuit is equivalent t
 the input CNF. A small independent checker reads CNF + circuit + proof and prints
 the (weighted) count. Ganak itself is then not trusted.
 
-Scope for now: Arjun off, unprojected. Projection and Arjun come later (steps 8, 9).
+Scope for now: Arjun off, unprojected, and always a circuit. Order: the regular Ganak
+search, then the direct counters, then projection, then a separate proof for Arjun.
 
 Papers: CPOG (SAT'23), SCPOG (SAT'25, projected). Code: `../cpog`.
 
@@ -147,35 +148,38 @@ apply at a cache hit. It is off under `--compile` today, so this also speeds up 
 
 ## Steps
 
-Each ends with its check passing and a commit. Off by default; normal counting must not
-get slower.
+Status: `[todo]`, `[wip]`, `[done]`. Each step ends with its check passing and a commit.
+Off by default; normal counting must not get slower.
 
-1. **Baseline with one SAT call.** `bdnnf certify --cnf F`: structure + reverse, then
+1. `[wip]` **Baseline with one SAT call.** `bdnnf certify --cnf F`: structure + reverse, then
    CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. Add to `count_fuzzer`.
    *Done when* every `--compile --arjun 0` fuzz circuit passes and circuits with a
    deliberately dropped arc fail.
-2. **Clause IDs and learnt-clause proofs.** IDs for long clauses (a trailing word, only
+2. `[todo]` **Clause IDs and learnt-clause proofs.** IDs for long clauses (a trailing word, only
    when certifying), binaries and units. Hints come from a separate walk over the
    implication graph after the final clause is known, so `create_uip_cl()` stays as it
    is; binaries used by `minimize_uip_cl_with_bins()` are recorded.
    *Done when* the checker accepts all learnt clauses in the fuzzers.
-3. **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
+3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
-4. **Outside judge.** `bdnnf to-cpog`; fuzz with `cpog-check`, and the Lean checker on
+4. `[todo]` **Outside judge.** `bdnnf to-cpog`; fuzz with `cpog-check`, and the Lean checker on
    small cases.
-5. **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
+5. `[todo]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
    only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.
-6. **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
-7. **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
+6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
+7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.
-8. **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
+8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
    Skolem nodes are. No branching on opt-indep variables: those ORs are disjoint only
    modulo the CNF.
-9. **Arjun.** Its definitions are already in the file. Needs a proof for each of its steps.
-10. **Later.** AFFINE and other count-only rules; a verified checker for our own format.
+9. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
+   proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
+10. `[todo]` **Count without a circuit.** A certified number is acceptable where no small
+    circuit exists: AFFINE for `--circuitwork`, then a symmetry rule for `--placementcnt`,
+    `--labelwork`, `--relationwork`. The output must say that only the count is certified.
 
 ## Risks
 
@@ -185,8 +189,16 @@ get slower.
 - SCPOG's description allows no quantified variables in added clauses, but our learnt
   clauses have them. To check in its code (Zenodo 15628075).
 
-## To decide
+## Decisions
 
-1. Is a certificate of only the unweighted *count* (AFFINE, symmetry) worth having, or must
-   it always be a circuit?
-2. After step 5: the direct counters first (as listed), or projection first?
+- Own proof format, as tight as BDNNF; CPOG text only through an exporter.
+- A cache hit whose lemma does not apply is a cache miss, in the first version.
+- Circuit first. A certified count without a circuit is fine, but later (step 10).
+- Direct counters before projection. No Arjun and no projection until then.
+
+## Follow-ups
+
+- `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
+- `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.
+- `[todo]` SCPOG's code: does it accept learnt clauses with quantified variables? (step 8)
+- `[todo]` A formally verified checker for our own format.

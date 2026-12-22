@@ -728,6 +728,9 @@ if(ENABLE_TESTING)
       target_include_directories(certify-cases-test PRIVATE ${ZSTD_INCLUDE_DIRS})
       target_link_libraries(certify-cases-test PRIVATE ${ZSTD_LIBRARY})
     endif()
+    if(ZLIB_FOUND)
+      target_link_libraries(certify-cases-test PRIVATE ${ZLIB_LIBRARY})
+    endif()
     foreach(mode tools lean cpog)
       add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}

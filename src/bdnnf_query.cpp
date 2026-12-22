@@ -51,6 +51,7 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "bdnnf.hpp"
+#include "line_file.hpp"
 
 namespace {
 
@@ -128,12 +129,12 @@ struct Weights {
 };
 
 Weights read_cnf(const std::string& path, uint32_t nvars) {
-  std::ifstream f(path);
+  LineFile f(path);
   if (!f.good()) die("cannot open " + path);
   Weights W;
   std::vector<char> proj(nvars + 1, 0);
   std::string line;
-  while (std::getline(f, line)) {
+  while (f.next(line)) {
     std::istringstream ss(line);
     std::string a, b, c;
     ss >> a >> b;

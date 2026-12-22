@@ -25,12 +25,12 @@ THE SOFTWARE.
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "bdnnf.hpp"
+#include "line_file.hpp"
 
 struct Cnf {
   uint32_t nvars = 0;
@@ -39,7 +39,7 @@ struct Cnf {
 
 // Strict: a certificate is only worth what was read as its CNF.
 inline Cnf read_cnf(const std::string& path) {
-  std::ifstream f(path);
+  LineFile f(path);
   if (!f.good()) throw bdnnf::Error("cannot open " + path);
   Cnf c;
   uint64_t want = 0;
@@ -48,7 +48,7 @@ inline Cnf read_cnf(const std::string& path) {
   std::vector<int> cl;
   std::string line;
   auto bad = [&](const std::string& m) { throw bdnnf::Error(path + ": " + m + ": " + line); };
-  while (std::getline(f, line)) {
+  while (f.next(line)) {
     std::istringstream ss(line);
     std::string tok;
     if (!(ss >> tok)) continue;
@@ -82,6 +82,7 @@ inline Cnf read_cnf(const std::string& path) {
       cl.clear();
     } while (ss >> tok);
   }
+  if (f.broken()) throw bdnnf::Error(path + ": damaged gzip file");
   if (!header) throw bdnnf::Error(path + ": no header");
   if (!cl.empty()) throw bdnnf::Error(path + ": last clause does not end in 0");
   if (c.clauses.size() != want) throw bdnnf::Error(path + ": wrong number of clauses in the header");

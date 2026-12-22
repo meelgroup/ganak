@@ -234,6 +234,8 @@ target_include_directories(example-c-bin PRIVATE
 if(ZLIB_FOUND)
     target_include_directories(ganak-bin PRIVATE ${ZLIB_INCLUDE_DIR})
     target_link_libraries(ganak-bin PUBLIC ${ZLIB_LIBRARY})
+    target_include_directories(bdnnf-bin PRIVATE ${ZLIB_INCLUDE_DIR})
+    target_link_libraries(bdnnf-bin PRIVATE ${ZLIB_LIBRARY})
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")

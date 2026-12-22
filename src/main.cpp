@@ -53,6 +53,7 @@ THE SOFTWARE.
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
+#include "line_file.hpp"
 #include "root_count.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
@@ -745,11 +746,11 @@ void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& c
     cerr << "ERROR: --lrat: " << fname << ": " << m << endl;
     exit(EXIT_FAILURE);
   };
-  std::ifstream f(fname);
+  LineFile f(fname);
   if (!f.good()) fail("needs the CNF as a file");
   vector<CMSat::Lit> cl;
   string line, tok;
-  while (std::getline(f, line)) {
+  while (f.next(line)) {
     std::istringstream ss(line);
     if (!(ss >> tok) || tok[0] == 'c' || tok[0] == 'p') continue;
     do {
@@ -758,13 +759,14 @@ void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& c
       conf.lrat_num_input++;
       if (ArjunNS::SimplifiedCNF::normalize_clause(cl)) {
         const size_t at = conf.lrat_input_ids.size();
-        if (at >= cls.size() || cls[at] != cl) fail("clause " + std::to_string(conf.lrat_num_input) + " was parsed differently (compressed input?)");
+        if (at >= cls.size() || cls[at] != cl) fail("clause " + std::to_string(conf.lrat_num_input) + " was parsed differently");
         conf.lrat_input_ids.push_back(conf.lrat_num_input);
       }
       cl.clear();
     } while (ss >> tok);
   }
-  if (conf.lrat_input_ids.size() != cls.size()) fail("not all clauses found (compressed input?)");
+  if (f.broken()) fail("damaged gzip file");
+  if (conf.lrat_input_ids.size() != cls.size()) fail("not all clauses found");
 }
 
 // The CNF the circuit is compiled from, over the input's vars: the simplified

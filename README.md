@@ -289,6 +289,9 @@ Arjun.
 lean/.lake/build/bin/certify in.cnf c.txt c.proof             # s CERTIFIED, and the count
 ```
 
+`ganak` and `bdnnf` also read a gzipped CNF. The Lean checker does not, so that it need not
+trust a decompressor: `certify <(zcat in.cnf.gz) c.txt c.proof`.
+
 | Checker | Answer | Exit code |
 |---|---|---|
 | `certify CNF CIRCUIT PROOF` | `s CERTIFIED` and the exact count | 0 |

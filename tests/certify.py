@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test of certified counting. Usage: certify.py tools|lean|cpog GANAK BDNNF LEAN_CHECKER CPOG_CHECK"""
 
+import gzip
 import os
 import re
 import subprocess
@@ -287,6 +288,32 @@ def check_messages():
             die(f"verify-cpog counts wrong:\n{out}")
 
 
+def check_gzip():
+    """A gzipped CNF gives the same proof; a cut or damaged one is refused."""
+    n, cls, want = next(c[1:] for c in CASES if c[0] == "mixed")
+    write_cnf("f.cnf", n, cls)
+    own_proof("plain", want)
+    with open("p", "rb") as f:
+        plain = f.read()
+    with open("f.cnf", "rb") as f:
+        text = f.read()
+    zipped = gzip.compress(text)
+    for name, data, good in [("whole", zipped, True), ("cut", zipped[:-9], False),
+                             ("damaged", zipped[:-8] + bytes([zipped[-8] ^ 1]) + zipped[-7:], False)]:
+        with open("f.cnf.gz", "wb") as f:
+            f.write(data)
+        rc, out, err = run(BDNNF, "verify-proof", "p", "--cnf", "f.cnf.gz", "--circuit", "c")
+        if (rc == 0) != good:
+            die(f"{name} gzip file: bdnnf verify-proof, exit {rc}:\n{out}{err}")
+        rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c2", "--certify", "p2", "f.cnf.gz")
+        if (rc == 0) != good:
+            die(f"{name} gzip file: ganak --certify, exit {rc}:\n{out}{err}")
+        if good:
+            with open("p2", "rb") as f:
+                if f.read() != plain:
+                    die("the gzipped CNF gives another proof")
+
+
 def check_binary():
     """Cut or changed anywhere, a binary proof is read as something else or refused, no crash."""
     n, cls, want = next(c[1:] for c in CASES if c[0] == "mixed")
@@ -345,6 +372,7 @@ def main():
         if MODE == "tools":
             check_messages()
             check_binary()
+            check_gzip()
         os.chdir("/")
     print(f"{len(CASES)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for

@@ -94,6 +94,8 @@ def magic : ByteArray := "GNKPROOF".toUTF8
 
 def isProof (b : ByteArray) : Bool := (b.extract 0 8).data == magic.data
 
+def tooEarly : String := "the file ends too early"
+
 /-- The number at `i`, and where the next one starts. At most 10 bytes. -/
 def varint (b : ByteArray) : (fuel i unit acc : Nat) → Parse (Nat × Nat)
   | 0, _, _, _ => .error "number too large"
@@ -102,7 +104,7 @@ def varint (b : ByteArray) : (fuel i unit acc : Nat) → Parse (Nat × Nat)
       let x := (b.get! i).toNat
       let acc := acc + (x % 128) * unit
       if x < 128 then .ok (acc, i + 1) else varint b f (i + 1) (unit * 128) acc
-    else .error "the file ends too early"
+    else .error tooEarly
 
 def number (b : ByteArray) (i : Nat) : Parse (Nat × Nat) := varint b 10 i 1 0
 
@@ -167,57 +169,70 @@ def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step
     let (ids, i) ← idList b id start
     return (.delete ids, { a with i })
 
-/-- A proof that was read once, without keeping its steps. -/
+/-- What is known about a proof. Its steps are read twice and never kept: first for `count`, then to check them. -/
 structure Proof where
-  file : ByteArray
   vars : Nat
   lits : Array Lit
   start : At
-  /-- For each clause the last step that uses it. -/
-  lastUse : Array Nat
+  /-- For each step, except deletions, the last step that uses its clause, 0 if none does. Not for the clauses
+  of the CNF, they stay in memory anyway. -/
+  lastUse : Array Nat := #[]
   steps : Nat := 0
   adds : Nat := 0
   hints : Nat := 0
   defs : Nat := 0
   dels : Nat := 0
 
-def openProof (b : ByteArray) : Parse Proof := do
+/-- From the start of a file that has `size` bytes. -/
+def openProof (b : ByteArray) (size : Nat) : Parse Proof := do
   if !isProof b then .error "not a proof for a circuit"
   let (n, i) ← number b 8
   let (m, i) ← number b i
-  let start : At := { i, last := m }
-  let mut a := start
-  -- a wrong number of clauses must not cost memory
-  let mut use := mkArray (min m b.size + 1) 0
-  let lits := objects codeLit (2 * n + 2) b.size
-  let mut p : Proof := { file := b, vars := n, lits, start, lastUse := #[] }
+  return { vars := n, lits := objects codeLit (2 * n + 2) size, start := { i, last := m } }
+
+/-- The place of a clause in `lastUse`, none for one of the CNF. -/
+def Proof.place (p : Proof) (id : Nat) : Option Nat := if id ≤ p.start.last then none else some (id - p.start.last - 1)
+
+/-- All steps that are complete in `b`, which is a part of the file. -/
+def Proof.read (p : Proof) (b : ByteArray) (a : At) : Parse (Array Step × At) := do
+  let mut a := a
+  let mut out : Array Step := #[]
   while a.i < b.size do
-    let (s, a') ← readStep b n lits a
-    a := a'
+    match readStep b p.vars p.lits a with
+    | .ok (s, a') =>
+      a := a'
+      out := out.push s
+    | .error e => if e == tooEarly then break else throw e
+  return (out, a)
+
+def Proof.count (p : Proof) (ss : Array Step) : Proof := Id.run do
+  let mut use := p.lastUse
+  let mut p := { p with lastUse := #[], steps := p.steps + ss.size }
+  for s in ss do
     if s matches .delete _ then pure () else use := use.push 0
-    p := { p with steps := p.steps + 1 }
     match s with
     | .add id _ hs =>
-      for h in hs do use := use.setD h id
+      for h in hs do
+        if let some k := p.place h then use := use.setD k id
       p := { p with adds := p.adds + 1, hints := p.hints + hs.length }
     | .define .. => p := { p with defs := p.defs + 1 }
     | .notRoot _ => pure ()
     | .delete ids => p := { p with dels := p.dels + ids.length }
   return { p with lastUse := use }
 
-/-- The steps in the next `k` bytes, and after each the deletion of the clauses that no later step uses. -/
-def Proof.next (p : Proof) (k : Nat) (start : At) : Parse (List Step × At) := do
-  let mut a := start
+/-- After each step the deletion of the clauses that no later step uses. -/
+def Proof.withDeletes (p : Proof) (ss : Array Step) : List Step := Id.run do
   let mut out : Array Step := #[]
-  while a.i < p.file.size && a.i < start.i + k do
-    let (s, a') ← readStep p.file p.vars p.lits a
-    a := a'
+  for s in ss do
     out := out.push s
-    let hints := match s with | .add _ _ hs => hs | _ => []
+    let (id, hints) ← match s with
+      | .add id _ hs => (id, hs)
+      | .define id .. | .notRoot id => (id, [])
+      | .delete _ => continue
     -- the clause itself: used by none
-    let old := (a.last :: hints).filter fun h => h < p.lastUse.size && p.lastUse.getD h 0 = (if h = a.last then 0 else a.last)
-    if !old.isEmpty && !(s matches .delete _) then out := out.push (.delete old)
-  return (out.toList, a)
+    let old := (id :: hints).filter fun h => ((p.place h).bind (p.lastUse[·]?)) == some (if h = id then 0 else id)
+    if !old.isEmpty then out := out.push (.delete old)
+  return out.toList
 
 /-! ### The circuit, `spec-bdnnf.md`. As with the proof, nothing has to be trusted here. -/
 
@@ -228,7 +243,7 @@ def isCircuit (b : ByteArray) : Bool := (b.extract 0 8).data == circuitMagic.dat
 def u32 (b : ByteArray) (i : Nat) : Parse Nat :=
   if i + 4 ≤ b.size then
     .ok ((List.range 4).foldl (fun x k => x + (b.get! (i + k)).toNat <<< (8 * k)) 0)
-  else .error "the file ends too early"
+  else .error tooEarly
 
 /-- An ascending list, stored as its gaps. -/
 def gaps (b : ByteArray) (i : Nat) : Parse (Array Nat × Nat) := do
@@ -310,6 +325,6 @@ def parseCircuit (b : ByteArray) : Parse (Array Node × Nat) := do
       nodes := nodes.push n
     if j ≠ i + 20 + size then .error "a block of nodes has the wrong size"
     i := j + 4
-  .error "the file ends too early"
+  .error tooEarly
 
 end Certify

@@ -174,20 +174,29 @@ def circuitIs (nodes : List Node) (root : Nat) : Parse (Array Node × Nat) → B
 
 -- 2 clauses in the CNF, whose variables are 1 and 2
 def steps (b : ByteArray) : Parse (List Step) := do
-  let p ← openProof b
-  return (← { p with lastUse := #[] }.next (b.size + 1) p.start).1 -- without the added deletions
+  let p ← openProof b b.size
+  let (ss, a) ← p.read b p.start
+  if a.i < b.size then .error tooEarly
+  return ss.toList
 def bin (bs : List UInt8) : Parse (List Step) := steps ⟨magic.data ++ bs.toArray⟩
 def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 10, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2, 4, 2]
 def binProofIsRight : Parse (List Step) → Bool
   | .ok [.define 3 0 0, .add 4 c [1, 2], .notRoot 5, .delete [1, 2], .add 6 [] [4, 5]] => c = [p 1, n 2]
   | _ => false
--- clause 1 is used last by step 3, and nothing uses step 3
+-- step 2 is used last by step 3, and nothing uses step 3; clause 1 is of the CNF
+def withDeletes (b : ByteArray) : Parse (List Step) := do
+  let p ← openProof b b.size
+  let (ss, _) ← p.read b p.start
+  return (p.count ss).withDeletes ss
 def freed : Parse (List Step) → Bool
-  | .ok [.add 2 _ [1], .add 3 _ [2, 1], .delete [3, 2, 1]] => true
+  | .ok [.add 2 _ [1], .add 3 _ [2, 1], .delete [3, 2]] => true
   | _ => false
-#guard freed do
-  let p ← openProof ⟨magic.data ++ #[2, 1, 4, 4, 1, 3, 4, 8, 2, 2, 3]⟩
-  return (← p.next 9 p.start).1
+-- more clauses in the CNF than bytes in the proof
+def freedLate : Parse (List Step) → Bool
+  | .ok [.add 101 _ [1], .add 102 _ [101], .delete [102, 101]] => true
+  | _ => false
+#guard freedLate (withDeletes ⟨magic.data ++ #[2, 100, 4, 4, 1, 3, 4, 8, 1, 2]⟩)
+#guard freed (withDeletes ⟨magic.data ++ #[2, 1, 4, 4, 1, 3, 4, 8, 2, 2, 3]⟩)
 def shorter : Parse (List Step) → Bool
   | .ok steps => steps.length < 5
   | .error _ => true

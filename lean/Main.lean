@@ -39,12 +39,75 @@ def kind (b : ByteArray) : Option String :=
 
 def failFile {α} (file m : String) : IO α := throw (IO.userError s!"{file}: {m}")
 
-/-- Reads a file once (it can be a pipe). `want`: the `kind` it must not differ from. -/
-def readBytes (file want : String) : IO ByteArray := do
-  let b ← tryCatch (IO.FS.readBinFile file) fun e => failFile file ((toString e).splitOn "\n").head!
+def named {α} (file : String) (x : IO α) : IO α :=
+  tryCatch x fun e => failFile file ((toString e).splitOn "\n").head!
+
+/-- `want`: the `kind` that the file must not differ from. -/
+def checkKind (file want : String) (b : ByteArray) : IO Unit := do
   if let some k := kind b then
     if k ≠ want then throw (IO.userError s!"{file} is {k}, not {want}")
+
+/-- Reads a file once (it can be a pipe). -/
+def readBytes (file want : String) : IO ByteArray := do
+  let b ← named file (IO.FS.readBinFile file)
+  checkKind file want b
   return b
+
+/-- Gives the next bytes of a file, about as many as asked for, none at its end. -/
+abbrev More := Nat → IO ByteArray
+
+/-- The size of a file, and how to read it from its start, as often as needed. A pipe is kept in memory for that. -/
+def reopenable (file : String) : IO (Nat × IO More) := do
+  let info ← named file (System.FilePath.metadata file)
+  if info.type == .file then
+    return (info.byteSize.toNat, do
+      let h ← named file (IO.FS.Handle.mk file .read)
+      return fun k => named file (h.read k.toUSize))
+  let b ← named file (IO.FS.readBinFile file)
+  return (b.size, do
+    let rest ← IO.mkRef b
+    return fun _ => rest.swap .empty)
+
+/-- Where a proof is read: the bytes that are in memory, and the place in them. -/
+abbrev Pos := ByteArray × At
+
+/-- The next steps, none at the end. `b`: what was read of the file and is not used up, from `a` on. -/
+partial def nextSteps (file : String) (p : Proof) (more : More) (b : ByteArray) (a : At) : IO (Array Step × Pos) := do
+  let (ss, a) ← orDie file (p.read b a)
+  if !ss.isEmpty then return (ss, b, a)
+  let new ← more (max 65536 b.size)
+  let b := b.extract a.i b.size ++ new
+  let a := { a with i := 0 }
+  if !new.isEmpty then nextSteps file p more b a
+  else if b.isEmpty then return (#[], b, a)
+  else failFile file tooEarly
+
+/-- Reads the proof for the first time. The second result reads it again, a few steps at a time. -/
+def readProof (file : String) (tell : String → IO Unit) : IO (Proof × IO (Source Pos)) := do
+  let (size, reopen) ← reopenable file
+  let more ← reopen
+  let b0 ← more 65536
+  checkKind file "a proof for a circuit" b0
+  let p ← orDie file (openProof b0 size)
+  let p ← count p more b0 p.start
+  return (p, do
+    let more ← reopen
+    return { start := (← more 65536, p.start), next := fun (b, a) => do
+      tell s!"steps {a.last - p.start.last}/{p.steps}"
+      let (ss, r) ← nextSteps file p more b a
+      return (p.withDeletes ss, r) })
+where
+  count (p : Proof) (more : More) (b : ByteArray) (a : At) : IO Proof := do
+    let mut p := p
+    let mut b := b
+    let mut a := a
+    repeat
+      let (ss, b', a') ← nextSteps file p more b a
+      if ss.isEmpty then break
+      p := p.count ss
+      b := b'
+      a := a'
+    return p
 
 def text {α} (file : String) (b : ByteArray) (parse : String → Parse α) : IO α :=
   match String.fromUTF8? b with
@@ -113,24 +176,18 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let (nodes, root) ← orDie circ (parseCircuit (← readBytes circ "a circuit"))
   let proof ← match proof with
     | none => pure none
-    | some p => some <$> orDie p (openProof (← readBytes p "a proof for a circuit"))
+    | some p => some <$> readProof p state.set
   let readMs := (← IO.monoMsNow) - start
   state.set "circuit against the CNF"
-  let source := fun (p : Proof) => show Source from
-    { At := At, start := p.start, next := fun a => do
-        state.set s!"steps {a.last - p.start.last}/{p.steps}"
-        match p.next 65536 a with
-        | .ok r => return r
-        | .error e => throw (IO.userError e) }
   let report := fun (ms : Nat) => do
     say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
-    if let some p := proof then stepStats p ms
+    if let some (p, _) := proof then stepStats p ms
     say s!"time: reading {secs readMs}, checking {secs ms}"
   if root = 0 then
     match proof with
     | none => lower 0
-    | some p =>
-      match ← timed (unsatIO n F (source p)) with
+    | some (_, again) =>
+      match ← timed (do unsatIO n F (← again)) with
       | (⟨none, _⟩, ms) =>
         report ms
         accept 0
@@ -138,8 +195,9 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   else
     -- a circuit that is just "true" has no node, and its proof no steps
     let m := F.length
-    let always : Source := ⟨Unit, (), fun _ => return ([.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]], ())⟩
-    let (nodes, root, source) := if root = 1 then (#[[[]]], 0, fun _ => always) else (nodes, root - 2, source)
+    let always : Source Pos :=
+      ⟨(.empty, ⟨0, m, 0⟩), fun a => return ([.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]], a)⟩
+    let (nodes, root, proof) := if root = 1 then (#[[[]]], 0, proof.map fun (p, _) => (p, pure always)) else (nodes, root - 2, proof)
     match proof with
     | none =>
       match ← timed (IO.lazyPure fun _ => checkReverse n P F nodes.toList root) with
@@ -147,8 +205,8 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
         report ms
         lower c
       | (none, _) => reject (whyNotReverse n P F nodes root)
-    | some p =>
-      match ← timed (checkIO n P F nodes root (source p)) with
+    | some (_, again) =>
+      match ← timed (do checkIO n P F nodes root (← again)) with
       | (⟨.ok c, _⟩, ms) =>
         report ms
         accept c

@@ -319,9 +319,10 @@ Off by default; normal counting must not get slower.
      micro-optimizing, features first. Later, if needed:
      - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply.
        SCPOG's C checker goes from the clause up instead (`rup_run_input`)
-     - `[done]` memory: MC2023 `track1_081` 1690 MB to 245 MB, MC2024 `track1_054` 606 MB to 132 MB, as fast as before.
+     - `[done]` memory: MC2023 `track1_081` 1690 MB to 186 MB, MC2024 `track1_054` 606 MB to 128 MB, as fast as before.
        Use these two to work on the checker, 5-6 s each. The proof is read twice: first for the last use of each clause,
-       then 64 KB at a time, with deletions added after the last uses. The variable list of a node is kept as
+       then to check it, with deletions added after
+       the last uses. Both times it comes from the disk in pieces of 64 KB. The variable list of a node is kept as
        bytes (`Packed.lean`), each literal is one shared object, the circuit is only copied if something is
        projected out, and the clauses go down the circuit in batches.
 6. `[done]` **In-search counters.** `--frontierstates` and `--groupedsweep`; `--buddy` is left

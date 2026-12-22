@@ -134,14 +134,13 @@ theorem someSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {t : Lis
     exact someSteps_ok k _ _ _ h
 
 /-- Where the steps of a proof come from, a few at a time, so that they need not be in memory all at once. -/
-structure Source where
-  At : Type
+structure Source (At : Type) where
   start : At
   /-- No steps: the end. -/
   next : At → IO (List Step × At)
 
 /-- What is wrong, `none` if nothing: then the steps that were read are a refutation. -/
-partial def stepsIO (n : Nat) (nodes : Array Node) (root : Option Nat) (src : Source) (a : src.At) (db : Db) (m : Marks) :
+partial def stepsIO {At : Type} (n : Nat) (nodes : Array Node) (root : Option Nat) (src : Source At) (a : At) (db : Db) (m : Marks) :
     IO { e : Option String // e = none → ∃ ss, runSteps n nodes root ss db m = true } := do
   let (ss, a) ← src.next a
   if ss.isEmpty then return ⟨some "the proof does not end in the empty clause", fun h => nomatch h⟩
@@ -175,7 +174,7 @@ def countIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (p : CountProof) : IO {
       rw [checkCount, h, e]; show _ = runProof _ _ _ _; unfold runProof; cases addLemmas p.lemmas #[] <;> rfl⟩
 
 /-- The number of models of the CNF, projected to `P`, or what is wrong. -/
-def checkIO (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source) :
+def checkIO {At : Type} (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source At) :
     IO { r : Except String Nat // ∀ c, r = .ok c → projCount n P F = c } := do
   match h : checkReverse n P F nodes.data root with
   | none => return ⟨.error (whyNotReverse n P F nodes root), fun _ e => nomatch e⟩
@@ -193,7 +192,7 @@ def checkIO (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : 
       | some m => return ⟨.error m, fun _ e => nomatch e⟩
 
 /-- For a circuit that is just "false". -/
-def unsatIO (n : Nat) (F : Cnf) (src : Source) :
+def unsatIO {At : Type} (n : Nat) (F : Cnf) (src : Source At) :
     IO { e : Option String // e = none → ∀ P, projCount n P F = 0 } := do
   let ⟨e, he⟩ ← stepsIO 0 #[] none src src.start (inputs F) (Marks.empty (2 * n + 2))
   return ⟨e, fun h P => let ⟨_, hp⟩ := he h; checkUnsat_sound hp⟩

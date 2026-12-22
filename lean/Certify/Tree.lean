@@ -9,6 +9,7 @@ import Certify.Bulk
 import Certify.Blocks
 import Certify.Domains
 import Certify.Color
+import Certify.Extend
 import Certify.Pigeon
 import Certify.Units
 
@@ -27,6 +28,8 @@ inductive Rule where
   | twins (ts : List Twin)
   /-- See `Units.lean`. -/
   | units
+  /-- See `Extend.lean`. -/
+  | extend (ds : List (Nat × List Form))
 
 def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
   | .unused xs => Define.removeVars xs
@@ -36,6 +39,7 @@ def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
   | .pigeons ps => Pigeon.run ps
   | .twins ts => Twin.run ts
   | .units => Units.run
+  | .extend ds => Extend.run ds
 
 theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run V R = some (V', R') → Fresh V → Over V R →
     Define.Keeps V R V' R'
@@ -46,6 +50,7 @@ theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run 
   | .pigeons _, h, hf, ho => Pigeon.run_ok h hf ho
   | .twins _, h, hf, ho => Twin.run_ok h hf ho
   | .units, h, hf, ho => Units.run_ok h hf ho
+  | .extend _, h, hf, ho => Extend.run_ok h hf ho
 
 /-- How the count follows from those of smaller problems. -/
 inductive Tree where

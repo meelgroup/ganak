@@ -56,7 +56,25 @@ def colorings(rng):
     return n * q, head + tail
 
 
+def binary_colorings(rng):
+    n, bits = rng.randint(3, 8), rng.choice([2, 2, 3])
+    q = rng.randint(2, 2 ** bits)
+    names = rng.sample(range(1, n * bits + 1), n * bits)
+    # the clause "v does not have value c"
+    no = lambda v, c: [names[v * bits + b] * (-1 if c >> b & 1 else 1) for b in range(bits)]
+    rows = [no(v, c) for v in range(n) for c in range(q, 2 ** bits)]
+    density = rng.choice([0.3, 0.6, 1])
+    rows += [no(v, c) + no(w, c) for v in range(n) for w in range(v) if rng.random() < density for c in range(q)]
+    if rng.random() < 0.33 and rows:
+        v, w = rng.sample(range(n), 2)
+        rng.choice([lambda: rows.pop(rng.randrange(len(rows))), lambda: rows.append(no(v, 0) + no(w, 1)),
+                    lambda: rows.append(no(v, 0)), lambda: rows.append(no(v, 0) + no(w, 0)[1:])])()
+    rng.shuffle(rows)
+    return n * bits, rows
+
+
 FAMILIES = {
+    "binary": binary_colorings,
     "colorings": colorings,
     "parity": scrambled(fuzz_circuit.gen_parity),
     "gates": scrambled(fuzz_circuit.gen_gates),

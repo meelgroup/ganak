@@ -357,6 +357,13 @@ def readRule : Reader Tree := fun b i => do
     let (n, j) ← readNat b j
     let (ts, j) ← readMany readTwin b j n
     return (.step (.twins ts) .done, j)
+  else if c = 'A'.toUInt8 then
+    let (n, j) ← readNat b j
+    let (ds, j) ← readMany (fun b i => do
+      let (x, i) ← readPos b i
+      let (fs, i) ← readCon b i
+      return ((x, fs), i)) b j n
+    return (.step (.extend ds) .done, j)
   else if c = 'x'.toUInt8 then
     let (n, j) ← readNat b j
     let (ps, j) ← readMany readPigeon b j n
@@ -484,6 +491,7 @@ private def bad (s msg : String) : Bool :=
   (.step (.unused [3, 2]) (.step (.define 5 [0] [[⟨[2], false⟩]]) (.step (.replace [0, 3] [] []) (.step (.orOf 7 1 [0, 2]) (.sweep ⟨[4, 1]⟩)))))
 #guard ok "count 1 k 0 x 1 2 1 0 2 0 1 2 0 5 2 0 1 7 t" ⟨[], [], []⟩ (.step (.pigeons [⟨2, 1, false, [(0, [1, 2]), (5, [2])], [7]⟩]) .done)
 #guard ok "count 1 k 0 U U t" ⟨[], [], []⟩ (.step .units (.step .units .done))
+#guard ok "count 1 k 0 A 1 3 2 0 1 0 1 2 0 t" ⟨[], [], []⟩ (.step (.extend [(3, [⟨[1], false⟩, ⟨[2], true⟩])]) .done)
 #guard ok "count 1 k 0 D 2 0 3" ⟨[], [], []⟩ (.domains ⟨[0, 3]⟩)
 #guard ok "count 1 k 0 K 2 0 3" ⟨[], [], []⟩ (.color ⟨[0, 3]⟩)
 #guard ok "count 1 k 0 i 2 1 2 0 3 0" ⟨[], [], []⟩ (.blocks ⟨[[1, 2], [3]]⟩)

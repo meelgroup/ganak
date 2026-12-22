@@ -423,8 +423,9 @@ Off by default; normal counting must not get slower.
        (8 interchangeable queens) is certified by `labels`, 28 s.
      - `[done]` colorings (`lean/Certify/Color.lean`, line `K`): the proof names the vertices in a good order, the
        checker goes through the states, up to renamed colors. `2023_137` 1 s.
-     - `[todo]` a rule from values in binary to one variable per value, then the same for the colorings
-       `2023_173`, `2024_112`, `2024_115`, `2024_117`.
+     - `[done]` new variables with a definition (`lean/Certify/Extend.lean`, line `A`). With it and the rules that were
+       there, the proof goes from values in binary to one variable per value: `2024_117` 3 s.
+     - `[wip]` `2023_173`, `2024_112`, `2024_115`: written in 6 s, 1.4M to 7.1M states, checked in over 60 s.
    - `[wip]` **9e. Checker speed**: a sweep goes over all open constraints for every variable; an
      elimination over every constraint, normalizing it. Recursion depth on the stack.
    - Not covered so far: orbit joins in `--labelwork` that divide by the size of a symmetry group.

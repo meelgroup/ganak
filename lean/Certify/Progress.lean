@@ -147,7 +147,7 @@ def Tree.kind : Tree → String × List Tree
   | .elim _ _ t | .elims _ t => ("elimination", [t])
   | .step s t => (match s with
       | .unused _ | .define .. => "removed definition" | .replace .. | .orOf .. => "replacement"
-      | .pigeons _ => "pigeonhole" | .twins _ => "equal forms" | .units => "propagation", [t])
+      | .pigeons _ => "pigeonhole" | .twins _ => "equal forms" | .units => "propagation" | .extend _ => "definition", [t])
   | .split _ a b => ("split", [a, b]) | .sub _ a b => ("subtraction", [a, b])
   | .parts _ a b => ("parts", [a, b]) | .cube _ a b => ("split on several", [a, b])
   | .refute _ => ("refutation", []) | .use .. => ("lemma use", []) | .tables _ => ("tables", [])

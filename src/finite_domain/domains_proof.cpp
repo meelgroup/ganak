@@ -16,19 +16,93 @@ namespace {
 using circuit::Budget;
 using circuit::Clause;
 using count_proof::Problem;
-// An order of the vertices in which few colored ones have uncolored neighbors at any time.
-std::vector<size_t> narrow_order(const std::vector<std::vector<size_t>> &near, Budget &budget) {
-    const size_t n = near.size();
-    std::vector<size_t> best;
-    double best_cost = 0;
-    for (size_t start = 0; start < std::min<size_t>(n, 64); ++start) {
+// An order of the vertices that gives few states: colorings, up to renamed colors, of the colored
+// vertices that still have uncolored neighbors.
+class ColoringOrder {
+public:
+    ColoringOrder(const std::vector<std::vector<size_t>> &graph, size_t colors, Budget &work)
+        : near(graph), n(graph.size()), edge(n, std::vector<char>(n)), log_colors(std::log(double(colors))),
+          log_differ(std::log(1 - 1 / double(colors))), q(colors), budget(work) {
+        for (size_t v = 0; v < n; ++v)
+            for (size_t w : near[v]) edge[v][w] = 1;
+    }
+
+    std::vector<size_t> best() {
+        std::vector<std::pair<double, std::vector<size_t>>> starts;
+        for (size_t v = 0; v < std::min<size_t>(n, 64); ++v) {
+            auto order = greedy(v);
+            const double c = cost(order);
+            starts.emplace_back(c, std::move(order));
+        }
+        std::sort(starts.begin(), starts.end());
+        starts.resize(std::min<size_t>(starts.size(), 3));
+        for (auto &[c, order] : starts) improve(c, order);
+        return std::min_element(starts.begin(), starts.end())->second;
+    }
+
+private:
+    const std::vector<std::vector<size_t>> &near;
+    size_t n;
+    std::vector<std::vector<char>> edge;
+    double log_colors, log_differ;
+    size_t q;
+    Budget &budget;
+
+    // About the number of states, summed over the steps.
+    double cost(const std::vector<size_t> &order) {
+        std::vector<size_t> left(n), open;
+        for (size_t v = 0; v < n; ++v) left[v] = near[v].size();
+        double total = 0;
+        long edges = 0; // between open vertices
+        const auto degree = [&](size_t v) {
+            long d = 0;
+            for (size_t w : open) d += edge[v][w];
+            budget.charge(1 + open.size() / 8);
+            return d;
+        };
+        for (size_t v : order) {
+            edges += degree(v);
+            open.push_back(v);
+            for (size_t w : near[v]) --left[w];
+            for (size_t i = 0; i < open.size();) {
+                if (left[open[i]]) {
+                    ++i;
+                    continue;
+                }
+                edges -= degree(open[i]);
+                open.erase(open.begin() + ptrdiff_t(i));
+            }
+            const double log_states = double(open.size()) * log_colors + double(edges) * log_differ -
+                                      std::lgamma(double(std::min(q, open.size())) + 1);
+            total += 1 + std::exp(std::max(0.0, log_states));
+        }
+        return total;
+    }
+
+    void improve(double &c, std::vector<size_t> &order) {
+        for (bool changed = n <= 100; changed;) {
+            changed = false;
+            for (size_t i = 0; i < n; ++i)
+                for (size_t j = 0; j < n; ++j) {
+                    if (i == j) continue;
+                    auto now = order;
+                    const size_t v = now[i];
+                    now.erase(now.begin() + ptrdiff_t(i));
+                    now.insert(now.begin() + ptrdiff_t(j), v);
+                    const double d = cost(now);
+                    if (d >= c * (1 - 1e-9)) continue;
+                    c = d;
+                    order = std::move(now);
+                    changed = true;
+                }
+        }
+    }
+
+    std::vector<size_t> greedy(size_t start) {
         std::vector<char> placed(n);
         std::vector<size_t> left(n), order; // left: uncolored neighbors
         for (size_t v = 0; v < n; ++v) left[v] = near[v].size();
-        size_t open = 0;
-        double cost = 0;
         while (order.size() < n) {
-            budget.charge(n);
             size_t next = n;
             std::pair<long, long> best_rate;
             for (size_t v = 0; v < n; ++v) {
@@ -39,7 +113,7 @@ std::vector<size_t> narrow_order(const std::vector<std::vector<size_t>> &near, B
                         ++colored;
                         closes += left[w] == 1;
                     }
-                budget.charge(near[v].size());
+                budget.charge(1 + near[v].size());
                 const std::pair<long, long> rate{(left[v] ? 1 : 0) - closes, -colored};
                 if (order.empty() ? v == start : next == n || rate < best_rate) {
                     next = v;
@@ -48,17 +122,11 @@ std::vector<size_t> narrow_order(const std::vector<std::vector<size_t>> &near, B
             }
             placed[next] = 1;
             order.push_back(next);
-            open += left[next] > 0;
-            for (size_t w : near[next]) open -= !--left[w] && placed[w];
-            cost += std::pow(3.0, double(open));
+            for (size_t w : near[next]) --left[w];
         }
-        if (best.empty() || cost < best_cost) {
-            best = std::move(order);
-            best_cost = cost;
-        }
+        return order;
     }
-    return best;
-}
+};
 
 // Whether the domains are the vertices of a graph, and their i-th values the i-th color. Then `near` is the graph.
 bool is_coloring(const std::vector<const Clause *> &domains, const std::set<std::pair<int, int>> &pairs,
@@ -115,30 +183,220 @@ bool name_domains(const Problem &p, size_t n, std::string &out, Budget &budget) 
     out += coloring ? "K " : "D ";
     count_proof::word(out, rows.size());
     if (coloring)
-        for (size_t v : narrow_order(near, budget)) count_proof::word(out, rows[v]);
+        for (size_t v : ColoringOrder(near, domains[0]->size(), budget).best()) count_proof::word(out, rows[v]);
     else
         for (size_t i : rows) count_proof::word(out, i);
     out.back() = '\n';
     return true;
 }
 
+// Numbers in binary, two or three variables each, become one variable per value, true if the number has
+// it: definitions (line `A`), every row in terms of the new variables (`w`), then the bits go away (`u`).
+class Words {
+public:
+    Words(Problem &problem, std::string &text, int first, Budget &work) : p(problem), out(text), next(first), budget(work) {}
+
+    bool convert() {
+        if (!find()) return false;
+        std::vector<Clause> old = p.rows;
+        for (size_t i = 0; i < old.size(); ++i) ids.push_back(i);
+        define();
+        for (Word &w : words) one_value(w);
+        for (size_t i = 0; i < old.size(); ++i) {
+            Clause c;
+            std::vector<size_t> help;
+            for (size_t w : touched[i]) {
+                const Word &word = words[w];
+                unsigned value = 0;
+                for (int l : old[i])
+                    for (size_t j = 0; j < word.bits.size(); ++j)
+                        if (l == -word.bits[j]) value |= 1u << j;
+                c.push_back(-(word.first + int(value)));
+                help.insert(help.end(), word.defs[value].begin(), word.defs[value].end());
+            }
+            replace({i}, help, {c});
+        }
+        for (const Word &w : words) remove_bits(w);
+        p.vars.clear();
+        for (const Word &w : words)
+            for (unsigned v = 0; v < 1u << w.bits.size(); ++v) p.vars.push_back(w.first + int(v));
+        return true;
+    }
+
+private:
+    struct Word {
+        std::vector<int> bits;
+        int first = 0;                         // the variable for value 0
+        std::vector<std::vector<size_t>> defs; // ids of the rows that define each value, the long one first
+        std::vector<size_t> one;               // and of those that say that there is exactly one value
+    };
+    Problem &p;
+    std::string &out;
+    int next;
+    Budget &budget;
+    std::vector<Word> words;
+    std::vector<std::vector<size_t>> touched; // words of each row
+    std::vector<size_t> ids;                  // of p.rows, which move
+    size_t new_id = size_t(1) << 32;
+
+    // The bits of a number are in the same rows.
+    bool find() {
+        std::map<int, std::vector<size_t>> in;
+        for (size_t i = 0; i < p.rows.size(); ++i) {
+            budget.charge(1 + p.rows[i].size());
+            for (int l : p.rows[i]) in[std::abs(l)].push_back(i);
+        }
+        std::map<std::vector<size_t>, std::vector<int>> together;
+        for (const auto &[v, rows] : in) together[rows].push_back(v);
+        touched.resize(p.rows.size());
+        for (const auto &[rows, bits] : together) {
+            if (bits.size() < 2 || bits.size() > 3) return false;
+            for (size_t i : rows) touched[i].push_back(words.size());
+            words.push_back({bits, next, {}, {}});
+            next += 1 << bits.size();
+        }
+        for (size_t i = 0; i < p.rows.size(); ++i) {
+            size_t literals = 0;
+            for (size_t w : touched[i]) literals += words[w].bits.size();
+            if (touched[i].size() > 2 || literals != p.rows[i].size()) return false;
+        }
+        return true;
+    }
+
+    static int literal(const Word &w, unsigned value, size_t j) { return value >> j & 1 ? w.bits[j] : -w.bits[j]; }
+
+    std::vector<size_t> add(const std::vector<Clause> &rows) {
+        std::vector<size_t> now(rows.size());
+        std::iota(now.begin(), now.end(), new_id);
+        new_id += rows.size();
+        p.rows.insert(p.rows.begin(), rows.begin(), rows.end());
+        ids.insert(ids.begin(), now.begin(), now.end());
+        budget.charge(p.rows.size());
+        return now;
+    }
+
+    void define() {
+        size_t count = 0;
+        std::string text;
+        std::vector<Clause> front;
+        for (Word &w : words)
+            for (unsigned value = 0; value < 1u << w.bits.size(); ++value) {
+                const int x = w.first + int(value);
+                ++count;
+                count_proof::word(text, size_t(x));
+                count_proof::word(text, w.bits.size());
+                std::vector<Clause> rows{{x}};
+                for (size_t j = 0; j < w.bits.size(); ++j) {
+                    const int l = literal(w, value, j);
+                    count_proof::literal_form(text, l);
+                    rows[0].push_back(-l);
+                    rows.push_back({-x, l});
+                }
+                w.defs.push_back(add(rows));
+            }
+        out += "A ";
+        count_proof::word(out, count);
+        out += text;
+        out.back() = '\n';
+    }
+
+    void write_places(const std::vector<size_t> &which) {
+        std::vector<size_t> at;
+        for (size_t i = 0; i < ids.size(); ++i)
+            if (std::find(which.begin(), which.end(), ids[i]) != which.end()) at.push_back(i);
+        budget.charge(ids.size());
+        count_proof::word(out, at.size());
+        for (size_t i : at) count_proof::word(out, i);
+    }
+
+    void take_out(const std::vector<size_t> &which) {
+        size_t to = 0;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (std::find(which.begin(), which.end(), ids[i]) != which.end()) continue;
+            if (to != i) {
+                ids[to] = ids[i];
+                p.rows[to] = std::move(p.rows[i]);
+            }
+            ++to;
+        }
+        ids.resize(to);
+        p.rows.resize(to);
+    }
+
+    std::vector<size_t> replace(const std::vector<size_t> &old, const std::vector<size_t> &help, const std::vector<Clause> &rows) {
+        out += "w ";
+        write_places(old);
+        take_out(old);
+        write_places(help);
+        count_proof::word(out, rows.size());
+        for (const Clause &c : rows) {
+            count_proof::word(out, c.size());
+            for (int l : c) count_proof::literal_form(out, l);
+        }
+        out.back() = '\n';
+        return add(rows);
+    }
+
+    void one_value(Word &w) {
+        const int n = 1 << w.bits.size();
+        std::vector<Clause> rows{{}};
+        std::vector<size_t> help;
+        for (int v = 0; v < n; ++v) {
+            rows[0].push_back(w.first + v);
+            for (int u = 0; u < v; ++u) rows.push_back({-(w.first + u), -(w.first + v)});
+            help.insert(help.end(), w.defs[v].begin(), w.defs[v].end());
+        }
+        w.one = replace({}, help, rows);
+    }
+
+    void remove_bits(const Word &w) {
+        for (size_t j = 0; j < w.bits.size(); ++j) {
+            std::vector<size_t> gone, help = w.one;
+            for (const auto &def : w.defs) {
+                if (!j) gone.push_back(def[0]);
+                gone.push_back(def[1 + j]);
+                if (!j) help.insert(help.end(), def.begin() + 2, def.end());
+            }
+            take_out(gone);
+            out += "u ";
+            count_proof::word(out, size_t(w.bits[j]));
+            write_places(help);
+            out += "0\n";
+        }
+    }
+};
+
+// The tree of p. False if a part has another shape.
+bool write_tree(Problem p, size_t n, std::string &out, Budget &budget, bool binary) {
+    if (!count_proof::propagate(p, out, budget)) {
+        out += "f\n";
+        return true;
+    }
+    unsigned free = 0;
+    for (Problem &part : count_proof::components(p, free, budget)) {
+        count_proof::part(part, out);
+        if (name_domains(part, n, out, budget)) continue;
+        if (!binary) return false;
+        Words words(part, out, int(n) + 1, budget);
+        if (!words.convert()) return false;
+        const size_t largest = size_t(part.vars.back());
+        if (!write_tree(std::move(part), largest, out, budget, false)) return false;
+    }
+    out += "t\n";
+    return true;
+}
+
 } // namespace
 
 std::optional<circuit::CountProof> prove_domains(const circuit::Formula &f, Budget &budget, std::string &detail) {
-    detail = "not one-hot domains";
+    detail = "not domains";
     Problem p;
     p.vars.resize(f.n);
     std::iota(p.vars.begin(), p.vars.end(), 1);
     p.rows = f.clauses;
     budget.charge(f.n + f.clauses.size());
     circuit::CountProof proof{1, count_proof::keep_all(f.clauses.size())};
-    if (!count_proof::propagate(p, proof.text, budget)) return {};
-    unsigned free = 0;
-    for (const Problem &part : count_proof::components(p, free, budget)) {
-        count_proof::part(part, proof.text);
-        if (!name_domains(part, f.n, proof.text, budget)) return {};
-    }
-    proof.text += "t\n";
+    if (!write_tree(std::move(p), f.n, proof.text, budget, true)) return {};
     const auto count = finite_domain::count_cnf(unsigned(f.n), f.clauses, budget, detail);
     if (!count) return {};
     proof.count = *count;

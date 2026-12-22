@@ -1,3 +1,4 @@
+import Certify.CountCheck
 import Certify.Check
 import Certify.Parse
 
@@ -175,3 +176,8 @@ def nodeLits : Parse (List Step) → Bool
 #guard !good (bin [2, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1])
 
 end Certify.Test
+
+/-- info: 'Certify.checkCount_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.checkCount_sound
+/-- info: 'Certify.check_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.check_sound

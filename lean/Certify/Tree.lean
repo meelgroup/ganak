@@ -8,6 +8,7 @@ import Certify.Sweep
 import Certify.Bulk
 import Certify.Blocks
 import Certify.Domains
+import Certify.Color
 import Certify.Pigeon
 import Certify.Units
 
@@ -75,6 +76,8 @@ inductive Tree where
   | sweep (s : Sweep)
   /-- A search over groups of variables of which one is true. -/
   | domains (d : Domains)
+  /-- The colorings of a graph, with interchangeable colors. -/
+  | color (c : Color)
   /-- Blocks of variables that share a few clauses. -/
   | blocks (b : Blocks)
   /-- Tries all values of some variables, many at a time. -/
@@ -142,6 +145,7 @@ def Tree.run (E : Array Lemma) :
   | .tables e, _, V, R => e.run V R
   | .sweep s, _, V, R => s.run V R
   | .domains d, _, V, R => d.run V R
+  | .color c, _, V, R => c.run V R
   | .blocks b, _, V, R => b.run V R
   | .bulk b, _, V, R => b.run V R
   | .orbit o i t, _, V, R => o.run i V R (t.run E 0 V)
@@ -352,6 +356,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
   | .tables e, _, V, R, k, h, hf, ho, σ => Elim.sound e V R k h hf ho σ
   | .sweep s, _, V, R, k, h, hf, ho, σ => Sweep.sound s V R k h hf ho σ
   | .domains d, _, V, R, k, h, hf, ho, σ => Domains.sound d V R k h hf ho σ
+  | .color c, _, V, R, k, h, hf, ho, σ => Color.sound c V R k h hf ho σ
   | .blocks b, _, V, R, k, h, hf, ho, σ => Blocks.sound b V R k h hf ho σ
   | .bulk b, _, V, R, k, h, hf, ho, σ => Bulk.sound b V R k h hf ho σ
   | .orbit o i t, _, V, R, k, h, hf, ho, σ =>

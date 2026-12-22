@@ -530,16 +530,19 @@ def dom (no : Array Nat) (masks : List Nat) (d : List Nat) : Dom :=
   ⟨d, low, d.foldl (fun m v => if v - low < 64 then m ||| 1 <<< (v - low).toUInt64 else m) 0, d.length.toUInt64,
     masks.foldl (fun k m => if out &&& m = 0 then k else k + 1) 1⟩
 
-def run (p : Domains) (V : List Nat) (R : List Con) : Option Nat :=
-  match getDoms (ofList R) p.doms with
+/-- The excluded pairs and the domains. -/
+def read (doms V : List Nat) (R : List Con) : Option (Array Nat × List (List Nat)) :=
+  match getDoms (ofList R) doms with
   | none => none
   | some L =>
     match Blocks.takeAll L.join V, addPairs R (mkArray (V.foldl max 0 + 1) 0) with
-    | some [], some no =>
-      if R.all (known L) = true ∧ L.all (exclusive no) = true then
-        some (search no L.length 0 (L.map (dom no (L.map maskOf))))
-      else none
+    | some [], some no => if R.all (known L) = true ∧ L.all (exclusive no) = true then some (no, L) else none
     | _, _ => none
+
+def run (p : Domains) (V : List Nat) (R : List Con) : Option Nat :=
+  match read p.doms V R with
+  | none => none
+  | some (no, L) => some (search no L.length 0 (L.map (dom no (L.map maskOf))))
 
 theorem flat_dom {no ms} : ∀ L : List (List Nat), flat (L.map (dom no ms)) = L.join
   | [] => rfl
@@ -549,9 +552,16 @@ theorem vars_dom {no ms} : ∀ L : List (List Nat), (L.map (dom no ms)).map Dom.
   | [] => rfl
   | d :: L => congrArg (d :: ·) (vars_dom L)
 
-theorem sound (p : Domains) : Sound p.run := by
-  intro V R k h hf ho σ
-  unfold run at h
+structure Read (no : Array Nat) (f : Assign → Bool) (V : List Nat) (L : List (List Nat)) : Prop where
+  perm : Perm V L.join
+  fresh : Fresh L.join
+  facts : Facts no f
+  groups : ∀ d ∈ L, Group no f d
+  inv : ∀ σ, Inv no f σ 0 L.join L
+
+theorem read_ok {doms V : List Nat} {R : List Con} {no : Array Nat} {L : List (List Nat)} (h : read doms V R = some (no, L))
+    (hf : Fresh V) (ho : Over V R) : Read no (evalAll R) V L := by
+  unfold read at h
   split at h
   · cases h
   · rename_i L hL
@@ -579,16 +589,15 @@ theorem sound (p : Domains) : Sound p.run := by
               cases h with
               | inl h => exact absurd ⟨ta, tb⟩ ((pairOf_eval h).2.mp t)
               | inr h => exact absurd ⟨tb, ta⟩ ((pairOf_eval h).2.mp t)
-        have gr : ∀ d ∈ L.map (dom no (L.map maskOf)), Group no (evalAll R) d.vars := by
-          intro d m
-          have md : d.vars ∈ L := by rw [← vars_dom (no := no) (ms := L.map maskOf) L]; exact List.mem_map_of_mem _ m
+        have gr : ∀ d ∈ L, Group no (evalAll R) d := by
+          intro d md
           obtain ⟨c, mc, hv⟩ := getDoms_mem (fun h => toArray_mem h) hL _ md
           refine ⟨fresh_part md fr, fun τ e => (posVars_eval hv).mp (evalAll_iff.mp e c mc), fun a ma b mb ne => ?_⟩
           have := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp hc.2 _ md) a ma) b mb
           simp only [Bool.or_eq_true, beq_iff_eq] at this
           exact this.elim (fun e => absurd e ne) id
-        have inv : Inv no (evalAll R) σ 0 (flat (L.map (dom no (L.map maskOf)))) ((L.map (dom no (L.map maskOf))).map Dom.vars) := by
-          rw [flat_dom, vars_dom]
+        have inv : ∀ σ, Inv no (evalAll R) σ 0 L.join L := by
+          intro σ
           refine ⟨fun v _ e => (by rw [Nat.zero_testBit] at e; cases e), fun τ _ _ one two => evalAll_iff.mpr fun c mc => ?_⟩
           have hk := List.all_eq_true.mp hc.1 c mc
           unfold known at hk
@@ -607,10 +616,23 @@ theorem sound (p : Domains) : Sound p.run := by
             · rename_i vs hv
               exact (posVars_eval hv).mpr (one vs (contains_mem hk))
             · cases hk
-        rw [count_perm pm, ← flat_dom (no := no) (ms := L.map maskOf)]
-        exact search_ok F (by rw [List.length_map]; exact Nat.le_refl _) (by rw [flat_dom]; exact fr) gr inv
+        exact ⟨pm, fr, F, gr, inv⟩
       · cases h
     · cases h
+
+theorem sound (p : Domains) : Sound p.run := by
+  intro V R k h hf ho σ
+  unfold run at h
+  split at h
+  · cases h
+  · rename_i no L hr
+    cases h
+    have r := read_ok hr hf ho
+    rw [count_perm r.perm, ← flat_dom (no := no) (ms := L.map maskOf)]
+    refine search_ok r.facts (by rw [List.length_map]; exact Nat.le_refl _) (by rw [flat_dom]; exact r.fresh) ?_
+      (by rw [flat_dom, vars_dom]; exact r.inv σ)
+    intro d m
+    exact r.groups _ (by rw [← vars_dom (no := no) (ms := L.map maskOf) L]; exact List.mem_map_of_mem _ m)
 
 section
 private def pos (l : List Nat) : Con := l.map fun v => ⟨[v], false⟩

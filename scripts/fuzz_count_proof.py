@@ -37,7 +37,27 @@ def selectors(rng):
     return nv, rows
 
 
+def colorings(rng):
+    """One-hot; a third are off by one clause or one variable."""
+    n, q = rng.randint(2, 9), rng.randint(2, 6)
+    var = lambda v, c: v * q + c + 1
+    rows = [[var(v, c) for c in range(q)] for v in range(n)]
+    rows += [[-var(v, a), -var(v, b)] for v in range(n) for a in range(q) for b in range(a)]
+    density = rng.choice([0.2, 0.4, 0.8])
+    edges = [(v, w) for v in range(n) for w in range(v) if rng.random() < density]
+    rows += [[-var(v, c), -var(w, c)] for v, w in edges for c in range(q)]
+    if rng.random() < 0.33:
+        v, w = rng.sample(range(n), 2)
+        rng.choice([lambda: rows.pop(), lambda: rows.append([-var(v, 0), -var(w, 1)]),
+                    lambda: rows.append([-var(v, 0), -var(w, 0)]), lambda: rows.append([-var(v, 0)])])()
+    head, tail = rows[:n], rows[n:]
+    rng.shuffle(head)
+    rng.shuffle(tail)
+    return n * q, head + tail
+
+
 FAMILIES = {
+    "colorings": colorings,
     "parity": scrambled(fuzz_circuit.gen_parity),
     "gates": scrambled(fuzz_circuit.gen_gates),
     "words": scrambled(fuzz_circuit.gen_words),

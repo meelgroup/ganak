@@ -151,7 +151,7 @@ def Tree.kind : Tree → String × List Tree
   | .split _ a b => ("split", [a, b]) | .sub _ a b => ("subtraction", [a, b])
   | .parts _ a b => ("parts", [a, b]) | .cube _ a b => ("split on several", [a, b])
   | .refute _ => ("refutation", []) | .use .. => ("lemma use", []) | .tables _ => ("tables", [])
-  | .sweep _ => ("sweep", []) | .domains _ => ("domain search", []) | .blocks _ => ("blocks", []) | .bulk _ => ("all inputs", [])
+  | .sweep _ => ("sweep", []) | .domains _ => ("domain search", []) | .color _ => ("coloring", []) | .blocks _ => ("blocks", []) | .bulk _ => ("all inputs", [])
   | .orbit _ _ t => ("symmetry", [t]) | .orbitRest _ a b => ("symmetry", [a, b])
   | .binom _ t => ("symmetry", [t]) | .weaken _ t => ("weakening", [t])
   | .pick a b => ("", [a, b])

@@ -9,6 +9,7 @@ import Certify.Count
 import Certify.CountCheck
 import Certify.CountParse
 import Certify.Define
+import Certify.Color
 import Certify.Descend
 import Certify.Domains
 import Certify.Forward

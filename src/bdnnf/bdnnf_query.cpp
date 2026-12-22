@@ -51,7 +51,7 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "bdnnf_cli.hpp"
-#include "line_file.hpp"
+#include "bdnnf_cnf.hpp"
 
 namespace {
 
@@ -140,65 +140,8 @@ std::vector<int> parse_lits(const std::string& s, const std::string& where) {
 struct Weights {
   bool weighted = false;
   std::map<int, mpq_class> w;
-  bool projected = false;
   std::vector<char> in_proj;  // by var
 };
-
-Weights read_cnf(const std::string& path, uint32_t nvars) {
-  LineFile f(path);
-  if (!f.good()) die("cannot open " + path);
-  Weights W;
-  std::vector<char> proj(nvars + 1, 0);
-  std::string line;
-  while (f.next(line)) {
-    std::istringstream ss(line);
-    std::string a, b, c;
-    ss >> a >> b;
-    if (a != "c") continue;
-    if (b == "ind") {
-      W.projected = true;
-      long v;
-      while (ss >> v && v != 0) if (v > 0 && (uint64_t)v <= nvars) proj[v] = 1;
-      continue;
-    }
-    if (b != "p") continue;
-    ss >> c;
-    if (c == "weight") {
-      long l;
-      std::string ws;
-      ss >> l >> ws;
-      const mpq_class x = parse_num(ws);
-      W.weighted = true;
-      if (!W.w.count((int)l) && !W.w.count((int)-l)) W.w[(int)-l] = 1 - x;
-      W.w[(int)l] = x;
-    } else if (c == "show") {
-      W.projected = true;
-      long v;
-      while (ss >> v && v != 0) if (v > 0 && (uint64_t)v <= nvars) proj[v] = 1;
-    }
-  }
-  if (!W.projected) proj.assign(nvars + 1, 1);
-  W.in_proj = std::move(proj);
-  return W;
-}
-
-std::vector<std::vector<int>> read_clauses(const std::string& path) {
-  LineFile f(path);
-  std::vector<std::vector<int>> cls;
-  std::string line;
-  std::vector<int> cl;
-  while (f.next(line)) {
-    if (line.empty() || line[0] == 'c' || line[0] == 'p') continue;
-    for (int l : parse_lits(line, path)) {
-      if (l != 0) { cl.push_back(l); continue; }
-      cls.push_back(std::move(cl));
-      cl.clear();
-    }
-  }
-  if (f.broken()) die("damaged gzip file " + path);
-  if (!cl.empty()) cls.push_back(std::move(cl));
-  return cls;
-}
 
 // Random access to nodes through the frame index, one decoded frame cached.
 struct NodeAccess {
@@ -1259,13 +1202,17 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
       }
     }
     Weights W;
+    std::vector<std::vector<int>> cls;
     if (!cnf.empty()) {
-      W = read_cnf(cnf, nv);
+      Cnf c(cnf);
+      if (c.nvars != nv) die("the CNF has " + std::to_string(c.nvars) + " variables, the circuit " + std::to_string(nv));
+      if (c.multiplied) die("the CNF has a 'c MUST MULTIPLY BY' line, which is not supported");
+      W = {c.weighted, std::move(c.weights), std::move(c.shown)};
+      cls = std::move(c.clauses);
       for (uint32_t v = 1; v <= nv; v++)
         if (W.in_proj[v] != file_proj[v])
           die("the CNF's projection differs from the circuit's (var " + std::to_string(v) + ")");
     } else {
-      W.projected = file_projected;
       W.in_proj = file_proj;
     }
     for (const auto& [v, rf] : r.defs.defs)
@@ -1378,7 +1325,7 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
       for (size_t i = 2; i < lit_dead.size(); i++) lit_dead[i] = cnt[i] == 0;
       if (tw_check) return twise_check(r, dead, W.in_proj, assume, tdeg, queries, lit_dead) ? EXIT_FAILURE : EXIT_SUCCESS;
       twise(r, dead, W.in_proj, assume, tdeg, seed, full,
-            cnf.empty() ? std::vector<std::vector<int>>{} : read_clauses(cnf), lit_dead,
+            cls, lit_dead,
             of.is_open() ? of : std::cout);
       return EXIT_SUCCESS;
     }
@@ -1467,7 +1414,6 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
         if (W.in_proj[v] && !has(row(r.root), v)) root_fs.push_back(var_factor(v));
       std::vector<KStage> root_st;
       kseq(root_fs, 0, kbest, root_st);
-      const auto cls = cnf.empty() ? std::vector<std::vector<int>>{} : read_clauses(cnf);
       NodeAccess acc(r);
       bdnnf::Node nd;
       std::vector<signed char> val2(nv + 1);
@@ -1591,7 +1537,6 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
       if (left < mpz_u64(num)) num = u64_mpz(left);
     }
 
-    const auto cls = cnf.empty() ? std::vector<std::vector<int>>{} : read_clauses(cnf);
     NodeAccess acc(r);
     gmp_randclass rnd(gmp_randinit_default);
     rnd.seed(seed);

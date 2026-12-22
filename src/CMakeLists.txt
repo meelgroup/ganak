@@ -168,8 +168,10 @@ add_executable(example-c-bin readme_examples/example.c)
 add_executable(bdnnf-bin bdnnf/bdnnf_main.cpp bdnnf/bdnnf_verify.cpp bdnnf/bdnnf_query.cpp
   bdnnf/bdnnf_dump.cpp bdnnf/bdnnf_to_d4.cpp bdnnf/bdnnf_to_scpog.cpp bdnnf/bdnnf_dot.cpp bdnnf/bdnnf_compact.cpp bdnnf/bdnnf_stats.cpp)
 target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
-# Only the headers of its CNF parser
-target_include_directories(bdnnf-bin PRIVATE $<TARGET_PROPERTY:cryptominisat5,INTERFACE_INCLUDE_DIRECTORIES>)
+# Only headers: the CNF parser and its rational weights
+target_include_directories(bdnnf-bin PRIVATE
+  $<TARGET_PROPERTY:cryptominisat5,INTERFACE_INCLUDE_DIRECTORIES>
+  $<TARGET_PROPERTY:arjun,INTERFACE_INCLUDE_DIRECTORIES>)
 add_executable(ganak-model-bin gmodel/gmodel_main.cpp gmodel/gmodel_parse.cpp gmodel/gmodel_encode.cpp)
 add_executable(bdnnf-compact-fuzz fuzzers/bdnnf_compact_fuzz.cpp)
 set_target_properties(bdnnf-compact-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})

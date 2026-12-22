@@ -7,7 +7,6 @@
 
 #include <cinttypes>
 #include <cstdlib>
-#include <cstdlib>
 #include <iostream>
 
 #include "clauseallocator.hpp"

@@ -374,7 +374,7 @@ struct Fuzz {
     std::ofstream f(path);
     f << "p cnf " << nv << " 0\n";
     if (g.projected) {
-      f << (rnd(4) == 0 ? "c ind" : "c p show");
+      f << (mode == 1 && rnd(4) == 0 ? "c ind" : "c p show");
       for (uint32_t v : pv) f << " " << v;
       f << " 0\n";
     }

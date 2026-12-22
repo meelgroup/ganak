@@ -45,7 +45,7 @@ c c RUN: printf 'p cnf 3 1\nc p show 4 0\n1 2 0\n' > %t.showvar
 c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.showvar >> %t.log 2>&1
 c c CHECK: ^ERROR: Sampling var 4 is larger than number of vars in formula: 3$
 c c RUN: not %bdnnf to-scpog --cnf %t.showvar --proof %t.p %t.c >> %t.log 2>&1
-c c CHECK: ^ERROR: Sampling var 4 is larger than number of vars in formula: 3$
+c c CHECK: ^bdnnf to-scpog: .*\.showvar: 'c p show' has variable 4, there are only 3$
 c c RUN: printf 'p cnf 3 1\nc p show 1 0\nc p show 2 0\n1 2 0\n' > %t.twice
 c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.twice >> %t.log 2>&1
 c c CHECK: ^ERROR: Sampling variables have already been set
@@ -60,12 +60,12 @@ c c RUN: printf 'p cnf 9 9\n1 0\n2 0\n3 0\n4 0\n5 0\n6 0\n7 0\n8 0\n9 0\n' | gzi
 c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.gz >> %t.log 2>&1
 c c CHECK: ^ERROR: '.*\.gz' is a damaged gzip file$
 c c RUN: not %bdnnf to-scpog --cnf %t.gz --proof %t.p %t.c >> %t.log 2>&1
-c c CHECK: ^ERROR: '.*\.gz' is a damaged gzip file$
+c c CHECK: ^bdnnf to-scpog: '.*\.gz' is a damaged gzip file$
 c c RUN: rm -f %t.none
 c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.none >> %t.log 2>&1
-c c CHECK: ^ERROR! Could not open file .*\.none' for reading: No such file or directory$
+c c CHECK: ^ERROR: cannot open '.*\.none': No such file or directory$
 c c RUN: not %bdnnf to-scpog --cnf %t.none --proof %t.p %t.c >> %t.log 2>&1
-c c CHECK: ^ERROR! Could not open file .*\.none' for reading: No such file or directory$
+c c CHECK: ^bdnnf to-scpog: cannot open '.*\.none': No such file or directory$
 c c Nothing was counted, and no proof was written:
 c c RUN: not grep "exact arb int" %t.log
 c c RUN: not test -s %t.p2

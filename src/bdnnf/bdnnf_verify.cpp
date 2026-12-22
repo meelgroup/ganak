@@ -41,7 +41,7 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "bdnnf_cli.hpp"
-#include "line_file.hpp"
+#include "bdnnf_cnf.hpp"
 
 namespace {
 
@@ -316,11 +316,7 @@ CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
     cls.clear();
   };
 
-  LineFile f(cnf_path);
-  if (!f.good()) throw CnfError("cannot open " + cnf_path);
-  std::string line;
-  std::vector<int> cl;
-  auto add_clause = [&]() {
+  auto add_clause = [&](const std::vector<int>& cl) {
     out.clauses++;
     bool taut = false, has_def = false;
     for (int l : cl) {
@@ -329,34 +325,23 @@ CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
     }
     if (taut || has_def) {
       out.skipped += has_def ? 1 : 0;
-      cl.clear();
       return;
     }
     std::vector<int> q;
     for (int l : cl) if (std::find(q.begin(), q.end(), -l) == q.end()) q.push_back(-l);
     qs.push_back(std::move(q));
     cls.push_back(cl);
-    cl.clear();
     if (qs.size() == 64) run_chunk();
   };
-  while (out.err.empty() && f.next(line)) {
-    if (line.empty() || line[0] == 'c' || line[0] == 'p') continue;
-    std::istringstream ss(line);
-    long x;
-    while (ss >> x) {
-      if (x == 0) {
-        add_clause();
-        continue;
-      }
-      if ((uint64_t)std::labs(x) > nv)
-        throw CnfError(cnf_path + ": var " + std::to_string(std::labs(x)) + " is beyond the circuit's " +
-                           std::to_string(nv) + " vars");
-      cl.push_back((int)x);
-    }
-    if (!ss.eof()) throw CnfError("not a clause in " + cnf_path + ": " + line);
+  const Cnf cnf(cnf_path);
+  for (const auto& cl : cnf.clauses) {
+    if (!out.err.empty()) break;
+    for (int l : cl)
+      if ((uint32_t)std::abs(l) > nv)
+        throw CnfError(cnf_path + ": var " + std::to_string(std::abs(l)) + " is beyond the circuit's " +
+                       std::to_string(nv) + " vars");
+    add_clause(cl);
   }
-  if (f.broken()) throw CnfError("damaged gzip file " + cnf_path);
-  if (!cl.empty()) add_clause();
   run_chunk();
   return out;
 }

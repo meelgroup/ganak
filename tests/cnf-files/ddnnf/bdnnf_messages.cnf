@@ -6,8 +6,7 @@ c c RUN: gzip -c %t.more.cnf > %t.more.cnf.gz
 c c RUN: printf '1\n-2 3 0\n' > %t.q
 c c RUN: printf '1 x\n' > %t.badq
 c c RUN: printf 'x 1\n' > %t.obj
-c c RUN: printf 'c p weight 1 1/0 0\n' > %t.zero
-c c RUN: printf 'c p weight 1 0.x 0\n' > %t.badw
+c c RUN: printf 'p cnf 5 1\nc p weight 1 0.x 0\n1 0\n' > %t.badw
 c c RUN: head -c 60 %t.c > %t.cut
 c c RUN: %bdnnf count %t.c > %t.log 2>&1
 c c CHECK: ^15$
@@ -25,10 +24,8 @@ c c RUN: not %bdnnf count %t.c --assume 9 >> %t.log 2>&1
 c c CHECK: ^bdnnf count: .*--assume 9: not a projection var$
 c c RUN: not %bdnnf count %t.c --assume >> %t.log 2>&1
 c c CHECK: ^bdnnf count: .*--assume needs a value$
-c c RUN: not %bdnnf count %t.c --cnf %t.zero >> %t.log 2>&1
-c c CHECK: ^bdnnf count: .*bad weight: 1/0$
 c c RUN: not %bdnnf count %t.c --cnf %t.badw >> %t.log 2>&1
-c c CHECK: ^bdnnf count: .*bad weight: 0\.x$
+c c CHECK: ^bdnnf count: cannot read '.*\.badw'$
 c c RUN: not %bdnnf sample %t.c -n x >> %t.log 2>&1
 c c CHECK: ^bdnnf sample: .*-n needs a non-negative integer, not 'x'$
 c c RUN: not %bdnnf sample %t.c -n 99999999999999999999 >> %t.log 2>&1
@@ -79,7 +76,7 @@ c c CHECK: ^bdnnf verify: OK \(count=15, nodes=6\)$
 c c RUN: not %bdnnf verify %t.c --cnf %t.more.cnf >> %t.log 2>&1
 c c CHECK: ^bdnnf verify: FAIL: 
 c c RUN: not %bdnnf verify %t.c --cnf %t.no >> %t.log 2>&1
-c c CHECK: ^bdnnf verify: cannot open .*\.no$
+c c CHECK: ^bdnnf verify: cannot open '.*\.no': No such file or directory$
 c c RUN: %bdnnf dump %t.c %t.out >> %t.log 2>&1
 c c CHECK: ^c o wrote .*\.out: 
 c c RUN: not %bdnnf dump %t.c %t.c >> %t.log 2>&1

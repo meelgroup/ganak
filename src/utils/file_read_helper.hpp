@@ -24,7 +24,11 @@
 
 #pragma once
 
+#include <cerrno>
+#include <cstring>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 #include <set>
 #include <string>
@@ -40,36 +44,38 @@ using std::cerr;
 using std::cout;
 using std::endl;
 
-template<typename T> void read_in_a_file(const std::string& filename,
-        T* holder, bool& all_indep, const std::unique_ptr<CMSat::FieldGen>& fg) {
+// Throws if the file is not a CNF. What is wrong in it was then printed by the parser.
+template<typename T> void parse_cnf_file(const std::string& filename, T* holder,
+        const std::unique_ptr<CMSat::FieldGen>& fg) {
     #ifndef USE_ZLIB
-    FILE * in = fopen(filename.c_str(), "rb");
+    FILE * in = filename == "-" ? stdin : fopen(filename.c_str(), "rb");
     CMSat::DimacsParser<CMSat::StreamBuffer<FILE*, CMSat::FN>, T> parser(holder, nullptr, 0, fg);
     #else
-    gzFile in;
-    if (filename == "-") in = gzdopen(fileno(stdin), "rb");
-    else in = gzopen(filename.c_str(), "rb");
+    gzFile in = filename == "-" ? gzdopen(fileno(stdin), "rb") : gzopen(filename.c_str(), "rb");
     CMSat::DimacsParser<CMSat::StreamBuffer<gzFile, CMSat::GZ>, T> parser(holder, nullptr, 0, fg);
     #endif
+    if (in == nullptr) throw std::runtime_error("cannot open '" + filename + "': " + strerror(errno));
 
-    if (in == nullptr) {
-        std::cerr << "ERROR! Could not open file '" << filename
-            << "' for reading: " << strerror(errno) << endl;
-        std::exit(EXIT_FAILURE);
-    }
     const bool parsed = parser.parse_DIMACS(in, true);
     #ifndef USE_ZLIB
         fclose(in);
     #else
         int err = Z_OK;
         gzerror(in, &err);
-        if (err != Z_OK && err != Z_STREAM_END) {
-            std::cerr << "ERROR: '" << filename << "' is a damaged gzip file" << endl;
-            std::exit(EXIT_FAILURE);
-        }
         gzclose(in);
+        if (err != Z_OK && err != Z_STREAM_END) throw std::runtime_error("'" + filename + "' is a damaged gzip file");
     #endif
-    if (!parsed) exit(EXIT_FAILURE);
+    if (!parsed) throw std::runtime_error("cannot read '" + filename + "'");
+}
+
+template<typename T> void read_in_a_file(const std::string& filename,
+        T* holder, bool& all_indep, const std::unique_ptr<CMSat::FieldGen>& fg) {
+    try {
+        parse_cnf_file(filename, holder, fg);
+    } catch (const std::runtime_error& e) {
+        cerr << "ERROR: " << e.what() << endl;
+        std::exit(EXIT_FAILURE);
+    }
 
     if (!holder->get_sampl_vars_set()) {
         holder->start_with_clean_sampl_vars();

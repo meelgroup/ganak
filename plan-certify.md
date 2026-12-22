@@ -405,8 +405,9 @@ Off by default; normal counting must not get slower.
        (`count_proof/search.cpp`).
        Placements (`placement_proof.cpp`); 2023_104 and 149: 393 MB, 3 min to write, 5 min to check.
      - Of 2023+2024 track 1 (400 files) the direct counters count 113 in 8 s; 75 files were certified
-       with 45 s to write and 40 s to check, and 5 more since by `control`. Checks take under 5 s, except 2 (`parity`, `circuit`).
-     - `[todo]` `--composework` (2 files left): needs writers that return a lemma or a tree, not a whole proof.
+       with 45 s to write and 40 s to check, and 12 more since: 5 by `control`, 6 by `domains` and `labels`, and
+       `2023_002`. So 87 of 113. Checks take under 5 s, except 2 (`parity`, `circuit`).
+     - `[todo]` `--composework` (`2024_021`, `2024_096`; `2023_002` is certified by `circuit`, 9 s): needs writers that return a lemma or a tree, not a whole proof.
      - `[wip]` `--controlwork`, `--conditionwork` (`--prover control`): 8 of 13 files, parts that recur
        are lemmas. Left: 2023_029, 082, 128, 171, 2024_009.
    - `[wip]` **9d. Rules that are missing.**

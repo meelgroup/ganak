@@ -417,6 +417,11 @@ Off by default; normal counting must not get slower.
      - `[todo]` layers over (used cells, labels left) computed by the checker, for the placement counts
        of 87M and 644M; slot permutations for the label deadlines that still fail.
      - `[todo]` relations: the symmetric part times the renamings that are allowed.
+     - `[wip]` one-hot domains (`--prover domains`, `lean/Certify/Domains.lean`): the proof names the domains,
+       the checker searches. `2024_041` 4 s, `2024_039` 68 s; `2024_035`, `037`, `040`, `170` need over 75 s,
+       since the checker's search has far more nodes than Ganak's.
+     - `[todo]` the same with values in binary, and states that differ only by swapped labels counted once:
+       `2023_137`, `2023_173`, `2024_112`, `2024_115`, `2024_117`.
    - `[todo]` **9e. Projected**: hidden variables.
    - `[wip]` **9f. Checker speed**: a sweep goes over all open constraints for every variable; an
      elimination over every constraint, normalizing it. Recursion depth on the stack.

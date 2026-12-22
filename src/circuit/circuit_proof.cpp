@@ -2,6 +2,7 @@
 // Proof lines name constraints by their position, so every change of `rows` has to
 // keep the order that the rules in lean/Certify give.
 #include "../control/count.hpp"
+#include "../count_proof/problem.hpp"
 #include "circuit_proof.hpp"
 #include "gate_proof.hpp"
 #include "gates.hpp"
@@ -17,13 +18,10 @@
 namespace GanakInt::circuit {
 namespace {
 
+using count_proof::word;
+
 struct Limit {};
 constexpr size_t max_text = size_t(1) << 28;
-
-void word(std::string &out, uint64_t x) {
-    out += std::to_string(x);
-    out += ' ';
-}
 
 void write(std::string &out, const Form &f) {
     out += f.constant ? "1 " : "0 ";

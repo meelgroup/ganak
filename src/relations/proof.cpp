@@ -220,15 +220,6 @@ class Prover {
     std::map<std::vector<int>, std::pair<mpz_class, unsigned>> known;
     bool writing = false;
 
-    static std::vector<int> key(const Problem &p) {
-        std::vector<int> k{int(p.vars.size())};
-        for (const auto &c : p.rows) {
-            k.insert(k.end(), c.begin(), c.end());
-            k.push_back(0);
-        }
-        return k;
-    }
-
     // Labels with the same rows come next to each other, so equal problems up
     // to the names of the labels mostly become equal.
     std::vector<int> order(const Problem &p, const std::vector<int> &orig) {
@@ -504,7 +495,7 @@ class Prover {
     mpz_class connected(const Problem &p, const std::vector<int> &orig, std::string &out) {
         const auto images = order(p, orig);
         const Problem c = Lemmas::canonical(p, images);
-        const auto k = key(c);
+        const auto k = Lemmas::key(c);
         budget.charge(k.size() * 4);
         std::vector<int> inner(images.size() + 1);
         for (size_t i = 0; i < images.size(); ++i) inner[i + 1] = orig[images[i]];

@@ -202,8 +202,9 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[wip]` `RupChecker`: `tests/rup_check.cpp`; still to add: every bug the fuzzers found
 - `[done]` `LratLog`, `tests/lrat_log.cpp`: learnt clauses, level-0 units, IDs across deletion and
   compaction, branch lemmas, joins, the root
-- `[wip]` cache: an entry whose lemma does not apply is refused (a case of `certify_lean`); still
-  to add: a second entry for the same component is found, both survive eviction
+- `[done]` cache, `tests/comp_cache.cpp`: refused entries are passed over, a second entry for the
+  same component is found, each keeps its node through eviction and removal; the size of an
+  entry depends only on its content. An entry whose lemma does not apply: a case of `certify_lean`
 - `[wip]` `bdnnf certify`, `--proof` (`verify-proof` is done): hand-written circuits and proofs, numbering
 - `[done]` Lean, parsers: CNF, circuit and proof, malformed ones included
 - `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
@@ -251,8 +252,8 @@ Off by default; normal counting must not get slower.
      proof, a closed left branch still needs its reasons.
    - `[done]` with the cache: a lookup skips entries whose lemma does not apply, so the comp is
      counted again and gets a second entry. `--verb 1` prints how many were refused.
-   - `[todo]` UNSAT inputs: CryptoMiniSat decides them before the search, so the proof stays
-     empty and `bdnnf certify --proof` has to write it.
+   - `[done]` UNSAT inputs (decided): CryptoMiniSat finds them before the search, so `--certify`
+     writes nothing and `bdnnf certify --proof` writes the SAT solver's refutation.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
 4. `[done]` **Outside judge and sanity checks.**

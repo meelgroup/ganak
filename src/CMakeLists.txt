@@ -58,6 +58,7 @@ set(SOURCES
     comp_management.cpp
     compiler.cpp
     counter.cpp
+    lrat_log.cpp
     outer_counter.cpp
     statistics.cpp
     clauseallocator.cpp

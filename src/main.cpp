@@ -232,6 +232,7 @@ void add_ganak_options()
     add_arg("--compilecheck", conf.compile_check, "With --compile, check every node of the circuit as it is written (decomposable, deterministic, smooth if unprojected, and counting what was counted for its level), and abort at the first wrong one");
     add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
+    add_arg("--lrat", conf.lrat_fname, "With --compile and --arjun 0, unprojected: write every clause the search learns to this file, as an LRAT proof (`bdnnf lrat` checks it)");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -490,6 +491,10 @@ void parse_supported_options(int argc, char** argv) {
       num_threads = 1;
       cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
+    if (!conf.lrat_fname.empty() && (conf.compile_fname.empty() || do_arjun)) {
+      cerr << "ERROR: --lrat needs --compile and --arjun 0" << endl;
+      exit(EXIT_FAILURE);
+    }
     if (bits_jobs < 0 || bits_jobs > 20) {
       cerr << "ERROR: bitsjobs must be between 0 and 20, inclusive" << endl;
       exit(EXIT_FAILURE);
@@ -720,6 +725,35 @@ void set_compile_map(const ArjunNS::SimplifiedCNF& cnf, const bool with_arjun) {
     }
     conf.compile_defs.emplace_back(o + 1, ref_of(d));
   }
+}
+
+// Proof checkers number the clauses by their place in the file, but the parser
+// drops tautologies: find the place of every clause it kept.
+void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& cls) {
+  auto fail = [&](const string& m) {
+    cerr << "ERROR: --lrat: " << fname << ": " << m << endl;
+    exit(EXIT_FAILURE);
+  };
+  std::ifstream f(fname);
+  if (!f.good()) fail("needs the CNF as a file");
+  vector<CMSat::Lit> cl;
+  string line, tok;
+  while (std::getline(f, line)) {
+    std::istringstream ss(line);
+    if (!(ss >> tok) || tok[0] == 'c' || tok[0] == 'p') continue;
+    do {
+      const int l = std::atoi(tok.c_str());
+      if (l != 0) { cl.emplace_back((uint32_t)std::abs(l) - 1, l < 0); continue; }
+      conf.lrat_num_input++;
+      if (ArjunNS::SimplifiedCNF::normalize_clause(cl)) {
+        const size_t at = conf.lrat_input_ids.size();
+        if (at >= cls.size() || cls[at] != cl) fail("clause " + std::to_string(conf.lrat_num_input) + " was parsed differently (compressed input?)");
+        conf.lrat_input_ids.push_back(conf.lrat_num_input);
+      }
+      cl.clear();
+    } while (ss >> tok);
+  }
+  if (conf.lrat_input_ids.size() != cls.size()) fail("not all clauses found (compressed input?)");
 }
 
 // The CNF the circuit is compiled from, over the input's vars: the simplified
@@ -1241,6 +1275,14 @@ int main(int argc, char *argv[]) try {
       mpfr_free_cache();
       return 0;
     }
+  }
+
+  if (!conf.lrat_fname.empty()) {
+    if (conf.compile_projected) {
+      cerr << "ERROR: --lrat does not support projected CNFs yet" << endl;
+      exit(EXIT_FAILURE);
+    }
+    set_lrat_input_ids(in_fname, cnf.get_clauses());
   }
 
   const ZeroStatus zero_status(cnf);

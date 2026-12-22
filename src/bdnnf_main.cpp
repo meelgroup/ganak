@@ -30,6 +30,7 @@ THE SOFTWARE.
 
 int bdnnf_verify(int argc, char** argv);
 int bdnnf_certify(int argc, char** argv);
+int bdnnf_lrat(int argc, char** argv);
 int bdnnf_query(int argc, char** argv);
 int bdnnf_stream(int argc, char** argv);
 int bdnnf_dump(int argc, char** argv);
@@ -47,6 +48,7 @@ struct Cmd {
 const Cmd cmds[] = {
   {"verify", bdnnf_verify, "check the format, every claimed property, and (--cnf) the CNF"},
   {"certify", bdnnf_certify, "prove that the circuit is equivalent to a CNF, print the model count"},
+  {"lrat", bdnnf_lrat, "check the learnt clauses of ganak --lrat"},
   {"count", bdnnf_query, "weighted/projected model count, under --assume"},
   {"sample", bdnnf_query, "weighted/uniform random models, under --assume"},
   {"enum", bdnnf_query, "enumerate the models, from --start I, -n at most"},

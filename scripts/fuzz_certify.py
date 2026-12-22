@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Fuzz `bdnnf certify`: circuits of the CNF must pass, circuits of a changed CNF must not.
+# Fuzz `bdnnf certify` and `ganak --lrat`: what fits the CNF must pass, what was changed must not.
 # Usage: scripts/fuzz_certify.py [--num N] [-j J] [--tout T] [--seed S]
 import argparse
 import os
@@ -90,12 +90,40 @@ def certify(bdnnf, cnf, tout):
     return ok, count_of(out), out
 
 
+def check_lrat(proof, cnf, tout, rnd):
+    """The learnt clauses must check, and must not once the last hint of one is gone."""
+    cmd = [BDNNF, "lrat", proof, "--cnf", cnf]
+    rc, out = run(cmd, tout)
+    m = re.search(r"^c steps (\d+) hints \d+ deleted (\d+)", out, re.M)
+    if rc != 0 or not m or "\ns VERIFIED" not in out:
+        raise Fail(f"lrat: {' '.join(cmd)}\n{out[-800:]}")
+    res = Counter({"lrat-steps": int(m[1]), "lrat-deleted": int(m[2])})
+    with open(proof) as f:
+        lines = f.readlines()
+    adds = [i for i, line in enumerate(lines) if " d " not in line]
+    if adds:
+        i = rnd.choice(adds)
+        toks = lines[i].split()
+        lines[i] = " ".join(toks[:-2] + toks[-1:]) + "\n"
+        with open(proof + ".bad", "w") as f:
+            f.writelines(lines)
+        rc, out = run([BDNNF, "lrat", proof + ".bad", "--cnf", cnf], tout)
+        if rc == 0 or "s NOT VERIFIED" not in out:
+            raise Fail(f"lrat: accepted {proof}.bad, line {i + 1}\n{out[-800:]}")
+        os.unlink(proof + ".bad")
+        res["lrat-bad-rejected"] = 1
+    return res
+
+
 def one(seed, tout):
     rnd = random.Random(seed)
     f, g = (os.path.join(OUT, f"{seed}{x}.cnf") for x in "ab")
     cf, cg = (os.path.join(OUT, f"{seed}{x}.bdnnf") for x in "ab")
     opts = ["--td", rnd.choice("01"), "--polar", rnd.choice("0123"), "--cache", rnd.choice("0111"),
-            "--rdbeveryn", rnd.choice(["100", "10000"]), "--maxcache", "500"]
+            "--rdbeveryn", rnd.choice(["5", "100", "10000"]), "--rdbclstarget", rnd.choice(["1", "100", "10000"]),
+            "--consolidateeveryn", rnd.choice(["1", "100", "30000"]), "--maxcache", "500"]
+    lf, lg = cf + ".lrat", cg + ".lrat"
+    lrat = Counter()
     res = []
     try:
         n, cls = random_cnf(rnd) if rnd.random() < 0.7 else generated_cnf(rnd)
@@ -105,8 +133,10 @@ def one(seed, tout):
         rnd.shuffle(more)
         write(g, n, more)
         want, want_g = plain_count(f, tout), plain_count(g, tout)
-        compile_circuit(f, cf, opts, tout)
-        compile_circuit(g, cg, opts, tout)
+        compile_circuit(f, cf, [*opts, "--lrat", lf], tout)
+        compile_circuit(g, cg, [*opts, "--lrat", lg], tout)
+        for proof, cnf in ((lf, f), (lg, g)):
+            lrat += check_lrat(proof, cnf, tout, rnd)
         for circ, cnf, w in ((cf, f, want), (cg, g, want_g)):
             ok, got, out = certify(circ, cnf, tout)
             if not ok or got != w:
@@ -120,11 +150,11 @@ def one(seed, tout):
     except subprocess.TimeoutExpired:
         res.append("timeout")
     except Fail as e:
-        return ["FAIL"], f"seed {seed}: {e}"
-    for p in (f, g, cf, cg):
+        return Counter(["FAIL"]), f"seed {seed}: {e}"
+    for p in (f, g, cf, cg, lf, lg):
         if os.path.exists(p):
             os.unlink(p)
-    return res, None
+    return Counter(res) + lrat, None
 
 
 def main():

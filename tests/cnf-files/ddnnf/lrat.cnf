@@ -1,0 +1,19 @@
+c c ganak --lrat: every learnt clause follows from the CNF. The tautology must not shift the clause numbers.
+c c RUN: %solver --arjun 0 --compile %t.bdnnf --lrat %t.lrat %s
+c c RUN: %bdnnf lrat %t.lrat --cnf %s | %OutputCheck %s
+c c RUN: not %solver --compile %t.bdnnf --lrat %t.lrat %s
+p cnf 6 12
+1 -1 2 0
+1 2 3 0
+1 2 -3 0
+1 -2 3 0
+1 -2 -3 4 0
+1 -4 5 0
+1 -4 -5 6 0
+1 -4 -5 -6 2 0
+-1 2 3 0
+-1 2 -3 4 0
+-1 -2 5 6 0
+-1 -2 5 -6 0
+c c CHECK: ^c steps [1-9][0-9]* hints
+c c CHECK: ^s VERIFIED$

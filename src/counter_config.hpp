@@ -51,6 +51,10 @@ struct CounterConfiguration {
   std::vector<uint32_t> compile_proj;  // input projection vars (may be empty)
   std::vector<std::pair<uint64_t, uint64_t>> compile_def_nodes;
   std::vector<std::pair<uint32_t, uint64_t>> compile_defs;
+  // With compile_fname: write every derived clause to this file as LRAT.
+  std::string lrat_fname;
+  std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file
+  int64_t lrat_num_input = 0;
   // d-DNNF: check every node as it is written, abort at the first wrong one.
   int compile_check = 0;
   uint64_t compile_frame = 128 * 1024;  // bytes of node records per BDNNF frame

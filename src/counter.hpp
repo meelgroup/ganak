@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include "counter_config.hpp"
 #include "comp_management.hpp"
 #include "compiler.hpp"
+#include "lrat_log.hpp"
 #include "cryptominisat5/solvertypesmini.h"
 #include "statistics.hpp"
 #include <treedecomp/TreeDecomposition.hpp>
@@ -201,6 +202,8 @@ private:
   // DDNNFCompiler reads private search state (trail, decisions, components).
   friend class DDNNFCompiler;
   std::unique_ptr<Compiler> compiler;
+  std::unique_ptr<LratLog> lrat;  // null without --lrat
+  void lrat_set_id(const vector<Lit>& cl, const Clause* long_cl, int64_t id);
 
   FG fg;
   bool is_weighted; // fg->weighted() is virtual, and set_lit() asks it on every assignment

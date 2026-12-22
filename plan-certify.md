@@ -154,17 +154,17 @@ pass without it, and has to pass them again.
 | Feature | First version | Switched on |
 |---|---|---|
 | Restarts, chronological backtracking, BCE, threads | off (already so with `--compile`) | not planned |
-| Clause minimization with binaries | off | `[todo]` step 2, last part |
+| Clause minimization with binaries | off with `--lrat` | `[todo]` follow-up |
 | Block-wise shrinking, recursive minimization | on: the hint walk covers them | - |
 | Component cache | off: every component is solved anew, no lemma is reused | `[todo]` step 3, second part |
-| Top-level probing, subsumption | off | `[todo]` after step 3 |
+| Top-level probing, subsumption | off (they only run after a restart) | not planned |
 | Vivification | off (already so with `--compile`) | `[todo]` after step 3 |
 | `--frontierstates`, `--groupedsweep`, `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
 
 ## Checkers and Lean
 
 Our own tools, no CPOG in the end. `cpog-check` and its Lean checker are only a second
-opinion while ours are young. Proposed order (to be discussed):
+opinion in tests while ours are young. Order:
 
 1. **The rules, in Lean 4** (step 2b), before the node lemmas are coded. An abstract model:
    circuits, clauses, the proof rules; no files, no parsing. The theorem: if every rule
@@ -188,17 +188,14 @@ Off by default; normal counting must not get slower.
    steps goes through `src/rup_check.hpp`, which steps 2 and 3 reuse.
    `scripts/fuzz_certify.py`: circuits pass against their CNF and fail against a CNF with
    one clause more or less.
-2. `[wip]` **LRAT in Ganak.** Every clause has an ID (long: a trailing word, only when
-   certifying; binaries and units too), and every learnt clause gives the IDs of all clauses
-   it was resolved from, in propagation order, as CaDiCaL does. Pivots are not written: each
-   hint becomes unit in turn, and that literal is the pivot. So checking needs no search.
-   - Covers all of learning: 1-UIP, recursive minimization, shrinking, and the binaries
-     used by `minimize_uip_cl_with_bins()`; level-0 literals through their unit clauses.
-   - The hints come from a walk over the implication graph once the final clause is known,
-     so `create_uip_cl()` stays as it is and normal counting pays nothing.
-   - Also written as standard LRAT text, so existing LRAT checkers can read it.
-   *Done when* our checker accepts every learnt clause in the fuzzers.
-2b. `[todo]` **Rules in Lean.** The abstract model and its soundness theorem, no `sorry`.
+2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
+   level-0 unit with the IDs of all clauses it follows from, in propagation order;
+   `bdnnf lrat P --cnf F` checks them, without search. `src/lrat_log.cpp`:
+   - IDs are in side tables, so the clause layout is unchanged; without `--lrat` it is off.
+   - The hints come from a walk from the conflict to the final clause, so `create_uip_cl()`
+     is unchanged, and shrinking and recursive minimization are covered.
+   `scripts/fuzz_certify.py` checks the proofs, and that one with a hint missing is rejected.
+2b. `[wip]` **Rules in Lean.** The abstract model and its soundness theorem, no `sorry`.
 3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
@@ -233,11 +230,14 @@ Off by default; normal counting must not get slower.
 
 - Own proof format, as tight as BDNNF; CPOG text only through an exporter.
 - A cache hit whose lemma does not apply is a cache miss, in the first version.
+- Checkers: rules in Lean 4, then C++, then an executable Lean checker. CPOG is not forked.
 - Circuit first. A certified count without a circuit is fine, but later (step 10).
 - Direct counters before projection. No Arjun and no projection until then.
 
 ## Follow-ups
 
+- `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
+- `[todo]` An LRAT proof for UNSAT inputs; now CryptoMiniSat finds them UNSAT (step 3).
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.
 - `[todo]` SCPOG's code: does it accept learnt clauses with quantified variables? (step 8)

@@ -3142,8 +3142,17 @@ void Counter::check_implied(const vector<Lit>& cl) {
 void Counter::reduce_db_if_needed() {
   if (stats.learnt_cls_added > last_reducedb_cls_added+conf.reduce_db_everyN) {
     reduce_db();
-    if (stats.cls_deleted_since_compaction > conf.consolidate_every_n && alloc->consolidate(this)) {
+    if (stats.cls_deleted_since_compaction > conf.consolidate_every_n) {
+      vector<int64_t> irred_ids, red_ids;
+      if (lrat) { irred_ids = lrat->ids_of(long_irred_cls); red_ids = lrat->ids_of(long_red_cls); }
+      if (alloc->consolidate(this)) {
         stats.cls_deleted_since_compaction = 0;
+        if (lrat) {
+          lrat->clear_long();
+          lrat->renumber(long_irred_cls, irred_ids);
+          lrat->renumber(long_red_cls, red_ids);
+        }
+      }
     }
     last_reducedb_confl = stats.conflicts;
     last_reducedb_cls_added = stats.learnt_cls_added;
@@ -3156,7 +3165,14 @@ RetState Counter::resolve_conflict() {
   VERBOSE_DEBUG_DO(cout << "******" << __FUNCTION__<< " START" << endl);
   VERBOSE_DEBUG_DO(print_trail());
 
+  const Antecedent lrat_confl = confl;
+  const Lit lrat_other = confl_lit;
   create_uip_cl();
+  int64_t lrat_id = 0;
+  if (lrat) {
+    lrat_id = lrat->learnt(uip_clause, lrat_confl, lrat_other, var_data);
+    if (uip_clause.size() == 1) lrat->set_unit(uip_clause[0], lrat_id);
+  }
   if (uip_clause.size() == 1 && !exists_unit_cl_of(uip_clause[0]))
     unit_cls.push_back(uip_clause[0]);
 
@@ -3196,6 +3212,7 @@ RetState Counter::resolve_conflict() {
     if (compiler->active()) go_back_to(lev_to_set);
     else go_back_to(backj-1, !sat_mode());
     auto ant = add_uip_confl_cl(uip_clause);
+    if (lrat) lrat_set_id(uip_clause, ant.isAClause() ? alloc->ptr(ant.as_cl()) : nullptr, lrat_id);
     set_lit(uip_clause[0], lev_to_set, ant);
     VERBOSE_DEBUG_DO(print_trail());
     return RESOLVED;
@@ -3217,6 +3234,7 @@ RetState Counter::resolve_conflict() {
     debug_print("FLIPPING. Setting reason the conflict cl");
     assert(var(uip_clause[0]).decision_level != -1);
     ant = add_uip_confl_cl(uip_clause);
+    if (lrat) lrat_set_id(uip_clause, ant.isAClause() ? alloc->ptr(ant.as_cl()) : nullptr, lrat_id);
     var(top_dec_lit()).ante = ant;
   }
   debug_print("Ant is :" << ant);
@@ -3487,8 +3505,8 @@ void Counter::minimize_uip_cl() {
 
   stats.uip_lits_ccmin+=tmp_cl_minim.size();
   // A || (!A && C) simplifies to A || C
-  if (stats.rem_lits_tried <= (200ULL*1000ULL) ||
-      ((double)stats.rem_lits_with_bins/(double)stats.rem_lits_tried > 3))
+  if (!lrat && (stats.rem_lits_tried <= (200ULL*1000ULL) ||
+      ((double)stats.rem_lits_with_bins/(double)stats.rem_lits_tried > 3)))
     minimize_uip_cl_with_bins(tmp_cl_minim);
   stats.final_cl_sz+=tmp_cl_minim.size();
   uip_clause = tmp_cl_minim;
@@ -6110,6 +6128,7 @@ void Counter::set_lit(const Lit lit, int32_t dec_lev, Antecedent ant) {
   debug_print("setting lit: " << lit << " to lev: " << dec_lev << " cur val: " << lit_val_str(lit) << " ante: " << ant << " sublev: " << trail.size());
   var(lit).decision_level = dec_lev;
   var(lit).ante = ant;
+  if (lrat && dec_lev == 0 && ant.isAnt()) [[unlikely]] lrat->unit_propagated(lit, ant);
   if (!ant.isNull()) var(lit).last_polarity = lit.sign();
   var(lit).sublevel = trail.size();
   qhead = std::min<uint32_t>(qhead, trail.size());
@@ -6269,6 +6288,7 @@ void Counter::collect_bce_stats() {
 }
 
 void Counter::init_and_preproc() {
+  if (lrat) lrat->inputs_done();
   VERY_SLOW_DEBUG_DO(
       check_cls_deriveable();
       check_opt_sampling_determined();
@@ -6459,6 +6479,7 @@ void Counter::delete_cl(const ClauseOfs off){
   Clause& cl = *alloc->ptr(off);
   watches[cl[0]].del_c(off);
   watches[cl[1]].del_c(off);
+  if (lrat) lrat->del_long(off);
   alloc->clause_free(off);
 }
 
@@ -6468,6 +6489,7 @@ void Counter::new_vars(const uint32_t n) {
     exit(EXIT_FAILURE);
   }
   sat_solver->new_vars(n);
+  if (!conf.lrat_fname.empty()) lrat = std::make_unique<LratLog>(conf, *alloc, n);
 
   assert(var_data.empty());
   assert(values.empty());
@@ -6527,18 +6549,32 @@ bool Counter::filter_lits(const vector<Lit>& lits_orig, vector<Lit>& lits) const
   return false;
 }
 
+void Counter::lrat_set_id(const vector<Lit>& cl, const Clause* long_cl, const int64_t id) {
+  if (cl.size() == 1) lrat->set_unit(cl[0], id);
+  else if (cl.size() == 2) lrat->set_bin(cl[0], cl[1], id);
+  else lrat->set_long(alloc->get_offset(long_cl), id);
+}
+
 bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
   if (!ok) return ok;
-  if (!sat_solver->add_clause(ganak_to_cms_cl(lits_orig))) { ok = false; return ok; }
+  const bool sat_ok = sat_solver->add_clause(ganak_to_cms_cl(lits_orig));
+  if (!sat_ok) { ok = false; if (!lrat) return ok; }
 
+  const bool log_input = lrat && lrat->reading_inputs();
   vector<Lit> lits;
-  if (filter_lits(lits_orig, lits)) return ok;
+  if (filter_lits(lits_orig, lits)) {
+    if (log_input) lrat->skip_input();
+    return ok;
+  }
   assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {
     return l.var() <= nVars() && l.var() > 0;
   }));
   if (!remove_duplicates(lits)) return ok;
 
+  const int64_t lrat_id = log_input ? lrat->input(lits_orig, lits) : 0;
+  if (!ok) return ok;
   Clause const* cl = add_cl(lits, false);
+  if (log_input && ok) lrat_set_id(lits, cl, lrat_id);
   if (cl) {
     auto off = alloc->get_offset(cl);
     long_irred_cls.push_back(off);

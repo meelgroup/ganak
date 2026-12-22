@@ -1,6 +1,7 @@
 import Certify.Reuse
 import Certify.Batch
 import Certify.Tables
+import Certify.Symmetry
 
 /-! The tree of rules of a count proof, with lemmas. -/
 
@@ -30,53 +31,66 @@ inductive Tree where
   | use (j : Nat) (images : List Lit)
   /-- Sums the variables out of tables. -/
   | tables (e : Elim)
+  /-- Forms of which exactly one is true, by constraint `i`, and that symmetries take to each other. -/
+  | orbit (o : Orbit) (i : Nat) (t : Tree)
+  /-- At most one is true; `rest` counts that none is. -/
+  | orbitRest (o : Orbit) (t rest : Tree)
+  /-- Interchangeable forms: in `subs`, subtree `k` counts that the first `k` are true and the others are not. -/
+  | binom (o : Binom) (subs : Tree)
+  /-- Not a rule but a list of subtrees, of which `run` takes number `nth`. -/
+  | pick (first others : Tree)
 
 def Tree.run (E : Array Lemma) :
-    Tree → List Nat → List Con → Option Nat
-  | .done, V, R => if R = [] then some (2 ^ V.length) else none
-  | .zero, _, R => if R.contains [] then some 0 else none
-  | .elim x i t, V, R =>
+    Tree → (nth : Nat) → List Nat → List Con → Option Nat
+  | .done, _, V, R => if R = [] then some (2 ^ V.length) else none
+  | .zero, _, _, R => if R.contains [] then some 0 else none
+  | .elim x i t, _, V, R =>
     match R[i]? with
     | some [g] =>
       let R' := elimAll g x [] (R.eraseIdx i)
-      if occurs x g.vars = 1 ∧ V.contains x ∧ R'.all (·.within (· ≠ x)) then t.run E (V.filter (· ≠ x)) R' else none
+      if occurs x g.vars = 1 ∧ V.contains x ∧ R'.all (·.within (· ≠ x)) then t.run E 0 (V.filter (· ≠ x)) R' else none
     | _ => none
-  | .split f yes no, V, R =>
+  | .split f yes no, _, V, R =>
     if f.vars.all V.contains then
-      match yes.run E V ([f] :: R), no.run E V ([f.not] :: R) with
+      match yes.run E 0 V ([f] :: R), no.run E 0 V ([f.not] :: R) with
       | some a, some b => some (a + b)
       | _, _ => none
     else none
-  | .sub i without fails, V, R =>
+  | .sub i without fails, _, V, R =>
     match R[i]? with
     | some c =>
       let R' := R.eraseIdx i
-      match without.run E V R', fails.run E V (c.map (fun f => [f.not]) ++ R') with
+      match without.run E 0 V R', fails.run E 0 V (c.map (fun f => [f.not]) ++ R') with
       | some a, some b => some (a - b)
       | _, _ => none
     | none => none
-  | .parts vs first second, V, R =>
+  | .parts vs first second, _, V, R =>
     let a := table V vs
     let R1 := R.filter (·.within (member a))
     let R2 := R.filter fun c => !c.within (member a)
     if R2.all (·.within fun v => !member a v) then
-      match first.run E (V.filter (member a)) R1, second.run E (V.filter fun v => !member a v) R2 with
+      match first.run E 0 (V.filter (member a)) R1, second.run E 0 (V.filter fun v => !member a v) R2 with
       | some a, some b => some (a * b)
       | _, _ => none
     else none
-  | .cube C yes no, V, R =>
+  | .cube C yes no, _, V, R =>
     if C.all fun f => f.vars.all V.contains then
-      match yes.run E V (cubeYes C R), no.run E V (cubeNo C R) with
+      match yes.run E 0 V (cubeYes C R), no.run E 0 V (cubeNo C R) with
       | some a, some b => some (a + b)
       | _, _ => none
     else none
-  | .refute steps, V, R => Refute.run steps V R
-  | .use j images, V, R => useLemma E j images V R
-  | .elims xs t, V, R =>
+  | .refute steps, _, V, R => Refute.run steps V R
+  | .use j images, _, V, R => useLemma E j images V R
+  | .elims xs t, _, V, R =>
     match elimBatch xs V R with
-    | some (V', R') => t.run E V' R'
+    | some (V', R') => t.run E 0 V' R'
     | none => none
-  | .tables e, V, R => e.run V R
+  | .tables e, _, V, R => e.run V R
+  | .orbit o i t, _, V, R => o.run i V R (t.run E 0 V)
+  | .orbitRest o t rest, _, V, R => o.runRest V R (t.run E 0 V) (rest.run E 0 V)
+  | .binom o subs, _, V, R => o.run V R fun k => subs.run E k V
+  | .pick t _, 0, V, R => t.run E 0 V R
+  | .pick _ ts, k + 1, V, R => ts.run E k V R
 
 /-- A lemma and the proof of its count. -/
 structure Stated where
@@ -86,7 +100,7 @@ structure Stated where
 
 def Stated.check (E : Array Lemma) (s : Stated) : Option Lemma :=
   if s.cons.all (·.within fun v => 0 < v && v ≤ s.size) then
-    match s.proof.run E (upTo s.size) s.cons with
+    match s.proof.run E 0 (upTo s.size) s.cons with
     | some k => some ⟨s.size, s.cons, k⟩
     | none => none
   else none
@@ -102,17 +116,17 @@ def addLemmas : List (Stated) → Array Lemma → Option (Array Lemma)
 def runProof (ss : List (Stated)) (t : Tree)
     (V : List Nat) (R : List Con) : Option Nat :=
   match addLemmas ss #[] with
-  | some E => t.run E V R
+  | some E => t.run E 0 V R
   | none => none
 
-theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List Nat} {R : List Con} {k : Nat},
-    t.run E V R = some k → Fresh V → Over V R → ∀ σ, count V (evalAll R) σ = k
-  | .done, V, R, k, h, _, _, σ => by
+theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat} {V : List Nat} {R : List Con} {k : Nat},
+    t.run E nth V R = some k → Fresh V → Over V R → ∀ σ, count V (evalAll R) σ = k
+  | .done, _, V, R, k, h, _, _, σ => by
     unfold Tree.run at h
     split at h
     · rename_i e; cases h; subst e; exact count_const_true V σ
     · cases h
-  | .zero, V, R, k, h, _, _, σ => by
+  | .zero, _, V, R, k, h, _, _, σ => by
     unfold Tree.run at h
     split at h
     · rename_i e
@@ -124,7 +138,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List 
         · exact absurd (evalAll_iff.mp e _ hm) (by simp [Con.eval])
       rw [this]; exact count_const_false V σ
     · cases h
-  | .elim x i t, V, R, k, h, hf, ho, σ => by
+  | .elim x i t, _, V, R, k, h, hf, ho, σ => by
     unfold Tree.run at h
     split at h
     · rename_i g hg
@@ -151,7 +165,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List 
         · exact evalAll_agree fun c hc f hf v hv => by simp [upd, hw c hc f hf v hv]
       · cases h
     · cases h
-  | .split f yes no, V, R, k, h, hf, ho, σ => by
+  | .split f yes no, _, V, R, k, h, hf, ho, σ => by
     unfold Tree.run at h
     split at h
     · rename_i hv
@@ -180,7 +194,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List 
           cases f.eval τ <;> simp
       · cases h
     · cases h
-  | .sub i without fails, V, R, k, h, hf, ho, σ => by
+  | .sub i without fails, _, V, R, k, h, hf, ho, σ => by
     unfold Tree.run at h
     split at h
     · rename_i c hc
@@ -210,7 +224,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List 
         omega
       · cases h
     · cases h
-  | .parts vs first second, V, R, k, h, hf, ho, σ => by
+  | .parts vs first second, _, V, R, k, h, hf, ho, σ => by
     unfold Tree.run at h
     simp only at h
     split at h
@@ -245,7 +259,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List 
           · exact h1 c (List.mem_filter.mpr ⟨hc, e⟩)
       · cases h
     · cases h
-  | .cube C yes no, V, R, k, h, hf, ho, σ => by
+  | .cube C yes no, _, V, R, k, h, hf, ho, σ => by
     unfold Tree.run at h
     split at h
     · rename_i hv
@@ -258,9 +272,9 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List 
           Tree.run_ok hE hb hf (cubeNo_over hv ho)]
       · cases h
     · cases h
-  | .refute steps, V, R, k, h, hf, ho, σ => Refute.sound steps V R k h hf ho σ
-  | .use j images, V, R, k, h, hf, ho, σ => useLemma_sound hE j images V R k h hf ho σ
-  | .elims xs t, V, R, k, h, hf, ho, σ => by
+  | .refute steps, _, V, R, k, h, hf, ho, σ => Refute.sound steps V R k h hf ho σ
+  | .use j images, _, V, R, k, h, hf, ho, σ => useLemma_sound hE j images V R k h hf ho σ
+  | .elims xs t, _, V, R, k, h, hf, ho, σ => by
     unfold Tree.run at h
     split at h
     · rename_i V' R' e
@@ -268,9 +282,17 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {V : List 
       rw [same σ]
       exact Tree.run_ok hE h hf' ho' σ
     · cases h
-  | .tables e, V, R, k, h, hf, ho, σ => Elim.sound e V R k h hf ho σ
+  | .tables e, _, V, R, k, h, hf, ho, σ => Elim.sound e V R k h hf ho σ
+  | .orbit o i t, _, V, R, k, h, hf, ho, σ =>
+    Orbit.run_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
+  | .orbitRest o t rest, _, V, R, k, h, hf, ho, σ =>
+    Orbit.runRest_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') (fun _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
+  | .binom o subs, _, V, R, k, h, hf, ho, σ =>
+    Binom.run_ok h (fun _ _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
+  | .pick t _, 0, V, R, k, h, hf, ho, σ => Tree.run_ok (t := t) hE h hf ho σ
+  | .pick _ ts, n + 1, V, R, k, h, hf, ho, σ => Tree.run_ok (t := ts) (nth := n) hE h hf ho σ
 
-theorem Tree.sound {E : Array Lemma} (hE : EnvOk E) (t : Tree) : Sound (t.run E) :=
+theorem Tree.sound {E : Array Lemma} (hE : EnvOk E) (t : Tree) : Sound (t.run E 0) :=
   fun _ _ _ h hf ho σ => Tree.run_ok hE h hf ho σ
 
 theorem fresh_upTo (n : Nat) : Fresh (upTo n) := fresh_range n
@@ -312,7 +334,7 @@ theorem runProof_sound (ss : List (Stated)) (t : Tree) : Sound (runProof ss t) :
     exact Tree.sound (addLemmas_ok (fun j L hj => absurd (lt_of_get hj) (Nat.not_lt_zero _)) hE) t V R k h
   · cases h
 
-private def tree := Tree.run #[]
+private def tree (t : Tree) := t.run #[] 0
 private def xor3 : List Con := [[⟨[1, 2, 3], false⟩]]
 private def ors : List Con := [[⟨[1], false⟩, ⟨[2], false⟩], [⟨[3], false⟩, ⟨[4], true⟩]]
 
@@ -336,6 +358,19 @@ private def ors : List Con := [[⟨[1], false⟩, ⟨[2], false⟩], [⟨[3], fa
 #guard tree (.elims [(1, 0), (2, 1)] .done) [1, 2, 3, 4] (xor3 ++ [[⟨[2, 4], false⟩]]) = none
 #guard tree (.tables ⟨0, [1, 2, 3, 4]⟩) [1, 2, 3, 4] ors = some 9
 #guard tree (.tables ⟨0, [1, 2, 3]⟩) [1, 2, 3, 4] ors = none
+
+private def three : Orbit := ⟨[[(1, 2, false), (2, 1, false)], [(2, 3, false), (3, 2, false)]], ⟨[1], false⟩,
+  [⟨⟨[2], false⟩, 0, 0, [1]⟩, ⟨⟨[3], false⟩, 0, 1, [3, 2]⟩]⟩
+private def excl : List Con := [[1, 2], [1, 3], [2, 3]].map (·.map fun v => ⟨[v], true⟩)
+private def some3 : Con := [1, 2, 3].map fun v => ⟨[v], false⟩
+#guard tree (.orbit three 0 (.tables ⟨0, [1, 2, 3]⟩)) [1, 2, 3] (some3 :: excl) = some 3
+#guard tree (.orbit three 1 (.tables ⟨0, [1, 2, 3]⟩)) [1, 2, 3] (some3 :: excl) = none
+#guard tree (.orbitRest three (.tables ⟨0, [1, 2, 3]⟩) (.tables ⟨0, [1, 2, 3]⟩)) [1, 2, 3]
+  ([⟨[1, 2, 3], true⟩, ⟨[1, 2, 3], false⟩] :: excl) = some 4
+private def units : Tree := .elims [(1, 0), (2, 1), (3, 2)] .done
+#guard tree (.binom ⟨some3, three.syms⟩ (.pick .done (.pick .done (.pick .done .done)))) [1, 2, 3] [some3] = none
+#guard tree (.binom ⟨some3, three.syms⟩ (.pick (.elims [(1, 0), (2, 1), (3, 2)] .zero) (.pick units (.pick units units))))
+  [1, 2, 3] [some3] = some 7
 
 private def L (v : Nat) : Form := ⟨[v], false⟩
 private def N (v : Nat) : Form := ⟨[v], true⟩

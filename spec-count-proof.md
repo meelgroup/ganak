@@ -35,6 +35,9 @@ Then the tree, each rule before its subtrees. Variables V (at first 1..n), const
 | `z N STEPS` | no solution: N steps `LITERALS 0 K HINTS` (K hints), each a clause that follows by unit propagation from the constraints or steps in HINTS, in order; the last one is empty. Constraints with an equation of several variables cannot be used. Steps are numbered on from R | |
 | `c J LITERALS 0` | lemma J, whose variable i becomes the i-th literal, gives exactly V and R (the order does not matter) | |
 | `b K X1 X2 .. 0` | sum the variables out of tables in this order; the other variables have no constraint. A new table has at most 20 variables. If K >= 3, first, for each constraint of R in order: while it has more than K forms, replace its first K-1 by one new variable, true exactly if one of them is, in front of the rest. New variables are numbered on from the largest in V | |
+| `o I N SYMS FORM M CASES` | symmetric cases. SYM: `K` and then K times `V L`, variable V becomes literal L; it has to map V and R to themselves. The first case is that FORM is true. CASE: `FORM B S EXCL`: symmetry S (from 0) maps the case B before the last one to this case; EXCL has one number for each earlier case, the last one first: a constraint of R by which both cannot be true. Constraint I-1 says that one of them is true. The count is M+1 times that with [FORM] in front of R | 1 |
+| `o 0 ..` | the same, without a constraint I: plus the count where none is true, with [flipped form] for each case in front of R | 2 |
+| `h M FORMS SYMS` | M interchangeable forms: SYM i (M-1 of them) swaps form i and i+1. Subtree t = 0..M: the first t are true, the others false, in front of R; it counts binomial(M, t) times | M+1 |
 
 To normalize a constraint: go through its forms, drop those that are always false or already there; if one is
 always true or the flip of an earlier one, drop the constraint. The variables in a form are ascending.

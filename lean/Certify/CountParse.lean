@@ -172,6 +172,36 @@ partial def readSteps (b : ByteArray) (i n : Nat) (acc : Array RupStep := #[]) :
     | .error e => .error e
     | .ok (s, i) => readSteps b i (n - 1) (acc.push s)
 
+def readSwap : Reader (Nat × Nat × Bool) := fun b i => do
+  let (v, i) ← readPos b i
+  let (l, i) ← readInt b i
+  if l = 0 then unexpected b i "a literal"
+  return ((v, l.natAbs, l < 0), i)
+
+/-- `n` things. -/
+partial def readMany {α} (one : Reader α) (b : ByteArray) (i n : Nat) (acc : Array α := #[]) : Parse (List α × Nat) :=
+  if n = 0 then .ok (acc.toList, i)
+  else match one b i with
+    | .error e => .error e
+    | .ok (x, i) => readMany one b i (n - 1) (acc.push x)
+
+def readSym : Reader (List (Nat × Nat × Bool)) := fun b i => do
+  let (n, i) ← readNat b i
+  readMany readSwap b i n
+
+def readCase (before : Nat) : Reader Case := fun b i => do
+  let (form, i) ← readForm b i
+  let (back, i) ← readNat b i
+  let (sym, i) ← readNat b i
+  let (excl, i) ← readNats b i before
+  return ({ form, back, sym, excl }, i)
+
+partial def readCases (b : ByteArray) (i n : Nat) (acc : Array Case := #[]) : Parse (List Case × Nat) :=
+  if n = 0 then .ok (acc.toList, i)
+  else match readCase (acc.size + 1) b i with
+    | .error e => .error e
+    | .ok (c, i) => readCases b i (n - 1) (acc.push c)
+
 /-- One rule of the tree, `done` in place of its subtrees. -/
 def readRule : Reader Tree := fun b i => do
   let (c, j) ← readLetter b i
@@ -208,11 +238,26 @@ def readRule : Reader Tree := fun b i => do
     let (cut, j) ← readNat b j
     let (order, j) ← readList b j
     return (.tables { cut, order }, j)
+  else if c = 'o'.toUInt8 then
+    let (k, j) ← readNat b j
+    let (n, j) ← readNat b j
+    let (syms, j) ← readMany readSym b j n
+    let (first, j) ← readForm b j
+    let (n, j) ← readNat b j
+    let (others, j) ← readCases b j n
+    let o : Orbit := { syms, first, others }
+    return (if k = 0 then .orbitRest o .done .done else .orbit o (k - 1) .done, j)
+  else if c = 'h'.toUInt8 then
+    let (n, j) ← readPos b j
+    let (forms, j) ← readForms b j n
+    let (swaps, j) ← readMany readSym b j (n - 1)
+    return (.binom { forms, swaps } .done, j)
   else unexpected b i "a rule of the tree"
 
 def arity : Tree → Nat
   | .done | .zero | .refute .. | .use .. | .tables .. => 0
-  | .elim .. | .elims .. => 1
+  | .elim .. | .elims .. | .orbit .. => 1
+  | .binom o _ => o.forms.length + 1
   | _ => 2
 
 /-- The rules in the order of the file, up to the end of a tree; `left` subtrees are still to come. -/
@@ -222,6 +267,11 @@ partial def readRules (b : ByteArray) (i left : Nat) (acc : Array Tree) : Parse 
     | .error e => .error e
     | .ok (r, i) => readRules b i (left - 1 + arity r) (acc.push r)
 
+def picks : List Tree → Tree
+  | [] => .done
+  | [t] => t
+  | t :: ts => .pick t (picks ts)
+
 /-- From the last rule to the first, with the finished subtrees that have no parent yet. -/
 def build : Tree → List Tree → List Tree
   | .elim x i _, t :: l => .elim x i t :: l
@@ -230,6 +280,9 @@ def build : Tree → List Tree → List Tree
   | .cube fs _ _, t :: u :: l => .cube fs t u :: l
   | .sub i _ _, t :: u :: l => .sub i t u :: l
   | .parts vs _ _, t :: u :: l => .parts vs t u :: l
+  | .orbit o i _, t :: l => .orbit o i t :: l
+  | .orbitRest o _ _, t :: u :: l => .orbitRest o t u :: l
+  | .binom o _, l => .binom o (picks (l.take (o.forms.length + 1))) :: l.drop (o.forms.length + 1)
   | r, l => r :: l
 
 def readTree : Reader Tree := fun b i => do
@@ -272,7 +325,7 @@ def parseCountProof (s : String) : Parse CountProof := do
   return { rewrite, lemmas, tree }
 
 namespace CountParse
-deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Tree, Stated
+deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Case, Orbit, Binom, Tree, Stated
 
 private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) : Bool :=
   match parseCountProof s with
@@ -318,6 +371,10 @@ private def bad (s msg : String) : Bool :=
 #guard bad "count 1\nk 2147483648 0\nt" "line 2: a number expected, not 2147483648"
 #guard bad "count 1\nk 99999999999999999999999 0\nt" "line 2: a number expected, not 99999999999999999999"
 #guard bad "count 1\na 2 0 1 0\nk 0\nt" "line 3: a number expected, not k"
+#guard ok "count 1 k 0 o 3 1 2 1 2 2 -1 0 1 0 1 1 2 0 0 0 7 o 0 0 0 1 0 0 t h 2 0 1 0 0 2 0 1 1 2 t f t"
+  ⟨[], [], []⟩ (.orbit ⟨[[(1, 2, false), (2, 1, true)]], ⟨[1], false⟩, [⟨⟨[2], true⟩, 0, 0, [7]⟩]⟩ 2
+    (.orbitRest ⟨[], ⟨[1], false⟩, []⟩ .done
+      (.binom ⟨[⟨[1], false⟩, ⟨[2], false⟩], [[(1, 2, false)]]⟩ (.pick .done (.pick .zero .done)))))
 #guard bad "count 1\nk 0\nc 0 - 1 0" "line 3: a literal expected, not -"
 #guard bad "count 1\nk 0\nl 1 0 t" "line 3: a rule of the tree expected, not the end"
 end CountParse

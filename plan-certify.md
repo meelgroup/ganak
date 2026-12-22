@@ -8,7 +8,7 @@ Scope: Arjun off (a proof for it is a different project) and unweighted. Order: 
 Ganak search, then the direct counters, then projection, then counts without a circuit, then
 projected ones.
 
-Papers: CPOG (SAT'23), SCPOG (SAT'25, projected). Code: `../cpog`.
+Papers: CPOG (SAT'23), SCPOG (SAT'25, projected). Code: `../cpog`, `../scpog`.
 
 ## What must be proved
 
@@ -308,7 +308,8 @@ Off by default; normal counting must not get slower.
      circuit implies the clauses 51 s, proof 22 s, structure 5 s, reading the circuit 4 s. The
      proof has all its hints, nothing is searched. Good enough for now (decided): no
      micro-optimizing, features first. Later, if needed:
-     - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply
+     - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply.
+       SCPOG's C checker goes from the clause up instead (`rup_run_input`)
      - `[todo]` stream the proof and free clauses: about 4 GB of the 9
      - `[todo]` variable sets as bit masks instead of lists: memory, hardly time
 6. `[done]` **In-search counters.** `--frontierstates` and `--groupedsweep`; `--buddy` is left
@@ -387,7 +388,17 @@ Off by default; normal counting must not get slower.
 
      Plain `--compile` does not finish those 7 either, so the proof is not what is slow.
      `--compilestates 1000` changes nothing here.
-   - No outside judge here: CPOG's C checker knows no projection, `to-cpog` keeps refusing it.
+   - `[done]` **8g. Outside judge** (2026-12-22): `bdnnf to-cpog` writes SCPOG if the CNF is projected, and
+     `../scpog`'s C checker judges it, in `ctest -R certify_cpog`, in CI and in `fuzz.py --proof`.
+     - An AND keeps its literals on the projection, the others go into a Skolem node: true in the count
+       and in `CNF ⇒ C'`, a product in `C ⇒ CNF`. So the same `C'` as ours, only written down.
+     - Their formally verified checker (`cake_scpog`) accepts our files, too (3 tried by hand).
+     - Learnt clauses with projected-out variables are fine for both.
+     - Our proof needs no change. An idea for our checker, step 5: for `C ⇒ CNF` theirs starts at each
+       clause's literals and goes up to the root, so it visits only nodes that become false.
+     - Found in their C checker: projected-out literals in a product are only refused if the root line
+       comes before the node, so a file with that line in the middle gets a wrong count accepted (1 for
+       2 models). `cake_scpog` refuses it. We write the root line first. Without `-n 1` it divides by 0.
 9. `[wip]` **Count without a circuit**, for the direct counters. One *counting proof* format for all of
    them: a tree of rules, each rewrites the problem and says how its count follows from those of its
    children. Lean proves each rule once, so a new rule does not touch the old ones. The output has to say
@@ -464,8 +475,6 @@ Off by default; normal counting must not get slower.
 - Failing hits may be common on hard instances. Step 5 tells; the replay is the fallback.
 - The structure and reverse checks, not the proof, may dominate on large circuits.
 - `cpog-check` uses 32-bit clause IDs, and the Lean checker is pinned to an old Lean 4.
-- SCPOG's description allows no quantified variables in added clauses, but our learnt
-  clauses have them. To check in its code (Zenodo 15628075).
 
 ## Decisions
 

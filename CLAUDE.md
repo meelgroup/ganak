@@ -87,7 +87,7 @@ hence the dedicated fuzzers.
 ### Certified checker (`lean/`, plan in `plan-certify.md`)
 
 `cd lean && lake build`: checks every proof, runs the unit tests (`Test.lean`) and
-builds the checker, which `ctest -R certify` and `count_fuzzer/fuzz.py --proof` then use. Both also use `build/cpog-check`, built if `../cpog` is there (`-DCPOG_DIR`). By hand: `bdnnf dump C C.txt`,
+builds the checker, which `ctest -R certify` and `count_fuzzer/fuzz.py --proof` then use. Both also use `build/cpog-check` and, for projected CNFs, `build/scpog-check`, built if `../cpog` and `../scpog` are there (`-DCPOG_DIR`, `-DSCPOG_DIR`). By hand: `bdnnf dump C C.txt`,
 `ganak --compile C --certify P --arjun 0 F`, `lean/.lake/build/bin/certify F C.txt P`. Core Lean only, never `sorry` or new axioms.
 
 ## Tests

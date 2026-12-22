@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of certified counting. Usage: certify.py tools|lean|count|cpog GANAK BDNNF LEAN_CHECKER CPOG_CHECK"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|count|cpog GANAK BDNNF LEAN_CHECKER CPOG_CHECK SCPOG_CHECK"""
 
 import gzip
 import os
@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 SKIP = 77
-MODE, GANAK, BDNNF, LEAN, CPOG = sys.argv[1:6]
+MODE, GANAK, BDNNF, LEAN, CPOG, SCPOG = sys.argv[1:7]
 
 
 def clauses(s):
@@ -58,6 +58,7 @@ COUNTED = [("selector blocks", 10, clauses("1 2,3 4,5 6,7 8,2 -9,3 -9,5 -10,7 -1
 # the same with a projection
 PROJECTED = [
     ("projected or", 2, clauses("1 2"), 2, [1]),
+    ("projected, no clauses", 3, [], 4, [1, 3]),
     ("nothing shown", 3, clauses("1 2,-2 3"), 1, []),
     ("nothing shown, unsat", 2, clauses("1 2,1 -2,-1 2,-1 -2"), 0, []),
     ("a shown variable is implied", 4, clauses("3 4,3 -4,-3 1 2"), 3, [1, 2, 3]),
@@ -88,7 +89,8 @@ def write(name, text):
 
 def write_cnf(name, n, cls, proj=None):
     show = "" if proj is None else " ".join(map(str, ["c p show", *proj, 0])) + "\n"
-    write(name, f"p cnf {n} {len(cls)}\n" + show + "".join(" ".join(map(str, c + [0])) + "\n" for c in cls))
+    kind = "" if proj is None else "c t pmc\n"  # for SCPOG
+    write(name, f"{kind}p cnf {n} {len(cls)}\n" + show + "".join(" ".join(map(str, c + [0])) + "\n" for c in cls))
 
 
 def lean(what, want, *files):
@@ -149,23 +151,52 @@ def to_cpog(name, proof):
         die(f"{name}: bdnnf to-cpog, exit {rc}:\n{out}{err}")
 
 
-def check_cpog(name, n, cls, want):
+def cpog_count(checker, cpog):
+    """None: rejected."""
+    threads = ["-n", "1"] if checker == SCPOG else []  # it divides by its default, 0
+    out = run(checker, *threads, "f.cnf", cpog)[1]
+    m = re.search(r"Regular model count = (\d+)\n", out)
+    if ("FULL-PROOF SUCCESS" in out and m is not None) == ("ERROR" in out):
+        die(f"no verdict of {checker}:\n{out}")
+    return None if "ERROR" in out else int(m[1])
+
+
+def check_scpog(name, want):
+    own_proof(name, want)
+    to_cpog(name, "p")
+    if cpog_count(SCPOG, "g") != want:
+        die(f"{name}: scpog-check does not say {want}")
+    with open("g") as f:
+        lines = f.read().splitlines()
+    rejected = 0
+    for i, line in enumerate(lines):
+        p = line.split()
+        if p[1] == "t":  # another witness, may be right
+            write("bad", "\n".join(lines[:i] + [" ".join(p[:3] + [str(-int(p[3]))] + p[4:])] + lines[i + 1:]) + "\n")
+            got = cpog_count(SCPOG, "bad")
+            if got not in (None, want):
+                die(f"{name}: scpog-check says {got}, there are {want}")
+            rejected += got is None
+    return {"projected": 1, "wrong witness": rejected}
+
+
+def check_cpog(name, n, cls, want, projected=False):
     """CPOG's own checker accepts our export, with the right count, and rejects a damaged one."""
+    if projected:
+        return check_scpog(name, want)
     if n == 0 and want == 0:
         return {}
     own_proof(name, want)
     to_cpog(name, "p")
-    rc, out, err = run(CPOG, "f.cnf", "g")
-    if rc != 0 or "FULL-PROOF SUCCESS" not in out or f"Regular model count = {want}\n" not in out:
-        die(f"{name}: cpog-check, expected {want}, exit {rc}:\n{out}{err}")
+    if cpog_count(CPOG, "g") != want:
+        die(f"{name}: cpog-check does not say {want}")
     with open("g") as f:
         lines = f.read().splitlines()
     dels = [i for i, line in enumerate(lines) if line[0] == "d" and int(line.split()[1]) <= len(cls)]
     if not dels:
         return {}
     write("bad", "\n".join(lines[:dels[-1]] + lines[dels[-1] + 1:]) + "\n")
-    rc, out, err = run(CPOG, "f.cnf", "bad")
-    if "FULL-PROOF SUCCESS" in out:
+    if cpog_count(CPOG, "bad") is not None:
         die(f"{name}: cpog-check accepts a clause that was not deleted")
     return {"judged": 1}
 
@@ -388,14 +419,14 @@ def main():
     if MODE in ("lean", "count") and not os.path.exists(LEAN):
         print("SKIPPED: no Lean checker, build it with: cd lean && lake build")
         sys.exit(SKIP)
-    if MODE == "cpog" and not os.path.exists(CPOG):
-        print("SKIPPED: no cpog-check, configure with -DCPOG_DIR=<checkout of github.com/rebryant/cpog>")
+    if MODE == "cpog" and not (os.path.exists(CPOG) and os.path.exists(SCPOG)):
+        print("SKIPPED: no cpog-check or scpog-check, needs github.com/rebryant/cpog and scpog (-DCPOG_DIR, -DSCPOG_DIR)")
         sys.exit(SKIP)
     check = {"tools": check_tools, "lean": check_lean, "cpog": check_cpog, "count": check_count}[MODE]
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + (PROJECTED if MODE in ("tools", "lean") else [])
+        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + (PROJECTED if MODE != "count" else [])
         for name, n, cls, want, proj in cases:
             write_cnf("f.cnf", n, cls, proj)
             if want is None:
@@ -414,7 +445,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "cpog": ["judged"], "count": [*PROVERS, "rejected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "cpog": ["judged", "projected", "wrong witness"], "count": [*PROVERS, "rejected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

@@ -45,7 +45,7 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `verify-proof --cnf F [--circuit C]` | check each step of a proof of `ganak --certify`, C is its circuit |
 | `trim-proof --cnf F OUT` | drop the steps of a proof that are not needed |
 | `dump-proof [OUT]` | a binary proof as text, see [spec-proof.md](spec-proof.md) |
-| `to-cpog --cnf F --proof P [OUT]` | the circuit and its proof P (`ganak --certify`) as a CPOG file, for [its checkers](https://github.com/rebryant/cpog) |
+| `to-cpog --cnf F --proof P [OUT]` | the circuit and its proof P (`ganak --certify`) as a CPOG file, for [its checkers](https://github.com/rebryant/cpog); if projected, for those of [SCPOG](https://github.com/rebryant/scpog) |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `stats` | the circuit's shape as `key value` lines: node kinds, arcs, literals, depth, shared and dead nodes, definitions, frames |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` |

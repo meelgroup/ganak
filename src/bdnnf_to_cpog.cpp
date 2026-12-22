@@ -22,7 +22,8 @@ THE SOFTWARE.
 
 // bdnnf to-cpog: a circuit and its proof as a CPOG file (Bryant, Nawrocki, Avigad, Heule,
 // "Certified Knowledge Compilation with Application to Verified Model Counting", SAT 2023),
-// for the checkers in https://github.com/rebryant/cpog
+// for the checkers in https://github.com/rebryant/cpog. If the CNF is projected, as SCPOG (Bryant, Tan,
+// Heule, "Certifying Projected Knowledge Compilation", SAT 2025), for https://github.com/rebryant/scpog
 
 #include <algorithm>
 #include <climits>
@@ -104,7 +105,7 @@ private:
 };
 
 struct Op {
-  bool sum;
+  char kind;  // p: product, s: sum, t: Skolem, true but for the reverse implication
   int var;
   std::vector<int> kids;
   int64_t id;  // of its first defining clause
@@ -120,7 +121,8 @@ public:
   void run(const std::string& proof) {
     if (r.root != 1) read(proof);
     circuit();
-    if (r.root != 1) refutation();
+    // a root without children is always true, by its definition
+    if (ops.empty() || !ops.back().kids.empty()) refutation();
   }
 
   void write(std::ostream& out) const {
@@ -128,15 +130,17 @@ public:
       for (const auto x : xs) out << ' ' << x;
       out << " 0";
     };
+    // SCPOG's checker refuses projected-out literals only in nodes after this line
+    if (cnf.projected) out << "r " << root << "\n";
     for (const auto& op : ops) {
-      out << op.id << (op.sum ? " s " : " p ") << op.var;
-      if (op.sum) {
+      out << op.id << ' ' << op.kind << ' ' << op.var;
+      if (op.kind == 's') {
         for (int k : op.kids) out << ' ' << k;
         list(op.hints);
       } else list(op.kids);
       out << "\n";
     }
-    out << "r " << root << "\n";
+    if (!cnf.projected) out << "r " << root << "\n";
     std::vector<int64_t> num(rp.db.size());
     int64_t last = 0;
     for (; last < first_derived; last++) num[(size_t)last] = last;
@@ -150,6 +154,7 @@ public:
       list(rp.db[(size_t)d.id]);
       hints(d.hints);
     }
+    if (cnf.projected) return;  // SCPOG's checker does the rest itself
     // all but the root's
     for (size_t i = derived.empty() ? 0 : derived.size() - 1; i-- > 0;) {
       out << "d " << num[(size_t)derived[i].id];
@@ -184,7 +189,7 @@ public:
         for (size_t i = 0; i < ops.size(); i++) {
           const auto& k = ops[i].kids;
           why[i] = 0;
-          if (ops[i].sum) why[i] = is_false(k[0]) && is_false(k[1]);
+          if (ops[i].kind == 's') why[i] = is_false(k[0]) && is_false(k[1]);
           else for (size_t j = 0; j < k.size() && !why[i]; j++) if (is_false(k[j])) why[i] = (int)j + 1;
         }
         std::fill(need.begin(), need.end(), 0);
@@ -193,11 +198,11 @@ public:
           if (!need[i]) continue;
           for (size_t j = 0; j < ops[i].kids.size(); j++) {
             const int k = ops[i].kids[j];
-            if ((ops[i].sum || (int)j + 1 == why[i]) && k > (int)cnf.nvars) need[op_of(k)] = 1;
+            if ((ops[i].kind == 's' || (int)j + 1 == why[i]) && k > (int)cnf.nvars) need[op_of(k)] = 1;
           }
         }
         for (size_t i = 0; i < ops.size(); i++)
-          if (need[i]) rp.use({ops[i].sum ? ops[i].id : ops[i].id + why[i]});
+          if (need[i]) rp.use({ops[i].kind == 's' ? ops[i].id : ops[i].id + why[i]});
         if (!derived.empty()) rp.use({derived.back().id});
         for (int l : cl) in_cl[code(l)] = 0;
       }
@@ -262,7 +267,14 @@ private:
     for (int k : kids) cl.push_back(-k);
     const int64_t id = rp.add(std::move(cl));
     for (int k : kids) rp.add({-v, k});
-    ops.push_back({false, v, std::move(kids), id, {}});
+    ops.push_back({'p', v, std::move(kids), id, {}});
+    return v;
+  }
+  int skolem(std::vector<int> lits) {
+    const int v = new_var();
+    const int64_t id = rp.add({v});
+    for (int l : lits) rp.add({-v, l});
+    ops.push_back({'t', v, std::move(lits), id, {}});
     return v;
   }
   int sum(int a, int b, Ids hints) {
@@ -270,7 +282,7 @@ private:
     const int64_t id = rp.add({-v, a, b});
     rp.add({v, -a});
     rp.add({v, -b});
-    ops.push_back({true, v, {a, b}, id, std::move(hints)});
+    ops.push_back({'s', v, {a, b}, id, std::move(hints)});
     return v;
   }
   int new_var() {
@@ -279,12 +291,19 @@ private:
   }
 
   // Free vars are left out: CPOG counts a var that a node does not have twice.
+  // Projected-out literals go into a Skolem node, whose first clause is put in def.
   // False if there is nothing left, i.e. always true.
-  bool items(const std::vector<int32_t>& lits, const std::vector<uint64_t>& kids, std::vector<int>& to) {
-    to.assign(lits.begin(), lits.end());
+  bool items(const std::vector<int32_t>& lits, const std::vector<uint64_t>& kids, std::vector<int>& to, Ids& def) {
+    to.clear();
+    std::vector<int> hidden;
+    for (const int l : lits) (cnf.counted(l) ? to : hidden).push_back(l);
     for (const uint64_t k : kids) {
       if (k == 0) throw Error("a node has the constant false as a child");
       if (k != 1 && ref[k] != 0) to.push_back(ref[k]);
+    }
+    if (!hidden.empty()) {
+      to.push_back(skolem(std::move(hidden)));
+      def.push_back(ops.back().id);
     }
     return !to.empty();
   }
@@ -305,7 +324,9 @@ private:
       for (const auto& a : nd.arcs) used[a.child] = 1;
     });
     r.scan([&](uint64_t id, const bdnnf::Node& nd) { if (used[id]) node(id, nd); });
-    if (r.root == 0) {
+    if (r.root == 0 && cnf.projected) {
+      root = 0;
+    } else if (r.root == 0) {
       if (cnf.nvars == 0) throw Error("CPOG cannot say that a CNF without variables is UNSAT");
       // CPOG has no constant false: the negation of "1 or not 1"
       const int p = product({1});
@@ -316,12 +337,7 @@ private:
       false_defs = {ops.back().id + 1, sd + 1, sd + 2, pd};
     } else if (r.root == 1 || ref[r.root] == 0) {
       root = product({});
-      if (r.root != 1) {
-        ref[r.root] = root;
-        for (auto& d : arc_defs[r.root]) d = {ops.back().id};
-      }
-    }
-    else root = ref[r.root];
+    } else root = ref[r.root];
     first_derived = (int64_t)rp.db.size();
   }
 
@@ -330,9 +346,9 @@ private:
     auto& defs = arc_defs[id];
     if (nd.kind == bdnnf::K_AND) {
       defs.resize(1);
-      if (!items(nd.units, nd.kids, kids)) return;
+      if (!items(nd.units, nd.kids, kids, defs[0])) return;
       ref[id] = product(kids);
-      defs[0] = {ops.back().id};
+      defs[0].push_back(ops.back().id);
       return;
     }
     defs.resize(nd.arcs.size());
@@ -341,13 +357,13 @@ private:
     for (size_t i = 0; i < nd.arcs.size(); i++) {
       const auto& a = nd.arcs[i];
       if (a.child == 0) continue;
-      if (!items(a.lits, {a.child}, kids)) {
+      if (!items(a.lits, {a.child}, kids, defs[i])) {
         if (nd.arcs.size() > 1) throw Error("node " + std::to_string(id) + ": the arcs do not exclude each other");
         return;
       }
       const int v = product(kids);
-      arcs.push_back({i, v, ops.back().id, {a.lits.begin(), a.lits.end()}});
-      defs[i] = {ops.back().id};
+      arcs.push_back({i, v, ops.back().id, std::move(kids)});
+      defs[i].push_back(ops.back().id);
     }
     if (arcs.empty()) throw Error("node " + std::to_string(id) + " has no arcs");
     // a1 + (a2 + (a3 + ...))
@@ -410,7 +426,7 @@ private:
       }
       bool not_root = s.lits.empty();
       for (const int64_t h : s.hints) if (h > (int64_t)cnf.clauses.size()) not_root |= from.at(h).not_root;
-      if (not_root) cl.push_back(root);
+      if (not_root && root != 0) cl.push_back(root);
       std::sort(cl.begin(), cl.end());
       cl.erase(std::unique(cl.begin(), cl.end()), cl.end());
       rp.start();
@@ -421,6 +437,7 @@ private:
       const int64_t id = rp.add(std::move(cl));
       from[s.id] = {{id}, not_root};
       derived.push_back({id, rp.kept});
+      if (rp.db.back() == std::vector<int>{root}) break;
     }
     // dropped hints may have left some clauses without a use
     std::vector<char> need(rp.db.size());
@@ -447,8 +464,8 @@ int bdnnf_to_cpog(int argc, char** argv) {
   }
   if (bad_args || path.empty() || cnf_path.empty() || proof.empty()) {
     std::cerr << "Usage: bdnnf to-cpog <in.bdnnf> --cnf F --proof P [out.cpog]      (\"-\" or omitted out => stdout)\n\n"
-      "The circuit and its proof P (ganak --certify) as a CPOG file,\n"
-      "for the checkers in https://github.com/rebryant/cpog\n";
+      "The circuit and its proof P (ganak --certify) as a CPOG file, for the checkers in\n"
+      "https://github.com/rebryant/cpog. As SCPOG if projected, https://github.com/rebryant/scpog\n";
     return EXIT_FAILURE;
   }
   try {
@@ -456,11 +473,11 @@ int bdnnf_to_cpog(int argc, char** argv) {
     bdnnf::Reader r;
     r.open(path);
     if (r.nvars != cnf.nvars) throw Error("the circuit and the CNF have different numbers of vars");
-    if (cnf.projected || r.has(r.header_kv, "projection") || !r.defs.empty())
-      throw Error("projected circuits and circuits with definitions are not supported");
+    if (!cnf.projected && r.has(r.header_kv, "projection")) throw Error("only the circuit is projected");
+    if (!r.defs.empty()) throw Error("circuits with definitions are not supported");
     Exporter e(r, cnf);
     e.run(proof);
-    e.imply_inputs();
+    if (!cnf.projected) e.imply_inputs();
     std::ofstream fout;
     if (!out_path.empty() && out_path != "-") {
       fout.open(out_path);

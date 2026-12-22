@@ -5,6 +5,7 @@
 
 #include "affine_proof.hpp"
 #include "affine_forms.hpp"
+#include "disjoint_sets.hpp"
 #include "truth_table.hpp"
 
 #include <algorithm>
@@ -612,10 +613,7 @@ class Prover {
         }
     }
 
-    int root(int v) {
-        while (parent[v] != v) v = parent[v] = parent[parent[v]];
-        return v;
-    }
+    int root(int v) { return find_root(parent, v); }
 
     struct Part {
         Constraints R;

@@ -4,6 +4,7 @@
 // that are used again with renamed variables. Shared by the provers.
 
 #include "problem.hpp"
+#include "../circuit/disjoint_sets.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -136,11 +137,7 @@ std::vector<Problem> components(const Problem &p, unsigned &free, Budget &budget
     auto &parent = scratch(p);
     std::vector<int> used;
     const Reset reset{parent, used};
-    auto root = [&](int v) {
-        while (parent[v] != v)
-            v = parent[v] = parent[parent[v]];
-        return v;
-    };
+    auto root = [&](int v) { return circuit::find_root(parent, v); };
     for (const Clause &c : p.rows) {
         budget.charge(c.size());
         for (int l : c) {

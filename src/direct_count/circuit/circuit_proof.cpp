@@ -6,6 +6,7 @@
 #include "../control/count.hpp"
 #include "../count_proof/problem.hpp"
 #include "circuit_proof.hpp"
+#include "disjoint_sets.hpp"
 #include "gate_proof.hpp"
 #include "gates.hpp"
 
@@ -750,10 +751,7 @@ class Prover {
         return std::any_of(p.rows.begin(), p.rows.end(), [](const auto &d) { return d.empty(); });
     }
 
-    int root(int v) {
-        while (parent[v] != v) v = parent[v] = parent[parent[v]];
-        return v;
-    }
+    int root(int v) { return find_root(parent, v); }
 
     std::vector<Problem> components(const Problem &p) {
         for (int v : p.vars) parent[v] = v;

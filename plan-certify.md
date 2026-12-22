@@ -227,11 +227,11 @@ full set was not run again at the end). Next, easiest first:
 
 ## Possible simplifications
 
-From a review of the whole branch (2026-12-22), not decided yet:
+From a review of the whole branch (2026-12-22):
 
 - `[todo]` `bdnnf verify-proof` and `rup_check.hpp`: Lean checks all of it. It only adds which step is wrong and
   why, so the Lean checker should name the step first.
-- `[todo]` `bdnnf trim-proof`: no step of the pipeline uses it, and it rarely pays.
+- `[done]` `bdnnf trim-proof` is removed: no step of the pipeline used it, and it rarely paid.
 - `[todo]` After these two: C++ no longer has to read proofs in text form, only `dump-proof` writes it.
 - `[todo]` `set_lrat_input_ids()` in `main.cpp` parses the CNF by itself, `read_cnf()` in `cnf_strict.hpp` can do it.
 - `[todo]` Rule `e` of the count proofs is `E` with one variable. Only the parity prover writes it. Time it first.
@@ -303,7 +303,7 @@ Off by default; normal counting must not get slower.
    - `[done]` Binary format, `spec-proof.md`: 2.5-3.6x smaller than the text on these CNFs, and
      the Lean checker reads it itself. `bdnnf dump-proof` converts to text, the checkers read
      both. Fuzzed with bytes changed, tested with every byte changed or cut.
-   - `[done]` `bdnnf trim-proof` drops unused steps in a backward pass: 6 of the 15 CNFs get
+   - **Removed again** (2026-12-22): `bdnnf trim-proof` dropped unused steps in a backward pass: 6 of the 15 CNFs get
      smaller, `track1_047` 3.4x and checked in 0.08 s instead of 0.18 s, `_051` 2.5x. It holds
      the hints in memory. Tried: deleting each clause after its last use costs 12-19% of the
      size where nothing is dropped, and saves nothing before the checker streams the proof.

@@ -127,24 +127,6 @@ def proof_text(name, proof):
         return f.read().splitlines()
 
 
-def trimmed(name, proof):
-    """Writes q; returns how many steps were dropped. Nothing is left to drop then."""
-    kept = []
-    for src, dst in ((proof, "q"), ("q", "q2")):
-        rc, out, err = run(BDNNF, "trim-proof", src, "--cnf", "f.cnf", dst)
-        m = re.fullmatch(r"c steps (\d+) kept (\d+)\n", out)
-        if rc != 0 or not m:
-            die(f"{name}: bdnnf trim-proof, exit {rc}:\n{out}{err}")
-        kept.append((int(m[1]), int(m[2])))
-    with open("q", "rb") as f, open("q2", "rb") as g:
-        if kept[1] != (kept[0][1],) * 2 or f.read() != g.read():
-            die(f"{name}: a trimmed proof was trimmed again: {kept}")
-    out = verify(f"{name}, {proof} trimmed", None, "verify-proof", "q", "--cnf", "f.cnf", "--circuit", "c")
-    if " unused 0 " not in out:
-        die(f"{name}: unused steps are left:\n{out}")
-    return kept[0][0] - kept[0][1]
-
-
 def scpog_count(path):
     """None: rejected."""
     out = run(SCPOG, "-n", "1", "f.cnf", path)[1]  # it divides by its default for -n, 0
@@ -197,8 +179,7 @@ def check_tools(name, n, cls, want, projected=False):
             fewer = count(run(GANAK, "--arjun", "0", "more.cnf")[1]) != want
             if (run(BDNNF, "verify", "c", "--cnf", "more.cnf")[0] == 1) != fewer:
                 die(f"{name}: bdnnf verify is wrong about an additional clause")
-    dropped = trimmed(name, "p")
-    return {"steps": steps, "dropped": dropped}
+    return {"steps": steps}
 
 
 def check_lean(name, n, cls, want, projected=False):
@@ -218,11 +199,8 @@ def check_lean(name, n, cls, want, projected=False):
     rc, out, err = run(LEAN, "f.cnf", "t")
     if rc != 0 or f"c s lower bound {want}\n" not in out:
         die(f"{name}: lower bound, exit {rc}:\n{out}{err}")
-    # an always true circuit needs no proof
-    trimmed(name, "p")
-    lean(f"{name}, trimmed", want, "f.cnf", "t", "q")
     lines = proof_text(name, "p")
-    if lines:
+    if lines:  # an always true circuit needs no proof
         lean(f"{name}, the proof as text", want, "f.cnf", "t", "p.txt")
         write("bad", "".join(x + "\n" for x in lines if x.split()[1] != "0"))
         lean(f"{name}, empty clause missing", None, "f.cnf", "t", "bad")
@@ -296,10 +274,6 @@ def check_messages():
     write_cnf("f.cnf", 2, [[1, 2]])
     if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0:
         die("messages: no circuit")
-    write("bad", "5 1 2 0 1 0\n6 1 2 0 4 0\n7 0 5 0\n")
-    rc, _, err = run(BDNNF, "trim-proof", "bad", "--cnf", "f.cnf", "q")
-    if rc != 1 or "no step has the ID 4" not in err:
-        die(f"trim-proof with a hint that does not exist, exit {rc}:\n{err}")
     with_circuit = ("--cnf", "f.cnf", "--circuit", "c")
     for proof, message in [
         ("5 1 2 0 1 0\n6 d 5 0", None),
@@ -421,7 +395,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "count": [*PROVERS, "rejected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["steps"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "count": [*PROVERS, "rejected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

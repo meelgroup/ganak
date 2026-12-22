@@ -43,7 +43,6 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `stream` | a stream of the queries above from stdin, one per line, the circuit opened once |
 | `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims;  |
 | `verify-proof --cnf F [--circuit C]` | check each step of a proof of `ganak --certify`, C is its circuit |
-| `trim-proof --cnf F OUT` | drop the steps of a proof that are not needed |
 | `dump-proof [OUT]` | a binary proof as text, see [spec-proof.md](spec-proof.md) |
 | `to-scpog --cnf F --proof P [OUT]` | the circuit and its proof P (`ganak --certify`) as an SCPOG file, for [its checkers](https://github.com/rebryant/scpog) |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |

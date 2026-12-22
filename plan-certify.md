@@ -123,7 +123,7 @@ The question for each: does its run describe a circuit of similar size?
 | Option | Certifiable? | How |
 |---|---|---|
 | `--frontierstates` | **yes, first** | each (layer, state) is a decision node, its lemma is `u ∨` the false literals of its open clauses; hints are input clauses only |
-| `--groupedsweep` in search | yes | same, states are assignments of the live variables |
+| `--groupedsweep` in search | covered | states are assignments of the live variables, never fewer than those of `--frontierstates` in the same order |
 | `--composework` | yes | components: AND. Removed clause (`∏A - ∏U`): DIFF |
 | `--elimwork` | yes, the elimination part | each table cell is a node; sharing isomorphic joins must be off |
 | `--buddy` | yes | BDD nodes are decision nodes; one or two RUP steps per apply-cache miss |
@@ -152,7 +152,8 @@ pass without it, and has to pass them again.
 | Top-level probing, subsumption | off (they only run after a restart) | not planned |
 | Vivification | off (already so with `--compile`) | `[todo]` after step 3 |
 | `--frontierstates` | off (already so with `--compile`) | `[done]` as `--compilestates`, step 6 |
-| `--groupedsweep`, `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
+| `--groupedsweep` | off (already so with `--compile`) | not needed, step 6 |
+| `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
 
 ## The checker is in Lean 4
 
@@ -300,11 +301,15 @@ Off by default; normal counting must not get slower.
      and bucket elimination of `--frontierstates` are not used, they have no such states. UNSAT
      components are left to the search, their proof needs a learnt clause.
    - Off by default, it can blow up the circuit. MC2023/24 track 1 with Arjun, no proof, limit
-     7-9 s, 1024 states: three CNFs compile only with it (`2023_128` 0.1 s, `2024_186` 3.6 s,
-     `2024_190` 3.1 s), but `2024_118` gets 4.8M nodes instead of 109k. On the CPOG paper's
+     7-9 s, 1024 states: three CNFs compile only with it (`2023_128` 0.1 s, `2024_186` 2.7 s,
+     `2024_190` 2.3 s), but `2024_118` gets 1.2M nodes instead of 109k. On the CPOG paper's
      CNFs it saves no time; `track1_047` with 256 states has a proof 5x as large.
    - `[todo]` Cluster run to choose a default, or a rule for when to use it.
-   - `[todo]` `--groupedsweep`, `--buddy`.
+   - `[done]` `--groupedsweep` needs nothing of its own: in the same variable order, the
+     clause-frontier sweep never has more states, as the live variables' values decide which
+     clauses are open. So `--compilestates` does not have the 128 states cap that
+     `--frontierstates` has above 64 clauses (`2024_118`: 4x smaller, 3x faster).
+   - `[todo]` `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.
 8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's

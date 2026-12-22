@@ -1902,7 +1902,7 @@ bool Counter::try_sweep() {
     // Components with more than 64 clauses mostly either need a few dozen
     // states or blow up; a small cap keeps the failed attempts cheap.
     const unsigned wide_limit = std::min(limit, frontier::wide_sweep_states);
-    const unsigned lim = num_clauses > 64 ? wide_limit : limit;
+    const unsigned lim = num_clauses > 64 && !compiling ? wide_limit : limit;
     const auto r = compiling ? frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring, swept.trace)
                              : frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring);
     // the proof of an UNSAT comp needs a learnt clause: left to the search

@@ -370,7 +370,6 @@ public:
     write_bytes(h.data(), h.size());
   }
 
-  [[nodiscard]] uint64_t next_id() const { return next; }
   [[nodiscard]] uint64_t num_nodes() const { return next - 2; }
   [[nodiscard]] uint64_t num_edges() const { return nedges; }
 

@@ -29,6 +29,7 @@ THE SOFTWARE.
 #include <limits>
 #include <map>
 #include <memory>
+#include <random>
 #include <ranges>
 #include <set>
 #include <string>

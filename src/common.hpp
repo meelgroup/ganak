@@ -27,7 +27,6 @@ THE SOFTWARE.
 #include <iomanip>
 #include <sstream>
 #include <cstdint>
-#include <random>
 #include <iostream>
 #include <gmpxx.h>
 #include <cryptominisat5/solvertypesmini.h>
@@ -200,10 +199,6 @@ inline std::string print_value_kilo_mega(const int64_t value, bool use_setw = tr
     ss << value;
   }
   return ss.str();
-}
-inline uint32_t rnd_uint(std::mt19937_64& mtrand, const uint32_t maximum) {
-    std::uniform_int_distribution<uint32_t> dist(0, maximum);
-    return dist(mtrand);
 }
 
 inline uint32_t mlog2(uint32_t v) {

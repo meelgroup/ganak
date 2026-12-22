@@ -622,7 +622,6 @@ void resolve(Model& m, const std::vector<PendingRule>& pending) {
   }
   for (const int n : heads) {
     std::vector<int> terms;
-    std::string text;
     for (const int r : m.nodes[n].rules) {
       const Rule& ru = m.rules[r];
       int t = ru.body;

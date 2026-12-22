@@ -161,7 +161,6 @@ struct CounterConfiguration {
   int hc_max_net = 2000;
   int do_td = 1;
   uint32_t td_varlim = 150000;
-  double td_ratiolim = 100.0;
   double td_maxweight = 60;
   double td_minweight = 7;
   double td_divider = 1e3;

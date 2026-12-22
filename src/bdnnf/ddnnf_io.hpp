@@ -52,7 +52,6 @@ struct Circuit {
   int root = 0;
   uint32_t nvars = 0;
   uint64_t props = 0;
-  int nfile = 0;  // ids [2, nfile + 2) are nodes stored in the file
   bdnnf::KV header_kv;
   bdnnf::KV footer_kv;
   bdnnf::Defs defs;  // passed through unchanged
@@ -65,7 +64,6 @@ inline bool load(const std::string& path, Circuit& c, std::string& err) {
     r.open(path);
     if (r.nnodes + 2 > (uint64_t)INT32_MAX / 2) throw bdnnf::Error("circuit too large for this tool");
     c.nvars = r.nvars;
-    c.nfile = (int)r.nnodes;
     const size_t n = (size_t)r.nnodes + 2;
     c.type.assign(n, 0);
     c.arcs.assign(n, {});

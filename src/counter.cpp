@@ -41,7 +41,6 @@ THE SOFTWARE.
 #include <map>
 #include <set>
 #include <tuple>
-#include <unordered_set>
 #include <memory>
 #include <mutex>
 #include <fstream>
@@ -71,7 +70,6 @@ using std::setprecision;
 using std::setw;
 using std::string;
 using std::unique_ptr;
-using std::unordered_set;
 
 using namespace GanakInt;
 
@@ -224,11 +222,11 @@ void Counter::read_td_from_file(const std::string& fname) {
               exit(EXIT_FAILURE);
             }
             tdscore[i++] = num;
-        } catch (const std::invalid_argument& e) {
+        } catch (const std::invalid_argument&) {
             // Handle error - line couldn't be converted to float
             file.close();
             throw std::runtime_error("Invalid float in file: " + line);
-        } catch (const std::out_of_range& e) {
+        } catch (const std::out_of_range&) {
             // Handle error - number is out of range for float
             file.close();
             throw std::runtime_error("Float out of range in file: " + line);

@@ -56,8 +56,6 @@ THE SOFTWARE.
 #include "proof/proof_write.hpp"
 #include "direct_count/root_count.hpp"
 
-static constexpr uint32_t max_digit_precision = 1e6;
-
 using namespace GanakInt;
 using std::setprecision;
 
@@ -112,15 +110,6 @@ void add_arg2(const char* name1, const char* name2, T& var, const char* hhelp) {
     program.add_argument(name1, name2)
         .action([&var, name2](const std::string& a) { var = parse_named<T>(name2, a); })
         .default_value(var)
-        .help(hhelp);
-}
-template<typename T>
-void myflag(const char* name, T& var, const char* hhelp) {
-    static_assert(std::is_same_v<T, int>, "myflag var must be int");
-    program.add_argument(name)
-        .action([&var](const auto&) { var = 1; })
-        .default_value(var)
-        .flag()
         .help(hhelp);
 }
 

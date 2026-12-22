@@ -112,7 +112,6 @@ public:
     T::release();
   }
 
-  uint64_t get_hashkey() const  { return hashkey.hash; }
   const HashVal& get_full_hashkey() const  { return hashkey; }
   [[nodiscard]] uint64_t extra_bytes() const {
     return (cnt_state == cnt_heap ? cnt.heap->bytes_used() : 0) + T::comp_bytes();

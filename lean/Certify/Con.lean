@@ -33,20 +33,6 @@ def occurs (x : Nat) : List Nat → Nat
 def Lit.form (l : Lit) : Form := ⟨[l.var], !l.pos⟩
 def Clause.con (c : Clause) : Con := c.map Lit.form
 
-inductive Tree where
-  /-- No constraint is left: all variables are free. -/
-  | done
-  /-- A constraint is false. -/
-  | zero
-  /-- Constraint `i` is a single form, which gives the value of `x`. -/
-  | elim (x i : Nat) (t : Tree)
-  /-- `f` is true, or false. -/
-  | split (f : Form) (yes no : Tree)
-  /-- Without constraint `i`, minus where it fails. -/
-  | sub (i : Nat) (without fails : Tree)
-  /-- The constraints over the variables `vs`, times the others. -/
-  | parts (vs : List Nat) (first second : Tree)
-
 /-- A constraint that follows from earlier ones. The variables of `scope` are set in order, first to
 true, then to false; when all are set and `con` is false, the next hint is an earlier constraint
 that is false too. -/

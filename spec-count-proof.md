@@ -16,6 +16,9 @@ the order of the file, then each `a`.
 | `k NUMBERS 0` | once, the new constraints |
 | `d N M` | clause N is not kept: kept constraint M is false whenever N is; M = 0 if N is always true |
 
+Then the lemmas, numbered from 0: `l SIZE N CONSTRAINTS` and a tree say how many solutions the N constraints have over
+the variables 1..SIZE. A tree can use the lemmas before it.
+
 Then the tree, each rule before its subtrees. Variables V (at first 1..n), constraints R (at first those of
 `k`, in order), numbered from 0:
 
@@ -25,8 +28,13 @@ Then the tree, each rule before its subtrees. Variables V (at first 1..n), const
 | `f` | R has the constraint with no form: 0 | |
 | `e X I` | constraint I is a single form g with X in it: remove X from V and I from R, replace each form f with X by "f xor g, flipped", then normalize | 1 |
 | `s FORM` | [FORM] in front of R, plus [flipped FORM] in front of R | 2 |
+| `E X I X I .. 0` | many `e` at once: no X is in another's constraint; all I are numbered before any is removed | 1 |
 | `m I` | without constraint I, minus: without I, and in front of it, in order, [flipped f] for each form f of I | 2 |
 | `p VARS 0` | the constraints that have only VARS, over these; times the others, over the other variables | 2 |
+| `q N FORMS` | all N forms are true: each as a constraint, in order, in front of the constraints of R that share no form with them; plus: one constraint of all flipped forms in front of R | 2 |
+| `z N STEPS` | no solution: N steps `LITERALS 0 K HINTS` (K hints), each a clause that follows by unit propagation from the constraints or steps in HINTS, in order; the last one is empty. Constraints with an equation of several variables cannot be used. Steps are numbered on from R | |
+| `c J LITERALS 0` | lemma J, whose variable i becomes the i-th literal, gives exactly V and R (the order does not matter) | |
+| `b K X1 X2 .. 0` | sum the variables out of tables in this order; the other variables have no constraint. A new table has at most 20 variables. If K >= 3, first, for each constraint of R in order: while it has more than K forms, replace its first K-1 by one new variable, true exactly if one of them is, in front of the rest. New variables are numbered on from the largest in V | |
 
 To normalize a constraint: go through its forms, drop those that are always false or already there; if one is
 always true or the flip of an earlier one, drop the constraint. The variables in a form are ascending.

@@ -71,13 +71,13 @@ def runCount (cnf proof : String) : IO UInt32 := do
   let P := inProj inp.shown
   if !(List.range inp.vars).all fun v => P (v + 1) then
     return ← reject "the CNF is projected, which --count does not support"
-  let (p, t) ← orDie proof (parseCountProof (← IO.FS.readFile proof))
-  match checkCount inp.vars inp.cnf p t with
+  let p ← orDie proof (parseCountProof (← IO.FS.readFile proof))
+  match checkCount inp.vars inp.cnf p with
   | some c =>
     IO.println s!"s CERTIFIED COUNT\nc s exact arb int {c}"
     return 0
   | none =>
-    if (Rewrite.run inp.vars inp.cnf p).isSome then reject "the tree does not count the constraints"
+    if (Rewrite.run inp.vars inp.cnf p.rewrite).isSome then reject "the tree does not count the constraints"
     else reject "the constraints do not follow from the CNF, or do not imply it"
 
 def guarded (x : IO UInt32) : IO UInt32 :=

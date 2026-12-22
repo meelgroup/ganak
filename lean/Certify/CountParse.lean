@@ -1,3 +1,4 @@
+import Certify.CountCheck
 import Certify.Con
 import Certify.Parse
 
@@ -125,6 +126,52 @@ partial def readLines (b : ByteArray) (i : Nat) (adds : Array Add) (keep : Optio
     | some keep => .ok ({ adds := adds.toList, keep, drops := drops.toList }, j)
     | none => unexpected b i "'a', 'k' or 'd'"
 
+def readInt : Reader Int := fun b i =>
+  let i := skipSpace b i
+  if i < b.size && b.get! i = '-'.toUInt8 then
+    match readPos b (i + 1) with
+    | .ok (v, j) => if skipSpace b (i + 1) = i + 1 then .ok (-(v : Int), j) else unexpected b i "a literal"
+    | .error e => .error e
+  else match readNat b i with
+    | .ok (v, j) => .ok (v, j)
+    | .error e => .error e
+
+partial def readLits (b : ByteArray) (i : Nat) (acc : Array Lit := #[]) : Parse (Clause × Nat) :=
+  match readInt b i with
+  | .error e => .error e
+  | .ok (x, i) => if x = 0 then .ok (acc.toList, i) else readLits b i (acc.push ⟨x.natAbs, 0 < x⟩)
+
+def readPair : Reader (Option (Nat × Nat)) := fun b i => do
+  let (x, i) ← readNat b i
+  if x = 0 then return (none, i)
+  let (k, i) ← readNat b i
+  return (some (x, k), i)
+
+partial def readPairs (b : ByteArray) (i : Nat) (acc : Array (Nat × Nat) := #[]) : Parse (List (Nat × Nat) × Nat) :=
+  match readPair b i with
+  | .error e => .error e
+  | .ok (none, i) => .ok (acc.toList, i)
+  | .ok (some p, i) => readPairs b i (acc.push p)
+
+partial def readNats (b : ByteArray) (i n : Nat) (acc : Array Nat := #[]) : Parse (List Nat × Nat) :=
+  if n = 0 then .ok (acc.toList, i)
+  else match readNat b i with
+    | .error e => .error e
+    | .ok (x, i) => readNats b i (n - 1) (acc.push x)
+
+/-- Hint 0 is a constraint, so the number of hints comes first. -/
+def readStep : Reader RupStep := fun b i => do
+  let (clause, i) ← readLits b i
+  let (k, i) ← readNat b i
+  let (hints, i) ← readNats b i k
+  return ({ clause, hints }, i)
+
+partial def readSteps (b : ByteArray) (i n : Nat) (acc : Array RupStep := #[]) : Parse (List RupStep × Nat) :=
+  if n = 0 then .ok (acc.toList, i)
+  else match readStep b i with
+    | .error e => .error e
+    | .ok (s, i) => readSteps b i (n - 1) (acc.push s)
+
 /-- One rule of the tree, `done` in place of its subtrees. -/
 def readRule : Reader Tree := fun b i => do
   let (c, j) ← readLetter b i
@@ -143,11 +190,29 @@ def readRule : Reader Tree := fun b i => do
   else if c = 'p'.toUInt8 then
     let (vs, j) ← readList b j
     return (.parts vs .done .done, j)
+  else if c = 'E'.toUInt8 then
+    let (xs, j) ← readPairs b j
+    return (.elims xs .done, j)
+  else if c = 'q'.toUInt8 then
+    let (fs, j) ← readCon b j
+    return (.cube fs .done .done, j)
+  else if c = 'z'.toUInt8 then
+    let (n, j) ← readNat b j
+    let (ss, j) ← readSteps b j n
+    return (.refute ss, j)
+  else if c = 'c'.toUInt8 then
+    let (k, j) ← readNat b j
+    let (ls, j) ← readLits b j
+    return (.use k ls, j)
+  else if c = 'b'.toUInt8 then
+    let (cut, j) ← readNat b j
+    let (order, j) ← readList b j
+    return (.tables { cut, order }, j)
   else unexpected b i "a rule of the tree"
 
 def arity : Tree → Nat
-  | .done | .zero => 0
-  | .elim .. => 1
+  | .done | .zero | .refute .. | .use .. | .tables .. => 0
+  | .elim .. | .elims .. => 1
   | _ => 2
 
 /-- The rules in the order of the file, up to the end of a tree; `left` subtrees are still to come. -/
@@ -160,30 +225,58 @@ partial def readRules (b : ByteArray) (i left : Nat) (acc : Array Tree) : Parse 
 /-- From the last rule to the first, with the finished subtrees that have no parent yet. -/
 def build : Tree → List Tree → List Tree
   | .elim x i _, t :: l => .elim x i t :: l
+  | .elims xs _, t :: l => .elims xs t :: l
   | .split f _ _, t :: u :: l => .split f t u :: l
+  | .cube fs _ _, t :: u :: l => .cube fs t u :: l
   | .sub i _ _, t :: u :: l => .sub i t u :: l
   | .parts vs _ _, t :: u :: l => .parts vs t u :: l
   | r, l => r :: l
 
+def readTree : Reader Tree := fun b i => do
+  let (rules, i) ← readRules b i 1 #[]
+  match rules.foldr build [] with
+  | [t] => return (t, i)
+  | _ => .error "the tree is broken"
+
+partial def readCons (b : ByteArray) (i n : Nat) (acc : Array Con := #[]) : Parse (List Con × Nat) :=
+  if n = 0 then .ok (acc.toList, i)
+  else match readCon b i with
+    | .error e => .error e
+    | .ok (c, i) => readCons b i (n - 1) (acc.push c)
+
+def readLemma : Reader (Option Stated) := fun b i => do
+  let (c, j) ← readLetter b i
+  if c ≠ 'l'.toUInt8 then return (none, i)
+  let (size, j) ← readNat b j
+  let (n, j) ← readNat b j
+  let (cons, j) ← readCons b j n
+  let (proof, j) ← readTree b j
+  return (some { size, cons, proof }, j)
+
+partial def readLemmas (b : ByteArray) (i : Nat) (acc : Array Stated := #[]) : Parse (List Stated × Nat) :=
+  match readLemma b i with
+  | .error e => .error e
+  | .ok (none, i) => .ok (acc.toList, i)
+  | .ok (some l, i) => readLemmas b i (acc.push l)
+
 end CountParse
 
 open CountParse in
-def parseCountProof (s : String) : Parse (Rewrite × Tree) := do
+def parseCountProof (s : String) : Parse CountProof := do
   let b := s.toUTF8
   let i ← readHeader b
-  let (p, i) ← readLines b i #[] none #[]
-  let (rules, i) ← readRules b i 1 #[]
+  let (rewrite, i) ← readLines b i #[] none #[]
+  let (lemmas, i) ← readLemmas b i
+  let (tree, i) ← readTree b i
   if skipSpace b i < b.size then unexpected b i "the end"
-  match rules.foldr build [] with
-  | [t] => return (p, t)
-  | _ => .error "the tree is broken"
+  return { rewrite, lemmas, tree }
 
 namespace CountParse
-deriving instance DecidableEq for Add, Rewrite, Tree
+deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Tree, Stated
 
-private def ok (s : String) (p : Rewrite) (t : Tree) : Bool :=
+private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) : Bool :=
   match parseCountProof s with
-  | .ok (q, u) => p = q && t = u
+  | .ok q => p = q.rewrite && ls = q.lemmas && t = q.tree
   | .error _ => false
 
 private def bad (s msg : String) : Bool :=
@@ -196,6 +289,11 @@ private def bad (s msg : String) : Bool :=
   ⟨[⟨[⟨[1, 3], false⟩, ⟨[], true⟩], [1, 2, 3], [4, 5]⟩, ⟨[], [], []⟩], [3, 1], [(2, 0), (4, 1)]⟩ .zero
 #guard ok "count 1\nk 0\ns 1 2 7 0\ne 3 0\nt\nm 4\np 5 1 0\nf\nt\ne 6 1\nf\n" ⟨[], [], []⟩
   (.split ⟨[2, 7], true⟩ (.elim 3 0 .done) (.sub 4 (.parts [5, 1] .zero .done) (.elim 6 1 .zero)))
+
+#guard ok "count 1 k 0 l 2 1 1 0 1 2 0 b 3 1 2 0 l 0 0 t E 5 0 7 3 0 q 1 1 2 0 c 0 3 -4 0 z 2 1 -2 0 2 0 3 0 1 4"
+  ⟨[], [], []⟩ (.elims [(5, 0), (7, 3)] (.cube [⟨[2], true⟩] (.use 0 [⟨3, true⟩, ⟨4, false⟩])
+    (.refute [⟨[⟨1, true⟩, ⟨2, false⟩], [0, 3]⟩, ⟨[], [4]⟩])))
+  [⟨2, [[⟨[1, 2], false⟩]], .tables ⟨3, [1, 2]⟩⟩, ⟨0, [], .done⟩]
 
 #guard bad "" "line 1: 'count 1' expected, not the end"
 #guard bad "k 0\nt" "line 1: 'count 1' expected, not k"
@@ -220,6 +318,8 @@ private def bad (s msg : String) : Bool :=
 #guard bad "count 1\nk 2147483648 0\nt" "line 2: a number expected, not 2147483648"
 #guard bad "count 1\nk 99999999999999999999999 0\nt" "line 2: a number expected, not 99999999999999999999"
 #guard bad "count 1\na 2 0 1 0\nk 0\nt" "line 3: a number expected, not k"
+#guard bad "count 1\nk 0\nc 0 - 1 0" "line 3: a literal expected, not -"
+#guard bad "count 1\nk 0\nl 1 0 t" "line 3: a rule of the tree expected, not the end"
 end CountParse
 
 end Certify

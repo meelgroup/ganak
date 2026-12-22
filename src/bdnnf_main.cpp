@@ -29,7 +29,6 @@ THE SOFTWARE.
 #include <string>
 
 int bdnnf_verify(int argc, char** argv);
-int bdnnf_verify_proof(int argc, char** argv);
 int bdnnf_dump_proof(int argc, char** argv);
 int bdnnf_query(int argc, char** argv);
 int bdnnf_stream(int argc, char** argv);
@@ -48,7 +47,6 @@ struct Cmd {
 };
 const Cmd cmds[] = {
   {"verify", bdnnf_verify, "check the format, every claimed property, and (--cnf) the CNF"},
-  {"verify-proof", bdnnf_verify_proof, "check each step of a proof of ganak --certify"},
   {"count", bdnnf_query, "weighted/projected model count, under --assume"},
   {"sample", bdnnf_query, "weighted/uniform random models, under --assume"},
   {"enum", bdnnf_query, "enumerate the models, from --start I, -n at most"},

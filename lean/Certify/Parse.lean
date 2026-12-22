@@ -178,8 +178,12 @@ def parseStep (l : String) : Parse (Option Step) := do
 
 def parseProof (s : String) : Parse (List Step) := do
   let mut steps : Array Step := #[]
+  let mut line := 0
   for l in s.splitOn "\n" do
-    if let some x ← parseStep l then steps := steps.push x
+    line := line + 1
+    match parseStep l with
+    | .error e => .error s!"line {line}: {e}"
+    | .ok x => if let some x := x then steps := steps.push x
   return steps.toList
 
 def magic : ByteArray := "GNKPROOF".toUTF8

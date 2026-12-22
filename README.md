@@ -296,7 +296,7 @@ trust a decompressor: `certify <(zcat in.cnf.gz) c.txt c.proof`.
 |---|---|---|
 | `certify CNF CIRCUIT PROOF` | `s CERTIFIED` and the exact count | 0 |
 | `certify CNF CIRCUIT` | `s CERTIFIED LOWER BOUND`: every model of the circuit is one of the CNF | 0 |
-| either | `s NOT CERTIFIED` and why | 1 |
+| either | `s NOT CERTIFIED` and why; for a proof the first wrong step, by its ID in `dump-proof` | 1 |
 | either | a file cannot be read | 2 |
 
 Where there is no small circuit, a direct counter may still prove its count: the same, without a circuit.
@@ -322,7 +322,6 @@ the circuit much larger; off by default.
 
 | `bdnnf` command | What it does |
 |---|---|
-| `verify-proof P --cnf F [--circuit C]` | quick check of each step, names the first wrong one; not proven correct |
 | `dump-proof P [OUT]` | the binary proof as text, see [spec-proof.md](spec-proof.md) |
 | `to-scpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [SCPOG](https://github.com/rebryant/scpog) |
 

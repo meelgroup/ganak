@@ -101,17 +101,6 @@ def lean(what, want, *files):
         die(f"{what}: Lean checker, expected {want}, exit {rc}:\n{out}{err}")
 
 
-def verify(what, message, *args):
-    """A bdnnf verify command: message is None if all is fine, else part of what it says is wrong."""
-    rc, out, err = run(BDNNF, *args)
-    if message is None:
-        if rc != 0 or "s VERIFIED\n" not in out:
-            die(f"{what}: bdnnf {args[0]}, exit {rc}:\n{out}{err}")
-    elif rc != 1 or not out.startswith("s NOT VERIFIED\nc ") or message not in out:
-        die(f"{what}: bdnnf {args[0]} should say '{message}', exit {rc}:\n{out}{err}")
-    return out
-
-
 def own_proof(name, want, *opts):
     """Compiles f.cnf to c with the proof p."""
     rc, out, err = run(GANAK, "--arjun", "0", *opts, "--compile", "c", "--certify", "p", "f.cnf")
@@ -160,18 +149,12 @@ def check_scpog(name, n, cls, want, projected=False):
 
 
 def check_tools(name, n, cls, want, projected=False):
-    """The circuit is right, every step of its proof follows, and damage is noticed."""
+    """The circuit is right, and not for a CNF with fewer models."""
+    rejected = 0
     own_proof(name, want)
     rc, out, err = run(BDNNF, "verify", "c", "--cnf", "f.cnf")
     if rc != 0:
         die(f"{name}: bdnnf verify, exit {rc}:\n{out}{err}")
-    out = verify(name, None, "verify-proof", "p", "--cnf", "f.cnf", "--circuit", "c")
-    steps = int(re.search(r"^c steps (\d+)", out, re.M)[1])
-    if steps:
-        lines = proof_text(name, "p")
-        lines[-1] = " ".join(lines[-1].split()[:-2] + ["0"])
-        write("bad", "\n".join(lines) + "\n")
-        verify(name, "not implied by its hints", "verify-proof", "bad", "--cnf", "f.cnf", "--circuit", "c")
     if want and n and not projected:
         # one clause more, which some of the models violate
         for v in (1, -1):
@@ -179,7 +162,12 @@ def check_tools(name, n, cls, want, projected=False):
             fewer = count(run(GANAK, "--arjun", "0", "more.cnf")[1]) != want
             if (run(BDNNF, "verify", "c", "--cnf", "more.cnf")[0] == 1) != fewer:
                 die(f"{name}: bdnnf verify is wrong about an additional clause")
-    return {"steps": steps}
+            rejected += fewer
+        for text in ("0", "1 x 0"):
+            write("more.cnf", f"p cnf {n} 1\n{text}\n")
+            if run(BDNNF, "verify", "c", "--cnf", "more.cnf")[0] == 0:
+                die(f"{name}: bdnnf verify accepts the clause '{text}'")
+    return {"rejected": rejected}
 
 
 def check_lean(name, n, cls, want, projected=False):
@@ -270,37 +258,28 @@ def check_projection(n, cls):
 
 
 def check_messages():
-    """Each kind of damage to a proof is named."""
+    """The Lean checker names the first wrong step, and what is wrong with it."""
     write_cnf("f.cnf", 2, [[1, 2]])
-    if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0:
+    if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0 or run(BDNNF, "dump", "c", "t")[0] != 0:
         die("messages: no circuit")
-    with_circuit = ("--cnf", "f.cnf", "--circuit", "c")
-    for proof, message in [
-        ("5 1 2 0 1 0\n6 d 5 0", None),
-        ("5 1 2 0 1", "line 1: the line ends too early"),
-        ("5 1 x 0 1 0", "line 1: not a number"),
-        ("5 1 2 0 1 0 7", "line 1: text after the end"),
-        ("5 q 0", "line 1: unknown step 'q'"),
-        ("5 1 2 0 -1 0", "line 1: negative ID"),
-        ("5 1 99999999999 0 1 0", "line 1: literal too large"),
-        ("5 1 2 0 1 0\n5 1 2 0 1 0", "line 2: ID 5 does not grow"),
-        ("5 1 3 0 1 0", "line 1: no variable or node for literal 3"),
-        ("5 1 2 0 4 0", "hint 4 does not exist"),
-        ("1 d 1 0\n5 1 2 0 1 0", "line 2: clause 5 is not implied by its hints: hint 1 does not exist"),
-        ("1 d 4 0", "line 1: deletes clause 4"),
-        ("5 1 0 1 0", "no conflict at the end"),
-        ("5 r 0", "line 1: a step about the circuit"),
+    for proof, rc, message in [
+        ("5 1 2 0 1", 2, "line 1: no 0 at the end"),
+        ("5 1 2 0 1 0\n6 1 x 0 1 0", 2, "line 2: not a number: x"),
+        ("5 1 2 0 1 0 7", 2, "line 1: text after the end"),
+        ("5 q 0", 2, "line 1: "),
+        ("5 1 2 0 1 0", 1, "the proof does not end in the empty clause"),
+        ("5 1 2 0 1 0\n5 1 2 0 1 0", 1, "step 5: its ID is not larger"),
+        ("5 1 2 0 4 0", 1, "step 5: hint 4 does not exist"),
+        ("1 d 1 0\n5 1 2 0 1 0", 1, "step 5: hint 1 does not exist"),
+        ("5 1 0 1 0", 1, "step 5: [1] does not follow from its hints: no conflict after the last hint"),
+        ("5 0 1 0", 1, "step 5: [] does not follow from its hints: hint 1, [1 2], is not a unit: [1 2] is left"),
+        ("5 n 99 0 0", 1, "step 5: the circuit has no node 99"),
+        ("5 n 2 99 0", 1, "step 5: node 2 has no arc 99"),
     ]:
         write("bad", proof + "\n")
-        verify(f"proof {proof!r}", message, "verify-proof", "bad", "--cnf", "f.cnf")
-    for proof, message in [
-        ("5 r 0", "does not end in the empty clause"),
-        ("5 n 99 0 0", "line 1: no node 99"),
-        ("5 n 2 99 0", "line 1: node 2 has no arc 99"),
-        ("5 1 99 0 1 0", "line 1: no variable or node for literal 99"),
-    ]:
-        write("bad", proof + "\n")
-        verify(f"proof {proof!r}", message, "verify-proof", "bad", *with_circuit)
+        got, out, err = run(LEAN, "f.cnf", "t", "bad")
+        if got != rc or message not in out + err:
+            die(f"proof {proof!r}: the Lean checker should say '{message}', exit {got}:\n{out}{err}")
 
 
 def check_gzip():
@@ -317,9 +296,11 @@ def check_gzip():
                              ("damaged", zipped[:-8] + bytes([zipped[-8] ^ 1]) + zipped[-7:], False)]:
         with open("f.cnf.gz", "wb") as f:
             f.write(data)
-        rc, out, err = run(BDNNF, "verify-proof", "p", "--cnf", "f.cnf.gz", "--circuit", "c")
+        rc, out, err = run(BDNNF, "verify", "c", "--cnf", "f.cnf.gz")
+        if good and f"the {len(cls)} clauses" not in out:
+            die(f"{name} gzip file: bdnnf verify did not check all clauses:\n{out}{err}")
         if (rc == 0) != good:
-            die(f"{name} gzip file: bdnnf verify-proof, exit {rc}:\n{out}{err}")
+            die(f"{name} gzip file: bdnnf verify, exit {rc}:\n{out}{err}")
         rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c2", "--certify", "p2", "f.cnf.gz")
         if (rc == 0) != good:
             die(f"{name} gzip file: ganak --certify, exit {rc}:\n{out}{err}")
@@ -334,6 +315,8 @@ def check_binary():
     n, cls, want = next(c[1:] for c in CASES if c[0] == "mixed")
     write_cnf("f.cnf", n, cls)
     own_proof("binary", want)
+    if run(BDNNF, "dump", "c", "t")[0] != 0:
+        die("binary: bdnnf dump")
     with open("p", "rb") as f:
         good = f.read()
     refused = 0
@@ -341,10 +324,10 @@ def check_binary():
         for bad in (good[:i], good[:i] + bytes([good[i] ^ 0x81]) + good[i + 1:]):
             with open("bad", "wb") as f:
                 f.write(bad)
-            rc, out, err = run(BDNNF, "verify-proof", "bad", "--cnf", "f.cnf", "--circuit", "c")
-            if rc not in (0, 1) or (rc == 0) != ("s VERIFIED\n" in out) or (rc == 0 and len(bad) < len(good)):
+            rc, out, err = run(LEAN, "f.cnf", "t", "bad")
+            if rc not in (0, 1, 2) or (rc == 0 and (count(out) != want or len(bad) < len(good))):
                 die(f"binary proof damaged at byte {i}: exit {rc}:\n{out}{err}")
-            refused += rc
+            refused += rc != 0
     if refused < len(good):
         die(f"only {refused} damaged binary proofs were refused")
 
@@ -388,14 +371,14 @@ def main():
                 total["wrong projection"] = total.get("wrong projection", 0) + check_projection(n, cls)
         if MODE == "lean":
             check_long_lists()
-        if MODE == "tools":
             check_messages()
             check_binary()
+        if MODE == "tools":
             check_gzip()
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["steps"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "count": [*PROVERS, "rejected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "count": [*PROVERS, "rejected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

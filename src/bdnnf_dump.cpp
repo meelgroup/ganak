@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include <string>
 
 #include "bdnnf.hpp"
+#include "proof_read.hpp"
 
 namespace {
 
@@ -102,5 +103,20 @@ int bdnnf_dump(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   out.flush();
+  return EXIT_SUCCESS;
+}
+
+int bdnnf_dump_proof(int argc, char** argv) {
+  if (argc < 2 || argc > 3 || (argv[1][0] == '-' && argv[1][1] != 0)) {
+    std::cerr << "Usage: bdnnf dump-proof <proof> [out.txt]      (\"-\" or omitted out => stdout)\n\n"
+      "A proof as text, see spec-proof.md\n";
+    return EXIT_FAILURE;
+  }
+  try {
+    proof_to_text(argv[1], argc == 3 ? argv[2] : "-");
+  } catch (const bdnnf::Error& e) {
+    std::cerr << "bdnnf dump-proof: " << e.what() << "\n";
+    return EXIT_FAILURE;
+  }
   return EXIT_SUCCESS;
 }

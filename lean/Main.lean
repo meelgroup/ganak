@@ -95,11 +95,11 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
     match steps with
     | none => lower 0
     | some steps =>
-      let (⟨ok, _⟩, ms) ← timed (unsatIO left n F steps)
-      if ok then
+      match ← timed (unsatIO left n F steps) with
+      | (⟨none, _⟩, ms) =>
         report ms
         accept 0
-      else reject "the proof does not refute the CNF"
+      | (⟨some e, _⟩, _) => reject e
   else
     -- a circuit that is just "true" has no node
     let (nodes, root, steps) :=
@@ -116,12 +116,10 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
       | (none, _) => reject "the circuit is malformed, or has a model that the CNF does not have"
     | some steps =>
       match ← timed (checkIO left n P F nodes root steps) with
-      | (⟨some c, _⟩, ms) =>
+      | (⟨.ok c, _⟩, ms) =>
         report ms
         accept c
-      | (⟨none, _⟩, _) =>
-        if (checkReverse n P F nodes.toList root).isSome then reject "the proof is wrong or incomplete"
-        else reject "the circuit is malformed, or has a model that the CNF does not have"
+      | (⟨.error e, _⟩, _) => reject e
 
 def runCount (cnf proof : String) : IO UInt32 := do
   let start ← IO.monoMsNow

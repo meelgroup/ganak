@@ -157,7 +157,7 @@ pass without it, and has to pass them again.
 
 One checker, in Lean 4, proven correct: if it accepts a CNF, a circuit and a proof, the
 circuit is equivalent to the CNF and the printed count is right. No C++
-checker is planned: if a check is slow, the Lean code or the proof gets better. `bdnnf verify-proof` stays as a test tool only.
+checker is planned: if a check is slow, the Lean code or the proof gets better. It names the first wrong step, for debugging.
 
 - The rules and their soundness come first (the pieces compose), then the program that reads
   files, proven to accept only what the rules allow.
@@ -191,7 +191,6 @@ new bugs, these show which part broke, also when nobody runs a fuzzer. The whole
 stay under 20-30 s (now 9 s with `ctest -j8`), so: small and targeted, inputs inline or
 generated from a fixed seed, no large CNFs in the repository.
 
-- `[wip]` `RupChecker`: `tests/rup_check.cpp`; still to add: every bug the fuzzers found
 - `[done]` `LratLog`, `tests/lrat_log.cpp`: learnt clauses, level-0 units, IDs across deletion and
   compaction, branch lemmas, joins, the root
 - `[done]` cache, `tests/comp_cache.cpp`: refused entries are passed over, a second entry for the
@@ -202,10 +201,10 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
   exclusive), `descend` and its fallback, `runSteps`; `#guard`s in `lean/Certify/Test.lean`, run
   by `lake build`
+- `[done]` Lean, the first wrong step and why, for each kind of damage: `check_messages` in `tests/certify.py`
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
-- `[done]` end to end, `tests/certify.py` on 28 small CNFs: `ctest -R certify_tools` (`bdnnf verify`,
-  `verify-proof`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
+- `[done]` end to end, `tests/certify.py` on 28 small CNFs: `ctest -R certify_tools` (`bdnnf verify`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
   not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
@@ -229,8 +228,8 @@ full set was not run again at the end). Next, easiest first:
 
 From a review of the whole branch (2026-12-22):
 
-- `[todo]` `bdnnf verify-proof` and `rup_check.hpp`: Lean checks all of it. It only adds which step is wrong and
-  why, so the Lean checker should name the step first.
+- `[done]` `bdnnf verify-proof` and `rup_check.hpp` are removed: Lean checks all of it, and now also says which step
+  is wrong and why.
 - `[done]` `bdnnf trim-proof` is removed: no step of the pipeline used it, and it rarely paid.
 - `[todo]` After these two: C++ no longer has to read proofs in text form, only `dump-proof` writes it.
 - `[todo]` `set_lrat_input_ids()` in `main.cpp` parses the CNF by itself, `read_cnf()` in `cnf_strict.hpp` can do it.
@@ -247,11 +246,11 @@ Off by default; normal counting must not get slower.
 
 1. `[done]` **Baseline with one SAT call.** `bdnnf certify C --cnf F`: structure + reverse, then
    CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. CaDiCaL is not trusted: each of its proof
-   steps goes through `src/rup_check.hpp`, which steps 2 and 3 reuse. **Removed again**
+   steps went through `src/rup_check.hpp`. **Removed again**
    (2026-12-22): Ganak now proves UNSAT inputs itself, and Lean checks the rest.
 2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
    level-0 unit with the IDs of all clauses it follows from, in propagation order;
-   `bdnnf verify-proof P --cnf F` checks them, without search. `src/lrat_log.cpp`:
+   the checker needs no search. `src/lrat_log.cpp`:
    - A long clause has its ID in its header (2026-12-22), as in CaDiCaL: 8 bytes, normal counting is
      as fast as before (10 files, 3 runs each). Binary clauses, only in the watch lists, need a map.
      Without `--certify` nothing is logged.
@@ -289,12 +288,8 @@ Off by default; normal counting must not get slower.
      literal `root`, so the empty clause becomes the unit clause `root`. Hints are filtered by replaying them,
      unused clauses are dropped. With CPOG, all 15 of its paper's unweighted CNFs that compile in 12 s were accepted.
    - Their verified checkers are not used in tests (decided), the C one is enough.
-   - `[done]` **Sanity checks of what we write**, as `bdnnf verify` is for circuits: small, no Lean
-     needed, not certified. `bdnnf verify-proof P --cnf F [--circuit C]`: syntax, IDs that grow,
-     literals, nodes, arcs and hints that exist, every step follows, the empty clause is reached;
-     the first error with its line, and figures. Replaces `bdnnf lrat`.
-   - `[done]` Fuzz and unit tests for each: good files pass, each kind of damage is named
-     (`check_messages` in `tests/certify.py`).
+   - **Removed again** (2026-12-22): `bdnnf verify-proof`, a second checker in C++ that named the first wrong
+     step. The Lean checker does that now.
 5. `[wip]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
    only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.
@@ -370,8 +365,7 @@ Off by default; normal counting must not get slower.
      the above. Comes first: if the idea is wrong, it shows here.
    - `[done]` **8b. Lean, the checker.** Read `c p show` from the CNF (trusted too), drop those literals in
      the count and in the definition clauses. Unprojected stays the special case.
-   - `[done]` **8c. Baseline with a SAT call.** `verify-proof` and `trim-proof` accept
-     projected CNFs, so the checker can be tested before Ganak writes such proofs.
+   - `[done]` **8c. Baseline with a SAT call.** Tested the checker before Ganak wrote such proofs.
    - `[done]` **8d. Ganak.** `--certify` on projected CNFs: a witness leaf of the SAT oracle
      is true in `C'`, its lemma is its definition. When the oracle finds UNSAT, the learnt clause
      says why, and the search backjumps on it as in the rest of a certified run. No branching on opt-indep

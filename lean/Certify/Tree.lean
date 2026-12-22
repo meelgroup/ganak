@@ -5,7 +5,9 @@ import Certify.Symmetry
 import Certify.Weaken
 import Certify.Define
 import Certify.Sweep
+import Certify.Bulk
 import Certify.Pigeon
+import Certify.Units
 
 /-! The tree of rules of a count proof, with lemmas. -/
 
@@ -19,6 +21,8 @@ inductive Rule where
   | orOf (x i : Nat) (is : List Nat)
   /-- See `Pigeon.lean`. -/
   | pigeons (ps : List Pigeon)
+  /-- See `Units.lean`. -/
+  | units
 
 def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
   | .unused xs => Define.removeVars xs
@@ -26,6 +30,7 @@ def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
   | .replace out help cons => Define.replace out help cons
   | .orOf x i is => Define.substOr x i is
   | .pigeons ps => Pigeon.run ps
+  | .units => Units.run
 
 theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run V R = some (V', R') → Fresh V → Over V R →
     Define.Keeps V R V' R'
@@ -34,6 +39,7 @@ theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run 
   | .replace .., h, hf, ho => Define.replace_ok h hf ho
   | .orOf .., h, hf, ho => Define.substOr_ok h hf ho
   | .pigeons _, h, hf, ho => Pigeon.run_ok h hf ho
+  | .units, h, hf, ho => Units.run_ok h hf ho
 
 /-- How the count follows from those of smaller problems. -/
 inductive Tree where
@@ -62,6 +68,8 @@ inductive Tree where
   | tables (e : Elim)
   /-- Counts by layers of states. -/
   | sweep (s : Sweep)
+  /-- Tries all values of some variables, many at a time. -/
+  | bulk (b : Bulk)
   /-- Forms of which exactly one is true, by constraint `i`, and that symmetries take to each other. -/
   | orbit (o : Orbit) (i : Nat) (t : Tree)
   /-- At most one is true; `rest` counts that none is. -/
@@ -124,6 +132,7 @@ def Tree.run (E : Array Lemma) :
     | none => none
   | .tables e, _, V, R => e.run V R
   | .sweep s, _, V, R => s.run V R
+  | .bulk b, _, V, R => b.run V R
   | .orbit o i t, _, V, R => o.run i V R (t.run E 0 V)
   | .orbitRest o t rest, _, V, R => o.runRest V R (t.run E 0 V) (rest.run E 0 V)
   | .binom o subs, _, V, R => o.run V R fun k => subs.run E k V
@@ -331,6 +340,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
     · cases h
   | .tables e, _, V, R, k, h, hf, ho, σ => Elim.sound e V R k h hf ho σ
   | .sweep s, _, V, R, k, h, hf, ho, σ => Sweep.sound s V R k h hf ho σ
+  | .bulk b, _, V, R, k, h, hf, ho, σ => Bulk.sound b V R k h hf ho σ
   | .orbit o i t, _, V, R, k, h, hf, ho, σ =>
     Orbit.run_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
   | .orbitRest o t rest, _, V, R, k, h, hf, ho, σ =>
@@ -413,6 +423,9 @@ private def ors : List Con := [[⟨[1], false⟩, ⟨[2], false⟩], [⟨[3], fa
 #guard tree (.sweep ⟨[1, 2, 3]⟩) [1, 2, 3, 4] ors = none
 #guard tree (.step (.unused [3]) (.elims [(1, 0)] .done)) [1, 2, 3] ([⟨[1], false⟩] :: xor3) = some 2
 #guard tree (.step (.unused [3]) .done) [1, 2, 3] ([⟨[3], false⟩] :: xor3) = none
+#guard tree (.step .units .done) [1, 2, 3, 4] [[⟨[1, 2], false⟩], [⟨[1], true⟩]] = some 4
+#guard tree (.step .units .done) [1, 2, 3, 4] ([⟨[1], true⟩] :: xor3) = none
+#guard tree (.step .units .zero) [1, 2] [[⟨[1, 2], false⟩], [⟨[1], true⟩], [⟨[2], true⟩]] = some 0
 
 private def three : Orbit := ⟨[[(1, 2, false), (2, 1, false)], [(2, 3, false), (3, 2, false)]], ⟨[1], false⟩,
   [⟨⟨[2], false⟩, 0, 0, [1]⟩, ⟨⟨[3], false⟩, 0, 1, [3, 2]⟩]⟩

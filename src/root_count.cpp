@@ -3,7 +3,10 @@
 #include "grouped_sweep.hpp"
 #include "placement_count.hpp"
 #include "selector_sweep.hpp"
+#include "circuit/circuit_proof.hpp"
+#include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
+#include "count_proof/search.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
 #include "labels/decode.hpp"
@@ -318,8 +321,11 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
     };
     std::vector<Prover> provers = {
         {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
+        {"circuit", circuit::prove_circuit, options.limits.circuit},
         {"parity", circuit::prove_affine, options.limits.circuit},
+        {"circuit inputs", circuit::prove_forward, options.limits.circuit},
         {"relations", relations::prove_relations, options.limits.relations},
+        {"search", count_proof::prove_search, options.limits.elimination},
     };
     // Each in turn with a small allowance first: which one is fast is not known before.
     for (const uint64_t allowance : {uint64_t(10'000'000), uint64_t(200'000'000), uint64_t(3'000'000'000)}) {

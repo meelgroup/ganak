@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <map>
 #include <numeric>
 #include <unordered_map>
@@ -527,6 +528,7 @@ void add_by_counting(Problem &p, std::string &out, Budget &budget) {
         std::sort(c.begin(), c.end());
         if (!seen.emplace(c, i).second) continue;
         std::vector<int> cells = cells_of(c);
+        assert(!cells.empty());
         if (cells.front() == cells.back() && c.size() == block_size[cells[0]]) filled[cells[0]] = 1;
         if (std::adjacent_find(cells.begin(), cells.end()) == cells.end()) groups[std::move(cells)].push_back(i);
     }

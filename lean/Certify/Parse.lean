@@ -95,16 +95,16 @@ def magic : ByteArray := "GNKPROOF".toUTF8
 def isProof (b : ByteArray) : Bool := (b.extract 0 8).data == magic.data
 
 /-- The number at `i`, and where the next one starts. At most 10 bytes. -/
-def varint (b : ByteArray) : (fuel i shift acc : Nat) → Parse (Nat × Nat)
+def varint (b : ByteArray) : (fuel i unit acc : Nat) → Parse (Nat × Nat)
   | 0, _, _, _ => .error "number too large"
-  | f + 1, i, shift, acc =>
+  | f + 1, i, unit, acc =>
     if i < b.size then
       let x := (b.get! i).toNat
-      let acc := acc + (x &&& 127) <<< shift
-      if x < 128 then .ok (acc, i + 1) else varint b f (i + 1) (shift + 7) acc
+      let acc := acc + (x % 128) * unit
+      if x < 128 then .ok (acc, i + 1) else varint b f (i + 1) (unit * 128) acc
     else .error "the file ends too early"
 
-def number (b : ByteArray) (i : Nat) : Parse (Nat × Nat) := varint b 10 i 0 0
+def number (b : ByteArray) (i : Nat) : Parse (Nat × Nat) := varint b 10 i 1 0
 
 /-- `d` is a zigzag-coded difference to the last node mentioned. -/
 def nextNode (last d : Nat) : Parse Nat := do
@@ -123,49 +123,92 @@ def idList (b : ByteArray) (now i : Nat) : Parse (List Nat × Nat) := do
     ids := ids.push (if h % 2 = 1 then h / 2 else now - h / 2)
   return (ids.toList, i)
 
-/-- The proof, `spec-proof.md`. Nothing has to be trusted here: a proof
-that is read wrongly can only be rejected. -/
-def parseProof (b : ByteArray) : Parse (List Step) := do
+/-- Where the reader is in a proof: the next byte, the last ID and the last node mentioned. -/
+structure At where
+  i : Nat
+  last : Nat
+  node : Nat := 0
+
+/-- Reads one step of a proof, `spec-proof.md`, for a CNF with `n` variables. Nothing has to be trusted here:
+a proof that is read wrongly can only be rejected. -/
+def readStep (b : ByteArray) (n : Nat) (a : At) : Parse (Step × At) := do
+  let (x, start) ← number b a.i
+  let rest := x / 4
+  let id := a.last + 1
+  match x % 4 with
+  | 0 =>
+    let mut i := start
+    let mut node := a.node
+    let mut c : Array Lit := #[]
+    for _ in [0:rest] do
+      let (l, j) ← number b i
+      i := j
+      let mut v := l / 4
+      if l % 2 = 1 then
+        node ← nextNode node v
+        v := n + node - 1
+      c := c.push ⟨v, l / 2 % 2 = 0⟩
+    let (hints, j) ← idList b id i
+    return (.add id c.toList hints, ⟨j, id, node⟩)
+  | 1 =>
+    let node ← nextNode a.node rest
+    let (arc, i) ← number b start
+    return (.define id (node - 2) arc, ⟨i, id, node⟩)
+  | 2 => return (.notRoot id, { a with i := start, last := id })
+  | _ =>
+    let (ids, i) ← idList b id start
+    return (.delete ids, { a with i })
+
+/-- A proof that was read once, without keeping its steps. -/
+structure Proof where
+  file : ByteArray
+  vars : Nat
+  start : At
+  /-- For each clause the last step that uses it. -/
+  lastUse : Array Nat
+  steps : Nat := 0
+  adds : Nat := 0
+  hints : Nat := 0
+  defs : Nat := 0
+  dels : Nat := 0
+
+def openProof (b : ByteArray) : Parse Proof := do
   if !isProof b then .error "not a proof for a circuit"
   let (n, i) ← number b 8
   let (m, i) ← number b i
-  let mut i := i
-  let mut last := m
-  let mut node := 0
-  let mut steps : Array Step := #[]
-  while i < b.size do
-    let (x, j) ← number b i
-    i := j
-    let rest := x / 4
-    match x % 4 with
-    | 0 =>
-      last := last + 1
-      let mut c : Array Lit := #[]
-      for _ in [0:rest] do
-        let (l, j) ← number b i
-        i := j
-        let mut v := l / 4
-        if l % 2 = 1 then
-          node ← nextNode node v
-          v := n + node - 1
-        c := c.push ⟨v, l / 2 % 2 = 0⟩
-      let (hints, j) ← idList b last i
-      i := j
-      steps := steps.push (.add last c.toList hints)
-    | 1 =>
-      last := last + 1
-      node ← nextNode node rest
-      let (arc, j) ← number b i
-      i := j
-      steps := steps.push (.define last (node - 2) arc)
-    | 2 =>
-      last := last + 1
-      steps := steps.push (.notRoot last)
-    | _ =>
-      let (ids, j) ← idList b (last + 1) i
-      i := j
-      steps := steps.push (.delete ids)
-  return steps.toList
+  let start : At := { i, last := m }
+  let mut a := start
+  -- a wrong number of clauses must not cost memory
+  let mut use := mkArray (min m b.size + 1) 0
+  let mut p : Proof := { file := b, vars := n, start, lastUse := #[] }
+  while a.i < b.size do
+    let (s, a') ← readStep b n a
+    a := a'
+    if s matches .delete _ then pure () else use := use.push 0
+    p := { p with steps := p.steps + 1 }
+    match s with
+    | .add id _ hs =>
+      for h in hs do use := use.setD h id
+      p := { p with adds := p.adds + 1, hints := p.hints + hs.length }
+    | .define .. => p := { p with defs := p.defs + 1 }
+    | .notRoot _ => pure ()
+    | .delete ids => p := { p with dels := p.dels + ids.length }
+  return { p with lastUse := use }
+
+/-- The next steps, at most `k`, and after each the deletion of the clauses that no later step uses. -/
+def Proof.next (p : Proof) (k : Nat) (a : At) : Parse (List Step × At) := do
+  let mut a := a
+  let mut out : Array Step := #[]
+  for _ in [0:k] do
+    if a.i ≥ p.file.size then break
+    let (s, a') ← readStep p.file p.vars a
+    a := a'
+    out := out.push s
+    let hints := match s with | .add _ _ hs => hs | _ => []
+    -- the clause itself: used by none
+    let old := (a.last :: hints).filter fun h => h < p.lastUse.size && p.lastUse.getD h 0 = (if h = a.last then 0 else a.last)
+    if !old.isEmpty && !(s matches .delete _) then out := out.push (.delete old)
+  return (out.toList, a)
 
 /-! ### The circuit, `spec-bdnnf.md`. As with the proof, nothing has to be trusted here. -/
 

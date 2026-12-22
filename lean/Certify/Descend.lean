@@ -80,7 +80,7 @@ theorem gather_below {P infos} : ∀ {a : Arc} {vs : List (List Nat)} {c : Nat} 
     split at e
     · rename_i hx
       cases List.mem_cons.mp h with
-      | inl h => subst h; exact lt_of_get hx
+      | inl h => subst h; obtain ⟨_, hs, _⟩ := Option.map_eq_some'.mp hx; exact lt_of_get hs
       | inr h => exact gather_below e j h
     · cases e
 
@@ -106,7 +106,7 @@ theorem checkNode_below {P infos} : ∀ {n : Node} {p : Info}, checkNode P infos
       | inr h => exact checkNode_below hn d h
     · cases e
 
-theorem checkNodes_below {P} : ∀ {ns : List Node} {infos r : Array Info}, checkNodes P ns infos = some r →
+theorem checkNodes_below {P} : ∀ {ns : List Node} {infos r : Array Stored}, checkNodes P ns infos = some r →
     ∀ i nd, ns[i]? = some nd → Below (infos.size + i) nd
   | [], _, _, _, i, nd, h => by simp at h
   | n :: ns, infos, r, e, i, nd, h => by
@@ -151,16 +151,15 @@ structure Work where
   /-- For a variable, 1 + the last seen child that has it. Only a hint. -/
   owner : Array Nat
 
-def setOwner (j : Nat) : List Nat → Array Nat → Array Nat
-  | [], o => o
-  | v :: vs, o => setOwner j vs (if h : v < o.size then o.set ⟨v, h⟩ (j + 1) else o)
+def setOwner (j : Nat) (vs : Packed) (o : Array Nat) : Array Nat :=
+  vs.each (fun o v => if h : v < o.size then o.set ⟨v, h⟩ (j + 1) else o) o
 
-def markArc (infos : Array Info) : Arc → Work → Work
+def markArc (infos : Array Stored) : Arc → Work → Work
   | [], w => w
   | .lit l :: a, ⟨c, l', k, o⟩ => markArc infos a ⟨c, l'.set l.code, k, o⟩
   | .free _ :: a, w => markArc infos a w
   | .node j :: a, ⟨c, l', k, o⟩ =>
-    markArc infos a ⟨c, l', k.set j, match infos[j]? with | some p => setOwner j p.1 o | none => o⟩
+    markArc infos a ⟨c, l', k.set j, match infos[j]? with | some p => setOwner j p.vars o | none => o⟩
 
 def pick (w : Work) : Clause → Option Nat
   | [] => none
@@ -183,7 +182,7 @@ def route (F : Array Clause) (i : Nat) (w : Work) : List Nat → Todo → Option
             if w.kids.has j && decide (j < i) then route F i w xs (t.set ⟨j, h⟩ (x :: t[j])) else none
           else none
 
-def routeArcs (F : Array Clause) (infos : Array Info) (i : Nat) (xs : List Nat) :
+def routeArcs (F : Array Clause) (infos : Array Stored) (i : Nat) (xs : List Nat) :
     Node → Work → Todo → Option (Todo × Work)
   | [], w, t => some (t, w)
   | a :: n, ⟨c, l, k, o⟩, t =>
@@ -192,7 +191,7 @@ def routeArcs (F : Array Clause) (infos : Array Info) (i : Nat) (xs : List Nat) 
     | none => none
     | some t => routeArcs F infos i xs n w t
 
-def descend (F : Array Clause) (infos : Array Info) (nodes : Array Node) : Nat → Todo → Work → Bool
+def descend (F : Array Clause) (infos : Array Stored) (nodes : Array Node) : Nat → Todo → Work → Bool
   | 0, _, _ => true
   | i + 1, t, ⟨c, l, k, o⟩ =>
     if h : i < t.size then
@@ -342,7 +341,7 @@ theorem routeArcs_ok {F infos i xs} : ∀ {n : Node} {w w' : Work} {t t' : Todo}
       | inl e => rw [e]; exact (r1 x hx).mono g2
       | inr hb => exact r2 b hb x hx
 
-theorem descend_ok {F : Array Clause} {infos : Array Info} {nodes : Array Node} {S : Sem} {σ : Assign}
+theorem descend_ok {F : Array Clause} {infos : Array Stored} {nodes : Array Node} {S : Sem} {σ : Assign}
     (hs : ∀ i nd, nodes[i]? = some nd → S i σ = Node.eval S σ nd) :
     ∀ {i : Nat} {t : Todo} {w : Work}, descend F infos nodes i t w = true →
       ∀ j, j < i → ∀ x, InTodo t j x → S j σ = true → ∀ c, F[x]? = some c → Clause.eval c σ = true

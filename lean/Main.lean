@@ -90,13 +90,8 @@ def timed {α} (x : IO α) : IO (α × Nat) := do
 def rate (k : Nat) (what : String) (ms : Nat) : String :=
   s!"{k} {what}" ++ if ms < 100 then "" else s!" ({k * 1000 / ms}/s)"
 
-def stepStats (steps : List Step) (ms : Nat) : IO Unit := do
-  let (adds, hints, defs, dels) := steps.foldl (init := (0, 0, 0, 0)) fun (a, h, f, d) => fun
-    | .add _ _ hs => (a + 1, h + hs.length, f, d)
-    | .define .. => (a, h, f + 1, d)
-    | .notRoot _ => (a, h, f, d)
-    | .delete ids => (a, h, f, d + ids.length)
-  say s!"checked {rate steps.length "steps" ms}: {rate adds "derived clauses" ms}, {rate hints "hints" ms}, {defs} definition clauses, {dels} deletions"
+def stepStats (p : Proof) (ms : Nat) : IO Unit :=
+  say s!"checked {rate p.steps "steps" ms}: {rate p.adds "derived clauses" ms}, {rate p.hints "hints" ms}, {p.defs} definition clauses, {p.dels} deletions"
 
 def usage : String := "Usage: certify [--verb 0] <cnf> <circuit> <proof>    proves the exact count
        certify [--verb 0] <cnf> <circuit>            only a lower bound
@@ -116,42 +111,45 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let (n, F, shown) := (inp.vars, inp.cnf, inp.shown)
   let P := inProj shown
   let (nodes, root) ← orDie circ (parseCircuit (← readBytes circ "a circuit"))
-  let steps ← match proof with
+  let proof ← match proof with
     | none => pure none
-    | some p => some <$> orDie p (parseProof (← readBytes p "a proof for a circuit"))
+    | some p => some <$> orDie p (openProof (← readBytes p "a proof for a circuit"))
   let readMs := (← IO.monoMsNow) - start
   state.set "circuit against the CNF"
-  let total := (steps.map List.length).getD 0
-  let left := fun k => state.set s!"steps {total - k}/{total}"
+  let source := fun (p : Proof) => show Source from
+    { At := At × Nat, start := (p.start, 0), next := fun (a, k) => do
+        state.set s!"steps {k}/{p.steps}"
+        let size := 4096
+        match p.next size a with
+        | .ok (ss, a) => return (ss, a, k + size)
+        | .error e => throw (IO.userError e) }
   let report := fun (ms : Nat) => do
     say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
-    if let some steps := steps then stepStats steps ms
+    if let some p := proof then stepStats p ms
     say s!"time: reading {secs readMs}, checking {secs ms}"
   if root = 0 then
-    match steps with
+    match proof with
     | none => lower 0
-    | some steps =>
-      match ← timed (unsatIO left n F steps) with
+    | some p =>
+      match ← timed (unsatIO n F (source p)) with
       | (⟨none, _⟩, ms) =>
         report ms
         accept 0
       | (⟨some e, _⟩, _) => reject e
   else
-    -- a circuit that is just "true" has no node
-    let (nodes, root, steps) :=
-      if root = 1 then
-        let m := F.length
-        (#[[[]]], 0, steps.map fun _ => [.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]])
-      else (nodes, root - 2, steps)
-    match steps with
+    -- a circuit that is just "true" has no node, and its proof no steps
+    let m := F.length
+    let always : Source := ⟨Unit, (), fun _ => return ([.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]], ())⟩
+    let (nodes, root, source) := if root = 1 then (#[[[]]], 0, fun _ => always) else (nodes, root - 2, source)
+    match proof with
     | none =>
       match ← timed (IO.lazyPure fun _ => checkReverse n P F nodes.toList root) with
       | (some c, ms) =>
         report ms
         lower c
       | (none, _) => reject (whyNotReverse n P F nodes root)
-    | some steps =>
-      match ← timed (checkIO left n P F nodes root steps) with
+    | some p =>
+      match ← timed (checkIO n P F nodes root (source p)) with
       | (⟨.ok c, _⟩, ms) =>
         report ms
         accept c

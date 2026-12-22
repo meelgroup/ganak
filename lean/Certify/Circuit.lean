@@ -6,6 +6,7 @@ exclude each other, and the proof that its models can then be counted node by no
 -/
 import Certify.Count
 import Certify.Marks
+import Certify.Packed
 
 namespace Certify
 
@@ -40,6 +41,16 @@ def dropNode (P : Nat → Bool) (n : Node) : Node := n.map (dropArc P)
 
 /-- The variables below a node, ascending, and its count over those in `P`. -/
 abbrev Info := List Nat × Nat
+
+/-- An `Info` as it is kept for each node. -/
+structure Stored where
+  vars : Packed
+  count : Nat
+
+def Stored.info (s : Stored) : Info := (s.vars.list, s.count)
+def Info.store (p : Info) : Stored := ⟨pack p.1, p.2⟩
+theorem Info.store_info (p : Info) : (Info.store p).info = p := by
+  simp only [Stored.info, Info.store, pack_list]
 
 def merge : List Nat → List Nat → List Nat
   | [], w => w
@@ -89,13 +100,13 @@ def joinVars (P : Nat → Bool) (v w : List Nat) : Option (List Nat) :=
   else if v.filter P = w.filter P then some (merge v ((minus [] w v).filter (!P ·)))
   else none
 
-def checkItem (P : Nat → Bool) (infos : Array Info) : Item → Option Info
+def checkItem (P : Nat → Bool) (infos : Array Stored) : Item → Option Info
   | .lit l => some ([l.var], 1)
   | .free v => some ([v], if P v then 2 else 1)
-  | .node i => infos[i]?
+  | .node i => infos[i]?.map Stored.info
 
 /-- The variables of the items, one list each, and the product of their counts. -/
-def gather (P : Nat → Bool) (infos : Array Info) : Arc → List (List Nat) → Nat → Option (List (List Nat) × Nat)
+def gather (P : Nat → Bool) (infos : Array Stored) : Arc → List (List Nat) → Nat → Option (List (List Nat) × Nat)
   | [], vs, c => some (vs, c)
   | x :: a, vs, c =>
     match checkItem P infos x with
@@ -112,7 +123,7 @@ def mergeAll : Nat → List (List Nat) → List Nat
   | 0, vs => vs.join
   | k + 1, vs => mergeAll k (pairs vs)
 
-def checkArc (P : Nat → Bool) (infos : Array Info) (a : Arc) : Option Info :=
+def checkArc (P : Nat → Bool) (infos : Array Stored) (a : Arc) : Option Info :=
   match gather P infos a [] 1 with
   | none => none
   | some (vs, c) =>
@@ -126,7 +137,7 @@ def exclusive (P : Nat → Bool) (a b : Arc) : Bool :=
     | .lit l => P l.var && b.contains (.lit l.neg)
     | _ => false
 
-def checkNode (P : Nat → Bool) (infos : Array Info) : Node → Option Info
+def checkNode (P : Nat → Bool) (infos : Array Stored) : Node → Option Info
   | [] => none
   | [a] => checkArc P infos a
   | a :: b :: n =>
@@ -137,11 +148,11 @@ def checkNode (P : Nat → Bool) (infos : Array Info) : Node → Option Info
       | none => none
     | _, _ => none
 
-def checkNodes (P : Nat → Bool) : List Node → Array Info → Option (Array Info)
+def checkNodes (P : Nat → Bool) : List Node → Array Stored → Option (Array Stored)
   | [], infos => some infos
   | n :: ns, infos =>
     match checkNode P infos n with
-    | some p => checkNodes P ns (infos.push p)
+    | some p => checkNodes P ns (infos.push (Info.store p))
     | none => none
 
 theorem merge_perm (v w : List Nat) : Perm (v ++ w) (merge v w) := by
@@ -317,8 +328,8 @@ theorem joinVars_ok {P : Nat → Bool} {v w u : List Nat} (h : joinVars P v w = 
     · cases h
 
 /-- `S` is what the nodes compute, `T` the same for the circuit without projected-out literals. -/
-def InfosOk (P : Nat → Bool) (S T : Sem) (infos : Array Info) : Prop :=
-  ∀ i p, infos[i]? = some p → Projects P (S i) (T i) p.1 p.2
+def InfosOk (P : Nat → Bool) (S T : Sem) (infos : Array Stored) : Prop :=
+  ∀ i s, infos[i]? = some s → Projects P (S i) (T i) s.info.1 s.info.2
 
 theorem checkItem_ok {P S T infos} (h : InfosOk P S T infos) {x : Item} {p : Info}
     (e : checkItem P infos x = some p) :
@@ -330,7 +341,7 @@ theorem checkItem_ok {P S T infos} (h : InfosOk P S T infos) {x : Item} {p : Inf
       funext σ; cases hp : P l.var <;> simp [dropItem, hp, Item.eval]
     rw [this]; exact Projects.lit l
   | free v => cases e; exact Projects.free v
-  | node i => exact h i p e
+  | node i => obtain ⟨s, hs, rfl⟩ := Option.map_eq_some'.mp e; exact h i s hs
 
 theorem Distinct.right {v w : List Nat} (h : Distinct (v ++ w)) : Distinct w := by
   induction v with
@@ -457,7 +468,7 @@ def semFrom : List Node → Nat → Sem → Sem
 /-- What the circuit's nodes compute, given in an order with children first. -/
 def sem (ns : List Node) : Sem := semFrom ns 0 fun _ _ => false
 
-theorem checkNodes_ok {P} : ∀ {ns : List Node} {S T : Sem} {infos r : Array Info}, InfosOk P S T infos →
+theorem checkNodes_ok {P} : ∀ {ns : List Node} {S T : Sem} {infos r : Array Stored}, InfosOk P S T infos →
     checkNodes P ns infos = some r →
       InfosOk P (semFrom ns infos.size S) (semFrom (ns.map (dropNode P)) infos.size T) r
   | [], _, _, _, _, h, e => by cases e; exact h
@@ -473,7 +484,7 @@ theorem checkNodes_ok {P} : ∀ {ns : List Node} {S T : Sem} {infos r : Array In
         by_cases hi : i = infos.size
         · rw [if_pos hi] at hq
           cases hq
-          simp only [Sem.set, if_pos hi]
+          simp only [Sem.set, if_pos hi, Info.store_info]
           exact checkNode_ok h hp
         · rw [if_neg hi] at hq
           simp only [Sem.set, if_neg hi]

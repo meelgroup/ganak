@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <numeric>
 
 namespace GanakInt::relations {
@@ -202,6 +203,7 @@ struct Names {
         for (int v : from)
             for (int z : near[v]) hit[z] = -1;
         auto sorted = found;
+        assert(!sorted.empty());
         std::sort(sorted.begin(), sorted.end());
         if (sorted.front() < 0 || std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
             return false;

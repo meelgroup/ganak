@@ -319,8 +319,9 @@ Off by default; normal counting must not get slower.
      micro-optimizing, features first. Later, if needed:
      - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply.
        SCPOG's C checker goes from the clause up instead (`rup_run_input`)
-     - `[todo]` stream the proof and free clauses: about 4 GB of the 9
-     - `[todo]` variable sets as bit masks instead of lists: memory, hardly time
+     - `[done]` memory, 9.2 GB to 3.2 GB in the same time. The proof is read twice: first for the last use of each
+       clause, then a few steps at a time, with deletions added after the last uses. The variable list of a node
+       is kept as bytes (`Packed.lean`). Of the rest, 1.5 GB are the clauses waiting at the nodes
 6. `[done]` **In-search counters.** `--frontierstates` and `--groupedsweep`; `--buddy` is left
    out (decided), it is off by default.
    - `[done]` `--compilestates N`: `--compile`, also with `--certify`, builds small components
@@ -507,7 +508,7 @@ Off by default; normal counting must not get slower.
 - `[wip]` Speed of the Lean checker. Done: constant-time sets (`Marks.lean`), a merge sort for
   the variables, and one pass from the root for the reverse direction (`Descend.lean`) in place
   of one per clause. MC2023 track1_146 (86k clauses, 51 MB circuit as text): 9 s, was over 30 s.
-  Next: reading the files. 4.7M steps (track1_092, 430 MB) take 74 s and 10 GB.
+  4.7M steps (track1_092) take 76 s and 3.2 GB.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

@@ -62,72 +62,96 @@ def someSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : Nat → List 
       | some db => someSteps n nodes root k ss db m
   | k + 1, .delete ids :: ss, db, m => someSteps n nodes root k ss (remove db ids) m
 
-def finish (n : Nat) (nodes : Array Node) (root : Option Nat) : Sum (Option String) Rest → Bool
-  | .inl e => e.isNone
-  | .inr (ss, db, m) => runSteps n nodes root ss db m
+/-- If the steps so far are fine and the rest, `t`, is, then all are. -/
+def Fine (n : Nat) (nodes : Array Node) (root : Option Nat) (t : List Step) : Sum (Option String) Rest → Prop
+  | .inl e => e = none
+  | .inr (ss, db, m) => runSteps n nodes root (ss ++ t) db m = true
 
-theorem someSteps_eq {n : Nat} {nodes : Array Node} {root : Option Nat} : ∀ (k : Nat) (ss : List Step) (db : Db) (m : Marks),
-    finish n nodes root (someSteps n nodes root k ss db m) = runSteps n nodes root ss db m
-  | 0, _, _, _ => rfl
-  | _ + 1, [], _, _ => rfl
-  | k + 1, .add id c hints :: ss, db, m => by
-    unfold someSteps runSteps
-    cases lookup db hints with
-    | none => rfl
+theorem someSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {t : List Step} :
+    ∀ (k : Nat) (ss : List Step) (db : Db) (m : Marks), Fine n nodes root t (someSteps n nodes root k ss db m) →
+      runSteps n nodes root (ss ++ t) db m = true
+  | 0, _, _, _, h => h
+  | _ + 1, [], _, _, h => by cases h
+  | k + 1, .add id c hints :: ss, db, m, h => by
+    unfold someSteps at h
+    rw [List.cons_append]
+    unfold runSteps
+    cases hl : lookup db hints with
+    | none => rw [hl] at h; cases h
     | some cs =>
-      dsimp only
-      cases rup (assume m.clear c) cs with
-      | mk ok m' => cases ok with
-        | false => rfl
+      rw [hl] at h
+      dsimp only at h ⊢
+      cases hr : rup (assume m.clear c) cs with
+      | mk ok m' =>
+        rw [hr] at h
+        cases ok with
+        | false => cases h
         | true =>
-          dsimp only
-          cases List.isEmpty c with
+          dsimp only at h ⊢
+          cases hc : List.isEmpty c with
           | true => rfl
           | false =>
-            simp only [Bool.false_or, if_neg Bool.false_ne_true]
-            cases insert db id c with
-            | none => rfl
-            | some db => exact someSteps_eq k _ _ _
-  | k + 1, .define id i j :: ss, db, m => by
-    unfold someSteps runSteps
-    cases nodes[i]? with
-    | none => rfl
+            simp only [hc, Bool.false_or, if_neg Bool.false_ne_true] at h ⊢
+            cases hi : insert db id c with
+            | none => rw [hi] at h; cases h
+            | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
+  | k + 1, .define id i j :: ss, db, m, h => by
+    unfold someSteps at h
+    rw [List.cons_append]
+    unfold runSteps
+    cases hn : nodes[i]? with
+    | none => rw [hn] at h; cases h
     | some nd =>
-      dsimp only
-      cases nd[j]? with
-      | none => rfl
+      rw [hn] at h
+      dsimp only at h ⊢
+      cases ha : nd[j]? with
+      | none => rw [ha] at h; cases h
       | some a =>
-        dsimp only
-        cases a.all (itemInRange n) with
-        | false => rfl
+        rw [ha] at h
+        dsimp only at h ⊢
+        cases hr : a.all (itemInRange n) with
+        | false => simp only [hr] at h; cases h
         | true =>
-          simp only [Bool.true_and, if_true]
-          cases insert db id (⟨n + 1 + i, true⟩ :: a.filterMap (negItem n)) with
-          | none => rfl
-          | some db => exact someSteps_eq k _ _ _
-  | k + 1, .notRoot id :: ss, db, m => by
-    unfold someSteps runSteps
+          simp only [hr, Bool.true_and, if_true] at h ⊢
+          cases hi : insert db id (⟨n + 1 + i, true⟩ :: a.filterMap (negItem n)) with
+          | none => rw [hi] at h; cases h
+          | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
+  | k + 1, .notRoot id :: ss, db, m, h => by
+    unfold someSteps at h
+    rw [List.cons_append]
+    unfold runSteps
     cases root with
-    | none => rfl
+    | none => cases h
     | some r =>
-      dsimp only
-      cases insert db id [⟨n + 1 + r, false⟩] with
-      | none => rfl
-      | some db => exact someSteps_eq k _ _ _
-  | k + 1, .delete ids :: ss, db, m => by
-    unfold someSteps runSteps
-    exact someSteps_eq k _ _ _
+      dsimp only at h ⊢
+      cases hi : insert db id [⟨n + 1 + r, false⟩] with
+      | none => rw [hi] at h; cases h
+      | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
+  | k + 1, .delete ids :: ss, db, m, h => by
+    unfold someSteps at h
+    rw [List.cons_append]
+    unfold runSteps
+    exact someSteps_ok k _ _ _ h
 
-/-- What is wrong, `none` if nothing. Tells `left` how many steps are left. -/
-partial def stepsIO (n : Nat) (nodes : Array Node) (root : Option Nat) (left : Nat → IO Unit) (total : Nat)
-    (ss : List Step) (db : Db) (m : Marks) : IO { e : Option String // e.isNone = runSteps n nodes root ss db m } := do
-  let size := 4096
-  match h : someSteps n nodes root size ss db m with
-  | .inl b => return ⟨b, by rw [← someSteps_eq size, h]; rfl⟩
-  | .inr (ss', db', m') =>
-    left (total - size)
-    let ⟨b, e⟩ ← stepsIO n nodes root left (total - size) ss' db' m'
-    return ⟨b, by rw [e, ← someSteps_eq size ss, h]; rfl⟩
+/-- Where the steps of a proof come from, a few at a time, so that they need not be in memory all at once. -/
+structure Source where
+  At : Type
+  start : At
+  /-- No steps: the end. -/
+  next : At → IO (List Step × At)
+
+/-- What is wrong, `none` if nothing: then the steps that were read are a refutation. -/
+partial def stepsIO (n : Nat) (nodes : Array Node) (root : Option Nat) (src : Source) (a : src.At) (db : Db) (m : Marks) :
+    IO { e : Option String // e = none → ∃ ss, runSteps n nodes root ss db m = true } := do
+  let (ss, a) ← src.next a
+  if ss.isEmpty then return ⟨some "the proof does not end in the empty clause", fun h => nomatch h⟩
+  match h : someSteps n nodes root ss.length ss db m with
+  | .inl e => return ⟨e, fun he => ⟨ss ++ [], someSteps_ok _ ss db m (by rw [h]; exact he)⟩⟩
+  | .inr (rest, db', m') =>
+    let ⟨e, he⟩ ← stepsIO n nodes root src a db' m'
+    match rest, h with
+    | [], h => return ⟨e, fun h0 => let ⟨t, ht⟩ := he h0; ⟨ss ++ t, someSteps_ok _ ss db m (by rw [h]; exact ht)⟩⟩
+    | _ :: _, _ => return ⟨some "internal error", fun h => nomatch h⟩ -- cannot happen, all steps were done
 
 def lemmasIO (tell : Nat → IO Unit) : (ss : List Stated) → (E : Array Lemma) → IO { r : Option (Array Lemma) // r = addLemmas ss E }
   | [], E => return ⟨some E, rfl⟩
@@ -150,23 +174,29 @@ def countIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (p : CountProof) : IO {
     IO.lazyPure fun _ => ⟨E.bind fun E => p.tree.run E 0 (upTo n) R, by
       rw [checkCount, h, e]; show _ = runProof _ _ _ _; unfold runProof; cases addLemmas p.lemmas #[] <;> rfl⟩
 
-def checkIO (left : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat)
-    (proof : List Step) : IO { r : Except String Nat // r.toOption = check n P F nodes root proof } := do
+/-- The number of models of the CNF, projected to `P`, or what is wrong. -/
+def checkIO (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source) :
+    IO { r : Except String Nat // ∀ c, r = .ok c → projCount n P F = c } := do
   match h : checkReverse n P F nodes.data root with
-  | none => return ⟨.error (whyNotReverse n P F nodes root), by rw [check, h]; rfl⟩
+  | none => return ⟨.error (whyNotReverse n P F nodes root), fun _ e => nomatch e⟩
   | some c =>
     match hF : inRange n F with
-    | false => return ⟨.error "the CNF has a variable that is out of range", by rw [check, h, hF]; rfl⟩
+    | false => return ⟨.error "the CNF has a variable that is out of range", fun _ e => nomatch e⟩
     | true =>
-      let ⟨e, he⟩ ← stepsIO n (ofList (nodes.data.map (dropNode P))) (some root) left proof.length proof (inputs F)
+      let ⟨e, he⟩ ← stepsIO n (ofList (nodes.data.map (dropNode P))) (some root) src src.start (inputs F)
         (Marks.empty (2 * (n + nodes.size) + 4))
       match e with
-      | none => return ⟨.ok c, by rw [check, h, hF, ← he]; rfl⟩
-      | some m => return ⟨.error m, by rw [check, h, hF, ← he]; rfl⟩
+      | none => return ⟨.ok c, fun d hd => by
+          cases hd
+          obtain ⟨proof, hp⟩ := he rfl
+          exact check_sound (nodes := nodes) (root := root) (proof := proof) (by simp only [check, h, hF, hp]; rfl)⟩
+      | some m => return ⟨.error m, fun _ e => nomatch e⟩
 
-def unsatIO (left : Nat → IO Unit) (n : Nat) (F : Cnf) (proof : List Step) :
-    IO { e : Option String // e.isNone = checkUnsat n F proof } :=
-  stepsIO 0 #[] none left proof.length proof (inputs F) (Marks.empty (2 * n + 2))
+/-- For a circuit that is just "false". -/
+def unsatIO (n : Nat) (F : Cnf) (src : Source) :
+    IO { e : Option String // e = none → ∀ P, projCount n P F = 0 } := do
+  let ⟨e, he⟩ ← stepsIO 0 #[] none src src.start (inputs F) (Marks.empty (2 * n + 2))
+  return ⟨e, fun h P => let ⟨_, hp⟩ := he h; checkUnsat_sound hp⟩
 
 /-! What was checked, by kind -/
 

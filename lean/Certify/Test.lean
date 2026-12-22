@@ -40,8 +40,8 @@ def follows (c : Clause) (hints : List Clause) : Bool := (rup (assume (Marks.emp
 #guard !ascending [1, 1]
 #guard checkArc all #[] [.lit (n 3), .free 1] = some ([1, 3], 2)
 #guard checkArc all #[] [.lit (p 1), .lit (p 1)] = none
-#guard checkArc all #[([1, 2], 3), ([2, 4], 3)] [.node 0, .node 1] = none -- share variable 2
-#guard checkArc all #[([1, 2], 3), ([4], 2)] [.node 1, .node 0] = some ([1, 2, 4], 6)
+#guard checkArc all #[Info.store ([1, 2], 3), Info.store ([2, 4], 3)] [.node 0, .node 1] = none -- share variable 2
+#guard checkArc all #[Info.store ([1, 2], 3), Info.store ([4], 2)] [.node 1, .node 0] = some ([1, 2, 4], 6)
 #guard checkArc all #[] [.node 0] = none
 #guard checkNode all #[] [[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]] = some ([1, 2], 3)
 #guard checkNode all #[] [[.lit (p 1)], [.lit (p 1)]] = none -- not exclusive
@@ -121,6 +121,14 @@ def projProof : List Step := [.define 2 0 0, .define 3 0 1, .add 4 [p 3] [2, 3],
 #guard check 2 (only [1]) F #[[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]] = none
 #guard (check 2 (only []) F #[[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]]) = some 1
 
+/-! ### packed lists -/
+def fewBytes : Packed → Nat → Bool
+  | .bytes b, k => b.size ≤ k + 4
+  | .plain _, _ => false
+def packs (l : List Nat) : Bool := (pack l).each (fun a x => x :: a) [] = l && fewBytes (pack l) l.length && (pack l).list = l
+#guard packs [] && packs [0] && packs [1, 2, 3] && packs [5, 132, 133, 260, 100000] && packs (List.range 300)
+#guard (pack [3, 3, 2]).list = [3, 3, 2] -- not ascending, kept as it is
+
 /-! ### parsers -/
 def good {α} : Parse α → Bool | .ok _ => true | .error _ => false
 def cnfIs (r : Input) : Parse Input → Bool | .ok q => q = r | .error _ => false
@@ -159,15 +167,25 @@ def circuitIs (nodes : List Node) (root : Nat) : Parse (Array Node × Nat) → B
 #guard !good (parseCircuit "bdnnf 2 nvars 2".toUTF8)
 
 -- 2 clauses in the CNF, whose variables are 1 and 2
-def bin (bs : List UInt8) : Parse (List Step) := parseProof ⟨magic.data ++ bs.toArray⟩
+def steps (b : ByteArray) : Parse (List Step) := do
+  let p ← openProof b
+  return (← { p with lastUse := #[] }.next (b.size + 1) p.start).1 -- without the added deletions
+def bin (bs : List UInt8) : Parse (List Step) := steps ⟨magic.data ++ bs.toArray⟩
 def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 10, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2, 4, 2]
 def binProofIsRight : Parse (List Step) → Bool
   | .ok [.define 3 0 0, .add 4 c [1, 2], .notRoot 5, .delete [1, 2], .add 6 [] [4, 5]] => c = [p 1, n 2]
   | _ => false
+-- clause 1 is used last by step 3, and nothing uses step 3
+def freed : Parse (List Step) → Bool
+  | .ok [.add 2 _ [1], .add 3 _ [2, 1], .delete [3, 2, 1]] => true
+  | _ => false
+#guard freed do
+  let p ← openProof ⟨magic.data ++ #[2, 1, 4, 4, 1, 3, 4, 8, 2, 2, 3]⟩
+  return (← p.next 9 p.start).1
 def shorter : Parse (List Step) → Bool
   | .ok steps => steps.length < 5
   | .error _ => true
-#guard !good (parseProof "3 1 0 1 0".toUTF8) && !good (parseProof ⟨#[]⟩)
+#guard !good (steps "3 1 0 1 0".toUTF8) && !good (steps ⟨#[]⟩)
 #guard binProofIsRight (bin binProof)
 #guard (List.range (binProof.length - 1)).all fun k => shorter (bin (binProof.take (k + 1)))
 -- nodes 4 and 3 are the variables 5 and 4; there is no node 1

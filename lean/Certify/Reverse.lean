@@ -97,7 +97,7 @@ theorem mem_range {x n : Nat} (h : x < n) : x ∈ List.range n := by
 
 /-- Every clause is implied. The pass from the root is enough for what Ganak writes; other
 circuits may need the clauses one by one, which is slow. -/
-def impliesAll (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Info) (root : Nat) : Bool :=
+def impliesAll (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Stored) (root : Nat) : Bool :=
   let Fa : Array Clause := ofList F
   let xs := (List.range F.length).filter fun x => !(match Fa[x]? with | some c => tautology c | none => false)
   let k := ns.length
@@ -141,7 +141,7 @@ def checkReverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root :
   match checkNodes P ns #[] with
   | none => none
   | some infos =>
-    match infos[root]? with
+    match infos[root]?.map Stored.info with
     | none => none
     | some (v, c) =>
       if v.filter P = ((List.range n).map (· + 1)).filter P ∧ v.all (fun x => 0 < x && x ≤ n) = true ∧
@@ -165,7 +165,10 @@ theorem checkReverse_projects {n P F ns root c} (h : checkReverse n P F ns root 
         cases h
         have ok := checkNodes_ok (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[])
           (fun i p e => absurd (lt_of_get e) (Nat.not_lt_zero i)) hi
-        refine ⟨v, ok root _ hr, hc.1, fun x hx => ?_⟩
+        obtain ⟨s, hs, hsi⟩ := Option.map_eq_some'.mp hr
+        have hv := ok root s hs
+        rw [hsi] at hv
+        refine ⟨v, hv, hc.1, fun x hx => ?_⟩
         have := List.all_eq_true.mp hc.2.1 x hx
         simp only [Bool.and_eq_true, decide_eq_true_eq] at this
         exact List.mem_map.mpr ⟨x - 1, mem_range (by omega), by omega⟩

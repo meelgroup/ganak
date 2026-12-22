@@ -41,6 +41,7 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "bdnnf.hpp"
+#include "bdnnf_certify.hpp"
 
 namespace {
 
@@ -378,7 +379,111 @@ std::string check_clean(const std::string& path, const Streamed& st) {
   return err;
 }
 
+struct Cnf {
+  uint32_t nvars = 0;
+  std::vector<std::vector<int>> clauses;
+};
+
+// Strict: a certificate is only worth what was read as its CNF.
+Cnf read_cnf(const std::string& path) {
+  std::ifstream f(path);
+  if (!f.good()) throw bdnnf::Error("cannot open " + path);
+  Cnf c;
+  uint64_t want = 0;
+  bool header = false, has_show = false;
+  std::vector<char> shown;
+  std::vector<int> cl;
+  std::string line;
+  auto bad = [&](const std::string& m) { throw bdnnf::Error(path + ": " + m + ": " + line); };
+  while (std::getline(f, line)) {
+    std::istringstream ss(line);
+    std::string tok;
+    if (!(ss >> tok)) continue;
+    if (tok == "c") {
+      std::string p, show;
+      if (!(ss >> p >> show) || p != "p" || show != "show") continue;
+      if (!header) bad("'c p show' before the header");
+      has_show = true;
+      long v;
+      while (ss >> v && v != 0) {
+        if (v < 0 || v > (long)c.nvars) bad("bad variable");
+        shown[(size_t)v] = 1;
+      }
+      continue;
+    }
+    if (tok[0] == 'c') continue;
+    if (tok == "p") {
+      std::string kind, rest;
+      if (header || !(ss >> kind >> c.nvars >> want) || kind != "cnf" || ss >> rest) bad("bad header");
+      header = true;
+      shown.assign((size_t)c.nvars + 1, 0);
+      continue;
+    }
+    if (!header) bad("clause before the header");
+    do {
+      char* end = nullptr;
+      const long l = std::strtol(tok.c_str(), &end, 10);
+      if (*end != 0 || std::labs(l) > (long)c.nvars) bad("bad literal");
+      if (l != 0) { cl.push_back((int)l); continue; }
+      c.clauses.push_back(cl);
+      cl.clear();
+    } while (ss >> tok);
+  }
+  if (!header) throw bdnnf::Error(path + ": no header");
+  if (!cl.empty()) throw bdnnf::Error(path + ": last clause does not end in 0");
+  if (c.clauses.size() != want) throw bdnnf::Error(path + ": wrong number of clauses in the header");
+  if (has_show && std::count(shown.begin(), shown.end(), 1) != (long)c.nvars)
+    throw bdnnf::Error(path + ": projected CNFs are not supported yet");
+  return c;
+}
+
 }  // namespace
+
+int bdnnf_certify(int argc, char** argv) {
+  std::string path, cnf_path;
+  bool bad_args = false;
+  for (int i = 1; i < argc; i++) {
+    const std::string a = argv[i];
+    if (a == "--cnf" && i + 1 < argc && cnf_path.empty()) cnf_path = argv[++i];
+    else if (!a.empty() && a[0] != '-' && path.empty()) path = a;
+    else bad_args = true;
+  }
+  if (bad_args || path.empty() || cnf_path.empty()) {
+    std::cerr << "Usage: bdnnf certify <in.bdnnf> --cnf F\n\n"
+      "Proves that the circuit has exactly the models of F, and prints their number.\n"
+      "Unprojected only: compile with ganak --arjun 0.\n";
+    return EXIT_FAILURE;
+  }
+  auto no = [](const std::string& m) {
+    std::cout << "s NOT CERTIFIED\nc " << m << "\n";
+    return EXIT_FAILURE;
+  };
+  try {
+    const Cnf cnf = read_cnf(cnf_path);
+    const Streamed st = streamed_check(path, true, true, false);
+    if (!st.err.empty()) return no(st.err);
+    bdnnf::Reader r;
+    r.open(path);
+    if (r.nvars != cnf.nvars)
+      return no("the circuit has " + std::to_string(r.nvars) + " vars, the CNF " + std::to_string(cnf.nvars));
+    if (std::filesystem::file_size(path) <= (64ULL << 20)) r.cache_all();
+    else r.scan([](uint64_t, const bdnnf::Node&) {});
+    if (r.has(r.header_kv, "projection") || !r.defs.empty())
+      return no("projected circuits and circuits with definitions are not supported yet");
+    for (const auto& cl : cnf.clauses)
+      if (cl.empty() && r.root != 0) return no("the CNF has the empty clause, the circuit has a model");
+    const CnfCheck cc = check_cnf(r, cnf_path);
+    if (!cc.err.empty()) return no(cc.err);
+    const ForwardResult fw = bdnnf_forward_check(r, cnf.clauses);
+    if (!fw.err.empty()) return no(fw.err);
+    std::cout << "c clauses " << cnf.clauses.size() << " nodes " << r.nnodes << " proof-steps " << fw.steps << "\n"
+              << "s CERTIFIED\nc s exact arb int " << model_count(path).get_str() << "\n";
+  } catch (const bdnnf::Error& e) {
+    std::cerr << "bdnnf certify: " << e.what() << "\n";
+    return EXIT_FAILURE;
+  }
+  return EXIT_SUCCESS;
+}
 
 int bdnnf_verify(int argc, char** argv) {
   std::string path;

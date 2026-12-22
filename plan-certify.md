@@ -151,11 +151,12 @@ apply at a cache hit. It is off under `--compile` today, so this also speeds up 
 Status: `[todo]`, `[wip]`, `[done]`. Each step ends with its check passing and a commit.
 Off by default; normal counting must not get slower.
 
-1. `[wip]` **Baseline with one SAT call.** `bdnnf certify --cnf F`: structure + reverse, then
-   CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. Add to `count_fuzzer`.
-   *Done when* every `--compile --arjun 0` fuzz circuit passes and circuits with a
-   deliberately dropped arc fail.
-2. `[todo]` **LRAT in Ganak.** Every clause has an ID (long: a trailing word, only when
+1. `[done]` **Baseline with one SAT call.** `bdnnf certify C --cnf F`: structure + reverse, then
+   CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. CaDiCaL is not trusted: each of its proof
+   steps goes through `src/rup_check.hpp`, which steps 2 and 3 reuse.
+   `scripts/fuzz_certify.py`: circuits pass against their CNF and fail against a CNF with
+   one clause more or less.
+2. `[wip]` **LRAT in Ganak.** Every clause has an ID (long: a trailing word, only when
    certifying; binaries and units too), and every learnt clause gives the IDs of all clauses
    it was resolved from, in propagation order, as CaDiCaL does. Pivots are not written: each
    hint becomes unit in turn, and that literal is the pivot. So checking needs no search.

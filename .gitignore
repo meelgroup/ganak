@@ -46,6 +46,7 @@ fuzz-sweep-out/
 fuzz-placement-out/
 fuzz-structure-out/
 fuzz-certify-out/
+lean/.lake/
 /CaraSolver
 /Hydra
 /cudd

@@ -161,22 +161,18 @@ pass without it, and has to pass them again.
 | Vivification | off (already so with `--compile`) | `[todo]` after step 3 |
 | `--frontierstates`, `--groupedsweep`, `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
 
-## Checkers and Lean
+## The checker is in Lean 4
 
-Our own tools, no CPOG in the end. `cpog-check` and its Lean checker are only a second
-opinion in tests while ours are young. Order:
+One checker, in Lean 4, proven correct: if it accepts a CNF, a circuit and a proof, the
+circuit is equivalent to the CNF and the printed count is right. A fast C++ checker may
+come much later. `bdnnf certify` and `bdnnf lrat` stay as test tools only.
 
-1. **The rules, in Lean 4** (step 2b), before the node lemmas are coded. An abstract model:
-   circuits, clauses, the proof rules; no files, no parsing. The theorem: if every rule
-   application is valid, then circuit ≡ CNF and the count is right. This is where "the
-   pieces compose" is proven, and where a wrong rule is cheap to fix.
-2. **The C++ checker**, grown together with Ganak's output (steps 2, 3). The format will
-   still change, and the fuzzers need speed.
-3. **An executable Lean checker** (step 5b), once the format has settled, proven to accept only
-   what the rules of 1 allow. It reads the same files, and is fuzzed against the C++ one.
-
-Not a fork of CPOG's Lean checker (6200 lines, Lean 4.4 rc, tied to its text format and
-hash maps), but its proofs on partitioned formulas and counting are worth reusing (MIT).
+- The rules and their soundness come first (the pieces compose), then the program that reads
+  files, proven to accept only what the rules allow.
+- It first reads simple text; the compact binary format comes once the rules are settled.
+- Not a fork of CPOG's Lean checker (6200 lines, Lean 4.4 rc, tied to its text format), but
+  its proofs on partitioned formulas and counting are worth reusing (MIT). CPOG's tools are
+  a second opinion in tests, then go.
 
 ## Steps
 
@@ -195,7 +191,14 @@ Off by default; normal counting must not get slower.
    - The hints come from a walk from the conflict to the final clause, so `create_uip_cl()`
      is unchanged, and shrinking and recursive minimization are covered.
    `scripts/fuzz_certify.py` checks the proofs, and that one with a hint missing is rejected.
-2b. `[wip]` **Rules in Lean.** The abstract model and its soundness theorem, no `sorry`.
+2b. `[wip]` **Lean: rules and checker**, in `lean/`, core Lean 4 only (no Mathlib), no `sorry`.
+   - `[done]` Counting: true, literal, free variable, decomposable AND, exclusive OR, and
+     "circuit ≡ CNF gives the CNF's model count" (`Certify/Count.lean`).
+   - `[done]` Clause steps with hints (`Certify/Rup.lean`).
+   - `[todo]` Circuits as node lists: check structure and counts, node by node.
+   - `[todo]` Reverse direction: every model of the circuit satisfies the CNF.
+   - `[todo]` Program that reads a CNF, a circuit (`bdnnf dump`) and LRAT; into the fuzzer.
+   - `[todo]` Forward direction: the node lemmas of step 3, first without a cache.
 3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
@@ -205,7 +208,6 @@ Off by default; normal counting must not get slower.
 5. `[todo]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
    only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.
-5b. `[todo]` **Executable Lean checker**, proven against the rules of 2b.
 6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.
@@ -230,7 +232,7 @@ Off by default; normal counting must not get slower.
 
 - Own proof format, as tight as BDNNF; CPOG text only through an exporter.
 - A cache hit whose lemma does not apply is a cache miss, in the first version.
-- Checkers: rules in Lean 4, then C++, then an executable Lean checker. CPOG is not forked.
+- The checker is in Lean 4 only; a C++ one much later, if at all. CPOG is not forked.
 - Circuit first. A certified count without a circuit is fine, but later (step 10).
 - Direct counters before projection. No Arjun and no projection until then.
 

@@ -82,6 +82,10 @@ hence the dedicated fuzzers.
   then `c++/compiler/build/compiler -i in.cnf --compiler.dump-file=out.nnf`
   (ddnnife reads it with `-t <nvars>`).
 
+### Certified checker (`lean/`, plan in `plan-certify.md`)
+
+`cd lean && lake build`: checks every proof. Core Lean only, never `sorry` or new axioms.
+
 ## Tests
 ```
 cd build && ctest -V

@@ -26,6 +26,7 @@ THE SOFTWARE.
 
 #include <cstdlib>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -39,6 +40,10 @@ std::string ref(uint64_t r) {
   if (r == 0) return "F";
   if (r == 1) return "T";
   return std::to_string(r);
+}
+
+void say_written(const std::string& path, const std::string& what) {
+  std::cerr << "c o wrote " << path << ": " << what << ", " << std::filesystem::file_size(path) << " bytes\n";
 }
 
 }  // namespace
@@ -62,6 +67,7 @@ int bdnnf_dump(int argc, char** argv) {
     }
   }
   std::ostream& out = fout.is_open() ? fout : std::cout;
+  uint64_t ands = 0, ors = 0, arcs = 0;
   try {
     bdnnf::Reader r;
     r.open(argv[1]);
@@ -70,6 +76,7 @@ int bdnnf_dump(int argc, char** argv) {
     r.scan([&](uint64_t id, const bdnnf::Node& n) {
       out << id;
       if (n.kind == bdnnf::K_AND) {
+        ands++;
         out << " and";
         for (uint64_t k : n.kids) out << " " << ref(k);
         if (!n.units.empty()) {
@@ -81,6 +88,8 @@ int bdnnf_dump(int argc, char** argv) {
           for (uint32_t v : n.free) out << " " << v;
         }
       } else {
+        ors++;
+        arcs += n.arcs.size();
         out << " or";
         for (size_t i = 0; i < n.arcs.size(); i++) {
           out << (i ? " ;" : "");
@@ -97,12 +106,16 @@ int bdnnf_dump(int argc, char** argv) {
     const std::string ps = bdnnf::props_str(r.props, r.unknown_props);
     out << "props" << (ps.empty() ? "" : " ") << ps << "\n";
     for (const auto& [k, v] : r.footer_kv) out << "meta " << k << " " << v << "\n";
+    out.flush();
+    if (!out) throw bdnnf::Error("writing the text failed");
+    if (fout.is_open())
+      say_written(argv[2], std::to_string(r.nvars) + " vars, " + std::to_string(ands) + " AND nodes, " +
+                  std::to_string(ors) + " OR nodes with " + std::to_string(arcs) + " arcs");
   } catch (const bdnnf::Error& e) {
     out.flush();
     std::cerr << "bdnnf dump: " << argv[1] << ": " << e.what() << std::endl;
     return EXIT_FAILURE;
   }
-  out.flush();
   return EXIT_SUCCESS;
 }
 
@@ -117,9 +130,10 @@ int bdnnf_dump_proof(int argc, char** argv) {
     std::ofstream f;
     if (to != "-") f.open(to);
     std::ostream& out = to == "-" ? std::cout : f;
-    proof_to_text(argv[1], out);
+    const uint64_t steps = proof_to_text(argv[1], out);
     out.flush();
     if (!out) throw bdnnf::Error("cannot write " + to);
+    if (to != "-") say_written(to, std::to_string(steps) + " steps");
   } catch (const bdnnf::Error& e) {
     std::cerr << "bdnnf dump-proof: " << e.what() << "\n";
     return EXIT_FAILURE;

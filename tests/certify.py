@@ -260,8 +260,11 @@ def check_projection(n, cls):
 def check_messages():
     """The Lean checker names the first wrong step, and what is wrong with it."""
     write_cnf("f.cnf", 2, [[1, 2]])
-    if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0 or run(BDNNF, "dump", "c", "t")[0] != 0:
+    if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0:
         die("messages: no circuit")
+    rc, _, err = run(BDNNF, "dump", "c", "t")
+    if rc != 0 or not re.search(r"^c o wrote t: 2 vars, \d+ AND nodes, \d+ OR nodes with \d+ arcs, \d+ bytes$", err, re.M):
+        die(f"messages: bdnnf dump, exit {rc}:\n{err}")
     for proof, rc, message in [
         ("5 1 2 0 1", 2, "line 1: no 0 at the end"),
         ("5 1 2 0 1 0\n6 1 x 0 1 0", 2, "line 2: not a number: x"),

@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
   std::cerr << "c o bdnnf: queries on BDNNF d-DNNF circuits, from Ganak\n"
                "c o Its queries follow ddnnife by Sundermann, Raab, Hess, Thum and Schaefer,\n"
                "c o   \"Reusing d-DNNFs for Efficient Feature-Model Counting\", ACM TOSEM 2024,\n"
-               "c o   https://github.com/practical-kc/ddnnife\n";
+               "c o   practical-kc/ddnnife on GitHub\n";
   if (argc >= 2)
     for (const auto& c : cmds)
       if (std::strcmp(argv[1], c.name) == 0) return c.fn(argc - 1, argv + 1);

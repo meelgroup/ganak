@@ -126,8 +126,11 @@ template <class Fn> void read_proof(const std::string& path, Fn&& fn) {
   while (in.next(p)) fn(p);
 }
 
-inline void proof_to_text(const std::string& from, std::ostream& out) {
+// Returns the number of steps
+inline uint64_t proof_to_text(const std::string& from, std::ostream& out) {
+  uint64_t steps = 0;
   read_proof(from, [&](const ProofLine& p) {
+    steps++;
     out << p.id;
     if (p.kind == ProofLine::define) out << " n " << p.node << ' ' << p.arc;
     else if (p.kind == ProofLine::not_root) out << " r";
@@ -141,4 +144,5 @@ inline void proof_to_text(const std::string& from, std::ostream& out) {
     }
     out << " 0\n";
   });
+  return steps;
 }

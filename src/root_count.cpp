@@ -9,6 +9,7 @@
 #include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
 #include "count_proof/search.hpp"
+#include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
 #include "labels/decode.hpp"
@@ -323,6 +324,7 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
     };
     std::vector<Prover> provers = {
         {"blocks", selector::prove_blocks, options.limits.circuit},
+        {"domains", finite_domain::prove_domains, options.limits.finite},
         {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
         {"placement", placement::prove_placement, options.placement ? options.placement_budget : 0},
         {"circuit", circuit::prove_circuit, options.limits.circuit},

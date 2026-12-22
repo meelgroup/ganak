@@ -241,7 +241,7 @@ def check_lean(name, n, cls, want, projected=False):
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
-PROVERS = ["blocks", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "search"]
+PROVERS = ["blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "search"]
 
 
 def check_count(name, n, cls, want):

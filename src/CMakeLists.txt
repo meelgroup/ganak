@@ -141,6 +141,7 @@ add_library(ganak-direct STATIC
     count_proof/problem.cpp
     count_proof/search.cpp
     elimination/proof.cpp
+    finite_domain/domains_proof.cpp
     finite_domain/proof.cpp
     relations/proof.cpp
     circuit/and_tables.cpp

@@ -310,7 +310,7 @@ lean/.lake/build/bin/certify --count in.cnf c.proof           # s CERTIFIED COUN
 
 The checker shows its progress, and at the end how much it checked of what, also per second.
 
-It tries several proof writers in turn; `--prover NAME` picks one: `blocks`, `labels`, `placement`,
+It tries several proof writers in turn; `--prover NAME` picks one: `blocks`, `domains`, `labels`, `placement`,
 `circuit`, `control`, `parity`, `inputs`, `relations` or `search`.
 
 `--compilestates N` lets `--compile` build small components (at most 62 variables) from a table

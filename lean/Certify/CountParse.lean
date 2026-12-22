@@ -301,6 +301,9 @@ def readRule : Reader Tree := fun b i => do
   else if c = 'y'.toUInt8 then
     let (order, j) ← readList b j
     return (.sweep { order }, j)
+  else if c = 'D'.toUInt8 then
+    let (doms, j) ← readCounted b j
+    return (.domains { doms }, j)
   else if c = 'i'.toUInt8 then
     let (n, j) ← readNat b j
     let (blocks, j) ← readMany (fun b i => readList b i) b j n
@@ -358,7 +361,7 @@ def readRule : Reader Tree := fun b i => do
   else unexpected b i "a rule of the tree"
 
 def arity : Tree → Nat
-  | .done | .zero | .refute .. | .use .. | .tables .. | .sweep .. | .blocks .. | .bulk .. => 0
+  | .done | .zero | .refute .. | .use .. | .tables .. | .sweep .. | .domains .. | .blocks .. | .bulk .. => 0
   | .elim .. | .elims .. | .step .. | .orbit .. | .weaken .. => 1
   | .binom o _ => o.forms.length + 1
   | _ => 2
@@ -424,7 +427,7 @@ def parseCountProof (s : String) : Parse CountProof := do
   return { rewrite, lemmas, tree }
 
 namespace CountParse
-deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Sweep, Blocks, Bulk, Rule, Case, Orbit, Binom, Tree, Stated
+deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Sweep, Domains, Blocks, Bulk, Rule, Case, Orbit, Binom, Tree, Stated
 
 private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) : Bool :=
   match parseCountProof s with
@@ -478,6 +481,7 @@ private def bad (s msg : String) : Bool :=
   (.step (.unused [3, 2]) (.step (.define 5 [0] [[⟨[2], false⟩]]) (.step (.replace [0, 3] [] []) (.step (.orOf 7 1 [0, 2]) (.sweep ⟨[4, 1]⟩)))))
 #guard ok "count 1 k 0 x 1 2 1 0 2 0 1 2 0 5 2 0 1 7 t" ⟨[], [], []⟩ (.step (.pigeons [⟨2, 1, false, [(0, [1, 2]), (5, [2])], [7]⟩]) .done)
 #guard ok "count 1 k 0 U U t" ⟨[], [], []⟩ (.step .units (.step .units .done))
+#guard ok "count 1 k 0 D 2 0 3" ⟨[], [], []⟩ (.domains ⟨[0, 3]⟩)
 #guard ok "count 1 k 0 i 2 1 2 0 3 0" ⟨[], [], []⟩ (.blocks ⟨[[1, 2], [3]]⟩)
 
 #guard ok "count 1 k 0 j 1 0 3 0 1 1 0 4 5 2 2 7 8 t" ⟨[], [], []⟩ (.step (.twins [⟨⟨[3], false⟩, ⟨[1], true⟩, 4, 5, 2, [7, 8]⟩]) .done)

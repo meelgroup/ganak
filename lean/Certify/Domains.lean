@@ -1,13 +1,15 @@
 import Certify.Bulk
+import Certify.Blocks
 
 /-! Counting by a search over domains: groups of variables of which exactly one is true, and pairs of
 variables that exclude each other. The checker does the search itself, on bit masks. -/
 
 namespace Certify
 
-/-- Together all variables. -/
+/-- The numbers of the constraints that are the domains; together they have all variables. -/
 structure Domains where
-  doms : List (List Nat)
+  doms : List Nat
+deriving DecidableEq, Repr
 
 namespace Domains
 
@@ -109,18 +111,29 @@ theorem count_only {f : Assign → Bool} {W : List Nat} : ∀ {d : List Nat} {σ
 
 /-! ### The search -/
 
-/-- The variables of a domain, also as a mask. -/
+/-- The variables of a domain. The others only help to choose: the first variable, the variables as
+bits from there, and their number. -/
 structure Dom where
   vars : List Nat
-  mask : Nat
+  low : Nat
+  mask : UInt64
+  size : UInt64
 
-def bits (x : Nat) : Nat := Bulk.pop 10 x
+def m1 : UInt64 := 0x5555555555555555
+def m2 : UInt64 := 0x3333333333333333
+def m4 : UInt64 := 0x0f0f0f0f0f0f0f0f
+def h01 : UInt64 := 0x0101010101010101
+
+def ones (x : UInt64) : UInt64 :=
+  let x : UInt64 := x - ((x >>> 1) &&& m1)
+  let x : UInt64 := (x &&& m2) + ((x >>> 2) &&& m2)
+  (((x + (x >>> 4)) &&& m4) * h01) >>> 56
 
 /-- The place of the domain with the fewest values left. Any place would do. -/
-def fewest (dead : Nat) : List Dom → (i best at_ : Nat) → Nat
+def fewest (dead : Nat) : List Dom → (i : Nat) → (best : UInt64) → (at_ : Nat) → Nat
   | [], _, _, j => j
   | d :: l, i, best, j =>
-    let k := bits (d.mask &&& dead ^^^ d.mask)
+    let k := d.size - ones ((dead >>> d.low).toUInt64 &&& d.mask)
     if k < best then fewest dead l (i + 1) k i else fewest dead l (i + 1) best j
 
 def takeAt : Nat → Dom → List Dom → Dom × List Dom
@@ -142,7 +155,7 @@ def search (no : Array Nat) : Nat → Nat → List Dom → Nat
   | _, _, [] => 1
   | 0, _, _ :: _ => 0
   | n + 1, dead, d :: l =>
-    match takeAt (fewest dead (d :: l) 0 (2 ^ 30) 0) d l with
+    match takeAt (fewest dead (d :: l) 0 1000 0) d l with
     | (d, l) =>
       let vs := alive dead d.vars []
       match l with
@@ -337,6 +350,273 @@ theorem search_ok {no : Array Nat} {f : Assign → Bool} (F : Facts no f) : ∀ 
       · rfl
       · cases n <;> rfl
     · rw [sumAcc_eq, sum_alive, Nat.zero_add]; rfl
+
+/-! ### Small facts -/
+
+theorem zeros (n a : Nat) : (mkArray n 0).getD a 0 = 0 := by
+  unfold Array.getD; split
+  · exact Array.getElem_mkArray n 0 _
+  · rfl
+
+theorem fresh_part {d : List Nat} : ∀ {L : List (List Nat)}, d ∈ L → Fresh L.join → Fresh d
+  | e :: L, m, h => by
+    obtain ⟨h1, h2, _⟩ := fresh_append (A := e) (B := L.join) h
+    cases List.mem_cons.mp m with
+    | inl e => exact e ▸ h1
+    | inr m => exact fresh_part m h2
+
+theorem contains_mem {d : List Nat} : ∀ {L : List (List Nat)}, L.contains d = true → d ∈ L
+  | [], h => by cases h
+  | e :: L, h => by
+    simp only [List.contains_cons, Bool.or_eq_true, beq_iff_eq] at h
+    exact h.elim (fun e => e ▸ List.mem_cons_self _ _) fun h => List.mem_cons_of_mem _ (contains_mem h)
+
+/-! ### Reading the constraints -/
+
+/-- The variables of a clause without negations. -/
+def posVars : Con → Option (List Nat)
+  | [] => some []
+  | ⟨[v], false⟩ :: c => match posVars c with
+    | some vs => some (v :: vs)
+    | none => none
+  | _ => none
+
+/-- "Not both". -/
+def pairOf : Con → Option (Nat × Nat)
+  | [⟨[a], true⟩, ⟨[b], true⟩] => if a = b then none else some (a, b)
+  | _ => none
+
+theorem posVars_eval {σ : Assign} : ∀ {c : Con} {vs : List Nat}, posVars c = some vs →
+    (c.eval σ = true ↔ ∃ x ∈ vs, σ x = true)
+  | [], vs, h => by cases h; simp [Con.eval]
+  | ⟨[v], false⟩ :: c, vs, h => by
+    unfold posVars at h
+    split at h
+    · rename_i ws hw
+      cases h
+      have ih := posVars_eval (σ := σ) hw
+      unfold Con.eval at ih ⊢
+      simp only [List.any_cons, Bool.or_eq_true, ih, List.mem_cons]
+      have : Form.eval ⟨[v], false⟩ σ = σ v := by simp [Form.eval, parity]
+      rw [this]
+      constructor
+      · intro h
+        cases h with
+        | inl h => exact ⟨v, .inl rfl, h⟩
+        | inr h => obtain ⟨x, m, t⟩ := h; exact ⟨x, .inr m, t⟩
+      · intro ⟨x, m, t⟩
+        cases m with
+        | inl e => exact .inl (e ▸ t)
+        | inr m => exact .inr ⟨x, m, t⟩
+    · cases h
+  | ⟨[], _⟩ :: _, _, h => by cases h
+  | ⟨[_], true⟩ :: _, _, h => by cases h
+  | ⟨_ :: _ :: _, _⟩ :: _, _, h => by cases h
+
+theorem pairOf_eval {σ : Assign} {c : Con} {a b : Nat} (h : pairOf c = some (a, b)) :
+    a ≠ b ∧ (c.eval σ = true ↔ ¬ (σ a = true ∧ σ b = true)) := by
+  unfold pairOf at h
+  split at h
+  · split at h
+    · cases h
+    · rename_i ne
+      cases h
+      refine ⟨ne, ?_⟩
+      have : ∀ v, Form.eval ⟨[v], true⟩ σ = !σ v := fun v => by simp [Form.eval, parity]
+      unfold Con.eval
+      simp only [List.any_cons, List.any_nil, Bool.or_false, this]
+      cases σ a <;> cases σ b <;> simp
+  · cases h
+
+theorem pair_over {V : List Nat} {c : Con} {a b : Nat} (ho : ∀ f ∈ c, ∀ v ∈ f.vars, v ∈ V)
+    (h : pairOf c = some (a, b)) : ∀ v, (v = a ∨ v = b) → v ∈ V := by
+  unfold pairOf at h
+  split at h
+  · split at h
+    · cases h
+    · cases h
+      intro v hv
+      cases hv with
+      | inl e => exact ho _ (List.mem_cons_self _ _) v (e ▸ List.mem_cons_self _ _)
+      | inr e => exact ho _ (List.mem_cons_of_mem _ (List.mem_cons_self _ _)) v (e ▸ List.mem_cons_self _ _)
+  · cases h
+
+def orBit (A : Array Nat) (a b : Nat) : Array Nat := Bulk.put A a (A.getD a 0 ||| Sweep.bit b)
+
+/-- For each "not both" the two bits. -/
+def addPairs : List Con → Array Nat → Option (Array Nat)
+  | [], A => some A
+  | c :: R, A => match pairOf c with
+    | none => addPairs R A
+    | some (a, b) => if a < A.size ∧ b < A.size then addPairs R (orBit (orBit A a b) b a) else none
+
+theorem orBit_iff {A : Array Nat} {a b x y : Nat} (h : a < A.size) :
+    Not2 (orBit A a b) x y ↔ Not2 A x y ∨ (x = a ∧ y = b) := by
+  unfold Not2 orBit
+  by_cases e : a = x
+  · subst e
+    rw [Bulk.put_same h, Nat.testBit_or, Bool.or_eq_true, Sweep.testBit_bit, decide_eq_true_eq]
+    exact or_congr Iff.rfl ⟨fun e => ⟨rfl, e.symm⟩, fun e => e.2.symm⟩
+  · rw [Bulk.put_other _ e]
+    exact ⟨.inl, fun h => h.elim id fun h => absurd h.1.symm e⟩
+
+theorem addPairs_iff {x y : Nat} : ∀ {R : List Con} {A B : Array Nat}, addPairs R A = some B →
+    (Not2 B x y ↔ Not2 A x y ∨ ∃ c ∈ R, pairOf c = some (x, y) ∨ pairOf c = some (y, x))
+  | [], A, B, h => by cases h; simp
+  | c :: R, A, B, h => by
+    unfold addPairs at h
+    split at h
+    · rename_i hc
+      rw [addPairs_iff h]
+      simp [hc]
+    · rename_i a b hc
+      split at h
+      · rename_i hs
+        rw [addPairs_iff h, orBit_iff (by unfold orBit; rw [Bulk.put_size]; exact hs.2), orBit_iff hs.1]
+        simp only [List.mem_cons, exists_eq_or_imp, hc, Option.some.injEq, Prod.mk.injEq]
+        constructor
+        · intro h
+          rcases h with ((h | h) | h) | h
+          · exact .inl h
+          · exact .inr (.inl (.inl ⟨h.1.symm, h.2.symm⟩))
+          · exact .inr (.inl (.inr ⟨h.2.symm, h.1.symm⟩))
+          · exact .inr (.inr h)
+        · intro h
+          rcases h with h | (h | h) | h
+          · exact .inl (.inl (.inl h))
+          · exact .inl (.inl (.inr ⟨h.1.symm, h.2.symm⟩))
+          · exact .inl (.inr ⟨h.2.symm, h.1.symm⟩)
+          · exact .inr h
+      · cases h
+
+def getDoms (A : Array Con) : List Nat → Option (List (List Nat))
+  | [] => some []
+  | i :: is => match A[i]? with
+    | none => none
+    | some c => match posVars c, getDoms A is with
+      | some vs, some L => some (vs :: L)
+      | _, _ => none
+
+theorem getDoms_mem {A : Array Con} {R : List Con} (hA : ∀ {i : Nat} {c : Con}, A[i]? = some c → c ∈ R) :
+    ∀ {is : List Nat} {L : List (List Nat)}, getDoms A is = some L → ∀ d ∈ L, ∃ c ∈ R, posVars c = some d
+  | [], L, h, d, m => by cases h; cases m
+  | i :: is, L, h, d, m => by
+    unfold getDoms at h
+    split at h
+    · cases h
+    · rename_i c hc
+      split at h
+      · rename_i vs L' h1 h2
+        cases h
+        cases List.mem_cons.mp m with
+        | inl e => exact ⟨c, hA hc, e ▸ h1⟩
+        | inr m => exact getDoms_mem hA h2 d m
+      · cases h
+
+def exclusive (no : Array Nat) (d : List Nat) : Bool :=
+  d.all fun a => let x := no.getD a 0; d.all fun b => a == b || x.testBit b
+
+def known (L : List (List Nat)) (c : Con) : Bool :=
+  (pairOf c).isSome || match posVars c with
+    | some vs => L.contains vs
+    | none => false
+
+def dom (d : List Nat) : Dom :=
+  let low := d.foldl min (d.headD 0)
+  ⟨d, low, d.foldl (fun m v => if v - low < 64 then m ||| 1 <<< (v - low).toUInt64 else m) 0, d.length.toUInt64⟩
+
+def run (p : Domains) (V : List Nat) (R : List Con) : Option Nat :=
+  match getDoms (ofList R) p.doms with
+  | none => none
+  | some L =>
+    match Blocks.takeAll L.join V, addPairs R (mkArray (V.foldl max 0 + 1) 0) with
+    | some [], some no =>
+      if R.all (known L) = true ∧ L.all (exclusive no) = true then
+        some (search no L.length 0 (L.map dom))
+      else none
+    | _, _ => none
+
+theorem flat_dom : ∀ L : List (List Nat), flat (L.map dom) = L.join
+  | [] => rfl
+  | d :: L => congrArg (d ++ ·) (flat_dom L)
+
+theorem vars_dom : ∀ L : List (List Nat), (L.map dom).map Dom.vars = L
+  | [] => rfl
+  | d :: L => congrArg (d :: ·) (vars_dom L)
+
+theorem sound (p : Domains) : Sound p.run := by
+  intro V R k h hf ho σ
+  unfold run at h
+  split at h
+  · cases h
+  · rename_i L hL
+    split at h
+    · rename_i no ht hp
+      split at h
+      · rename_i hc
+        cases h
+        obtain ⟨pm, fr⟩ := Blocks.takeAll_ok ht hf
+        rw [List.append_nil] at pm fr
+        have iff : ∀ x y, Not2 no x y ↔ ∃ c ∈ R, pairOf c = some (x, y) ∨ pairOf c = some (y, x) := fun x y => by
+          rw [addPairs_iff hp]
+          refine ⟨fun h => h.elim (fun h => ?_) id, .inr⟩
+          unfold Not2 at h
+          rw [zeros, Nat.zero_testBit] at h; cases h
+        have F : Facts no (evalAll R) := by
+          refine ⟨fun a b h => ?_, fun a b h τ ta tb => ?_⟩
+          · obtain ⟨c, m, h⟩ := (iff a b).mp h
+            exact (iff b a).mpr ⟨c, m, h.symm⟩
+          · obtain ⟨c, m, h⟩ := (iff a b).mp h
+            cases e : evalAll R τ with
+            | false => rfl
+            | true =>
+              have t := evalAll_iff.mp e c m
+              cases h with
+              | inl h => exact absurd ⟨ta, tb⟩ ((pairOf_eval h).2.mp t)
+              | inr h => exact absurd ⟨tb, ta⟩ ((pairOf_eval h).2.mp t)
+        have gr : ∀ d ∈ L.map dom, Group no (evalAll R) d.vars := by
+          intro d m
+          have md : d.vars ∈ L := by rw [← vars_dom L]; exact List.mem_map_of_mem _ m
+          obtain ⟨c, mc, hv⟩ := getDoms_mem (fun h => toArray_mem h) hL _ md
+          refine ⟨fresh_part md fr, fun τ e => (posVars_eval hv).mp (evalAll_iff.mp e c mc), fun a ma b mb ne => ?_⟩
+          have := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp hc.2 _ md) a ma) b mb
+          simp only [Bool.or_eq_true, beq_iff_eq] at this
+          exact this.elim (fun e => absurd e ne) id
+        have inv : Inv no (evalAll R) σ 0 (flat (L.map dom)) ((L.map dom).map Dom.vars) := by
+          rw [flat_dom, vars_dom]
+          refine ⟨fun v _ e => (by rw [Nat.zero_testBit] at e; cases e), fun τ _ _ one two => evalAll_iff.mpr fun c mc => ?_⟩
+          have hk := List.all_eq_true.mp hc.1 c mc
+          unfold known at hk
+          cases e : pairOf c with
+          | some q =>
+            obtain ⟨x, y⟩ := q
+            have pe := pairOf_eval (σ := τ) e
+            refine pe.2.mpr fun ⟨tx, ty⟩ => ?_
+            have n := (iff x y).mpr ⟨c, mc, .inl e⟩
+            have inU : ∀ v, (v = x ∨ v = y) → v ∈ L.join := fun v hv => (pm.mem v).mp (pair_over (ho c mc) e v hv)
+            exact two x (inU x (.inl rfl)) y (inU y (.inr rfl)) pe.1 tx ty n
+          | none =>
+            rw [e] at hk
+            simp only [Option.isSome, Bool.false_or] at hk
+            split at hk
+            · rename_i vs hv
+              exact (posVars_eval hv).mpr (one vs (contains_mem hk))
+            · cases hk
+        rw [count_perm pm, ← flat_dom]
+        exact search_ok F (by rw [List.length_map]; exact Nat.le_refl _) (by rw [flat_dom]; exact fr) gr inv
+      · cases h
+    · cases h
+
+section
+private def pos (l : List Nat) : Con := l.map fun v => ⟨[v], false⟩
+private def not2 (a b : Nat) : Con := [⟨[a], true⟩, ⟨[b], true⟩]
+private def two := [pos [1, 2], not2 1 2, pos [3, 4], not2 4 3, not2 1 3]
+#guard run ⟨[0, 2]⟩ [1, 2, 3, 4] two == some 3
+#guard run ⟨[0]⟩ [1, 2, 3, 4] two == none
+#guard run ⟨[0, 2]⟩ [1, 2, 3, 4, 5] two == none
+#guard run ⟨[0, 1]⟩ [1, 2, 3, 4] [pos [1, 2], pos [3, 4], not2 3 4] == none
+#guard run ⟨[0, 2]⟩ [1, 2, 3, 4] (pos [1, 3] :: two) == none
+end
 
 end Domains
 end Certify

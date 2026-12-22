@@ -50,7 +50,7 @@ THE SOFTWARE.
 
 #include <gmpxx.h>
 
-#include "bdnnf.hpp"
+#include "bdnnf_cli.hpp"
 #include "line_file.hpp"
 
 namespace {
@@ -113,12 +113,28 @@ mpq_class parse_num(const std::string& s) {
   } else {
     std::string digits = s.substr(0, dot) + s.substr(dot + 1);
     if (digits.empty() || digits == "-" || digits == "+") digits += "0";
-    mpz_class num(digits, 10), den = 1;
+    mpz_class num, den = 1;
+    if (num.set_str(digits, 10) != 0) die("bad weight: " + s);
     for (size_t i = dot + 1; i < s.size(); i++) den *= 10;
     r = mpq_class(num, den);
   }
+  if (r.get_den() == 0) die("bad weight: " + s);
   r.canonicalize();
   return r;
+}
+
+// Every literal, also a 0.
+std::vector<int> parse_lits(const std::string& s, const std::string& where) {
+  std::istringstream ss(s);
+  std::vector<int> out;
+  for (std::string w; ss >> w;) {
+    const size_t sign = w[0] == '-' ? 1 : 0;
+    const std::string digits = w.substr(sign);
+    if (!bdnnf::all_digits(digits) || digits.size() > 10 || std::stoull(digits) > INT32_MAX)
+      die(where + ": '" + w + "' is not a literal");
+    out.push_back(std::stoi(w));
+  }
+  return out;
 }
 
 struct Weights {
@@ -167,17 +183,20 @@ Weights read_cnf(const std::string& path, uint32_t nvars) {
 }
 
 std::vector<std::vector<int>> read_clauses(const std::string& path) {
-  std::ifstream f(path);
+  LineFile f(path);
   std::vector<std::vector<int>> cls;
   std::string line;
-  while (std::getline(f, line)) {
+  std::vector<int> cl;
+  while (f.next(line)) {
     if (line.empty() || line[0] == 'c' || line[0] == 'p') continue;
-    std::istringstream ss(line);
-    std::vector<int> cl;
-    long x;
-    while (ss >> x && x != 0) cl.push_back((int)x);
-    if (!cl.empty()) cls.push_back(std::move(cl));
+    for (int l : parse_lits(line, path)) {
+      if (l != 0) { cl.push_back(l); continue; }
+      cls.push_back(std::move(cl));
+      cl.clear();
+    }
   }
+  if (f.broken()) die("damaged gzip file " + path);
+  if (!cl.empty()) cls.push_back(std::move(cl));
   return cls;
 }
 
@@ -344,9 +363,9 @@ std::map<int, mpq_class> read_objective(const std::string& path, uint32_t nv) {
     std::string a, b;
     if (!(ss >> a) || a[0] == 'c') continue;
     if (!(ss >> b)) die("objective line without a value: " + line);
-    const long l = std::stol(a);
+    const int l = parse_lits(a, path)[0];
     if (l == 0 || (uint64_t)std::abs(l) > nv) die("bad objective literal: " + a);
-    o[(int)l] = parse_num(b);
+    o[l] = parse_num(b);
   }
   return o;
 }
@@ -804,7 +823,8 @@ void twise(bdnnf::Reader& r, const std::vector<char>& dead, const std::vector<ch
     }
   }
   out.flush();
-  std::cerr << "bdnnf twise: " << nsamples << " samples cover every satisfiable " << t
+  if (bdnnf::verb > 0)
+    std::cerr << "c o " << nsamples << " samples cover every satisfiable " << t
             << "-tuple of the " << p << " projection vars" << std::endl;
 }
 
@@ -815,13 +835,12 @@ std::vector<std::vector<int>> read_queries(const std::string& path, const std::v
   std::string line;
   while (std::getline(f, line)) {
     if (!line.empty() && line[0] == 'c') continue;
-    std::istringstream ss(line);
     std::vector<int> q;
-    long l;
-    while (ss >> l && l != 0) {
+    for (int l : parse_lits(line, path)) {
+      if (l == 0) break;
       if ((size_t)std::abs(l) >= in_proj.size() || !in_proj[(size_t)std::abs(l)])
         die("query literal " + std::to_string(l) + " is not of a projection var");
-      if (std::find(q.begin(), q.end(), (int)l) == q.end()) q.push_back((int)l);
+      if (std::find(q.begin(), q.end(), l) == q.end()) q.push_back(l);
     }
     qs.push_back(std::move(q));
   }
@@ -1104,10 +1123,9 @@ uint64_t twise_check(bdnnf::Reader& r, const std::vector<char>& dead, const std:
   std::string line;
   while (std::getline(f, line)) {
     if (line.empty() || line[0] == 'c') continue;
-    std::istringstream ss(line);
-    long l;
     for (auto& m : smask) m.resize((ns >> 6) + 1, 0);
-    while (ss >> l && l != 0) {
+    for (int l : parse_lits(line, samples_path)) {
+      if (l == 0) break;
       const uint64_t v = (uint64_t)std::abs(l);
       if (v > nv) die("sample literal out of range: " + std::to_string(l));
       if (pos[v] >= 0) smask[2 * (size_t)pos[v] + (l < 0 ? 1 : 0)][ns >> 6] |= 1ULL << (ns & 63);
@@ -1180,22 +1198,6 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
   const bool lits = cmd == "lits" || cmd == "core";
   const bool core = cmd == "core";
   const bool is_batch = cmd == "batch";
-  const std::string usage = tw_check
-    ? "usage: bdnnf twise-check <in.bdnnf> <samples> [-t T] [--cnf <file.cnf>] [--assume L1,L2,...]"
-    : tw
-    ? "usage: bdnnf twise <in.bdnnf> [-t T] [--seed S] [--cnf <file.cnf>] [--assume L1,L2,...] [--full] [-o out]"
-    : opt
-    ? "usage: bdnnf opt <in.bdnnf> --obj <file> [-k K] [--min] [--full] [--cnf <file.cnf>] [--assume L1,L2,...]"
-      "   (obj file: lines of 'literal value')"
-    : atomic
-    ? "usage: bdnnf atomic <in.bdnnf> [--cross] [--cnf <file.cnf>] [--assume L1,L2,...]"
-    : enumerating
-    ? "usage: bdnnf enum <in.bdnnf> [-n N] [--start I] [--cnf <file.cnf>] [--assume L1,L2,...] [--full] [-o out]"
-    : sampling
-    ? "usage: bdnnf sample <in.bdnnf> [-n N] [--seed S] [--cnf <file.cnf>] [--assume L1,L2,...] [--full] [-o out]"
-    : is_batch
-    ? "usage: bdnnf batch <in.bdnnf> <queries> [--sat] [--cnf <file.cnf>] [--cache GB]   (a query: a line of literals)"
-    : "usage: bdnnf " + cmd + " <in.bdnnf> [--cnf <file.cnf>] [--assume L1,L2,...]";
   std::string path, cnf, out_path;
   uint64_t num = enumerating ? UINT64_MAX : atomic ? 64 : 1, seed = 1;
   mpz_class start = 0;
@@ -1208,35 +1210,33 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
   std::vector<int> assume;
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
-    if (a == "--cnf" && i + 1 < argc) cnf = argv[++i];
-    else if (sampling && (a == "-n" || a == "--num") && i + 1 < argc) num = std::stoull(argv[++i]);
-    else if (sampling && !enumerating && a == "--seed" && i + 1 < argc) seed = std::stoull(argv[++i]);
-    else if (enumerating && a == "--start" && i + 1 < argc) start = mpz_class(argv[++i], 10);
-    else if (sampling && a == "--full") full = true;
-    else if (sampling && a == "-o" && i + 1 < argc) out_path = argv[++i];
-    else if (a == "--cache" && i + 1 < argc) cache_gb = std::stod(argv[++i]);
-    else if (a == "--assume" && i + 1 < argc) {
-      std::string t = argv[++i];
-      for (char& ch : t) if (ch == ',') ch = ' ';
-      std::istringstream ss(t);
-      long l;
-      while (ss >> l) if (l != 0) assume.push_back((int)l);
+    if (a == "--cnf") cnf = bdnnf::opt_value(argc, argv, i);
+    else if (sampling && (a == "-n" || a == "--num")) num = bdnnf::uint_value(argc, argv, i);
+    else if (((sampling && !enumerating) || tw) && a == "--seed") seed = bdnnf::uint_value(argc, argv, i);
+    else if (enumerating && a == "--start") start = mpz_class(bdnnf::digits_value(argc, argv, i), 10);
+    else if ((sampling || tw || opt) && a == "--full") full = true;
+    else if ((sampling || tw) && a == "-o") out_path = bdnnf::opt_value(argc, argv, i);
+    else if (a == "--cache") cache_gb = bdnnf::gb_value(argc, argv, i);
+    else if (a == "--assume") {
+      std::string t = bdnnf::opt_value(argc, argv, i);
+      std::replace(t.begin(), t.end(), ',', ' ');
+      for (int l : parse_lits(t, "--assume")) if (l != 0) assume.push_back(l);
     }
     else if (is_batch && a == "--sat") sat = true;
     else if (atomic && a == "--cross") cross = true;
-    else if (opt && a == "--obj" && i + 1 < argc) obj_path = argv[++i];
-    else if (tw && a == "-t" && i + 1 < argc) tdeg = (uint32_t)std::stoul(argv[++i]);
-    else if (tw && a == "--seed" && i + 1 < argc) seed = std::stoull(argv[++i]);
-    else if (tw && a == "--full") full = true;
-    else if (tw && a == "-o" && i + 1 < argc) out_path = argv[++i];
-    else if (opt && a == "-k" && i + 1 < argc) kbest = std::stoull(argv[++i]);
+    else if (opt && a == "--obj") obj_path = bdnnf::opt_value(argc, argv, i);
+    else if (tw && a == "-t") tdeg = (uint32_t)bdnnf::uint_value(argc, argv, i, UINT32_MAX);
+    else if (opt && a == "-k") kbest = bdnnf::uint_value(argc, argv, i, SIZE_MAX);
     else if (opt && a == "--min") minimize = true;
-    else if (opt && a == "--full") full = true;
     else if (path.empty() && (a == "-" || a.empty() || a[0] != '-')) path = a;
     else if ((is_batch || tw_check) && queries.empty() && (a.empty() || a[0] != '-')) queries = a;
-    else die(usage);
+    else bdnnf::bad_arg(a);
   }
-  if (path.empty() || ((is_batch || tw_check) && queries.empty()) || (opt && (obj_path.empty() || kbest == 0))) die(usage);
+  if (path.empty()) throw bdnnf::UsageError("no circuit given");
+  if (is_batch && queries.empty()) throw bdnnf::UsageError("no file of queries given");
+  if (tw_check && queries.empty()) throw bdnnf::UsageError("no file of samples given");
+  if (opt && obj_path.empty()) throw bdnnf::UsageError("needs --obj");
+  if (kbest == 0) throw bdnnf::UsageError("-k must be at least 1");
   try {
     bdnnf::Reader own;
     bdnnf::Reader& r = pre ? *pre : own;
@@ -1822,8 +1822,8 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
     }
     out.flush();
     if (!out) die("write error");
-    if (!cls.empty() && !atomic)
-      std::cerr << "bdnnf " << cmd << ": " << num << " models satisfy the CNF" << std::endl;
+    if (!cls.empty() && !atomic && bdnnf::verb > 0)
+      std::cerr << "c o " << num << " models satisfy the CNF" << std::endl;
   } catch (const bdnnf::Error& e) {
     die(path + ": " + e.what());
   }
@@ -1832,14 +1832,7 @@ int run_query(int argc, char** argv, bdnnf::Reader* pre) {
 
 }  // namespace
 
-int bdnnf_query(int argc, char** argv) {
-  try {
-    return run_query(argc, argv, nullptr);
-  } catch (const QueryError& e) {
-    std::cerr << "bdnnf: " << e.what() << std::endl;
-    return EXIT_FAILURE;
-  }
-}
+int bdnnf_query(int argc, char** argv) { return run_query(argc, argv, nullptr); }
 
 // One query per stdin line, as on the command line without the file (and
 // with the stream's --cnf unless the line gives one), on the circuit opened
@@ -1850,25 +1843,18 @@ int bdnnf_stream(int argc, char** argv) {
   double cache_gb = 5;
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
-    if (a == "--cnf" && i + 1 < argc) cnf = argv[++i];
-    else if (a == "--cache" && i + 1 < argc) cache_gb = std::stod(argv[++i]);
+    if (a == "--cnf") cnf = bdnnf::opt_value(argc, argv, i);
+    else if (a == "--cache") cache_gb = bdnnf::gb_value(argc, argv, i);
     else if (path.empty() && !a.empty() && a[0] != '-') path = a;
-    else {
-      std::cerr << "usage: bdnnf stream <in.bdnnf> [--cnf <file.cnf>] [--cache GB]" << std::endl;
-      return EXIT_FAILURE;
-    }
+    else bdnnf::bad_arg(a);
   }
-  if (path.empty()) {
-    std::cerr << "usage: bdnnf stream <in.bdnnf> [--cnf <file.cnf>] [--cache GB]" << std::endl;
-    return EXIT_FAILURE;
-  }
+  if (path.empty()) throw bdnnf::UsageError("no circuit given");
   bdnnf::Reader r;
   try {
     r.open(path);
     if (cache_gb > 0 && (double)std::filesystem::file_size(path) <= cache_gb * (1ULL << 30)) r.cache_all();
   } catch (const bdnnf::Error& e) {
-    std::cerr << "bdnnf: " << path << ": " << e.what() << std::endl;
-    return EXIT_FAILURE;
+    throw bdnnf::Error(path + ": " + e.what());
   }
   static const char* const cmds[] = {"count", "sample", "enum", "lits", "core", "batch", "atomic", "opt", "twise", "twise-check"};
   std::string line;
@@ -1896,7 +1882,7 @@ int bdnnf_stream(int argc, char** argv) {
     av.push_back(nullptr);
     try {
       run_query((int)args.size(), av.data(), &r);
-    } catch (const QueryError& e) {
+    } catch (const std::runtime_error& e) {  // QueryError or UsageError
       std::cout << "c error " << e.what() << "\n";
     }
     std::cout << "c done" << std::endl;

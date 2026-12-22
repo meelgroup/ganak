@@ -27,6 +27,9 @@ THE SOFTWARE.
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <vector>
+
+#include "bdnnf_cli.hpp"
 
 int bdnnf_verify(int argc, char** argv);
 int bdnnf_dump_proof(int argc, char** argv);
@@ -43,45 +46,94 @@ namespace {
 struct Cmd {
   const char* name;
   int (*fn)(int, char**);
+  const char* args;
   const char* help;
 };
 const Cmd cmds[] = {
-  {"verify", bdnnf_verify, "check the format, every claimed property, and (--cnf) the CNF"},
-  {"count", bdnnf_query, "weighted/projected model count, under --assume"},
-  {"sample", bdnnf_query, "weighted/uniform random models, under --assume"},
-  {"enum", bdnnf_query, "enumerate the models, from --start I, -n at most"},
-  {"lits", bdnnf_query, "weighted/projected count of the models with each literal"},
-  {"batch", bdnnf_query, "answer a file of count (or --sat) queries, many per pass"},
-  {"atomic", bdnnf_query, "atomic sets: vars equal (--cross: or opposite) in every model"},
-  {"twise", bdnnf_query, "samples covering every satisfiable t-tuple of literals (-t)"},
-  {"twise-check", bdnnf_query, "check that samples cover every satisfiable t-tuple (-t)"},
-  {"opt", bdnnf_query, "the k best models under a linear objective (--obj, --min)"},
-  {"core", bdnnf_query, "literals true in every model (core; negated: dead)"},
-  {"stream", bdnnf_stream, "answer queries from stdin, the circuit opened once"},
-  {"compact", bdnnf_compact, "drop unreachable nodes and merge identical ones"},
-  {"stats", bdnnf_stats, "the circuit's shape (node kinds, arcs, depth, sharing, ...) as key value lines"},
-  {"dump", bdnnf_dump, "print as text"},
-  {"dump-proof", bdnnf_dump_proof, "print a proof as text"},
-  {"to-d4", bdnnf_to_d4, "convert to d4 .nnf"},
-  {"to-scpog", bdnnf_to_scpog, "convert a certified circuit and its proof to SCPOG"},
-  {"dot", bdnnf_dot, "render as Graphviz DOT"},
+  {"verify", bdnnf_verify, "<in.bdnnf> [--expect-count N] [--cnf <file.cnf>]... [-q]",
+   "check the format, every claimed property, and (--cnf) the CNF"},
+  {"count", bdnnf_query, "<in.bdnnf> [--cnf <file.cnf>] [--assume L1,L2,...]",
+   "weighted/projected model count, under --assume"},
+  {"sample", bdnnf_query, "<in.bdnnf> [-n N] [--seed S] [--cnf <file.cnf>] [--assume L1,L2,...] [--full] [-o out]",
+   "weighted/uniform random models, under --assume"},
+  {"enum", bdnnf_query, "<in.bdnnf> [-n N] [--start I] [--cnf <file.cnf>] [--assume L1,L2,...] [--full] [-o out]",
+   "enumerate the models, from --start I, -n at most"},
+  {"lits", bdnnf_query, "<in.bdnnf> [--cnf <file.cnf>] [--assume L1,L2,...]",
+   "weighted/projected count of the models with each literal"},
+  {"batch", bdnnf_query, "<in.bdnnf> <queries> [--sat] [--cnf <file.cnf>] [--cache GB]   (a query: a line of literals)",
+   "answer a file of count (or --sat) queries, many per pass"},
+  {"atomic", bdnnf_query, "<in.bdnnf> [--cross] [--cnf <file.cnf>] [--assume L1,L2,...]",
+   "atomic sets: vars equal (--cross: or opposite) in every model"},
+  {"twise", bdnnf_query, "<in.bdnnf> [-t T] [--seed S] [--cnf <file.cnf>] [--assume L1,L2,...] [--full] [-o out]",
+   "samples covering every satisfiable t-tuple of literals (-t)"},
+  {"twise-check", bdnnf_query, "<in.bdnnf> <samples> [-t T] [--cnf <file.cnf>] [--assume L1,L2,...]",
+   "check that samples cover every satisfiable t-tuple (-t)"},
+  {"opt", bdnnf_query, "<in.bdnnf> --obj <file> [-k K] [--min] [--full] [--cnf <file.cnf>] [--assume L1,L2,...]   (obj file: lines of 'literal value')",
+   "the k best models under a linear objective (--obj, --min)"},
+  {"core", bdnnf_query, "<in.bdnnf> [--cnf <file.cnf>] [--assume L1,L2,...]",
+   "literals true in every model (core; negated: dead)"},
+  {"stream", bdnnf_stream, "<in.bdnnf> [--cnf <file.cnf>] [--cache GB]",
+   "answer queries from stdin, the circuit opened once"},
+  {"compact", bdnnf_compact, "<in.bdnnf> <out.bdnnf>", "drop unreachable nodes and merge identical ones"},
+  {"stats", bdnnf_stats, "<in.bdnnf>", "the circuit's shape (node kinds, arcs, depth, sharing, ...) as key value lines"},
+  {"dump", bdnnf_dump, "<in.bdnnf> [out.txt]", "print as text"},
+  {"dump-proof", bdnnf_dump_proof, "<proof> [out.txt]", "print a proof as text"},
+  {"to-d4", bdnnf_to_d4, "<in.bdnnf> [out.nnf]", "convert to d4 .nnf"},
+  {"to-scpog", bdnnf_to_scpog, "<in.bdnnf> --cnf <file.cnf> --proof <proof> [out.scpog]",
+   "convert a certified circuit and its proof to SCPOG"},
+  {"dot", bdnnf_dot, "<in.bdnnf> [out.dot]", "render as Graphviz DOT"},
 };
-}  // namespace
 
-int main(int argc, char** argv) {
-  // stderr: stdout carries the answers
-  std::cerr << "c o bdnnf: queries on BDNNF d-DNNF circuits, from Ganak\n"
-               "c o Ideas and code from ddnnife by Sundermann, Raab, Hess, Thum and Schaefer,\n"
-               "c o   \"Reusing d-DNNFs for Efficient Feature-Model Counting\", ACM TOSEM 2024,\n"
-               "c o   practical-kc/ddnnife on GitHub\n";
-  if (argc >= 2)
-    for (const auto& c : cmds)
-      if (std::strcmp(argv[1], c.name) == 0) return c.fn(argc - 1, argv + 1);
-  std::cerr << "Usage: bdnnf <command> [args]   (bdnnf <command> -h for its args)\n\n";
+bool is_help(const char* a) { return std::strcmp(a, "-h") == 0 || std::strcmp(a, "--help") == 0; }
+
+void print_help(std::ostream& out) {
+  out << "bdnnf: queries on BDNNF d-DNNF circuits, from Ganak\n"
+         "Ideas and code from ddnnife by Sundermann, Raab, Hess, Thum and Schaefer,\n"
+         "  \"Reusing d-DNNFs for Efficient Feature-Model Counting\", ACM TOSEM 2024,\n"
+         "  practical-kc/ddnnife on GitHub\n\n"
+         "Usage: bdnnf <command> [args]   (bdnnf <command> -h for its args)\n"
+         "--verb 0: print only answers and errors\n\n";
   size_t w = 0;
   for (const auto& c : cmds) w = std::max(w, std::strlen(c.name));
   for (const auto& c : cmds)
-    std::cerr << "  " << c.name << std::string(w + 2 - std::strlen(c.name), ' ') << c.help << "\n";
-  return argc >= 2 && (std::strcmp(argv[1], "-h") == 0 || std::strcmp(argv[1], "--help") == 0)
-             ? EXIT_SUCCESS : EXIT_FAILURE;
+    out << "  " << c.name << std::string(w + 2 - std::strlen(c.name), ' ') << c.help << "\n";
+}
+
+int run(const Cmd& c, int argc, char** argv) {
+  const std::string usage = std::string("Usage: bdnnf ") + c.name + " " + c.args + " [--verb 0]\n";
+  for (int i = 1; i < argc; i++)
+    if (is_help(argv[i])) {
+      std::cout << usage << c.help << "\n";
+      return EXIT_SUCCESS;
+    }
+  try {
+    std::vector<char*> args;
+    for (int i = 0; i < argc; i++) {
+      if (std::strcmp(argv[i], "--verb") == 0) bdnnf::verb = (int)bdnnf::uint_value(argc, argv, i, INT32_MAX);
+      else args.push_back(argv[i]);
+    }
+    args.push_back(nullptr);
+    return c.fn((int)args.size() - 1, args.data());
+  } catch (const bdnnf::UsageError& e) {
+    std::cerr << "bdnnf " << c.name << ": " << e.what() << "\n" << usage;
+  } catch (const std::exception& e) {
+    std::cerr << "bdnnf " << c.name << ": " << e.what() << "\n";
+  }
+  return EXIT_FAILURE;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    print_help(std::cerr);
+    return EXIT_FAILURE;
+  }
+  if (is_help(argv[1])) {
+    print_help(std::cout);
+    return EXIT_SUCCESS;
+  }
+  for (const auto& c : cmds)
+    if (std::strcmp(argv[1], c.name) == 0) return run(c, argc - 1, argv + 1);
+  std::cerr << "bdnnf: unknown command '" << argv[1] << "', see bdnnf -h\n";
+  return EXIT_FAILURE;
 }

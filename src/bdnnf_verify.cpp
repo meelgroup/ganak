@@ -40,18 +40,18 @@ THE SOFTWARE.
 
 #include <gmpxx.h>
 
-#include "bdnnf.hpp"
+#include "bdnnf_cli.hpp"
 #include "line_file.hpp"
 
 namespace {
 
+// not about the circuit
+struct CnfError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 void fail(const std::string& msg) {
   std::cout << "bdnnf verify: FAIL: " << msg << "\n";
-  std::exit(EXIT_FAILURE);
-}
-
-void die(const std::string& msg) {
-  std::cerr << "bdnnf verify: " << msg << "\n";
   std::exit(EXIT_FAILURE);
 }
 
@@ -317,7 +317,7 @@ CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
   };
 
   LineFile f(cnf_path);
-  if (!f.good()) throw bdnnf::Error("cannot open " + cnf_path);
+  if (!f.good()) throw CnfError("cannot open " + cnf_path);
   std::string line;
   std::vector<int> cl;
   auto add_clause = [&]() {
@@ -349,13 +349,13 @@ CnfCheck check_cnf(bdnnf::Reader& r, const std::string& cnf_path) {
         continue;
       }
       if ((uint64_t)std::labs(x) > nv)
-        throw bdnnf::Error("CNF var " + std::to_string(std::labs(x)) + " is beyond the circuit's " +
+        throw CnfError(cnf_path + ": var " + std::to_string(std::labs(x)) + " is beyond the circuit's " +
                            std::to_string(nv) + " vars");
       cl.push_back((int)x);
     }
-    if (!ss.eof()) throw bdnnf::Error("not a clause in " + cnf_path + ": " + line);
+    if (!ss.eof()) throw CnfError("not a clause in " + cnf_path + ": " + line);
   }
-  if (f.broken()) throw bdnnf::Error("damaged gzip file " + cnf_path);
+  if (f.broken()) throw CnfError("damaged gzip file " + cnf_path);
   if (!cl.empty()) add_clause();
   run_chunk();
   return out;
@@ -388,55 +388,22 @@ int bdnnf_verify(int argc, char** argv) {
   mpz_class expect_count;
   bool have_expect = false;
   bool quiet = false;
-  bool any_opt = false;
   std::vector<std::string> cnfs;
 
-  auto usage = [&]() {
-    std::cerr <<
-      "Usage: bdnnf verify <in.bdnnf>\n"
-      "         [--expect-count N] [--cnf F] [-q|--quiet]\n"
-      "\n"
-      "With no option, prints the structural count. --cnf F (repeatable): every\n"
-      "model of the file must satisfy every clause of F without a defined var\n"
-      "(checked exactly, not by sampling).\n";
-    std::exit(EXIT_FAILURE);
-  };
-
   for (int i = 1; i < argc; i++) {
-    std::string a = argv[i];
-    if (a == "-h" || a == "--help") usage();
-    else if (a == "-q" || a == "--quiet") { quiet = true; any_opt = true; }
+    const std::string a = argv[i];
+    if (a == "-q" || a == "--quiet") quiet = true;
     else if (a == "--expect-count") {
-      if (i + 1 >= argc) usage();
-      const std::string n = argv[++i];
-      // set_str alone skips whitespace and needs a separate result check
-      if (n.empty() || !std::all_of(n.begin(), n.end(), [](unsigned char ch) { return ch >= '0' && ch <= '9'; })
-          || expect_count.set_str(n, 10) != 0) {
-        std::cerr << "bdnnf verify: --expect-count needs a non-negative integer, got: " << n << "\n";
-        usage();
-      }
+      expect_count = mpz_class(bdnnf::digits_value(argc, argv, i), 10);
       have_expect = true;
-      any_opt = true;
     }
-    else if (a == "--cnf") {
-      if (i + 1 >= argc) usage();
-      cnfs.emplace_back(argv[++i]);
-      any_opt = true;
-    }
-    else if (!a.empty() && a[0] == '-' && a != "-") {
-      std::cerr << "bdnnf verify: unknown option: " << a << "\n";
-      usage();
-    }
-    else if (path.empty()) path = a;
-    else { std::cerr << "bdnnf verify: unexpected positional: " << a << "\n"; usage(); }
+    else if (a == "--cnf") cnfs.push_back(bdnnf::opt_value(argc, argv, i));
+    else if (path.empty() && (a.empty() || a[0] != '-')) path = a;
+    else bdnnf::bad_arg(a);
   }
-  if (path.empty()) usage();
+  if (path.empty()) throw bdnnf::UsageError("no circuit given");
 
   try {
-    if (!any_opt) {
-      std::cout << streamed_check(path, false, false, false).count.get_str() << "\n";
-      return EXIT_SUCCESS;
-    }
     uint64_t props;
     {
       bdnnf::Reader pr;
@@ -473,7 +440,7 @@ int bdnnf_verify(int argc, char** argv) {
       for (const auto& cnf : cnfs) {
         const CnfCheck cc = check_cnf(r, cnf);
         if (!cc.err.empty()) fail(cc.err);
-        if (!quiet)
+        if (!quiet && bdnnf::verb > 0)
           std::cout << "bdnnf verify: every model satisfies the " << cc.clauses - cc.skipped << " clauses of "
                     << cnf << (cc.skipped ? " without a defined var (" + std::to_string(cc.skipped) +
                                " have one)" : std::string()) << "\n";
@@ -482,7 +449,7 @@ int bdnnf_verify(int argc, char** argv) {
     if (!quiet)
       std::cout << "bdnnf verify: OK (count=" << st.count.get_str() << ", nodes=" << st.nnodes << ")\n";
   } catch (const bdnnf::Error& e) {
-    die(path + ": " + e.what());
+    throw bdnnf::Error(path + ": " + e.what());
   }
   return EXIT_SUCCESS;
 }

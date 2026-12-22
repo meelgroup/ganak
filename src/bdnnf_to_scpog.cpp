@@ -34,7 +34,7 @@ THE SOFTWARE.
 #include <utility>
 #include <vector>
 
-#include "bdnnf.hpp"
+#include "bdnnf_cli.hpp"
 #include "cnf_strict.hpp"
 #include "proof_read.hpp"
 
@@ -383,43 +383,31 @@ private:
 
 int bdnnf_to_scpog(int argc, char** argv) {
   std::string path, cnf_path, proof, out_path;
-  bool bad_args = false;
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
-    if (a == "--cnf" && i + 1 < argc && cnf_path.empty()) cnf_path = argv[++i];
-    else if (a == "--proof" && i + 1 < argc && proof.empty()) proof = argv[++i];
-    else if (a.size() > 1 && a[0] == '-') bad_args = true;
+    if (a == "--cnf") cnf_path = bdnnf::opt_value(argc, argv, i);
+    else if (a == "--proof") proof = bdnnf::opt_value(argc, argv, i);
+    else if (a.size() > 1 && a[0] == '-') bdnnf::bad_arg(a);
     else if (path.empty()) path = a;
     else if (out_path.empty()) out_path = a;
-    else bad_args = true;
+    else bdnnf::bad_arg(a);
   }
-  if (bad_args || path.empty() || cnf_path.empty() || proof.empty()) {
-    std::cerr << "Usage: bdnnf to-scpog <in.bdnnf> --cnf F --proof P [out.scpog]      (\"-\" or omitted out => stdout)\n\n"
-      "The circuit and its proof P (ganak --certify) as an SCPOG file,\n"
-      "for the checkers in https://github.com/rebryant/scpog\n";
-    return EXIT_FAILURE;
-  }
+  if (path.empty()) throw bdnnf::UsageError("no circuit given");
+  if (cnf_path.empty() || proof.empty()) throw bdnnf::UsageError("needs --cnf and --proof");
+  const Cnf cnf = read_cnf(cnf_path);
+  bdnnf::Reader r;
   try {
-    const Cnf cnf = read_cnf(cnf_path);
-    bdnnf::Reader r;
     r.open(path);
-    if (r.nvars != cnf.nvars) throw Error("the circuit and the CNF have different numbers of vars");
-    if (!cnf.projected && r.has(r.header_kv, "projection")) throw Error("only the circuit is projected");
-    if (!r.defs.empty()) throw Error("circuits with definitions are not supported");
-    Exporter e(r, cnf);
-    e.run(proof);
-    std::ofstream fout;
-    if (!out_path.empty() && out_path != "-") {
-      fout.open(out_path);
-      if (!fout.good()) throw Error("cannot write " + out_path);
-    }
-    std::ostream& out = fout.is_open() ? fout : std::cout;
-    e.write(out);
-    out.flush();
-    if (!out.good()) throw Error("write error");
   } catch (const Error& e) {
-    std::cerr << "bdnnf to-scpog: " << e.what() << "\n";
-    return EXIT_FAILURE;
+    throw Error(path + ": " + e.what());
   }
+  if (r.nvars != cnf.nvars) throw Error("the circuit and the CNF have different numbers of vars");
+  if (!cnf.projected && r.has(r.header_kv, "projection")) throw Error("only the circuit is projected");
+  if (!r.defs.empty()) throw Error("circuits with definitions are not supported");
+  Exporter e(r, cnf);
+  e.run(proof);
+  bdnnf::OutFile file(out_path.empty() ? "-" : out_path, path);
+  e.write(file.stream());
+  file.finish("the circuit and its proof");
   return EXIT_SUCCESS;
 }

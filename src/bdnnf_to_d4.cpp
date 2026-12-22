@@ -31,39 +31,19 @@ THE SOFTWARE.
 #include <iostream>
 #include <string>
 
+#include "bdnnf_cli.hpp"
 #include "ddnnf_io.hpp"
 
 int bdnnf_to_d4(int argc, char** argv) {
-  if (argc < 2 || argc > 3) {
-    std::cerr << "Usage: bdnnf to-d4 <in.bdnnf> [out.nnf]" << std::endl;
-    return EXIT_FAILURE;
-  }
+  bdnnf::files_only(argc, argv, 2);
+  if (argc < 2) throw bdnnf::UsageError("no circuit given");
   ddnnf_io::Circuit c;
   std::string err;
-  if (!ddnnf_io::load(argv[1], c, err)) {
-    std::cerr << "bdnnf to-d4: " << err << std::endl;
-    return EXIT_FAILURE;
-  }
-  if (!c.defs.empty()) {
-    std::cerr << "bdnnf to-d4: " << argv[1] << " defines vars by AIGs (a definitions frame), "
-                 "which the d4 format cannot hold" << std::endl;
-    return EXIT_FAILURE;
-  }
-  const std::string out_path = argc == 3 ? argv[2] : "-";
-  std::ofstream fout;
-  if (out_path != "-") {
-    fout.open(out_path);
-    if (!fout.good()) {
-      std::cerr << "bdnnf to-d4: cannot open " << out_path << std::endl;
-      return EXIT_FAILURE;
-    }
-  }
-  std::ostream& out = out_path == "-" ? std::cout : fout;
-  ddnnf_io::write_d4(out, c);
-  out.flush();
-  if (!out.good()) {
-    std::cerr << "bdnnf to-d4: write error" << std::endl;
-    return EXIT_FAILURE;
-  }
+  if (!ddnnf_io::load(argv[1], c, err)) throw bdnnf::Error(err);
+  if (!c.defs.empty())
+    throw bdnnf::Error(std::string(argv[1]) + " defines vars by AIGs (a definitions frame), which the d4 format cannot hold");
+  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", argv[1]);
+  ddnnf_io::write_d4(file.stream(), c);
+  file.finish("a circuit over " + std::to_string(c.nvars) + " vars");
   return EXIT_SUCCESS;
 }

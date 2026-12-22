@@ -26,29 +26,24 @@ THE SOFTWARE.
 #include <iostream>
 #include <string>
 
+#include "bdnnf_cli.hpp"
 #include "bdnnf_compact.hpp"
 
 int bdnnf_compact(int argc, char** argv) {
-  if (argc != 3) {
-    std::cerr << "Usage: bdnnf compact <in.bdnnf> <out.bdnnf>\n"
-                 "Drops the nodes the root does not reach and merges identical ones.\n";
-    return EXIT_FAILURE;
-  }
-  if (std::string(argv[1]) == argv[2] || bdnnf::same_file(argv[1], argv[2])) {
-    std::cerr << "bdnnf compact: input and output must differ" << std::endl;
-    return EXIT_FAILURE;
-  }
+  bdnnf::files_only(argc, argv, 2);
+  if (argc < 3) throw bdnnf::UsageError(argc < 2 ? "no circuit given" : "no output file given");
+  const std::string in = argv[1], to = argv[2];
+  if (in == to || bdnnf::same_file(in, to)) throw bdnnf::Error("input and output must differ");
+  bdnnf::Reader r;
   try {
-    bdnnf::Reader r;
-    r.open(argv[1]);
-    bdnnf::Writer w;
-    w.open(argv[2], r.nvars, r.header_kv);
-    const auto st = bdnnf::compact(r, w);
-    std::cerr << "bdnnf compact: " << st.in_nodes << " nodes, " << st.reachable << " reachable, "
-              << st.out_nodes << " written" << std::endl;
+    r.open(in);
   } catch (const bdnnf::Error& e) {
-    std::cerr << "bdnnf compact: " << e.what() << std::endl;
-    return EXIT_FAILURE;
+    throw bdnnf::Error(in + ": " + e.what());
   }
+  bdnnf::Writer w;
+  w.open(to, r.nvars, r.header_kv);
+  const auto st = bdnnf::compact(r, w);
+  bdnnf::say_written(to, std::to_string(st.out_nodes) + " nodes, from " + std::to_string(st.in_nodes) + " (" +
+                         std::to_string(st.reachable) + " reachable)");
   return EXIT_SUCCESS;
 }

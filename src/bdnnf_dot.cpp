@@ -57,31 +57,21 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
+#include "bdnnf_cli.hpp"
 #include "ddnnf_io.hpp"
 
 namespace {
 
 using ddnnf_io::Arc;
 
-[[noreturn]] void die(const std::string& msg) {
-  std::cerr << "bdnnf dot: " << msg << std::endl;
-  exit(EXIT_FAILURE);
-}
-
 } // namespace
 
 int bdnnf_dot(int argc, char** argv) {
-  if (argc < 2 || argc > 3) {
-    std::cerr << "Usage: bdnnf dot <in.bdnnf> [out.dot]   (\"-\"/omitted out => stdout)"
-              << std::endl;
-    return EXIT_FAILURE;
-  }
-  const std::string in_path = argv[1];
-  const std::string out_path = (argc == 3) ? argv[2] : "-";
-
+  bdnnf::files_only(argc, argv, 2);
+  if (argc < 2) throw bdnnf::UsageError("no circuit given");
   ddnnf_io::Circuit c;
   std::string err;
-  if (!ddnnf_io::load(in_path, c, err)) die(err);
+  if (!ddnnf_io::load(argv[1], c, err)) throw bdnnf::Error(err);
   const std::vector<char>& type = c.type;
   const std::vector<std::vector<Arc>>& arcs = c.arcs;
   const int root = c.root;
@@ -92,14 +82,8 @@ int bdnnf_dot(int argc, char** argv) {
     std::reverse(order.begin(), order.end());
   }
 
-  std::ofstream fout;
-  std::ostream* outp = &std::cout;
-  if (out_path != "-") {
-    fout.open(out_path);
-    if (!fout.good()) die("cannot open output file: " + out_path);
-    outp = &fout;
-  }
-  std::ostream& out = *outp;
+  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", argv[1]);
+  std::ostream& out = file.stream();
 
   auto is_true = [&](int id) {
     return id >= 0 && id < (int)type.size() && type[id] == 't';
@@ -295,7 +279,6 @@ int bdnnf_dot(int argc, char** argv) {
   out << edges.str();
   out << "  // root = " << (is_true(root) ? "T" : "n" + std::to_string(root)) << "\n";
   out << "}\n";
-  out.flush();
-
+  file.finish(std::to_string(order.size()) + " nodes");
   return EXIT_SUCCESS;
 }

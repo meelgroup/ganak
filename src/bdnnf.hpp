@@ -653,7 +653,7 @@ public:
   void open(const std::string& path) {
     if (path == "-") throw Error("cannot read a circuit from stdin, give a file");
     f = fopen(path.c_str(), "rb");
-    if (!f) throw Error("cannot open: " + path);
+    if (!f) throw Error("cannot open the file");
     read_header();
     read_footer_via_trailer();
   }
@@ -781,8 +781,17 @@ private:
 
   void read_header() {
     uint8_t h[16];
-    read_exact(h, 16);
-    if (memcmp(h, MAGIC, 8) != 0) throw Error("not a BDNNF file (bad magic)");
+    const size_t got = fread(h, 1, 16, f);
+    if (got < 8 || memcmp(h, MAGIC, 8) != 0) {
+      const std::string s((const char*)h, got);
+      auto is = [&](const char* start) { return s.rfind(start, 0) == 0; };
+      throw Error(std::string("not a circuit") + (is("GNKPROOF") ? " but a proof, see bdnnf dump-proof"
+          : is("bdnnf ") ? " but the text of bdnnf dump"
+          : is("p cnf") || is("c ") ? " but a CNF"
+          : is("\x1f\x8b") ? " but a gzipped file" : ""));
+    }
+    if (got < 16) throw Error("unexpected end of file");
+    pos += 16;
     const uint32_t ver = (uint32_t)get_le(h + 8, 4);
     if (ver != VERSION) throw Error("unsupported BDNNF version " + std::to_string(ver));
     const uint32_t hlen = (uint32_t)get_le(h + 12, 4);

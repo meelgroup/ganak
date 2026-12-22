@@ -154,8 +154,8 @@ int main(int argc, char** argv) {
     } else {
       if (std::system((bdnnf_bin + " verify -q " + fin + " > /dev/null 2>&1").c_str()) == 0)
         fail("bdnnf verify accepts a property it cannot check");
-      if (std::system((bdnnf_bin + " verify " + fin + " > /dev/null 2>&1").c_str()) != 0)
-        fail("the structural count does not ignore an unknown property");
+      if (std::system((bdnnf_bin + " stats " + fin + " > /dev/null 2>&1").c_str()) != 0)
+        fail("stats does not ignore an unknown property");
       bdnnf::Reader r;
       r.open(fin);
       if (r.props != g.props || r.unknown_props != g.extra_props) fail("properties read back differ");

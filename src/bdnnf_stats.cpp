@@ -32,13 +32,11 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
-#include "bdnnf.hpp"
+#include "bdnnf_cli.hpp"
 
 int bdnnf_stats(int argc, char** argv) {
-  if (argc != 2 || argv[1][0] == '-') {
-    std::cerr << "usage: bdnnf stats <in.bdnnf>" << std::endl;
-    return EXIT_FAILURE;
-  }
+  bdnnf::files_only(argc, argv, 1);
+  if (argc < 2) throw bdnnf::UsageError("no circuit given");
   const std::string path = argv[1];
   try {
     bdnnf::Reader r;
@@ -143,8 +141,7 @@ int bdnnf_stats(int argc, char** argv) {
       << "props " << (props.empty() ? "-" : props) << "\n"
       << "bytes " << std::filesystem::file_size(path) << "\n";
   } catch (const bdnnf::Error& e) {
-    std::cerr << "bdnnf stats: " << path << ": " << e.what() << std::endl;
-    return EXIT_FAILURE;
+    throw bdnnf::Error(path + ": " + e.what());
   }
   return EXIT_SUCCESS;
 }

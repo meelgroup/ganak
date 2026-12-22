@@ -52,6 +52,7 @@ CASES = [
 ] + [(f"generated {s}", *generated(s), None) for s in range(1, 5)]
 
 COUNTED = [("selector blocks", 10, clauses("1 2,3 4,5 6,7 8,2 -9,3 -9,5 -10,7 -10,9 10"), None),
+           ("wide gates", 8, clauses("1 2 3 4,5 6 7 8,-6 -5,-7 -5,-7 -6,-8 -5,-8 -6,-8 -7"), None),
            ("placement", 27, clauses("-25 -12,5 1 4,-20 -26,15 27 11,-7 -23,13 19 18,26 15 17,2 22 25,16 8 7,11 24 7,-17 -10,2 8 6,4 9 18,10 4 6,-18 -4,-17 -3,-22 -23,-16 -12,23 7 22,21 16 14,19 5 24,-2 -6,-27 -11,-19 -24,14 24 9,-16 -25,13 25 26,-5 -24,-15 -27,-1 -14,27 23 5,1 14 13,21 26 20,15 22 19,-22,-21 -26,-7 -22,11 21 3,12 23 6,-20 -21,3 8 9,20 10 27,-3 -10,-13 -14,-1 -13,-8 -2,-15 -11,12 16 25,-4 -9,1 20 12,-9 -18,17 10 3,-6 -8,-19 -5,2 18 17"), None)]
 
 # the same with a projection
@@ -240,7 +241,7 @@ def check_lean(name, n, cls, want, projected=False):
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
-PROVERS = ["blocks", "labels", "placement", "circuit", "parity", "inputs", "relations", "search"]
+PROVERS = ["blocks", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "search"]
 
 
 def check_count(name, n, cls, want):

@@ -8,6 +8,10 @@ namespace GanakInt::control {
 std::optional<mpz_class> count(unsigned n, const circuit::Clauses &clauses, circuit::Budget &budget,
                                std::string &detail);
 
+// How promising it is to branch on each variable: those that guard the uses of
+// wide AND gates. Empty without such gates.
+std::vector<unsigned> guards(unsigned n, const circuit::Clauses &clauses, circuit::Budget &budget);
+
 // A trusted enumerator must return exactly the distinct, extendible
 // signed assignments to the given variables, in coordinate order, or
 // nullopt. The count still includes the full multiplicity of each.

@@ -400,7 +400,7 @@ Off by default; normal counting must not get slower.
      `scripts/fuzz_count_proof.py`. Of 2023+2024 track 1 (400), 14 proven; Lean accepts 12, 2 take over 100 s.
    - `[wip]` **9c. Proof writers for the other counters**, tried in turn (`--prover NAME`: only one).
      - `[done]` labels, with pigeonholes and equal forms (`finite_domain/proof.cpp`); circuits
-       (`circuit/circuit_proof.cpp`); circuits on all inputs (`circuit/forward_proof.cpp`); relations;
+       (`circuit/circuit_proof.cpp`), also with wide AND gates by their guards (`--prover control`); circuits on all inputs (`circuit/forward_proof.cpp`); relations;
        selector blocks (`blocks_proof.cpp`); a general search with tables and reuse, the fallback
        (`count_proof/search.cpp`).
        Placements (`placement_proof.cpp`); 2023_104 and 149: 393 MB, 3 min to write, 5 min to check.

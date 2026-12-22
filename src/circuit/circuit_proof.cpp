@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Proof lines name constraints by their position, so every change of `rows` has to
 // keep the order that the rules in lean/Certify give.
+#include "../control/count.hpp"
 #include "circuit_proof.hpp"
 #include "gate_proof.hpp"
 #include "gates.hpp"
@@ -560,7 +561,9 @@ class Prover {
     std::string &out;
     std::vector<int> parent;
     std::vector<unsigned> occurrences;
-    static constexpr unsigned max_depth = 200, max_nodes = 2000;
+    static constexpr unsigned max_depth = 200;
+    const std::vector<unsigned> guards; // by variable, or empty
+    const unsigned max_nodes;
     static constexpr size_t max_row_visits = 200000000;
     size_t row_visits = 0;
 
@@ -644,7 +647,7 @@ class Prover {
                     ok &= !at->second;
                     continue;
                 }
-                if (!best || occurrences[v] < occurrences[best]) best = v;
+                if (!best || std::pair(guard(v), occurrences[v]) < std::pair(guard(best), occurrences[best])) best = v;
             }
             if (!ok || !best || (vars.size() > 2 && !(longer && (linear || occurrences[best] <= 2)))) continue;
             for (int v : vars) chosen.emplace(v, false);
@@ -728,6 +731,8 @@ class Prover {
         return true;
     }
 
+    unsigned guard(int v) const { return guards.empty() ? 0 : guards[v]; }
+
     static bool contradiction(const Problem &p) {
         return std::any_of(p.rows.begin(), p.rows.end(), [](const auto &d) { return d.empty(); });
     }
@@ -776,6 +781,20 @@ class Prover {
         for (size_t i = 0; i < p.rows.size(); ++i)
             if (p.rows[i].size() > 1) wide.push_back(i);
         if (wide.empty()) return visit(std::move(p), depth + 1);
+        if (!guards.empty()) {
+            std::map<int, uint64_t> score;
+            for (size_t i : wide)
+                for (const Form &f : p.rows[i])
+                    if (f.vars.size() == 1 && guard(f.vars[0])) score[f.vars[0]] += 1 + 256 / p.rows[i].size();
+            int best = 0;
+            uint64_t most = 0;
+            for (auto [v, s] : score)
+                if (s + guard(v) > most) {
+                    most = s + guard(v);
+                    best = v;
+                }
+            if (best) return split(p, {{best}, false}, depth);
+        }
         constexpr size_t inclusion_exclusion = 3;
         if (wide.size() <= inclusion_exclusion) {
             out += "m ";
@@ -832,7 +851,10 @@ class Prover {
                 s += 1 + 32 / d.size();
                 if (!best || s > score[*best]) best = &f.vars;
             }
-        const Form f{*best, false};
+        return split(p, {*best, false}, depth);
+    }
+
+    mpz_class split(const Problem &p, const Form &f, unsigned depth) {
         out += "s ";
         write(out, f);
         out.back() = '\n';
@@ -850,7 +872,9 @@ public:
     size_t widest = 0, unused = 0, nodes = 0;
     uint64_t states = 0;
 
-    Prover(unsigned n, Budget &b, std::string &o) : budget(b), out(o), parent(n + 1), occurrences(n + 1) {}
+    Prover(unsigned n, Budget &b, std::string &o, std::vector<unsigned> g)
+        : budget(b), out(o), parent(n + 1), occurrences(n + 1), guards(std::move(g)),
+          max_nodes(guards.empty() ? 2000 : 50000) {}
 
     mpz_class visit(Problem p, unsigned depth) {
         if (++nodes > max_nodes || depth > max_depth) throw Limit{};
@@ -886,14 +910,12 @@ public:
     std::string shape;
 };
 
-} // namespace
-
-std::optional<CountProof> prove_circuit(const Formula &formula, Budget &budget, std::string &detail) {
+std::optional<CountProof> prove(const Formula &formula, Budget &budget, std::string &detail, std::vector<unsigned> guards) {
     detail.clear();
     CountProof proof;
     proof.text = "count 1\n";
     size_t equations = 0;
-    Prover prover(formula.n, budget, proof.text);
+    Prover prover(formula.n, budget, proof.text, std::move(guards));
     std::string end;
     try {
         budget.charge(formula.n + 1);
@@ -913,6 +935,19 @@ std::optional<CountProof> prove_circuit(const Formula &formula, Budget &budget, 
              std::to_string(prover.widest) + " states " + std::to_string(prover.states) + end;
     if (!end.empty()) return {};
     return proof;
+}
+
+} // namespace
+
+std::optional<CountProof> prove_circuit(const Formula &formula, Budget &budget, std::string &detail) {
+    return prove(formula, budget, detail, {});
+}
+
+std::optional<CountProof> prove_control(const Formula &formula, Budget &budget, std::string &detail) {
+    detail = "no wide gates";
+    auto guards = control::guards(formula.n, formula.clauses, budget);
+    if (guards.empty()) return {};
+    return prove(formula, budget, detail, std::move(guards));
 }
 
 } // namespace GanakInt::circuit

@@ -523,6 +523,32 @@ std::optional<mpz_class> count(unsigned n, const circuit::Clauses &clauses, circ
     return compile(n, clauses, budget, detail, nullptr, nullptr);
 }
 
+std::vector<unsigned> guards(unsigned n, const Clauses &clauses, Budget &budget) {
+    if (!circuit::within_limits(n, clauses) || clauses.size() > max_rows) return {};
+    try {
+        Clause marks(n + 1);
+        Clauses input;
+        for (auto row : clauses) {
+            budget.charge(row.size() + 1);
+            if (normalize_clause(row, marks)) input.push_back(std::move(row));
+        }
+        for (const bool folded : {false, true}) {
+            const unsigned all = folded ? Comparisons(n, budget).run(input) : n;
+            Compiler compiler(all, budget);
+            compiler.expand(all, input, folded);
+            if (!compiler.gates) continue;
+            compiler.priority.resize(n + 1); // without the variables added here
+            // Behind indicators: the variables of their definitions
+            for (const auto &[base, indicator] : compiler.triggers)
+                for (int l : base)
+                    if (var_of(l) <= int(n)) ++compiler.priority[var_of(l)];
+            return std::move(compiler.priority);
+        }
+    } catch (const Limit &) {
+    }
+    return {};
+}
+
 std::optional<mpz_class> count_with_patterns(unsigned n, const circuit::Clauses &clauses,
                                              circuit::Budget &budget, std::string &detail,
                                              Enumerator enumerate) {

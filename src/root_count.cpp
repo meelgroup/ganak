@@ -326,6 +326,7 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
         {"placement", placement::prove_placement, options.placement ? options.placement_budget : 0},
         {"circuit", circuit::prove_circuit, options.limits.circuit},
+        {"control", circuit::prove_control, options.limits.control},
         {"parity", circuit::prove_affine, options.limits.circuit},
         {"inputs", circuit::prove_forward, options.limits.circuit},
         {"relations", relations::prove_relations, options.limits.relations},

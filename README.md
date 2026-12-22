@@ -309,7 +309,7 @@ lean/.lake/build/bin/certify --count in.cnf c.proof           # s CERTIFIED COUN
 ```
 
 It tries several proof writers in turn; `--prover NAME` picks one: `blocks`, `labels`, `placement`,
-`circuit`, `parity`, `inputs`, `relations` or `search`.
+`circuit`, `control`, `parity`, `inputs`, `relations` or `search`.
 
 `--compilestates N` lets `--compile` build small components (at most 62 variables) from a table
 of at most `N` states per variable, also with `--certify`. It can make compiling much faster and

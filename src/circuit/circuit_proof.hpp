@@ -9,4 +9,7 @@ namespace GanakInt::circuit {
 // the file, in order.
 std::optional<CountProof> prove_circuit(const Formula &formula, Budget &budget, std::string &detail);
 
+// The same, but branches on the variables that guard wide AND gates first (control::guards).
+std::optional<CountProof> prove_control(const Formula &formula, Budget &budget, std::string &detail);
+
 } // namespace GanakInt::circuit

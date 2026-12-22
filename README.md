@@ -308,6 +308,8 @@ for parity equations and few other clauses, unprojected. Format: [spec-count-pro
 lean/.lake/build/bin/certify --count in.cnf c.proof           # s CERTIFIED COUNT, and the count
 ```
 
+The checker shows its progress, and at the end how much it checked of what, also per second.
+
 It tries several proof writers in turn; `--prover NAME` picks one: `blocks`, `labels`, `placement`,
 `circuit`, `control`, `parity`, `inputs`, `relations` or `search`.
 

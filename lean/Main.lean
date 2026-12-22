@@ -1,6 +1,7 @@
 import Certify
 import Certify.CountCheck
 import Certify.CountParse
+import Certify.Progress
 
 open Certify
 
@@ -21,6 +22,42 @@ def orDie {α} (file : String) (r : Parse α) : IO α :=
   | .ok a => return a
   | .error e => throw (IO.userError s!"{file}: {e}")
 
+/-- Milliseconds as seconds. -/
+def secs (ms : Nat) : String :=
+  let r := toString (ms % 1000 / 10)
+  s!"{ms / 1000}.{if r.length < 2 then "0" ++ r else r}"
+
+def perSec (k ms : Nat) : Nat := k * 1000 / max ms 1
+
+def say (m : String) : IO Unit := do
+  IO.println s!"c o [certify] {m}"
+  (← IO.getStdout).flush
+
+/-- Prints what `state` has at 2, 4, .. 64 s, then every minute. -/
+partial def ticker (start : Nat) (state : IO.Ref String) (next : Nat) : IO Unit := do
+  IO.sleep 100
+  let ms := (← IO.monoMsNow) - start
+  if ms < 1000 * next then ticker start state next
+  else
+    say s!"{← state.get} T: {secs ms}"
+    ticker start state (if next < 64 then 2 * next else next + 60)
+
+def timed {α} (x : IO α) : IO (α × Nat) := do
+  let t ← IO.monoMsNow
+  let a ← x
+  return (a, (← IO.monoMsNow) - t)
+
+/-- `k` things of a kind and how many per second. -/
+def rate (k : Nat) (what : String) (ms : Nat) : String := s!"{k} {what} ({perSec k ms}/s)"
+
+def stepStats (steps : List Step) (ms : Nat) : IO Unit := do
+  let (adds, hints, defs, dels) := steps.foldl (init := (0, 0, 0, 0)) fun (a, h, f, d) => fun
+    | .add _ _ hs => (a + 1, h + hs.length, f, d)
+    | .define .. => (a, h, f + 1, d)
+    | .notRoot _ => (a, h, f, d)
+    | .delete ids => (a, h, f, d + ids.length)
+  say s!"checked {rate steps.length "steps" ms}: {rate adds "derived clauses" ms}, {rate hints "hints" ms}, {defs} definition clauses, {dels} deletions"
+
 def usage : String := "Usage: certify <cnf> <circuit> [proof]
        certify --count <cnf> <counting proof>
 
@@ -32,6 +69,9 @@ With --count there is no circuit, and only the count is certified: \"s CERTIFIED
 The CNF must not be projected."
 
 def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
+  let start ← IO.monoMsNow
+  let state ← IO.mkRef "reading"
+  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
   let inp ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
   let (n, F, shown) := (inp.vars, inp.cnf, inp.shown)
   let P := inProj shown
@@ -42,11 +82,24 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
       let b ← IO.FS.readBinFile p
       let steps ← if isBinary b then pure (parseBinary b) else parseProof <$> IO.FS.readFile p
       pure (some (← orDie p steps))
+  let readMs := (← IO.monoMsNow) - start
+  state.set "circuit against the CNF"
+  let total := (steps.map List.length).getD 0
+  let left := fun k => state.set s!"steps {total - k}/{total}"
+  let report := fun (ms : Nat) => do
+    say s!"checked {F.length} clauses, {d.nodes.size} nodes, {d.nodes.foldl (fun k nd => k + nd.length) 0} arcs"
+    if let some steps := steps then stepStats steps ms
+    say s!"time: reading {secs readMs}, checking {secs ms}"
   let some root := d.root | reject "the circuit has no root"
   if root = 0 then
     match steps with
     | none => lower 0
-    | some steps => if checkUnsat n F steps then accept 0 else reject "the proof does not refute the CNF"
+    | some steps =>
+      let (⟨ok, _⟩, ms) ← timed (unsatIO left n F steps)
+      if ok then
+        report ms
+        accept 0
+      else reject "the proof does not refute the CNF"
   else
     -- a circuit that is just "true" has no node
     let (nodes, root, steps) :=
@@ -56,27 +109,42 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
       else (d.nodes, root - 2, steps)
     match steps with
     | none =>
-      match checkReverse n P F nodes.toList root with
-      | some c => lower c
-      | none => reject "the circuit is malformed, or has a model that the CNF does not have"
+      match ← timed (IO.lazyPure fun _ => checkReverse n P F nodes.toList root) with
+      | (some c, ms) =>
+        report ms
+        lower c
+      | (none, _) => reject "the circuit is malformed, or has a model that the CNF does not have"
     | some steps =>
-      match check n P F nodes root steps with
-      | some c => accept c
-      | none =>
+      match ← timed (checkIO left n P F nodes root steps) with
+      | (⟨some c, _⟩, ms) =>
+        report ms
+        accept c
+      | (⟨none, _⟩, _) =>
         if (checkReverse n P F nodes.toList root).isSome then reject "the proof is wrong or incomplete"
         else reject "the circuit is malformed, or has a model that the CNF does not have"
 
 def runCount (cnf proof : String) : IO UInt32 := do
+  let start ← IO.monoMsNow
+  let state ← IO.mkRef "reading"
+  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
   let inp ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
   let P := inProj inp.shown
   if !(List.range inp.vars).all fun v => P (v + 1) then
     return ← reject "the CNF is projected, which --count does not support"
   let p ← orDie proof (parseCountProof (← IO.FS.readFile proof))
-  match checkCount inp.vars inp.cnf p with
-  | some c =>
+  let readMs := (← IO.monoMsNow) - start
+  let total := p.lemmas.length
+  let tell := fun k => state.set (if k = total then s!"lemmas {k}/{total}, main tree" else s!"lemmas {k}/{total}")
+  tell 0
+  match ← timed (countIO tell inp.vars inp.cnf p) with
+  | (⟨some c, _⟩, ms) =>
+    let kinds := countKinds (p.tree :: p.lemmas.map (·.proof)) []
+    say s!"checked {inp.cnf.length} clauses, {p.rewrite.adds.length} derived constraints, {rate total "lemmas" ms}, {rate (kinds.foldl (· + ·.2) 0) "rules" ms}"
+    say s!"rules: {", ".intercalate (kinds.map fun (k, c) => s!"{k} {c}")}"
+    say s!"time: reading {secs readMs}, checking {secs ms}"
     IO.println s!"s CERTIFIED COUNT\nc s exact arb int {c}"
     return 0
-  | none =>
+  | (⟨none, _⟩, _) =>
     if (Rewrite.run inp.vars inp.cnf p.rewrite).isSome then reject "the tree does not count the constraints"
     else reject "the constraints do not follow from the CNF, or do not imply it"
 

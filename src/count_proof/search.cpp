@@ -196,14 +196,8 @@ struct Search {
                 units.push_back(unsigned(i));
             }
             if (units.empty()) return true;
-            if (out) {
-                *out += "E ";
-                for (unsigned i : units) {
-                    word(*out, uint64_t(var_of(name(s.rows.lits[s.rows.begin(i)]))));
-                    word(*out, i);
-                }
-                *out += "0\n";
-            }
+            if (out) *out += "U\n"; // all rounds at once
+            out = nullptr;
             Rows r;
             r.lits.reserve(s.rows.lits.size());
             r.ends.reserve(s.rows.size());

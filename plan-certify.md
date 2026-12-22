@@ -1,0 +1,187 @@
+# Plan: certified `--compile`
+
+Goal: next to the circuit, Ganak writes a proof that the circuit is equivalent to
+the input CNF. A small independent checker reads CNF + circuit + proof and prints
+the (weighted) count. Ganak itself is then not trusted.
+
+Scope for now: Arjun off, unprojected. Projection and Arjun come later (steps 8, 9).
+
+Papers: CPOG (SAT'23), SCPOG (SAT'25, projected). Code: `../cpog`.
+
+## What must be proved
+
+| | Claim | Status |
+|---|---|---|
+| Structure | ANDs decomposable, ORs deterministic | `bdnnf verify` checks it |
+| Reverse | circuit ⇒ CNF (no over-count) | `bdnnf verify --cnf` checks it, 64 clauses per pass, no proof needed |
+| Forward | CNF ⇒ circuit (nothing left out) | **missing**, this is the work |
+
+## The SAT call
+
+`cpog-gen` sees only d4's circuit. Why a literal is implied, or why a branch is
+empty, is lost, so it asks a SAT solver again, either per AND node or once for
+the whole formula (`CNF ∧ ¬circuit` is UNSAT). Ganak knows the reasons: they are the
+antecedents and learnt clauses it already has. Logged, they replace the SAT call.
+
+We still build the one-big-call version first (step 1). It is small, works on any
+circuit, and is an independent cross-check for the fuzzer.
+
+## Main idea: one plain clause per component
+
+A cache entry is a set of variables `V` plus a set of long irredundant clause IDs `L`.
+Let `O` be the literals of the clauses in `L` that are on variables outside `V`.
+Whenever this component appears, all of `O` is false: otherwise the clause would be
+satisfied and not in `L`. So for the component's node `u`
+
+    lemma(u) =  u ∨ O
+
+holds in every context where the cache can hit. It is an ordinary clause over the
+CNF's own variables. CPOG needs guard nodes ("synthetic clauses") here, because
+d4 caches on clause *contents*; we cache on clause IDs and do not.
+
+What Ganak derives directly is `u ∨ ¬S`, with `S` the outer assignments that the
+derivation really used. It is computed like a conflict clause:
+
+1. When a branch closes, start from its arc literals and its children's `S`.
+2. Replace each literal set at this level by its reason, until only literals of
+   lower levels remain. These are the branch's `S`; the reasons are the hints.
+3. The branch is one RUP step: reasons in trail order, children's lemmas, the
+   node's definition. The two branches resolve on the decision variable.
+
+No step has the whole decision path in it, nothing is searched for, and it streams.
+
+### The catch: learnt clauses
+
+A learnt clause from elsewhere can bring a literal outside `O` into `S`. The lemma is
+still true, but at a later cache hit that literal may not be set, and then the lemma
+does not apply.
+
+Measured with a throwaway instrumented build: 30 CPOG benchmarks + 25 MC2023 track
+1/2 files, each with Arjun off and on, 12 s limit; 65 of the 110 runs finished.
+
+| | Arjun off | Arjun on |
+|---|---|---|
+| finished runs | 29 | 36 |
+| components | 94,739 | 164,053 |
+| with `S ⊄ O` | 5.3% | 25.5% |
+| cache hits | 222,257 | 327,986 |
+| hits where the lemma does not apply | 264 (0.12%) | 4,973 (1.5%) |
+| distinct nodes behind those | 73 | 918 |
+| runs with any such hit | 2 | 7 |
+| reasons per arc literal | 0.93 | 0.92 |
+
+At every hit all of `O` was false, and no lemma with `S ⊆ O` ever failed.
+Only finished (so easy) runs are in the table; step 5 must repeat it on hard ones.
+
+What to do at a failing hit:
+- **First version: treat it as a cache miss** and count the component again. Always
+  sound, deterministic, and its sub-components still hit.
+- If that costs too much on hard instances: replay the derivations of the learnt
+  clauses used, restricted to the component, which gives `u ∨ O`. This works because a
+  resolution proof restricted by an assignment is still a resolution proof. It needs a
+  model of the rest of the formula to pick the restriction.
+- Not: forbidding such learnt clauses in propagation. It would weaken the search.
+
+## Format
+
+`.bdnnf` stays as it is. The proof is a second file with the same framing (varints,
+CRC, zstd), append-only. Clause IDs: the CNF's clauses first, then one per record.
+
+| Record | Content | Check |
+|---|---|---|
+| learnt clause | literals, hints | RUP |
+| node lemma | node, `S`, hints per arc | RUP per arc |
+| delete | clause IDs | none, only frees memory |
+
+The last lemma is the root's, with empty `S`. An UNSAT input ends in the empty clause.
+
+**Own format plus an exporter to CPOG text.** The exporter gives us the existing
+Lean-verified checker as an outside judge from early on, while our own format can be
+compact and can grow. CPOG text itself is a poor native format: it needs a hinted
+deletion of every added and every input clause, and the hints for one input clause
+can be as long as the circuit.
+
+### Making it more flexible, for the direct counters
+
+Each extension is a node kind with its own counting rule and check.
+
+| Node | Count | Proof needed | Weights | In CPOG |
+|---|---|---|---|---|
+| OR, decision | sum | complementary literal | yes | yes |
+| OR, any arcs | sum | hints: arcs pairwise exclusive, from definitions only | yes | yes, as nested binary ORs |
+| DIFF `A ∧ ¬B` | `A - B` | hints: `B ⇒ A`, from definitions only | yes | yes, by negation (not in SCPOG) |
+| AFFINE `Mx = b` | `2^(n-rank)` | rows ⇔ clauses | no | no |
+
+"From definitions only" is essential: CPOG was unsound when these hints could use input
+clauses. Below a DIFF the two directions swap, so the reverse check by circuit
+evaluation is no longer enough there and those clauses need explicit hints.
+
+## Direct counters
+
+The question for each: does its run describe a circuit of similar size?
+
+| Option | Certifiable? | How |
+|---|---|---|
+| `--frontierstates` | **yes, first** | each (layer, state) is a decision node, its lemma is `u ∨` the false literals of its open clauses; hints are input clauses only |
+| `--groupedsweep` in search | yes | same, states are assignments of the live variables |
+| `--composework` | yes | components: AND. Removed clause (`∏A - ∏U`): DIFF |
+| `--elimwork` | yes, the elimination part | each table cell is a node; sharing isomorphic joins must be off |
+| `--buddy` | yes | BDD nodes are decision nodes; one or two RUP steps per apply-cache miss |
+| `--finitework` | without symmetry | labels are cubes, states are nodes; loses the `m!` and label-renaming savings |
+| `--conditionwork`, `--controlwork` | partly | shared disjunctions: DIFF. Prefixes: multi-arc OR, final UNSAT from CaDiCaL's LRAT |
+| `--pricedwork` | later | like elimination, needs projection |
+| `--coveragework` | partly | block-by-block instead of inclusion-exclusion, can be much larger |
+| `--circuitwork` | needs AFFINE | general parity systems have no small d-DNNF |
+| `--placementcnt`, `--labelwork`, `--relationwork` | not soon | their speed is symmetry (`q!` orbits), which needs a count-only proof rule nobody has yet |
+
+`--frontierstates` is first because its lemmas never use learnt clauses, so they always
+apply at a cache hit. It is off under `--compile` today, so this also speeds up plain
+`--compile`. Cost: all layers must be kept, not just the last one.
+
+## Steps
+
+Each ends with its check passing and a commit. Off by default; normal counting must not
+get slower.
+
+1. **Baseline with one SAT call.** `bdnnf certify --cnf F`: structure + reverse, then
+   CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. Add to `count_fuzzer`.
+   *Done when* every `--compile --arjun 0` fuzz circuit passes and circuits with a
+   deliberately dropped arc fail.
+2. **Clause IDs and learnt-clause proofs.** IDs for long clauses (a trailing word, only
+   when certifying), binaries and units. Hints come from a separate walk over the
+   implication graph after the final clause is known, so `create_uip_cl()` stays as it
+   is; binaries used by `minimize_uip_cl_with_bins()` are recorded.
+   *Done when* the checker accepts all learnt clauses in the fuzzers.
+3. **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
+   end in the empty clause. **No SAT call left.**
+   *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
+   hint, literal, arc, clause) are rejected.
+4. **Outside judge.** `bdnnf to-cpog`; fuzz with `cpog-check`, and the Lean checker on
+   small cases.
+5. **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
+   only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
+   Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.
+6. **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
+7. **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
+   `--finitework` without symmetry.
+8. **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
+   Skolem nodes are. No branching on opt-indep variables: those ORs are disjoint only
+   modulo the CNF.
+9. **Arjun.** Its definitions are already in the file. Needs a proof for each of its steps.
+10. **Later.** AFFINE and other count-only rules; a verified checker for our own format.
+
+## Risks
+
+- Failing hits may be common on hard instances. Step 5 tells; the replay is the fallback.
+- The structure and reverse checks, not the proof, may dominate on large circuits.
+- `cpog-check` uses 32-bit clause IDs, and the Lean checker is pinned to an old Lean 4.
+- SCPOG's description allows no quantified variables in added clauses, but our learnt
+  clauses have them. To check in its code (Zenodo 15628075).
+
+## To decide
+
+1. Own format plus CPOG exporter (proposed), or CPOG text only?
+2. Failing hit = cache miss for the first version?
+3. Is a certificate of only the unweighted *count* (AFFINE, symmetry) worth having, or must
+   it always be a circuit?
+4. After step 5: the direct counters first (as listed), or projection first?

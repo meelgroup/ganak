@@ -5,7 +5,7 @@ namespace Certify
 def inRange (n : Nat) (F : Cnf) : Bool := F.all fun c => c.all fun l => l.var ≤ n
 
 /-- The clauses get the numbers 1, 2, ... -/
-def inputs (F : Cnf) : Db := ⟨none :: F.map some⟩
+def inputs (F : Cnf) : Db := ofList (none :: F.map some)
 
 /-- `some c`: the circuit is equivalent to the CNF, whose model count is `c`. -/
 def check (n : Nat) (F : Cnf) (nodes : Array Node) (root : Nat) (proof : List Step) : Option Nat :=
@@ -18,10 +18,12 @@ def checkUnsat (n : Nat) (F : Cnf) (proof : List Step) : Bool :=
 
 theorem inputs_ok {τ : Assign} {F : Cnf} (h : Cnf.eval F τ = true) : DbOk τ (inputs F) := by
   intro i c hi
+  have hdef : inputs F = ⟨none :: F.map some⟩ := ofList_eq _
+  rw [hdef] at hi
   have hlt := lt_of_get hi
   rw [Array.getElem?_eq_getElem _ _ hlt] at hi
   have hm : some c ∈ none :: F.map some := by
-    have := Array.getElem_mem_data (inputs F) hlt
+    have := Array.getElem_mem_data (⟨none :: F.map some⟩ : Db) hlt
     rw [Option.some.inj hi] at this
     exact this
   cases List.mem_cons.mp hm with

@@ -46,6 +46,7 @@ public:
   std::string what;                          // its line in the proof, empty: a clause of the CNF
   int64_t last = 0;  // CaDiCaL may derive clauses before it has all of the CNF: start after it
   FILE* out = nullptr;
+  int64_t empty_input = 0;  // number of an empty clause of the CNF: nothing is derived then
 
   void add_original_clause(int64_t id, bool, const std::vector<int>& cl, bool) override {
     if (!adding || !same(cl, *adding)) {
@@ -55,6 +56,7 @@ public:
     rup.add_input(id, cl);
     if (!out) return;
     num[id] = what.empty() ? ++last_input : ++last;
+    if (cl.empty() && what.empty()) empty_input = last_input;
     if (!what.empty()) std::fprintf(out, "%" PRId64 " %s 0\n", last, what.c_str());
   }
   void add_derived_clause(int64_t id, bool, int, const std::vector<int>& cl,
@@ -158,6 +160,8 @@ ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vecto
   }
 
   const int ret = s.solve();
+  if (tracer.out && tracer.empty_input)
+    std::fprintf(tracer.out, "%" PRId64 " 0 %" PRId64 " 0\n", ++tracer.last, tracer.empty_input);
   if (ret == 10) {
     res.err = "the circuit lacks a model of the CNF:";
     for (uint32_t v = 1; v <= r.nvars; v++) res.err += " " + std::to_string(s.val((int)v) > 0 ? (int)v : -(int)v);

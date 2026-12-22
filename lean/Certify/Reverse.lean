@@ -92,19 +92,19 @@ theorem mem_range {x n : Nat} (h : x < n) : x ∈ List.range n := by
 /-- Every clause is implied. The pass from the root is enough for what Ganak writes; other
 circuits may need the clauses one by one, which is slow. -/
 def impliesAll (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Info) (root : Nat) : Bool :=
-  let Fa : Array Clause := ⟨F⟩
+  let Fa : Array Clause := ofList F
   let xs := (List.range F.length).filter fun x => !(match Fa[x]? with | some c => tautology c | none => false)
   let k := ns.length
   let w : Work := ⟨.empty F.length, .empty (2 * n + 2), .empty k, mkArray (n + 1) 0⟩
   (if h : root < (mkArray k ([] : List Nat)).size
-    then descend Fa infos ⟨ns⟩ k ((mkArray k []).set ⟨root, h⟩ xs) w else false) ||
+    then descend Fa infos (ofList ns) k ((mkArray k []).set ⟨root, h⟩ xs) w else false) ||
     F.all (implies ns root)
 
 theorem impliesAll_ok {n F ns infos root} (hi : checkNodes ns #[] = some infos)
     (h : impliesAll n F ns infos root = true) (σ : Assign) (e : sem ns root σ = true) :
     Cnf.eval F σ = true := by
   unfold impliesAll at h
-  simp only [Bool.or_eq_true] at h
+  simp only [Bool.or_eq_true, ofList_eq] at h
   refine List.all_eq_true.mpr fun c hc => ?_
   cases h with
   | inr h => exact implies_ok (List.all_eq_true.mp h c hc) σ e

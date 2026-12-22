@@ -7,6 +7,21 @@ theorem lt_of_get {α} {a : Array α} {i : Nat} {x : α} (h : a[i]? = some x) : 
   | inl h => exact h
   | inr g => rw [Array.getElem?_len_le a g] at h; cases h
 
+def pushAll {α} : Array α → List α → Array α
+  | a, [] => a
+  | a, x :: l => pushAll (a.push x) l
+
+/-- `⟨l⟩`, whose compiled code overflows the stack on long lists. -/
+def ofList {α} (l : List α) : Array α := pushAll #[] l
+
+theorem ofList_eq {α} (l : List α) : ofList l = ⟨l⟩ := by
+  have key : ∀ (l : List α) (a : Array α), pushAll a l = ⟨a.data ++ l⟩ := by
+    intro l
+    induction l with
+    | nil => intro a; simp [pushAll]
+    | cons x l ih => intro a; simp [pushAll, ih, Array.push]
+  exact key l #[]
+
 /-- A set of numbers that is emptied in constant time: `i` is in it if `arr[i]` is the
 current stamp. Numbers that do not fit in the array are never in it. -/
 structure Marks where

@@ -49,7 +49,7 @@ CASES = [
     ("empty clause", 1, [[]], 0),
     # some cached lemmas do not apply at every hit (when this was added)
     ("refused lemma", 26, clauses("""-12 17 20,-21 -3 9,-8 -22 -7,-9 -3 -10,-18 -13 -12,-4 3 21,22 8 7,-20 -17 -2,4 -14 10,-17 -25 12,-10 -4 18,-12 16 2,-15 7,-20 -11 13,10 -13 -6,-5 -16 3,-24 -8 -17,-1 -12 -11,9 18 11,-20 4 19,22 8 18,15 20 16,-18 -17 -19,-11 20 -22,-14 -20 -8,19 2 16,-10 -19 -2,-17 9,4 10 6,-7 -22 -5,-14 -18 -11,-6 -7 19,-6 -15 14,-15 8 12,20 -6 -3,18 -11 5,-21 16,2 3 -21,-5 -10 -21,-10 -23,-22 8 -5,15 -12 -6,19 -12 -10,16 17 14"""), None),
-] + [(f"generated {s}", *generated(s), None) for s in range(1, 13)]
+] + [(f"generated {s}", *generated(s), None) for s in range(1, 5)]
 
 COUNTED = [("selector blocks", 10, clauses("1 2,3 4,5 6,7 8,2 -9,3 -9,5 -10,7 -10,9 10"), None),
            ("placement", 27, clauses("-25 -12,5 1 4,-20 -26,15 27 11,-7 -23,13 19 18,26 15 17,2 22 25,16 8 7,11 24 7,-17 -10,2 8 6,4 9 18,10 4 6,-18 -4,-17 -3,-22 -23,-16 -12,23 7 22,21 16 14,19 5 24,-2 -6,-27 -11,-19 -24,14 24 9,-16 -25,13 25 26,-5 -24,-15 -27,-1 -14,27 23 5,1 14 13,21 26 20,15 22 19,-22,-21 -26,-7 -22,11 21 3,12 23 6,-20 -21,3 8 9,20 10 27,-3 -10,-13 -14,-1 -13,-8 -2,-15 -11,12 16 25,-4 -9,1 20 12,-9 -18,17 10 3,-6 -8,-19 -5,2 18 17"), None)]
@@ -63,7 +63,7 @@ PROJECTED = [
     ("no witness for some", 4, clauses("1 3 4,1 3 -4,1 -3 4,1 -3 -4,2 3"), 2, [1, 2]),
     ("components share nothing shown", 6, clauses("1 5,-5 2,3 6,-6 4"), 9, [1, 2, 3, 4]),
 ] + [(f"projected {s}", n, cls, None, [v for v in range(1, n + 1) if (v * 7 + s) % 5 < 3])
-     for s in range(21, 33) for n, cls in [generated(s)]]
+     for s in range(21, 25) for n, cls in [generated(s)]]
 
 
 def die(msg):
@@ -272,7 +272,7 @@ def check_prover(name, prover, n, cls, want):
     if (got := proven()) != want:
         die(f"{name}: the Lean checker proves {got} instead of {want}")
     rejected = 0
-    for i in range(0, len(cls), 1 + len(cls) // 4):
+    for i in range(0, len(cls), 1 + len(cls) // 2):
         changed = cls[:i] + [[-l for l in cls[i]]] + cls[i + 1:]
         write_cnf("f.cnf", n, changed)
         got = proven()

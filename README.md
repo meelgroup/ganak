@@ -300,6 +300,7 @@ lean/.lake/build/bin/certify in.cnf c.txt c.proof             # s CERTIFIED, and
 |---|---|
 | `certify C --cnf F [--proof P]` | proves the same with a SAT solver and writes the proof; for UNSAT CNFs the only way, there `ganak --certify` writes none |
 | `verify-proof P --cnf F [--circuit C]` | quick check of each step, names the first wrong one; not proven correct |
+| `trim-proof P --cnf F OUT` | drops the steps that are not needed: smaller, and faster to check |
 | `dump-proof P [OUT]` | the binary proof as text, see [spec-proof.md](spec-proof.md) |
 | `to-cpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [CPOG](https://github.com/rebryant/cpog) |
 | `verify-cpog G --cnf F` | quick check of each step of a CPOG file, prints its count |

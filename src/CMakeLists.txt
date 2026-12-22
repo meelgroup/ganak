@@ -153,7 +153,7 @@ if(TARGET cadical)
 endif()
 add_executable(example-bin example.cpp)
 add_executable(example-c-bin example.c)
-add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_verify_proof.cpp bdnnf_query.cpp
+add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_verify_proof.cpp bdnnf_trim_proof.cpp bdnnf_query.cpp
   bdnnf_dump.cpp bdnnf_to_d4.cpp bdnnf_to_cpog.cpp bdnnf_dot.cpp bdnnf_compact.cpp bdnnf_stats.cpp bdnnf_certify.cpp)
 target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
 if(TARGET cadical)

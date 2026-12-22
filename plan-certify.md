@@ -279,7 +279,10 @@ Off by default; normal counting must not get slower.
    - `[done]` Binary format, `spec-proof.md`: 2.5-3.6x smaller than the text on these CNFs, and
      the Lean checker reads it itself. `bdnnf dump-proof` converts to text, the checkers read
      both. `--lrat` stays text. Fuzzed with bytes changed, tested with every byte changed or cut.
-   - `[todo]` Drop unused steps with a backward pass, which helps those with many conflicts.
+   - `[done]` `bdnnf trim-proof` drops unused steps in a backward pass: 6 of the 15 CNFs get
+     smaller, `track1_047` 3.4x and checked in 0.08 s instead of 0.18 s, `_051` 2.5x. It holds
+     the hints in memory. Tried: deleting each clause after its last use costs 12-19% of the
+     size where nothing is dropped, and saves nothing before the checker streams the proof.
    - `[todo]` zstd frames: another 1.4-8.6x, but Lean has no zstd. Compress the file for storage.
    - `[todo]` The checker streams the proof, and frees clauses that are no longer needed.
 6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.

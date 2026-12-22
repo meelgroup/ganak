@@ -33,6 +33,7 @@ int bdnnf_certify(int argc, char** argv);
 int bdnnf_verify_proof(int argc, char** argv);
 int bdnnf_verify_cpog(int argc, char** argv);
 int bdnnf_dump_proof(int argc, char** argv);
+int bdnnf_trim_proof(int argc, char** argv);
 int bdnnf_query(int argc, char** argv);
 int bdnnf_stream(int argc, char** argv);
 int bdnnf_dump(int argc, char** argv);
@@ -67,6 +68,7 @@ const Cmd cmds[] = {
   {"compact", bdnnf_compact, "drop unreachable nodes and merge identical ones"},
   {"stats", bdnnf_stats, "the circuit's shape (node kinds, arcs, depth, sharing, ...) as key value lines"},
   {"dump", bdnnf_dump, "print as text"},
+  {"trim-proof", bdnnf_trim_proof, "drop the steps of a proof that are not needed"},
   {"dump-proof", bdnnf_dump_proof, "print a proof as text"},
   {"to-d4", bdnnf_to_d4, "convert to d4 .nnf"},
   {"to-cpog", bdnnf_to_cpog, "convert a certified circuit and its proof to CPOG"},

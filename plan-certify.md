@@ -5,7 +5,8 @@ the input CNF. A small independent checker reads CNF + circuit + proof and print
 the (weighted) count. Ganak itself is then not trusted.
 
 Scope for now: Arjun off, unprojected, and always a circuit. Order: the regular Ganak
-search, then the direct counters, then projection, then a separate proof for Arjun.
+search, then the direct counters, then projection, then counts without a circuit, then a
+separate proof for Arjun.
 
 Papers: CPOG (SAT'23), SCPOG (SAT'25, projected). Code: `../cpog`.
 
@@ -332,13 +333,13 @@ Off by default; normal counting must not get slower.
    | `--conditionwork`, `--coveragework` | 2, 1 | 0 | 0 |
 
    - Not planned: `--composework`, `--elimwork`, they would bring nothing on these.
-   - Skipped (decided): `--finitework`. 4 of its 8 use symmetry (step 10). The other 4 are a plain search
+   - Skipped (decided): `--finitework`. 4 of its 8 use symmetry (step 9). The other 4 are a plain search
      over the domains, without a cache, 0.1M-9M nodes. The normal search does the two smaller ones
      itself: `2024_041` in 23 s (134k nodes, the domain search has 103k; the Lean checker accepts
      it in 11 s), `2024_039` in 68 s with `--compilestates 1000`. `2024_035` and `_037` do not
      finish in 108 s. A circuit from the domain search would be about as large, so only
      Ganak would get faster, not the checker.
-   - The rest needs a new rule: symmetry, or AFFINE for parity (step 10).
+   - The rest needs a new rule: symmetry, or AFFINE for parity (step 9).
 8. `[wip]` **Projection.** Simpler than SCPOG, no Skolem nodes. Let `C'` be the circuit without its
    literals on projected-out variables. If the ANDs share no variable, projected-out ones
    included, then `C'(x)` holds exactly if some `y` makes `C(x,y)` true. So the count is that of
@@ -357,11 +358,11 @@ Off by default; normal counting must not get slower.
      damaged files and a wrong projection set are rejected.
    - `[todo]` **8f. Measure** on track 3, with `--compilestates` too.
    - No outside judge here: CPOG's C checker knows no projection, `to-cpog` keeps refusing it.
-9. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
-   proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
-10. `[todo]` **Count without a circuit.** A certified number is acceptable where no small
-    circuit exists: AFFINE for `--circuitwork`, then a symmetry rule for `--placementcnt`,
-    `--labelwork`, `--relationwork`. The output must say that only the count is certified.
+9. `[todo]` **Count without a circuit.** A certified number is acceptable where no small
+   circuit exists: AFFINE for `--circuitwork`, then a symmetry rule for `--placementcnt`,
+   `--labelwork`, `--relationwork`. The output must say that only the count is certified.
+10. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
+    proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
 
 ## Risks
 
@@ -376,8 +377,8 @@ Off by default; normal counting must not get slower.
 - Own proof format, as tight as BDNNF; CPOG text only through an exporter.
 - A cache hit whose lemma does not apply is a cache miss, in the first version.
 - The checker is in Lean 4 only; a C++ one much later, if at all. CPOG is not forked.
-- Circuit first. A certified count without a circuit is fine, but later (step 10).
-- Direct counters before projection. No Arjun and no projection until then.
+- Circuit first. A certified count without a circuit is fine, but later (step 9).
+- Direct counters, projection, counts without a circuit, and only then Arjun.
 - `--buddy` is left out: off by default.
 
 ## Follow-ups

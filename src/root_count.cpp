@@ -2,6 +2,7 @@
 #include "root_count.hpp"
 #include "grouped_sweep.hpp"
 #include "placement_count.hpp"
+#include "placement_proof.hpp"
 #include "selector_sweep.hpp"
 #include "blocks_proof.hpp"
 #include "circuit/circuit_proof.hpp"
@@ -323,6 +324,7 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
     std::vector<Prover> provers = {
         {"blocks", selector::prove_blocks, options.limits.circuit},
         {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
+        {"placement", placement::prove_placement, options.placement ? options.placement_budget : 0},
         {"circuit", circuit::prove_circuit, options.limits.circuit},
         {"parity", circuit::prove_affine, options.limits.circuit},
         {"inputs", circuit::prove_forward, options.limits.circuit},
@@ -337,7 +339,8 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         }
     }
     // Each in turn with a small allowance first: which one is fast is not known before.
-    for (const uint64_t allowance : {uint64_t(10'000'000), uint64_t(200'000'000), uint64_t(3'000'000'000)}) {
+    for (const uint64_t allowance : {uint64_t(10'000'000), uint64_t(200'000'000), uint64_t(3'000'000'000),
+                                     uint64_t(10'000'000'000)}) {
         for (Prover &p : provers) {
             if (p.hopeless || !p.limit) continue;
             circuit::Budget budget(std::min(allowance, p.limit));

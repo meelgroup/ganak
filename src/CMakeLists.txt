@@ -134,6 +134,7 @@ add_library(ganak-direct STATIC
     circuit/affine.cpp
     circuit/affine_proof.cpp
     blocks_proof.cpp
+    placement_proof.cpp
     circuit/circuit_proof.cpp
     circuit/forward_proof.cpp
     circuit/gate_proof.cpp

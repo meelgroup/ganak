@@ -4,6 +4,8 @@
 #include "placement_count.hpp"
 #include "selector_sweep.hpp"
 #include "circuit/methods.hpp"
+#include "finite_domain/proof.hpp"
+#include "relations/proof.hpp"
 #include "labels/decode.hpp"
 #ifdef GANAK_CONTROL_CADICAL
 #include "control/enumerate.hpp"
@@ -291,24 +293,53 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     return {};
 }
 
+// The parity counter's own count, when it has one, has to be the proven one.
+static void check_count(const circuit::CountProof &proof, const circuit::Formula &formula, const Options &options) {
+    std::string detail;
+    const auto other = circuit::with_budget(std::min<uint64_t>(options.limits.circuit, 10'000'000), detail, nullptr,
+        [&](circuit::Budget &work) { return circuit::count_affine(formula, work, detail); });
+    if (other && *other != proof.count) {
+        std::cerr << "ERROR: the count proof is for " << proof.count << " models, but there are " << *other << std::endl;
+        std::abort();
+    }
+}
+
 std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const Options &options,
                                          const CounterConfiguration &conf) {
-    std::string detail;
     if (formula.n && !circuit::within_limits(formula.n, formula.clauses)) {
         verb_print(1, "[certify] the CNF is too large for the direct counters");
         return {};
     }
-    circuit::Budget budget(options.limits.circuit);
-    auto proof = circuit::prove_affine(formula, budget, detail);
-    verb_print(1, "[certify] " << (proof ? "counted by " : "not counted by ") << detail << " | work " << budget.used());
-    if (!proof) return {};
-    const auto other = circuit::with_budget(options.limits.circuit, detail, nullptr, [&](circuit::Budget &work) {
-        return circuit::count_affine(formula, work, detail);
-    });
-    if (other && *other != proof->count) {
-        std::cerr << "ERROR: the count proof is for " << proof->count << " models, but there are " << *other << std::endl;
-        std::abort();
+    struct Prover {
+        const char *name;
+        std::optional<circuit::CountProof> (*run)(const circuit::Formula &, circuit::Budget &, std::string &);
+        uint64_t limit; // 0: not to be used, as the counter itself
+        bool hopeless = false;
+    };
+    std::vector<Prover> provers = {
+        {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
+        {"parity", circuit::prove_affine, options.limits.circuit},
+        {"relations", relations::prove_relations, options.limits.relations},
+    };
+    // Each in turn with a small allowance first: which one is fast is not known before.
+    for (const uint64_t allowance : {uint64_t(10'000'000), uint64_t(200'000'000), uint64_t(3'000'000'000)}) {
+        for (Prover &p : provers) {
+            if (p.hopeless || !p.limit) continue;
+            circuit::Budget budget(std::min(allowance, p.limit));
+            std::string detail;
+            std::optional<circuit::CountProof> proof;
+            try {
+                proof = p.run(formula, budget, detail);
+            } catch (const circuit::OutOfBudget &) {
+            }
+            verb_print(1, "[certify] " << p.name << (proof ? ": counted, " : ": declined, ") << detail << " | work " << budget.used());
+            if (proof) {
+                check_count(*proof, formula, options);
+                return proof;
+            }
+            p.hopeless = budget.remaining() || allowance >= p.limit;
+        }
     }
-    return proof;
+    return {};
 }
 } // namespace GanakInt::root

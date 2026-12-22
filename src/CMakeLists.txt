@@ -136,6 +136,8 @@ add_library(ganak-direct STATIC
     circuit/gate_proof.cpp
     count_proof/problem.cpp
     elimination/proof.cpp
+    finite_domain/proof.cpp
+    relations/proof.cpp
     circuit/and_tables.cpp
     circuit/forward.cpp
     circuit/image.cpp

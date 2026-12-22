@@ -12,6 +12,7 @@ import Certify.Forward
 import Certify.Marks
 import Certify.Parity
 import Certify.Parse
+import Certify.Pigeon
 import Certify.Reuse
 import Certify.Reverse
 import Certify.Rewrite
@@ -21,3 +22,4 @@ import Certify.Symmetry
 import Certify.Tables
 import Certify.Test
 import Certify.Tree
+import Certify.Weaken

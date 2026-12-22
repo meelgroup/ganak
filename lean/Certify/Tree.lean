@@ -2,8 +2,10 @@ import Certify.Reuse
 import Certify.Batch
 import Certify.Tables
 import Certify.Symmetry
+import Certify.Weaken
 import Certify.Define
 import Certify.Sweep
+import Certify.Pigeon
 
 /-! The tree of rules of a count proof, with lemmas. -/
 
@@ -15,12 +17,15 @@ inductive Rule where
   | define (x : Nat) (help : List Nat) (cons : List Con)
   | replace (out help : List Nat) (cons : List Con)
   | orOf (x i : Nat) (is : List Nat)
+  /-- See `Pigeon.lean`. -/
+  | pigeons (ps : List Pigeon)
 
 def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
   | .unused xs => Define.removeVars xs
   | .define x help cons => Define.removeVar x help cons
   | .replace out help cons => Define.replace out help cons
   | .orOf x i is => Define.substOr x i is
+  | .pigeons ps => Pigeon.run ps
 
 theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run V R = some (V', R') → Fresh V → Over V R →
     Define.Keeps V R V' R'
@@ -28,6 +33,7 @@ theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run 
   | .define .., h, hf, ho => Define.removeVar_ok h hf ho
   | .replace .., h, hf, ho => Define.replace_ok h hf ho
   | .orOf .., h, hf, ho => Define.substOr_ok h hf ho
+  | .pigeons _, h, hf, ho => Pigeon.run_ok h hf ho
 
 /-- How the count follows from those of smaller problems. -/
 inductive Tree where
@@ -62,6 +68,8 @@ inductive Tree where
   | orbitRest (o : Orbit) (t rest : Tree)
   /-- Interchangeable forms: in `subs`, subtree `k` counts that the first `k` are true and the others are not. -/
   | binom (o : Binom) (subs : Tree)
+  /-- The constraints `keep` have no solution. -/
+  | weaken (keep : List Nat) (t : Tree)
   /-- Not a rule but a list of subtrees, of which `run` takes number `nth`. -/
   | pick (first others : Tree)
 
@@ -119,6 +127,7 @@ def Tree.run (E : Array Lemma) :
   | .orbit o i t, _, V, R => o.run i V R (t.run E 0 V)
   | .orbitRest o t rest, _, V, R => o.runRest V R (t.run E 0 V) (rest.run E 0 V)
   | .binom o subs, _, V, R => o.run V R fun k => subs.run E k V
+  | .weaken keep t, _, V, R => Weaken.run keep R (t.run E 0 V)
   | .pick t _, 0, V, R => t.run E 0 V R
   | .pick _ ts, k + 1, V, R => ts.run E k V R
 
@@ -328,6 +337,8 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
     Orbit.runRest_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') (fun _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
   | .binom o subs, _, V, R, k, h, hf, ho, σ =>
     Binom.run_ok h (fun _ _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
+  | .weaken keep t, _, V, R, k, h, hf, ho, σ =>
+    Weaken.run_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') ho σ
   | .pick t _, 0, V, R, k, h, hf, ho, σ => Tree.run_ok (t := t) hE h hf ho σ
   | .pick _ ts, n + 1, V, R, k, h, hf, ho, σ => Tree.run_ok (t := ts) (nth := n) hE h hf ho σ
 

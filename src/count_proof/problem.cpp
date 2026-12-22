@@ -8,6 +8,22 @@ namespace GanakInt::count_proof {
 
 using circuit::var_of;
 
+namespace {
+// Indexed by variable and all 0 between calls: a map costs too much here, and clearing
+// it for every small problem too.
+std::vector<int> &scratch(const Problem &p) {
+    thread_local std::vector<int> table;
+    if (!p.vars.empty() && table.size() <= size_t(p.vars.back()))
+        table.resize(size_t(p.vars.back()) + 1);
+    return table;
+}
+// Also when the budget runs out.
+struct Reset {
+    std::vector<int> &table, &used;
+    ~Reset() { for (int v : used) table[v] = 0; }
+};
+} // namespace
+
 void word(std::string &out, uint64_t x) {
     out += std::to_string(x);
     out += ' ';
@@ -20,25 +36,31 @@ void literal_form(std::string &out, int lit) {
 }
 
 bool propagate(Problem &p, std::string &out, Budget &budget) {
+    auto &value = scratch(p); // variable -> its true literal
+    std::vector<int> set;
+    const Reset reset{value, set};
     for (;;) {
-        std::map<int, int> value; // variable -> its true literal
+        for (int v : set) value[v] = 0;
+        set.clear();
         std::vector<char> used(p.rows.size());
         std::string line;
         for (size_t i = 0; i < p.rows.size(); ++i) {
             const Clause &c = p.rows[i];
             if (c.empty())
                 return false;
-            if (c.size() == 1 && value.emplace(var_of(c[0]), c[0]).second) {
+            if (c.size() == 1 && !value[var_of(c[0])]) {
+                value[var_of(c[0])] = c[0];
+                set.push_back(var_of(c[0]));
                 used[i] = 1;
                 word(line, var_of(c[0]));
                 word(line, i);
             }
         }
         budget.charge(p.rows.size() + p.vars.size());
-        if (value.empty())
+        if (set.empty())
             return true;
         out += "E " + line + "0\n";
-        std::erase_if(p.vars, [&](int v) { return value.count(v); });
+        std::erase_if(p.vars, [&](int v) { return value[v] != 0; });
         std::vector<Clause> rows;
         bool empty = false;
         for (size_t i = 0; i < p.rows.size(); ++i) {
@@ -49,9 +71,8 @@ bool propagate(Problem &p, std::string &out, Budget &budget) {
             bool sat = false;
             // The checker normalizes every constraint, not only the changed ones.
             for (int l : p.rows[i]) {
-                const auto it = value.find(var_of(l));
-                if (it != value.end()) {
-                    if (it->second == l) {
+                if (const int known = value[var_of(l)]) {
+                    if (known == l) {
                         sat = true;
                         break;
                     }
@@ -83,24 +104,30 @@ std::pair<Problem, Problem> split(const Problem &p, int lit, std::string &out) {
 }
 
 std::vector<Problem> components(const Problem &p, unsigned &free, Budget &budget) {
-    std::map<int, int> parent;
+    auto &parent = scratch(p);
+    std::vector<int> used;
+    const Reset reset{parent, used};
     auto root = [&](int v) {
-        while (parent.at(v) != v)
-            v = parent[v] = parent.at(parent.at(v));
+        while (parent[v] != v)
+            v = parent[v] = parent[parent[v]];
         return v;
     };
     for (const Clause &c : p.rows) {
         budget.charge(c.size());
         for (int l : c) {
-            parent.emplace(var_of(l), var_of(l));
+            for (int v : {var_of(l), var_of(c[0])})
+                if (!parent[v]) {
+                    parent[v] = v;
+                    used.push_back(v);
+                }
             const int a = root(var_of(l)), b = root(var_of(c[0]));
             parent[std::max(a, b)] = std::min(a, b);
         }
     }
-    free = unsigned(p.vars.size() - parent.size());
+    free = unsigned(p.vars.size() - used.size());
     std::map<int, Problem> parts;
     for (int v : p.vars)
-        if (parent.count(v))
+        if (size_t(v) < parent.size() && parent[v])
             parts[root(v)].vars.push_back(v);
     for (const Clause &c : p.rows)
         parts.at(root(var_of(c.at(0)))).rows.push_back(c);

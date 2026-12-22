@@ -22,6 +22,9 @@ struct Options {
     };
     uint64_t condition_work = 180'000'000'000;
     uint64_t compose_work = composition::default_work;
+    uint64_t project_work = 0;
+    uint64_t hamming_work = 0;
+    uint64_t threshold_work = 0;
     uint64_t priced_work = priced::default_work;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;

@@ -1,0 +1,24 @@
+c c Fixed 2, equivalent 3 and 4, free 7. Count each visible assignment
+c c once, regardless of how many choices of 1 and 6 witness it.
+c c (3/5) * (1/3 * 1/4 + 2/3 * 3/4 * 1/2) * (1/5 + 2/5) = 3/25.
+c c RUN: %solver --mode 1 --prob 0 --pricedwork 0 --skipdupminvars 7 --arjunsamplcutoff 0 %s | %OutputCheck %s
+c c RUN: %solver --mode 1 --prob 0 --pricedwork 0 --skipdupminvars 7 --puura 0 %s | %OutputCheck %s
+c c RUN: %solver --mode 1 --prob 0 --pricedwork 0 --skipdupminvars 0 %s | %OutputCheck %s --check-prefix=BASE
+c c CHECK: ^c o \[arjun\] keeping projection of 5 out of 7 variables$
+c c CHECK: ^c s exact arb frac 3/25$
+c c BASE: ^c s exact arb frac 3/25$
+p cnf 7 6
+c t pwmc
+c p show 2 3 4 5 7 0
+c p weight 2 3/5 0
+c p weight 3 1/3 0
+c p weight 4 1/4 0
+c p weight 5 1/2 0
+c p weight 7 1/5 0
+c p weight -7 2/5 0
+2 0
+-3 4 0
+3 -4 0
+3 5 0
+5 1 0
+-1 6 0

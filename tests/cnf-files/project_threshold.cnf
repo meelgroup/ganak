@@ -1,0 +1,16 @@
+c c The output of (1 OR 2) is asserted. Unused hidden variables must not multiply the answer.
+c c RUN: %solver --prob 0 --thresholdwork 10000000 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --thresholdwork 1 %s | %OutputCheck %s --check-prefix=LOW
+c c CHECK: ^c o \[threshold\] counted 3 models
+c c CHECK: ^s SATISFIABLE$
+c c CHECK: ^c s exact arb int 3$
+c c LOW: ^c s exact arb int 3$
+p cnf 6 6
+c t pmc
+c p show 2 1 0
+-1 5 0
+-2 5 0
+-5 3 0
+1 2 6 0
+-6 -3 0
+3 0

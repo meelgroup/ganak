@@ -74,7 +74,7 @@ At every hit all of `O` was false, and no lemma with `S ⊆ O` ever failed.
 Only finished (so easy) runs are in the table; step 5 must repeat it on hard ones.
 
 What to do at a failing hit:
-- **First version: treat it as a cache miss** and count the component again. Always
+- **Decided, first version: treat it as a cache miss** and count the component again. Always
   sound, deterministic, and its sub-components still hit.
 - If that costs too much on hard instances: replay the derivations of the learnt
   clauses used, restricted to the component, which gives `u ∨ O`. This works because a
@@ -95,7 +95,14 @@ CRC, zstd), append-only. Clause IDs: the CNF's clauses first, then one per recor
 
 The last lemma is the root's, with empty `S`. An UNSAT input ends in the empty clause.
 
-**Own format plus an exporter to CPOG text.** The exporter gives us the existing
+**Decided: our own format, as tight as BDNNF, plus an exporter to CPOG text.** So:
+- binary, one pass, append-only; clause and node IDs are implicit, never written
+- hints are relative varints, literals are gap-encoded as in BDNNF
+- nothing the checker can recompute is written: a node lemma refers to the circuit's node
+  and does not repeat its arcs or its definition clauses
+- the checker streams both files and frees clauses at their delete record
+
+The exporter gives us the existing
 Lean-verified checker as an outside judge from early on, while our own format can be
 compact and can grow. CPOG text itself is a poor native format: it needs a hinted
 deletion of every added and every input clause, and the hints for one input clause
@@ -180,8 +187,6 @@ get slower.
 
 ## To decide
 
-1. Own format plus CPOG exporter (proposed), or CPOG text only?
-2. Failing hit = cache miss for the first version?
-3. Is a certificate of only the unweighted *count* (AFFINE, symmetry) worth having, or must
+1. Is a certificate of only the unweighted *count* (AFFINE, symmetry) worth having, or must
    it always be a circuit?
-4. After step 5: the direct counters first (as listed), or projection first?
+2. After step 5: the direct counters first (as listed), or projection first?

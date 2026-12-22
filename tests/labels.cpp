@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "src/labels/anchored.hpp"
+#include "src/labels/comparisons.hpp"
 #include "src/labels/decode.hpp"
 #include "src/labels/histogram.hpp"
 #include "src/circuit/simplify.hpp"
 
+#include <map>
 #include <stdexcept>
 #include <source_location>
 #include <iostream>
@@ -74,6 +76,116 @@ unsigned brute(const Clauses &rows, unsigned n) {
         result += ok;
     }
     return result;
+}
+
+// Each 2x2 checkerboard is forbidden. The row sets of a legal matrix
+// form a chain by inclusion. This family uses neither lattice dimensions
+// nor any distinguished sign convention.
+Clauses rectangles(int m, int n) {
+    Clauses rows;
+    auto cell = [&](int i, int j) { return 1 + i * n + j; };
+    for (int i = 0; i < m; ++i)
+        for (int j = 0; j < i; ++j)
+            for (int a = 0; a < n; ++a)
+                for (int b = 0; b < a; ++b) {
+                    rows.push_back({cell(i, a), cell(j, b), -cell(i, b), -cell(j, a)});
+                    rows.push_back({-cell(i, a), -cell(j, b), cell(i, b), cell(j, a)});
+                }
+    return rows;
+}
+
+// The pairs in one bucket agree in intersection and union. Any two
+// of them give a complementary clause pair on four distinct variables.
+Clauses cube(unsigned n) {
+    std::map<std::pair<unsigned, unsigned>, std::vector<std::pair<int, int>>> buckets;
+    Clauses out;
+    for (unsigned i = 0; i < n; ++i)
+        for (unsigned j = 0; j < i; ++j) {
+            auto &pairs = buckets[{i & j, i | j}];
+            int x = int(i + 1), y = int(j + 1);
+            for (auto [a, b] : pairs) {
+                out.push_back({x, y, -a, -b});
+                out.push_back({-x, -y, a, b});
+            }
+            pairs.emplace_back(x, y);
+        }
+    return out;
+}
+
+void comparison_tests() {
+    std::mt19937 rng(54103);
+    std::string detail;
+    auto count = [&](unsigned n, const Clauses &cs, uint64_t limit = 10000000) {
+        return circuit::with_budget(limit, detail, nullptr,
+                                    [&](Budget &b) { return comparisons::count(n, cs, b, detail); });
+    };
+    // All nonempty subsets of the eight sign patterns modulo reversal.
+    // Allow duplicates and free variables. Break symmetries with pins
+    // and binary implications before comparing against enumeration.
+    for (unsigned mask = 1; mask < 256; ++mask) {
+        Clauses cs;
+        for (int k = 0; k < 8; ++k)
+            if (mask & (1u << k)) {
+                circuit::Clause row{1, 2, 3, 4};
+                for (int j = 0; j < 3; ++j)
+                    if (k & (1 << j)) row[j] = -row[j];
+                cs.push_back(row);
+                for (auto &x : row) x = -x;
+                cs.push_back(row);
+            }
+        cs.push_back(cs.front());
+        if (mask % 3 == 0) cs.push_back({-1});
+        if (mask % 5 == 0) cs.push_back({2, 3});
+        shuffle(cs, 6, rng);
+        auto z = count(6, cs);
+        if (z) verify(*z == brute(cs, 6));
+    }
+    for (int k = 0; k < 80; ++k) {
+        auto rows = rectangles(3, 3);
+        if (k % 2) rows.push_back({1, -3});
+        if (k % 3) rows.push_back({4});
+        shuffle(rows, 9, rng);
+        verify(count(9, rows) == brute(rows, 9));
+    }
+    // Signed alias of a variable used on only one occurrence. The
+    // equivalence must be proved before restoring the missing pair.
+    auto aliases = cube(8);
+    int original = aliases.front()[0];
+    aliases.front()[0] = -9;
+    aliases.push_back({original, 9});
+    aliases.push_back({-original, -9});
+    Budget alias_work(1'000'000);
+    verify(labels::count(9, aliases, alias_work, detail) == brute(aliases, 9));
+
+    auto broken = cube(8);
+    broken.pop_back();
+    verify(!count(8, broken));
+    verify(!count(4, {{1, 2, 3, 3}, {-1, -2, -3, -3}}));
+    verify(!count(4, {{1, 2, 3, 5}, {-1, -2, -3, -5}}));
+    verify(!count(4, {{1, 2, 3, 0}, {-1, -2, -3, 0}}));
+
+    auto cs = cube(16);
+    auto expected = brute(cs, 16);
+    for (unsigned i = 0; i < 8; ++i) {
+        shuffle(cs, 16, rng);
+        verify(count(16, cs) == expected);
+    }
+    auto large = cube(128);
+    shuffle(large, 128, rng);
+    Budget work(2000000000);
+    auto result = labels::count(128, large, work, detail);
+    verify(result && *result == mpz_class("8378070864"));
+    verify(detail.find("signed comparisons") != std::string::npos);
+    Budget shortfall(work.used() - 1);
+    try {
+        verify(!labels::count(128, large, shortfall, detail));
+    } catch (const circuit::OutOfBudget &) {
+    }
+    // Tautological binary clauses permit a free variable to take both
+    // values. Completely absent variables are factored out in one shift.
+    auto small = cube(4);
+    small.push_back({5, -5});
+    verify(count(130, small) == (mpz_class(14) << 126));
 }
 
 void check(Clauses rows, unsigned n, bool required, std::mt19937 &rng) {
@@ -430,6 +542,7 @@ void checks() {
 } // namespace permutation_tests
 
 int main() {
+    comparison_tests();
     permutation_tests::checks();
     signed_copies();
     binary_components();

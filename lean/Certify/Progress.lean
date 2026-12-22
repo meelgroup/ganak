@@ -170,7 +170,7 @@ def unsatIO (left : Nat → IO Unit) (n : Nat) (F : Cnf) (proof : List Step) :
 
 def Tree.kind : Tree → String × List Tree
   | .done => ("free", []) | .zero => ("contradiction", [])
-  | .elim _ _ t | .elims _ t => ("elimination", [t])
+  | .elims _ t => ("elimination", [t])
   | .step s t => (match s with
       | .unused _ | .define .. => "removed definition" | .replace .. => "replacement"
       | .pigeons _ => "pigeonhole" | .twins _ => "equal forms" | .units => "propagation" | .extend _ => "definition", [t])

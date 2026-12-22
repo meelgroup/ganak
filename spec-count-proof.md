@@ -26,9 +26,8 @@ Then the tree, each rule before its subtrees. Variables V (at first 1..n), const
 |---|---|---|
 | `t` | R is empty: 2^(size of V) | |
 | `f` | R has the constraint with no form: 0 | |
-| `e X I` | constraint I is a single form g with X in it: remove X from V and I from R, replace each form f with X by "f xor g, flipped", then normalize | 1 |
 | `s FORM` | [FORM] in front of R, plus [flipped FORM] in front of R | 2 |
-| `E X I X I .. 0` | many `e` at once: no X is in another's constraint; all I are numbered before any is removed | 1 |
+| `E X I X I .. 0` | each constraint I is a single form g with X in it, and with no other X of this line: remove the X from V and the I from R, replace each form f with X by "f xor g, flipped", then normalize | 1 |
 | `U` | all units, until there is none left: while a constraint is a single form with one variable, put its value in everywhere, normalize, remove the variable. The order stays. If a constraint becomes false, V stays and the new R is just the constraint with no form | 1 |
 | `m I` | without constraint I, minus: without I, and in front of it, in order, [flipped f] for each form f of I | 2 |
 | `p VARS 0` | the constraints that have only VARS, over these; times the others, over the other variables | 2 |

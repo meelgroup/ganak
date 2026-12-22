@@ -267,10 +267,6 @@ def readRule : Reader Tree := fun b i => do
   let (c, j) ← readLetter b i
   if c = 't'.toUInt8 then return (.done, j)
   else if c = 'f'.toUInt8 then return (.zero, j)
-  else if c = 'e'.toUInt8 then
-    let (x, j) ← readPos b j
-    let (k, j) ← readNat b j
-    return (.elim x k .done, j)
   else if c = 's'.toUInt8 then
     let (f, j) ← readForm b j
     return (.split f .done .done, j)
@@ -364,7 +360,7 @@ def readRule : Reader Tree := fun b i => do
 
 def arity : Tree → Nat
   | .done | .zero | .refute .. | .use .. | .tables .. | .sweep .. | .domains .. | .color .. | .blocks .. | .bulk .. => 0
-  | .elim .. | .elims .. | .step .. | .orbit .. | .weaken .. => 1
+  | .elims .. | .step .. | .orbit .. | .weaken .. => 1
   | .binom o _ => o.forms.length + 1
   | _ => 2
 
@@ -382,7 +378,6 @@ def picks : List Tree → Tree
 
 /-- From the last rule to the first, with the finished subtrees that have no parent yet. -/
 def build : Tree → List Tree → List Tree
-  | .elim x i _, t :: l => .elim x i t :: l
   | .elims xs _, t :: l => .elims xs t :: l
   | .split f _ _, t :: u :: l => .split f t u :: l
   | .sub i _ _, t :: u :: l => .sub i t u :: l
@@ -443,8 +438,8 @@ private def bad (s msg : String) : Bool :=
 #guard ok "count 1 k 0 t" ⟨[], [], []⟩ .done
 #guard ok "\ncount 1\r\na 2 0 1 3 0 1 0 1 2 3 0 4 5 0\n\na 0 0 0\nk 3 1 0\nd 2 0\nd 4 1\nf\n"
   ⟨[⟨[⟨[1, 3], false⟩, ⟨[], true⟩], [1, 2, 3], [4, 5]⟩, ⟨[], [], []⟩], [3, 1], [(2, 0), (4, 1)]⟩ .zero
-#guard ok "count 1\nk 0\ns 1 2 7 0\ne 3 0\nt\nm 4\np 5 1 0\nf\nt\ne 6 1\nf\n" ⟨[], [], []⟩
-  (.split ⟨[2, 7], true⟩ (.elim 3 0 .done) (.sub 4 (.parts [5, 1] .zero .done) (.elim 6 1 .zero)))
+#guard ok "count 1\nk 0\ns 1 2 7 0\nE 3 0 0\nt\nm 4\np 5 1 0\nf\nt\nE 6 1 0\nf\n" ⟨[], [], []⟩
+  (.split ⟨[2, 7], true⟩ (.elims [(3, 0)] .done) (.sub 4 (.parts [5, 1] .zero .done) (.elims [(6, 1)] .zero)))
 
 #guard ok "count 1 k 0 l 2 1 1 0 1 2 0 b 3 1 2 0 l 0 0 t E 5 0 7 3 0 s 1 2 0 c 0 3 -4 0 z 2 1 -2 0 2 0 3 0 1 4"
   ⟨[], [], []⟩ (.elims [(5, 0), (7, 3)] (.split ⟨[2], true⟩ (.use 0 [⟨3, true⟩, ⟨4, false⟩])
@@ -465,7 +460,7 @@ private def bad (s msg : String) : Bool :=
 #guard bad "count 1\nc hello\nk 0\nt" "line 2: 'a', 'k' or 'd' expected, not c"
 #guard bad "count 1\nk 0\nt\nk 0" "line 4: the end expected, not k"
 #guard bad "count 1\nk 0\nsplit 0 1 0\nt\nt" "line 3: a rule expected, not split"
-#guard bad "count 1\nk 0\ne 0 0\nt" "line 3: a number above 0 expected, not 0"
+#guard bad "count 1\nk 0\ne 1 0\nt" "line 3: a rule of the tree expected, not e"
 #guard bad "count 1\nk 0\ns 2 1 0\nt\nt" "line 3: 0 or 1 expected, not 2"
 #guard bad "count 1\nk 0\ns 0 2 1 0\nt\nt" "line 3: ascending variables expected, not 2"
 #guard bad "count 1\nk 0\ns 0 1 1 0\nt\nt" "line 3: ascending variables expected, not 1"

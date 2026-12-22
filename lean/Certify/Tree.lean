@@ -55,9 +55,7 @@ inductive Tree where
   | done
   /-- A constraint is false. -/
   | zero
-  /-- Constraint `i` is a single form, which gives the value of `x`. -/
-  | elim (x i : Nat) (t : Tree)
-  /-- The same for many `(x, i)` at once, none of which needs another. -/
+  /-- For each `(x, i)`, constraint `i` is a single form, which gives the value of `x`. None needs another. -/
   | elims (xs : List (Nat × Nat)) (t : Tree)
   | step (s : Rule) (t : Tree)
   /-- `f` is true, or false. -/
@@ -97,12 +95,6 @@ def Tree.run (E : Array Lemma) :
     Tree → (nth : Nat) → List Nat → List Con → Option Nat
   | .done, _, V, R => if R = [] then some (2 ^ V.length) else none
   | .zero, _, _, R => if R.contains [] then some 0 else none
-  | .elim x i t, _, V, R =>
-    match R[i]? with
-    | some [g] =>
-      let R' := elimAll g x [] (R.eraseIdx i)
-      if occurs x g.vars = 1 ∧ V.contains x ∧ R'.all (·.within (· ≠ x)) then t.run E 0 (V.filter (· ≠ x)) R' else none
-    | _ => none
   | .split f yes no, _, V, R =>
     if f.vars.all V.contains then
       match yes.run E 0 V ([f] :: R), no.run E 0 V ([f.not] :: R) with
@@ -194,33 +186,6 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
         · rfl
         · exact absurd (evalAll_iff.mp e _ hm) (by simp [Con.eval])
       rw [this]; exact count_const_false V σ
-    · cases h
-  | .elim x i t, _, V, R, k, h, hf, ho, σ => by
-    unfold Tree.run at h
-    split at h
-    · rename_i g hg
-      simp only at h
-      split at h
-      · rename_i hc
-        obtain ⟨once, hx, hw⟩ := hc
-        have hx : x ∈ V := by simpa using hx
-        have hm := mem_get hg
-        have hw : ∀ c ∈ elimAll g x [] (R.eraseIdx i), ∀ f ∈ c, ∀ v ∈ f.vars, v ≠ x := fun c hc f hf v hv => by
-          simpa using Con.within_iff.mp (List.all_eq_true.mp hw c hc) f hf v hv
-        have ih := Tree.run_ok hE h (hf.filter _) (fun c hc f hf v hv => by
-          refine List.mem_filter.mpr ⟨?_, by simpa using hw c hc f hf v hv⟩
-          cases elimAll_vars hc hf hv with
-          | inl h => exact ho _ hm g (List.mem_cons_self _ _) v h
-          | inr h =>
-            obtain ⟨d, hd, e, he, hz⟩ := h
-            exact ho d (mem_erase (hd.resolve_left (List.not_mem_nil d))) e he v hz) σ
-        rw [count_perm (perm_front hf hx), ← ih]
-        rw [show evalAll R = fun σ => g.eval σ && evalAll (R.eraseIdx i) σ from funext fun τ => by
-          rw [evalAll_erase hg]; simp [Con.eval]]
-        refine count_elim (fun m => by simpa using (List.mem_filter.mp m).2) once (fun τ hτ => ?_) (fun τ b => ?_) σ
-        · rw [elimAll_eval hτ]; simp [evalAll]
-        · exact evalAll_agree fun c hc f hf v hv => by simp [upd, hw c hc f hf v hv]
-      · cases h
     · cases h
   | .split f yes no, _, V, R, k, h, hf, ho, σ => by
     unfold Tree.run at h
@@ -397,20 +362,20 @@ private def tree (t : Tree) := t.run #[] 0
 private def xor3 : List Con := [[⟨[1, 2, 3], false⟩]]
 private def ors : List Con := [[⟨[1], false⟩, ⟨[2], false⟩], [⟨[3], false⟩, ⟨[4], true⟩]]
 
-#guard tree (.elim 1 0 .done) [1, 2, 3] xor3 = some 4
-#guard tree (.elim 4 0 .done) [1, 2, 3, 4] xor3 = none
+#guard tree (.elims [(1, 0)] .done) [1, 2, 3] xor3 = some 4
+#guard tree (.elims [(4, 0)] .done) [1, 2, 3, 4] xor3 = none
 #guard tree .done [1, 2, 3] xor3 = none
 #guard tree .zero [1, 2, 3] xor3 = none
 #guard tree .zero [1] [[]] = some 0
 -- x1 + x2 = 1 and x1 + x2 = 0
-#guard tree (.elim 1 0 .zero) [1, 2] [[⟨[1, 2], false⟩], [⟨[1, 2], true⟩]] = some 0
-#guard tree (.elim 1 0 (.elim 2 0 .done)) [1, 2] [[⟨[1, 2], false⟩], [⟨[1, 2], false⟩]] = none
+#guard tree (.elims [(1, 0)] .zero) [1, 2] [[⟨[1, 2], false⟩], [⟨[1, 2], true⟩]] = some 0
+#guard tree (.elims [(1, 0)] (.elims [(2, 0)] .done)) [1, 2] [[⟨[1, 2], false⟩], [⟨[1, 2], false⟩]] = none
 -- x1 or x2: all minus both false
-#guard tree (.sub 0 .done (.elim 1 0 (.elim 2 0 .done))) [1, 2] (ors.take 1) = some 3
-#guard tree (.parts [1, 2] (.sub 0 .done (.elim 1 0 (.elim 2 0 .done)))
-  (.sub 0 .done (.elim 3 0 (.elim 4 0 .done)))) [1, 2, 3, 4] ors = some 9
+#guard tree (.sub 0 .done (.elims [(1, 0)] (.elims [(2, 0)] .done))) [1, 2] (ors.take 1) = some 3
+#guard tree (.parts [1, 2] (.sub 0 .done (.elims [(1, 0)] (.elims [(2, 0)] .done)))
+  (.sub 0 .done (.elims [(3, 0)] (.elims [(4, 0)] .done)))) [1, 2, 3, 4] ors = some 9
 #guard tree (.parts [1] .done .done) [1, 2, 3, 4] ors = none
-#guard tree (.split ⟨[1], false⟩ (.elim 1 0 .done) (.elim 1 0 (.elim 2 0 .done))) [1, 2] (ors.take 1) = some 3
+#guard tree (.split ⟨[1], false⟩ (.elims [(1, 0)] .done) (.elims [(1, 0)] (.elims [(2, 0)] .done))) [1, 2] (ors.take 1) = some 3
 #guard tree (.split ⟨[5], false⟩ .done .done) [1, 2] [] = none
 
 #guard tree (.elims [(1, 0), (4, 1)] .done) [1, 2, 3, 4] (xor3 ++ [[⟨[2, 4], false⟩]]) = some 4
@@ -444,7 +409,7 @@ private def N (v : Nat) : Form := ⟨[v], true⟩
 private def run := runProof
 private def p (v : Nat) : Lit := ⟨v, true⟩
 private def n (v : Nat) : Lit := ⟨v, false⟩
-private def or2 : Stated := ⟨2, [[L 1, L 2]], .sub 0 .done (.elim 1 0 (.elim 2 0 .done))⟩
+private def or2 : Stated := ⟨2, [[L 1, L 2]], .sub 0 .done (.elims [(1, 0)] (.elims [(2, 0)] .done))⟩
 private def two : List Con := [[N 7, L 5], [L 2, L 9]]
 private def V : List Nat := [2, 5, 7, 9]
 
@@ -464,16 +429,16 @@ private def V : List Nat := [2, 5, 7, 9]
 #guard run [or2, ⟨4, [[L 1, L 2], [L 3, N 4]], .parts [1, 2] (.use 0 [p 1, p 2]) (.use 0 [p 3, n 4])⟩]
   (.use 1 [p 2, p 9, p 5, p 7]) V two = some 9
 -- a lemma with a variable out of range, and one that uses itself
-#guard run [⟨1, [[L 1, L 2]], .sub 0 .done (.elim 1 0 (.elim 2 0 .done))⟩] .done [1] [] = none
+#guard run [⟨1, [[L 1, L 2]], .sub 0 .done (.elims [(1, 0)] (.elims [(2, 0)] .done))⟩] .done [1] [] = none
 #guard run [⟨2, [], .use 0 [p 1, p 2]⟩] .done [1] [] = none
 -- parity: flipping two variables of three changes nothing, flipping one does
-private def par : Stated := ⟨3, [[⟨[1, 2, 3], false⟩], [L 1, L 2]], .elim 3 0 (.use 0 [p 1, p 2])⟩
+private def par : Stated := ⟨3, [[⟨[1, 2, 3], false⟩], [L 1, L 2]], .elims [(3, 0)] (.use 0 [p 1, p 2])⟩
 #guard run [or2, par] (.use 1 [n 6, n 4, p 5]) [4, 5, 6] [[N 4, N 6], [⟨[4, 5, 6], false⟩]] = some 3
 #guard run [or2, par] (.use 1 [n 6, p 4, p 5]) [4, 5, 6] [[L 4, N 6], [⟨[4, 5, 6], false⟩]] = none
 #guard run [or2, par] (.use 1 [n 6, p 4, p 5]) [4, 5, 6] [[L 4, N 6], [⟨[4, 5, 6], true⟩]] = some 3
 
 private def neq : List Con := [[L 1, L 2], [N 1, N 2]]
-private def one : Tree := .elim 1 0 (.elim 2 0 .done)
+private def one : Tree := .elims [(1, 0)] (.elims [(2, 0)] .done)
 private def rest : List RupStep := [⟨[p 1], [0, 2]⟩, ⟨[], [4, 1, 3]⟩]
 #guard run [] (.split ⟨[1], false⟩ one one) [1, 2] neq = some 2
 #guard run [] (.refute rest) [1, 2] ([[L 1, N 2], [N 1, L 2]] ++ neq) = some 0

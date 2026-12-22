@@ -31,13 +31,6 @@ def member (a : Array Bool) (v : Nat) : Bool := a.getD v false
 def table (V vs : List Nat) : Array Bool :=
   vs.foldl (fun a v => a.setD v true) (mkArray (V.foldl max 0 + 1) false)
 
-def elimAll (g : Form) (x : Nat) : List Con → List Con → List Con
-  | acc, [] => acc.reverse
-  | acc, c :: R =>
-    match norm [] (c.map (g.subst x)) with
-    | some d => elimAll g x (d :: acc) R
-    | none => elimAll g x acc R
-
 /-! ### Forms -/
 
 theorem symDiff_parity (σ : Assign) (acc v w : List Nat) :
@@ -168,58 +161,6 @@ theorem eval_map_subst {g : Form} {σ : Assign} (hg : g.eval σ = true) (x : Nat
 
 theorem evalAll_reverse (R : List Con) (σ : Assign) : evalAll R.reverse σ = evalAll R σ := by
   apply Bool.eq_iff_iff.mpr; simp [evalAll_iff]
-
-theorem elimAll_eval {g : Form} {σ : Assign} (hg : g.eval σ = true) (x : Nat) : ∀ (R acc : List Con),
-    evalAll (elimAll g x acc R) σ = (evalAll acc σ && evalAll R σ)
-  | [], acc => by simp [elimAll, evalAll_reverse]; simp [evalAll]
-  | c :: R, acc => by
-    have hn := norm_eval σ (c.map (g.subst x)) []
-    rw [eval_map_subst hg] at hn
-    have hc : evalAll (c :: R) σ = (c.eval σ && evalAll R σ) := rfl
-    unfold elimAll
-    split
-    · rename_i d hd
-      rw [hd] at hn
-      have hn : Con.eval d σ = c.eval σ := by simpa [Con.eval, optEval] using hn
-      rw [elimAll_eval hg x R (d :: acc), hc]
-      show ((Con.eval d σ && evalAll acc σ) && _) = _
-      rw [hn]
-      cases c.eval σ <;> cases evalAll acc σ <;> rfl
-    · rename_i hd
-      rw [hd] at hn
-      have hn : c.eval σ = true := by simpa [Con.eval, optEval] using hn.symm
-      rw [elimAll_eval hg x R acc, hc, hn]; simp
-
-theorem elimAll_vars {g : Form} {x z : Nat} : ∀ {R acc : List Con} {c : Con} {f : Form}, c ∈ elimAll g x acc R →
-    f ∈ c → z ∈ f.vars → z ∈ g.vars ∨ ∃ d, (d ∈ acc ∨ d ∈ R) ∧ ∃ e ∈ d, z ∈ e.vars
-  | [], acc, c, f, hc, hf, hz => .inr ⟨c, .inl (List.mem_reverse.mp hc), f, hf, hz⟩
-  | d :: R, acc, c, f, hc, hf, hz => by
-    unfold elimAll at hc
-    split at hc
-    · rename_i d' hd
-      cases elimAll_vars hc hf hz with
-      | inl h => exact .inl h
-      | inr h =>
-        obtain ⟨k, hk, e, he, hz⟩ := h
-        cases hk with
-        | inr hk => exact .inr ⟨k, .inr (List.mem_cons_of_mem _ hk), e, he, hz⟩
-        | inl hk =>
-          cases List.mem_cons.mp hk with
-          | inr hk => exact .inr ⟨k, .inl hk, e, he, hz⟩
-          | inl hk =>
-            subst hk
-            cases norm_mem hd he with
-            | inl h => cases h
-            | inr h =>
-              obtain ⟨o, ho, rfl⟩ := List.mem_map.mp h
-              cases Form.subst_mem hz with
-              | inl h => exact .inr ⟨d, .inr (List.mem_cons_self _ _), o, ho, h⟩
-              | inr h => exact .inl h
-    · cases elimAll_vars hc hf hz with
-      | inl h => exact .inl h
-      | inr h =>
-        obtain ⟨k, hk, r⟩ := h
-        exact .inr ⟨k, hk.imp_right (List.mem_cons_of_mem _), r⟩
 
 /-! ### Counting -/
 

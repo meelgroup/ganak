@@ -15,6 +15,7 @@ using namespace GanakInt::circuit;
 namespace {
 std::mt19937 rng(20261222);
 unsigned cases = 0, rules[128], adds = 0, dropped = 0;
+size_t most = 0; // variables in one E
 
 void require(bool ok, const char *why) {
     if (ok) return;
@@ -92,24 +93,36 @@ struct Checker {
         case 'f':
             require(std::count(R.begin(), R.end(), Con{}), "f without a false constraint");
             return 0;
-        case 'e': {
-            const int x = number(), i = number();
-            require(i < int(R.size()) && R[i].size() == 1 && R[i][0].second.count(x), "wrong e");
-            const Form g = R[i][0];
+        case 'E': {
+            std::map<int, int> defs; // variable -> its equation
+            while (const int x = number()) {
+                const int i = number();
+                require(i < int(R.size()) && R[i].size() == 1 && R[i][0].second.count(x), "wrong E");
+                require(defs.emplace(x, i).second, "a variable twice in E");
+            }
+            most = std::max(most, defs.size());
+            Vars rest = V;
+            std::vector<bool> gone(R.size());
+            for (const auto &[x, i] : defs) {
+                require(rest.erase(x), "variable is not there");
+                require(!gone[i], "an equation twice in E");
+                gone[i] = true;
+                for (int v : R[i][0].second) require(v == x || !defs.count(v), "an equation of E has two of its variables");
+            }
             std::vector<Con> next;
-            for (int j = 0; j < int(R.size()); ++j) {
-                if (j == i) continue;
+            for (size_t j = 0; j < R.size(); ++j) {
+                if (gone[j]) continue;
                 Con c = R[j];
-                for (auto &[flip, vars] : c) {
-                    if (!vars.count(x)) continue;
-                    for (int v : g.second)
-                        if (!vars.erase(v)) vars.insert(v);
-                    flip = !(flip ^ g.first);
-                }
+                for (auto &[flip, vars] : c)
+                    for (const auto &[x, i] : defs) {
+                        if (!vars.count(x)) continue;
+                        const Form &g = R[i][0];
+                        for (int v : g.second)
+                            if (!vars.erase(v)) vars.insert(v);
+                        flip = !(flip ^ g.first);
+                    }
                 if (auto d = normalized(c)) next.push_back(*d);
             }
-            Vars rest = V;
-            require(rest.erase(x), "variable is not there");
             return tree(rest, next);
         }
         case 's': {
@@ -304,7 +317,8 @@ int main(int argc, char **argv) {
     for (const Formula &f : {Formula{3, {}}, Formula{2, {{}}}, Formula{1, {{1}, {-1}}}, Formula{2, {{1, 1}, {-1, 2}}}}) check(f);
     const unsigned total = argc > 2 ? unsigned(std::atoi(argv[2])) : 2000;
     for (unsigned i = 0; i < total; ++i) check(random_formula());
-    for (char c : {'t', 'f', 'e', 's', 'm', 'p'}) require(rules[int(c)], "a rule was never used");
-    std::printf("%u proofs, %u constraints added, %u clauses dropped; t %u f %u e %u s %u m %u p %u\n", cases, adds, dropped,
-                rules['t'], rules['f'], rules['e'], rules['s'], rules['m'], rules['p']);
+    for (char c : {'t', 'f', 'E', 's', 'm', 'p'}) require(rules[int(c)], "a rule was never used");
+    require(most > 1, "no E with several variables");
+    std::printf("%u proofs, %u constraints added, %u clauses dropped; t %u f %u E %u s %u m %u p %u\n", cases, adds, dropped,
+                rules['t'], rules['f'], rules['E'], rules['s'], rules['m'], rules['p']);
 }

@@ -439,12 +439,17 @@ class Prover {
         uint32_t at; // in pool
         bool unit;
         uint64_t vars; // bit v % 64 is set for every variable v
+        uint32_t row = 0; // where it was before the line `E` that is being built
+        bool changed = false; // since then
     };
     using Constraints = std::vector<Entry>;
     // Stack discipline: every visit removes what it added.
     std::deque<Disjunction> pool;
     std::vector<unsigned> occurrences;
     std::vector<int> parent, number;
+    std::vector<std::pair<int, uint32_t>> batch; // of the line `E`: variable and row
+    std::vector<uint64_t> in_batch; // by variable: the last batch with it in an equation
+    uint64_t batches = 0;
     Budget &budget;
     Writer &out;
     size_t live = 0;
@@ -504,8 +509,40 @@ class Prover {
         return r;
     }
 
+    void write_batch() {
+        if (batch.empty()) return;
+        out.word("E");
+        for (auto [x, row] : batch) {
+            out.number(uint64_t(x));
+            out.number(row);
+        }
+        out.number(0);
+        out.end();
+        batch.clear();
+    }
+
+    // No equation of a batch may have the variable of another one.
+    void add_to_batch(Constraints &R, size_t i, int x) {
+        if (batch.empty()) {
+            ++batches;
+            budget.charge(R.size());
+            for (size_t k = 0; k < R.size(); ++k) {
+                R[k].row = uint32_t(k);
+                R[k].changed = false;
+            }
+        }
+        batch.emplace_back(x, R[i].row);
+        for (int v : pool[R[i].at].front().vars) in_batch[v] = batches;
+    }
+
     // Returns false if a constraint became false.
     bool eliminate(Constraints &R, unsigned &dimensions, size_t base) {
+        const bool r = eliminate_units(R, dimensions, base);
+        write_batch();
+        return r;
+    }
+
+    bool eliminate_units(Constraints &R, unsigned &dimensions, size_t base) {
         if (std::none_of(R.begin(), R.end(), [](const Entry &e) { return e.unit; })) return true;
         for (const Entry &e : R)
             for (const Form &f : pool[e.at])
@@ -518,10 +555,11 @@ class Prover {
             int x = 0;
             budget.charge(R.size() / 4 + 1);
             for (size_t i = 0; i < R.size() && cost; ++i) {
-                if (!R[i].unit) continue;
+                if (!R[i].unit || (!batch.empty() && R[i].changed)) continue;
                 const auto &vars = pool[R[i].at].front().vars;
                 budget.charge(vars.size());
                 for (int v : vars) {
+                    if (!batch.empty() && in_batch[v] == batches) continue;
                     const uint64_t c = uint64_t(vars.size() - 1) * (occurrences[v] - 1);
                     if (c < cost) {
                         cost = c;
@@ -530,12 +568,13 @@ class Prover {
                     }
                 }
             }
-            if (best == R.size()) return true;
+            if (best == R.size()) {
+                if (batch.empty()) return true;
+                write_batch();
+                continue;
+            }
             const Form g = pool[R[best].at].front();
-            out.word("e");
-            out.number(uint64_t(x));
-            out.number(best);
-            out.end();
+            add_to_batch(R, best, x);
             --dimensions;
             occur(pool[R[best].at], -1);
             // Repetitions in clauses of the file go away at the first elimination
@@ -554,6 +593,7 @@ class Prover {
                 }
                 occur(old, -1);
                 auto d = substitute(old, g, x);
+                const bool changed = e.changed || (d && *d != old);
                 if (e.at >= base) {
                     live -= size(old) - 8;
                     pool[e.at] = {};
@@ -561,7 +601,9 @@ class Prover {
                 if (!d) continue;
                 occur(*d, 1);
                 consistent &= !d->empty();
-                R[kept++] = store(std::move(*d));
+                R[kept] = store(std::move(*d));
+                R[kept].row = e.row;
+                R[kept++].changed = changed;
             }
             R.resize(kept);
             if (!consistent) return false;
@@ -701,7 +743,7 @@ class Prover {
 public:
     uint64_t nodes = 0;
     Prover(unsigned n, Budget &b, Writer &w)
-        : occurrences(n + 1), parent(n + 1), number(n + 1), budget(b), out(w) {}
+        : occurrences(n + 1), parent(n + 1), number(n + 1), in_batch(n + 1), budget(b), out(w) {}
 
     mpz_class run(std::vector<Disjunction> cons, unsigned n) {
         Constraints R;

@@ -146,6 +146,21 @@ The question for each: does its run describe a circuit of similar size?
 apply at a cache hit. It is off under `--compile` today, so this also speeds up plain
 `--compile`. Cost: all layers must be kept, not just the last one.
 
+## Start small, then switch things on
+
+`--certify` first runs a bare search. Each feature is switched on alone, once the fuzzers
+pass without it, and has to pass them again.
+
+| Feature | First version | Switched on |
+|---|---|---|
+| Restarts, chronological backtracking, BCE, threads | off (already so with `--compile`) | not planned |
+| Clause minimization with binaries | off | `[todo]` step 2, last part |
+| Block-wise shrinking, recursive minimization | on: the hint walk covers them | - |
+| Component cache | off: every component is solved anew, no lemma is reused | `[todo]` step 3, second part |
+| Top-level probing, subsumption | off | `[todo]` after step 3 |
+| Vivification | off (already so with `--compile`) | `[todo]` after step 3 |
+| `--frontierstates`, `--groupedsweep`, `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
+
 ## Checkers and Lean
 
 Our own tools, no CPOG in the end. `cpog-check` and its Lean checker are only a second

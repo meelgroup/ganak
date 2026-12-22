@@ -33,7 +33,7 @@ binaries: `ganak`, `bdnnf`, the query tool for circuits compiled with `ganak
 --compile` (see [below](#querying-the-circuit-bdnnf)), and `ganak-model` (see
 [below](#probabilistic-models-ganak-model)). The second best thing to use is Nix. Simply [install
 nix](https://nixos.org/download/) and then:
-```shell
+```bash
 nix shell github:meelgroup/ganak#ganak
 ```
 
@@ -238,7 +238,7 @@ runs and can be queried without loading it into memory. See
 
 Compiling still prints the count:
 
-```shell
+```bash
 ./ganak --compile out.bdnnf in.cnf
 ```
 
@@ -266,7 +266,7 @@ condition on literals.
 | `compact OUT` | drop the nodes the root does not reach, merge identical ones |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` for legacy tools |
 
-```shell
+```bash
 ./bdnnf count out.bdnnf --cnf in.cnf --assume 3,-5
 ./bdnnf sample out.bdnnf -n 100 --cnf in.cnf
 ```
@@ -280,7 +280,7 @@ to those of [ddnnife](https://github.com/practical-kc/ddnnife).
 Ganak can write a proof of its count. A small checker, proven correct in
 [Lean 4](https://lean-lang.org), checks it, so you don't have to trust Ganak:
 
-```shell
+```bash
 (cd lean && lake build)     # once: builds the checker
 ./ganak --arjun 0 --compile circuit.bdnnf --uncompressed --certify circuit.proof input.cnf.gz
 lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof
@@ -292,7 +292,7 @@ Weights and Arjun are not supported yet.
 Without `--compile`, only the count is proven, with no circuit. This works only for some kinds of
 CNFs, for example parity equations. For all others, Ganak stops with an error:
 
-```shell
+```bash
 ./ganak --arjun 0 --certify count.proof input.cnf.gz
 lean/.lake/build/bin/certify --count input.cnf.gz count.proof
 ```
@@ -317,7 +317,7 @@ query dual given no_thrust
 require no_thrust < 1e-8
 ```
 
-```shell
+```bash
 ./ganak-model --solve model.gm          # exact answers, requirements PASS/FAIL
 ./ganak-model model.gm -o model.cnf     # the CNF, for ganak --compile and bdnnf
 ```

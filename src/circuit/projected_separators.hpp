@@ -145,15 +145,21 @@ inline std::optional<mpz_class> frontier(unsigned n, const Clauses &rows, const 
         pending.insert(key(v));
     }
 
-    unsigned available = (1u << max_cuts) - 1, seen = 0;
-    std::map<Family, mpz_class> states{{1, 1}};
+    // Certify the whole order before spending work on any prefix counts.
+    // A wide component can otherwise waste the budget for later methods.
+    struct Step {
+        unsigned v, hit[2], closing;
+    };
+    std::vector<Step> plan;
+    plan.reserve(n);
+    unsigned available = (1u << max_cuts) - 1;
     while (!pending.empty()) {
         auto [needed, unused, v] = *pending.begin();
         if (needed > unsigned(std::popcount(available)))
             return {};
         pending.erase(pending.begin());
         budget.charge(1 + incident[v].size());
-        unsigned hit[2]{}, closing = 0;
+        auto &step = plan.emplace_back(Step{v, {}, 0});
         for (auto [i, positive] : incident[v]) {
             if (!slot[i]) {
                 slot[i] = 1u << std::countr_zero(available);
@@ -168,11 +174,16 @@ inline std::optional<mpz_class> frontier(unsigned n, const Clauses &rows, const 
                     pending.insert(key(w));
                 }
             }
-            hit[positive] |= slot[i];
+            step.hit[positive] |= slot[i];
             if (--remaining[i] == 0)
-                closing |= slot[i];
+                step.closing |= slot[i];
         }
+        available |= step.closing;
+    }
 
+    unsigned seen = 0;
+    std::map<Family, mpz_class> states{{1, 1}};
+    for (const auto &[v, hit, closing] : plan) {
         // Each visible prefix owns one family of attainable hit masks.
         // Filter for ALL closing clauses before releasing their slots.
         // Hidden branches contribute alternatives to the same family,
@@ -195,7 +206,6 @@ inline std::optional<mpz_class> frontier(unsigned n, const Clauses &rows, const 
                 }
             }
         }
-        available |= closing;
         states.swap(next);
         if (states.empty())
             break;

@@ -201,9 +201,10 @@ If four global cuts do not suffice, a sparse formula can instead use
 a moving frontier of at most four clauses. A clause occupies a slot
 from its first variable through its last. The sweep selects a variable
 opening the fewest new clauses, preferring ties that touch more live
-clauses, then the lowest variable number. It declines if the next step
-needs more slots than are available. This is a heuristic order, so a
-decline does not rule out a better order.
+clauses, then the lowest variable number. It plans the full order before
+counting any prefixes, declining if any step needs more slots than are
+available. This is a heuristic order, so a decline does not rule out
+a better order.
 
 For every visible prefix the family contains the maximal hit masks of
 hidden assignments satisfying all completed clauses. A visible decision

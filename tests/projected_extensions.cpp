@@ -275,6 +275,21 @@ void clause_frontier() {
     std::string info;
     require(!projected_cuts::count(5, clique, {0, 1, 0, 1, 0, 1}, budget, info, 1),
             "Oversize frontier must decline");
+
+    // A long cycle is processed before the clique. Planning should
+    // detect the width failure without spending the fallback budget on
+    // prefix counts. The cycle has two assignments, K5 has six.
+    constexpr int cycle = 8187;
+    Clauses rows;
+    Projection mask(cycle + 6, 1);
+    mask[0] = mask[cycle] = 0;
+    for (int v = 1; v <= cycle; ++v)
+        rows.push_back({-v, v % cycle + 1});
+    for (const auto &edge : clique)
+        rows.push_back({cycle + edge[0], cycle + edge[1]});
+    auto fallback = count_cnf(cycle + 5, rows, 1'200'000, info, &mask);
+    require(fallback && *fallback == 12, "Late frontier failure exhausted fallback budget");
+    ++checked;
 }
 
 // Each block requires its visible bit and introduces two private hidden

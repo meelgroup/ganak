@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <map>
+#include <set>
 
 namespace GanakInt::circuit::projected_cuts {
 
@@ -99,6 +100,110 @@ struct Families {
 };
 inline constexpr Families families;
 
+// A sparse residual may need many cuts overall but only a few at once.
+// Sweep one variable at a time, keeping a slot from the first literal of
+// each clause to the last. Input rows are normalized (one literal per
+// variable), nonempty and deduplicated.
+inline std::optional<mpz_class> frontier(unsigned n, const Clauses &rows, const Projection &visible,
+                                         Budget &budget, std::string &detail) {
+    if (rows.size() > max_cuts * n)
+        return {};
+    budget.charge(rows.size());
+    size_t literals = 0;
+    for (const auto &row : rows)
+        literals += row.size();
+    if (literals > max_cuts * n)
+        return {};
+
+    struct Edge {
+        unsigned row;
+        bool positive;
+    };
+    budget.charge(n + literals);
+    std::vector<std::vector<Edge>> incident(n + 1);
+    std::vector<unsigned> remaining(rows.size()), slot(rows.size());
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        remaining[i] = unsigned(rows[i].size());
+        for (int l : rows[i]) {
+            auto &edges = incident[var_of(l)];
+            if (edges.size() == max_cuts)
+                return {};
+            edges.push_back({i, l > 0});
+        }
+    }
+
+    // Prefer the fewest new clauses, breaking ties in favour of touching
+    // more live ones. Each incidence causes at most one priority update.
+    using Key = std::array<unsigned, 3>;
+    std::set<Key> pending;
+    std::vector<unsigned> unopened(n + 1);
+    auto key = [&](unsigned v) {
+        return Key{unopened[v], max_cuts - unsigned(incident[v].size()), v};
+    };
+    for (unsigned v = 1; v <= n; ++v) {
+        unopened[v] = unsigned(incident[v].size());
+        pending.insert(key(v));
+    }
+
+    unsigned available = (1u << max_cuts) - 1, seen = 0;
+    std::map<Family, mpz_class> states{{1, 1}};
+    while (!pending.empty()) {
+        auto [needed, unused, v] = *pending.begin();
+        if (needed > unsigned(std::popcount(available)))
+            return {};
+        pending.erase(pending.begin());
+        budget.charge(1 + incident[v].size());
+        unsigned hit[2]{}, closing = 0;
+        for (auto [i, positive] : incident[v]) {
+            if (!slot[i]) {
+                slot[i] = 1u << std::countr_zero(available);
+                available ^= slot[i];
+                budget.charge(rows[i].size());
+                for (int l : rows[i]) {
+                    unsigned w = var_of(l);
+                    if (w == v)
+                        continue;
+                    pending.erase(key(w));
+                    --unopened[w];
+                    pending.insert(key(w));
+                }
+            }
+            hit[positive] |= slot[i];
+            if (--remaining[i] == 0)
+                closing |= slot[i];
+        }
+
+        // Each visible prefix owns one family of attainable hit masks.
+        // Filter for ALL closing clauses before releasing their slots.
+        // Hidden branches contribute alternatives to the same family,
+        // whereas visible branches contribute separate prefix counts.
+        seen += bool(visible[v]);
+        std::map<Family, mpz_class> next;
+        for (const auto &[a, mass] : states) {
+            budget.charge(2 * (1 + seen / 64 + std::popcount(a)));
+            Family f = 0;
+            for (unsigned value : {0u, 1u}) {
+                for (unsigned choices = a; choices; choices &= choices - 1) {
+                    unsigned mask = std::countr_zero(choices) | hit[value];
+                    if ((mask & closing) == closing)
+                        f = families.add(f, mask & ~closing);
+                }
+                if (visible[v] || value == 1) {
+                    if (f)
+                        next[f] += mass;
+                    f = 0;
+                }
+            }
+        }
+        available |= closing;
+        states.swap(next);
+        if (states.empty())
+            break;
+    }
+    detail = "projected separators, clause frontier";
+    return states[1]; // all slots released, only the empty mask survives
+}
+
 struct Fragment {
     unsigned pos = 0, neg = 0;
     void put(int literal, unsigned bit) { (literal > 0 ? pos : neg) |= bit; }
@@ -164,11 +269,11 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &clauses, const 
     Partition p{rows, budget, n, width};
     for (unsigned i = unsigned(rows.size()); i && rows[i - 1].size() > width; --i) {
         if (p.cuts.size() == max_cuts)
-            return {};
+            return frontier(n, rows, visible, budget, detail);
         p.cuts.push_back(i - 1);
     }
     if (!p.split())
-        return {};
+        return frontier(n, rows, visible, budget, detail);
 
     const unsigned k = unsigned(p.cuts.size());
     std::vector<Block> blocks(n + 1);

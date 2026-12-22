@@ -196,3 +196,23 @@ choose one mask per block before taking their union. Taking a union over
 different hidden witnesses in the same block would accept incompatible
 choices. The projected counter also caps partition attempts and work on
 these retries.
+
+If four global cuts do not suffice, a sparse formula can instead use
+a moving frontier of at most four clauses. A clause occupies a slot
+from its first variable through its last. The sweep selects a variable
+opening the fewest new clauses, preferring ties that touch more live
+clauses, then the lowest variable number. It declines if the next step
+needs more slots than are available. This is a heuristic order, so a
+decline does not rule out a better order.
+
+For every visible prefix the family contains the maximal hit masks of
+hidden assignments satisfying all completed clauses. A visible decision
+creates two prefixes. A hidden decision combines both alternatives in
+one family without adding their multiplicities. At each step a mask
+must hit every closing clause before their bits are removed. A superset
+still dominates a subset after this test and deletion. Thus at the end
+the mass for the family containing the empty mask is the projected count.
+For example, a chain of clauses can reuse slots arbitrarily often within
+the existing variable, clause and work limits. Each literal triggers at
+most one priority update. The sweep charges the same separator budget
+for incidence scans, family transitions and integer widths.

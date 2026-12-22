@@ -214,6 +214,69 @@ void random_cuts() {
     check_cuts(saved, mask, 9);
 }
 
+void clause_frontier() {
+    // At width one every link must be cut. One or two additional long
+    // clauses keep slots live while the links close and reuse other slots.
+    std::mt19937 gen(202605);
+    for (int trial = 0; trial < 500; ++trial) {
+        int n = 6 + gen() % 6;
+        Projection mask(n + 1);
+        Clauses rows(trial % 3);
+        auto lit = [&](int v) { return gen() & 1 ? v : -v; };
+        for (auto &row : rows)
+            for (int v = 1; v <= n; ++v)
+                row.push_back(lit(v));
+        for (int v = 1; v <= n; ++v) {
+            mask[v] = gen() & 1;
+            if (v < n)
+                rows.push_back({lit(v), lit(v + 1)});
+        }
+        rows.push_back(rows.back());
+        rows.back().push_back(rows.back().front());
+        rows.push_back({1, -1});
+        scramble(rows, mask, gen);
+        Budget budget(default_work_limit);
+        std::string info;
+        auto count = projected_cuts::count(n, rows, mask, budget, info, 1);
+        require(count && *count == brute(rows, mask) && info.find("clause frontier") != std::string::npos,
+                "Projected clause frontier mismatch");
+        ++checked;
+    }
+
+    // Eliminating each h from (x | h) & (y | !h) gives x | y. A
+    // separate witness for each clause would wrongly allow adjacent
+    // zeros. Binary words without adjacent zeros number F(m+2).
+    for (int m : {400, 512, 1024, 2048, 4096}) {
+        Projection mask(2 * m);
+        Clauses rows;
+        for (int x = 1; x <= m; ++x) {
+            mask[x] = 1;
+            if (x < m) {
+                rows.push_back({x, m + x});
+                rows.push_back({x + 1, -m - x});
+            }
+        }
+        mpz_class expected;
+        mpz_fib_ui(expected.get_mpz_t(), m + 2);
+        scramble(rows, mask, gen);
+        check(rows, mask, expected, "clause frontier", m == 400);
+        std::string info;
+        auto result = count_cnf(mask.size() - 1, rows, default_work_limit, info, &mask);
+        require(result && *result == expected, "Projected chain dispatch failed via " + info);
+    }
+
+    // Every vertex has degree four but even the second vertex of K5
+    // would need three more slots. A partial product cannot escape.
+    Clauses clique;
+    for (int i = 1; i <= 5; ++i)
+        for (int j = i + 1; j <= 5; ++j)
+            clique.push_back({i, j});
+    Budget budget(default_work_limit);
+    std::string info;
+    require(!projected_cuts::count(5, clique, {0, 1, 0, 1, 0, 1}, budget, info, 1),
+            "Oversize frontier must decline");
+}
+
 // Each block requires its visible bit and introduces two private hidden
 // variables tied to a single common input. The first root is common and
 // each block needs another. There is no cut of size four between blocks.
@@ -250,6 +313,7 @@ int main() {
     cycles();
     choices();
     random_cuts();
+    clause_frontier();
     limits();
     std::cout << "checked " << checked << " projected extensions\n";
     return 0;

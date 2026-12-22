@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rule `z` of count proofs: the constraints have no solution,
 shown by clauses that follow from each other by unit propagation, down to the empty one.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+
 // Count proofs for labeled exact covers, such as Latin squares: the interface of placement_proof.cpp,
 // one of the provers that `ganak --certify` tries without --compile.
+
 #pragma once
 #include "../circuit/affine_proof.hpp"
 

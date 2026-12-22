@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Parity forms: the xor of two, elimination of a variable from constraints,
 and what that does to the count.

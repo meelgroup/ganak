@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+
 // Count proofs for circuits with few inputs: the interface of forward_proof.cpp,
 // one of the provers that `ganak --certify` tries without --compile.
+
 #pragma once
 #include "affine_proof.hpp"
 

@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 The first part of a count proof (lines `a`, `k`, `d`): replaces the clauses of the CNF by other
 constraints, for example parity equations, and checks that they are equivalent.

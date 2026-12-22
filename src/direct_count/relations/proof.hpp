@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+
 // Count proofs for label systems, rows that choose labels with conflicts between equal labels: the interface
 // of proof.cpp, one of the provers that `ganak --certify` tries without --compile.
+
 #pragma once
 #include "../circuit/affine_proof.hpp"
 

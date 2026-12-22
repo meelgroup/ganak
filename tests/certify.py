@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+
 """End-to-end test of certified counting. Usage: certify.py tools|lean|count|scpog GANAK BDNNF LEAN_CHECKER SCPOG_CHECK"""
 
 import gzip

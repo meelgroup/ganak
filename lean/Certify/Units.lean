@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rule `U` of count proofs: puts in the values of all units, until there is none left.
 The search may miss some; what it finds follows from the constraints.

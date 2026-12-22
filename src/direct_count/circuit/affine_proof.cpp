@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+
 // Finds the parity equations in the clauses and writes the count proof for the method of affine.cpp: eliminations
 // (rule `E`) and case splits. Follows the checker's rules exactly: proof lines name constraints by their position.
 

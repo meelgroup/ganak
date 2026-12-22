@@ -1,7 +1,8 @@
+-- SPDX-License-Identifier: MIT
+
 /-
-Rule `i` of count proofs: blocks of variables that share only a few clauses, the rows. An assignment of a block
-matters to the others only by the rows that it satisfies. The tables of these sets are combined by
-inclusion and exclusion over the rows, one at a time.
+Rule `i` of count proofs: blocks of variables that share only a few clauses, the rows. An assignment matters to other
+blocks only by the rows it satisfies. The tables of these sets are combined by inclusion and exclusion over the rows.
 -/
 import Certify.Sweep
 import Certify.Marks

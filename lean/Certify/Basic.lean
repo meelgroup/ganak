@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 What everything else is about: literals, clauses, CNFs, and the number of models of a CNF.
 This has to be read to know what the checker promises, as all theorems are stated with it.

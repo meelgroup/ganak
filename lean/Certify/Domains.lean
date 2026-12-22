@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rule `D` of count proofs: a search over domains, groups of variables of which exactly one is true, with pairs of
 variables that exclude each other. The checker does the search itself, on bit masks.

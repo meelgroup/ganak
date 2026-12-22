@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+
 // Count proofs for clauses that come from a circuit of gates: the interface of circuit_proof.cpp,
 // with two of the provers that `ganak --certify` tries without --compile.
+
 #pragma once
 #include "affine_proof.hpp"
 

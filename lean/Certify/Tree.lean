@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 The main part of a count proof: a tree of rules, where each gives a count from the counts of smaller problems.
 Calls the rules in the other files, and proves the tree right from their theorems.

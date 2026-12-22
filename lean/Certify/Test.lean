@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Unit tests of the checker: small CNFs, circuits and proofs, right and wrong ones.
 They run during `lake build`, which fails if one of them does.

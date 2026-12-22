@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+
 // Removes gates whose output nothing uses, with a proof line for it: the interface of gate_proof.cpp.
 // A step that circuit provers start with, not a prover of its own.
+
 #pragma once
 #include "affine_forms.hpp"
 #include "formula.hpp"

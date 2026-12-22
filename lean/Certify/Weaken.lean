@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rule `n` of count proofs: a problem has no solution
 if some of its constraints have none.

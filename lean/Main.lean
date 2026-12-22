@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 The program `certify`: reads the files, runs the checker and prints the result, the progress and the errors.
 The theorems are about the functions that it calls, `checkIO`, `unsatIO`, `checkReverse` and `countIO`.

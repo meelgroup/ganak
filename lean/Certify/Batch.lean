@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rule `E` of count proofs: many eliminations with parity equations in one pass over the constraints.
 Each variable that an equation determines is replaced everywhere.

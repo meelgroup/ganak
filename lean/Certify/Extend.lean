@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rule `A` of count proofs: new variables with a definition, `x` is true exactly if all its forms are.
 They do not change the count.

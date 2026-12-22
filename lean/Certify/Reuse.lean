@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rule `c` of count proofs: the count is that of a lemma,
 whose variables are renamed or flipped.

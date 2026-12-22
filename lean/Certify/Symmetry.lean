@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rules `o` and `h` of count proofs: cases that are images of each other under a symmetry
 have the same count, so only one of them is counted.

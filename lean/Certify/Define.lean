@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rules `g`, `u` and `w` of count proofs: remove variables that the others determine, or replace a few
 constraints by equivalent ones. Checked by a truth table, or directly for a wide OR or AND.

@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 What all methods that count without a circuit share. A constraint is a disjunction of parity
 forms, so clauses and parity equations are both constraints.

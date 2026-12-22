@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+
 // Proof line for counting by variable elimination over tables (rule `b`): the interface of proof.cpp.
 // Other provers use it for the parts of a problem that are left.
+
 #pragma once
 #include "../circuit/formula.hpp"
 

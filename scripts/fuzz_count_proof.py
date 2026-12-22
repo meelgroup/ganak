@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+
 # Fuzz the proofs of the direct counters (ganak --certify without --compile) with the Lean checker.
 # Usage: scripts/fuzz_count_proof.py [--num N] [--seed S] [--family F] [-j 12]
 """Every accepted proof must have the count of a plain run, also when the proof or the CNF was changed."""

@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 Rules `x` and `j` of count proofs. `x`, pigeonhole: rows that each have a true form, and columns in which only one
 can be true. As many columns as rows: each has exactly one; fewer: no solution. `j`: two forms are always equal.

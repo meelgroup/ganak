@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+
 // Count proofs for problems that give each vertex or cell one label: the interface of proof.cpp,
 // one of the provers that `ganak --certify` tries without --compile.
+
 #pragma once
 #include "../circuit/affine_proof.hpp"
 

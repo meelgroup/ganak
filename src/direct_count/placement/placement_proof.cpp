@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Counts a labeled exact cover (placement_count.hpp) by branching on variables, and writes the count proof, with one lemma
-// for each residual problem that recurs, up to renaming. Declines what placement::decode() declines, and proofs
-// of more than about 1 GB.
+
+// Counts a labeled exact cover (placement_count.hpp) by branching, and writes the count proof, with one lemma for each
+// residual problem that recurs. Declines what placement::decode() declines, and proofs of more than about 1 GB.
 
 #include "placement_proof.hpp"
 

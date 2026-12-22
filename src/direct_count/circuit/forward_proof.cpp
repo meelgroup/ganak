@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+
 // Counts a circuit by trying all values of its inputs, many at a time, as forward.cpp does, and writes
 // the count proof (rule `v`, checked by lean/Certify/Bulk.lean).
 

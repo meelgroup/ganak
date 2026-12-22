@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: MIT
+
 /-
 The checks of Check.lean and CountCheck.lean in small pieces, so that the program can show how far it is and
 say which step is wrong. Theorems say that the pieces give the same answer.

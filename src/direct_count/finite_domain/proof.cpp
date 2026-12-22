@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+
 // Counts by branching on groups of variables of which one is true (the label of a vertex, a cell, ..), and writes the
 // count proof. Uses symmetry and the pigeonhole rule. Subproblems that are the same up to renaming are one lemma.
 

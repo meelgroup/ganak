@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+
 // Unit test of elimination/proof.cpp: there has to be a proof for almost all random small problems
 // and for a grid, with narrow tables and each variable once.
 

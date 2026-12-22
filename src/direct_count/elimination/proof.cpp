@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+
 // Finds an order in which the variables can be summed out of small tables, and writes it as a proof line
 // (rule `b`). lean/Certify/Tables.lean computes the tables itself.
 

@@ -54,6 +54,7 @@ THE SOFTWARE.
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
 #include "cnf_strict.hpp"
+#include "proof_write.hpp"
 #include "root_count.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
@@ -89,6 +90,11 @@ template<class T> static T parse_opt(const std::string& s) {
     }
 }
 
+template<class T> static T parse_named(const char* name, const std::string& s) {
+    try { return parse_opt<T>(s); }
+    catch (const std::invalid_argument& e) { throw std::invalid_argument(std::string(name) + ": " + e.what()); }
+}
+
 using std::string;
 using std::vector;
 argparse::ArgumentParser program = argparse::ArgumentParser("ganak",
@@ -98,14 +104,14 @@ argparse::ArgumentParser program = argparse::ArgumentParser("ganak",
 template<typename T>
 void add_arg(const char* name, T& var, const char* hhelp) {
     program.add_argument(name)
-        .action([&var](const std::string& a) { var = parse_opt<T>(a); })
+        .action([&var, name](const std::string& a) { var = parse_named<T>(name, a); })
         .default_value(var)
         .help(hhelp);
 }
 template<typename T>
 void add_arg2(const char* name1, const char* name2, T& var, const char* hhelp) {
     program.add_argument(name1, name2)
-        .action([&var](const std::string& a) { var = parse_opt<T>(a); })
+        .action([&var, name2](const std::string& a) { var = parse_named<T>(name2, a); })
         .default_value(var)
         .help(hhelp);
 }
@@ -453,7 +459,7 @@ void add_ganak_options()
     add_arg("--threads", num_threads, "Number of threads to use. -1 = all available cores");
     add_arg("--bitsjobs", bits_jobs, "Number of variables to multi-thread on (8 = 256 jobs)");
     add_arg("--debugthreads", debug_threads, "Debug threads -- use thread system, even though only one thread is allowed");
-    program.add_argument("inputfile").remaining().help("input CNF");
+    program.add_argument("inputfile").nargs(argparse::nargs_pattern::optional).help("input CNF, standard input if not given");
 
     // Minor options
     add_arg("--mpfrprec", mpfr_precision, "MPFR precision in bits");
@@ -479,7 +485,9 @@ void parse_supported_options(int argc, char** argv) {
             for (auto& [k, v] : seen)
                 if (v > 1) msg += ": " + k;
         }
-        std::cerr << msg << std::endl;
+        if (const string old = "Maximum number of positional arguments exceeded, failed to parse "; msg.starts_with(old))
+            msg = "only one CNF can be given, there is also " + msg.substr(old.size());
+        std::cerr << "ERROR: " << msg << std::endl;
         exit(EXIT_FAILURE);
     }
     if (!conf.compile_fname.empty()) {
@@ -498,10 +506,18 @@ void parse_supported_options(int argc, char** argv) {
         shuffle_vars_seed = 0;
       }
       num_threads = 1;
-      cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
+      if (conf.verb) cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
     if (!certify_fname.empty() && do_arjun) {
       cerr << "ERROR: --certify needs --arjun 0" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (conf.compile_uncompressed && conf.compile_fname.empty()) {
+      cerr << "ERROR: --uncompressed needs --compile" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (!direct.prover.empty() && (certify_fname.empty() || !conf.compile_fname.empty())) {
+      cerr << "ERROR: --prover needs --certify, without --compile" << endl;
       exit(EXIT_FAILURE);
     }
     certify_count = !certify_fname.empty() && conf.compile_fname.empty();
@@ -780,7 +796,7 @@ mpz_class write_count_proof(const ArjunNS::SimplifiedCNF& cnf, const string& in_
     std::remove(certify_fname.c_str());
     fail("cannot write " + certify_fname);
   }
-  verb_print(1, "[certify] wrote " << proof->text.size() << " bytes to " << certify_fname);
+  verb_print(1, "[certify] wrote " << certify_fname << size_of_file(certify_fname));
   return proof->count;
 }
 
@@ -1077,7 +1093,7 @@ public:
 static void print_count(const FF& cnt, const char* status, bool projected, double start_time,
                         const Ganak* counter = nullptr) {
     const bool approximate = counter && counter->get_is_approximate();
-    cout << "c o Total time [Arjun+GANAK]: " << setprecision(2)
+    if (conf.verb) cout << "c o Total time [Arjun+GANAK]: " << setprecision(2)
         << std::fixed << (cpu_time() - start_time) << endl;
 
     cout << "s " << status << endl;
@@ -1170,6 +1186,35 @@ static void print_count(const FF& cnt, const char* status, bool projected, doubl
     }
 }
 
+bool same_output(const string& a, const string& b) {
+  if (a.empty() || b.empty()) return false;
+  std::error_code ec;
+  if (std::filesystem::exists(a, ec) && !std::filesystem::is_regular_file(a, ec)) return false;  // e.g. /dev/null
+  return bdnnf::same_file(a, b) || std::filesystem::weakly_canonical(std::filesystem::absolute(a, ec), ec) ==
+         std::filesystem::weakly_canonical(std::filesystem::absolute(b, ec), ec);
+}
+
+// Before anything is written or parsed.
+void check_files(const string& cnf) {
+  auto fail = [](const string& m) {
+    cerr << "ERROR: " << m << endl;
+    exit(EXIT_FAILURE);
+  };
+  const vector<std::pair<string, string>> outs{
+    {"--compile", conf.compile_fname}, {"--certify", certify_fname}, {"--arjundebugcnf", debug_arjun_cnf}};
+  for (size_t i = 0; i < outs.size(); i++) {
+    if (cnf != "-" && same_output(outs[i].second, cnf)) fail(outs[i].first + " would overwrite the input CNF");
+    for (size_t j = 0; j < i; j++)
+      if (same_output(outs[i].second, outs[j].second)) fail(outs[j].first + " and " + outs[i].first + " are the same file");
+  }
+  std::error_code ec;
+  if (cnf == "-" || !std::filesystem::is_regular_file(cnf, ec)) return;  // a pipe can be read only once
+  string start(8, 0);
+  std::ifstream(cnf, std::ios::binary).read(start.data(), 8);
+  if (start == string((const char*)bdnnf::MAGIC, 8)) fail(cnf + " is a circuit, not a CNF");
+  if (start == ProofWriter::magic) fail(cnf + " is a proof, not a CNF");
+}
+
 int main(int argc, char *argv[]) try {
   mpf_set_default_prec(256);
   const double start_time = cpu_time();
@@ -1210,14 +1255,14 @@ int main(int argc, char *argv[]) try {
         break;
     case 3:
         if (poly_nvars == -1) {
-          cout << "c o [arjun] ERROR: Must provide number of polynomial vars for mode 3 via --npolyvars" << endl;
+          cerr << "ERROR: Must provide number of polynomial vars for mode 3 via --npolyvars" << endl;
           exit(EXIT_FAILURE);
         }
         fg = std::make_unique<FGenPoly>(poly_nvars);
         break;
     case 13:
         if (poly_nvars == -1) {
-          cout << "c o [arjun] ERROR: Must provide number of polynomial vars for mode 13 via --npolyvars" << endl;
+          cerr << "ERROR: Must provide number of polynomial vars for mode 13 via --npolyvars" << endl;
           exit(EXIT_FAILURE);
         }
         fg = std::make_unique<LaurentPolyGen>(poly_nvars);
@@ -1227,18 +1272,18 @@ int main(int argc, char *argv[]) try {
         break;
     case 5:
         if (prime_field == -1) {
-          cout << "c o [arjun] ERROR: Must provide prime field for mode 5 via --prime" << endl;
+          cerr << "ERROR: Must provide prime field for mode 5 via --prime" << endl;
           exit(EXIT_FAILURE);
         }
         // weights are divided by, so it must be a field
         if (prime_field < 2 || mpz_probab_prime_p(mpz_class(prime_field).get_mpz_t(), 30) == 0) {
-          cout << "c o ERROR: --prime " << prime_field << " is not a prime" << endl;
+          cerr << "ERROR: --prime " << prime_field << " is not a prime" << endl;
           exit(EXIT_FAILURE);
         }
         fg = std::make_unique<FGenPrime>(prime_field);
         break;
     default:
-        cout << "c o [arjun] ERROR: Unknown mode" << endl;
+        cerr << "ERROR: Unknown mode " << mode << ", see --help" << endl;
         exit(EXIT_FAILURE);
   }
   ArjunNS::SimplifiedCNF cnf(fg);
@@ -1249,20 +1294,8 @@ int main(int argc, char *argv[]) try {
 
   // Parse the CNF
   std::string in_fname = "-";
-  if (program.is_used("inputfile")) {
-    auto files = program.get<std::vector<std::string>>("inputfile");
-    if (files.empty()) {
-      cerr << "ERROR: you provided --inputfile but no file. Strange. Exiting. " << endl;
-      exit(EXIT_FAILURE);
-    } else if (files.size() != 1) {
-        cerr << "ERROR: you must only give one CNF as input (or none, and then we read from STDIN)" << endl;
-        cout << "       You provided " << files.size() << " files: ";
-        for (const auto& f: files) cout << f << " ";
-        cout << endl;
-        exit(EXIT_FAILURE);
-    }
-    in_fname = files[0];
-  }
+  if (program.is_used("inputfile")) in_fname = program.get<string>("inputfile");
+  check_files(in_fname);
   read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   // Arjun keeps no definitions together with 'c p no-touch': compile without it
   if (compile_arjun && cnf.get_num_no_touch() > 0) {

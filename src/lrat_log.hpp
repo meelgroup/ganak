@@ -96,6 +96,7 @@ public:
 
 private:
   const CounterConfiguration& conf;
+  const std::string written;  // for the destructor, conf is gone by then. Empty: say nothing
   const ClauseAllocator& alloc;
   ProofWriter out;
   bool reading = true;

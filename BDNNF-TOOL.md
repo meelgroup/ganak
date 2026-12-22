@@ -6,7 +6,7 @@ format ([spec-bdnnf.md](spec-bdnnf.md)). Its query set follows
 Thüm and Schaefer [[1]](#references); see the [comparison](#comparison-with-ddnnife)
 below.
 
-```shell
+```bash
 ./ganak --compile out.bdnnf in.cnf
 ./bdnnf count out.bdnnf
 ./bdnnf sample out.bdnnf -n 100 --cnf in.cnf --assume 3,-5

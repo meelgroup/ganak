@@ -391,8 +391,8 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
     if (!options.prover.empty()) {
         std::erase_if(provers, [&](const Prover &p) { return p.name != options.prover; });
         if (provers.empty()) {
-            std::cerr << "ERROR: --prover: there is no " << options.prover << std::endl;
-            return {};
+            std::cerr << "ERROR: --prover: there is no " << options.prover << ", see --help" << std::endl;
+            std::exit(EXIT_FAILURE);
         }
     }
     // Each in turn with a small allowance first: which one is fast is not known before.

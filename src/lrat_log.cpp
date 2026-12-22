@@ -42,7 +42,7 @@ namespace {
 }
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
-    : conf(_conf), alloc(_alloc), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
+    : conf(_conf), written(_conf.verb ? _conf.certify_fname : ""), alloc(_alloc), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
   if (!out.open(conf.certify_fname, conf.compile_nvars, conf.lrat_num_input)) {
     std::cerr << "ERROR: cannot write the proof to " << conf.certify_fname << std::endl;
     std::exit(EXIT_FAILURE);
@@ -55,6 +55,7 @@ LratLog::~LratLog() {
     std::cerr << "ERROR: writing the proof failed" << std::endl;
     std::_Exit(EXIT_FAILURE);
   }
+  if (!written.empty()) std::cout << "c o [certify] wrote " << written << size_of_file(written) << std::endl;
 }
 
 int64_t LratLog::step(const std::vector<Lit>& cl, const int node) {

@@ -366,16 +366,12 @@ public:
   }
 
   void do_finalize_and_write(bool unsat) override {
-    if (unsat) {
-      circuit->root = circuit->false_node;
-      circuit->finish();
-      return;
-    }
+    if (unsat) circuit->root = circuit->false_node;
     circuit->finish();
     const auto& conf = counter.get_conf();
-    verb_print(0, "[compile] d-DNNF written to " << fname
-        << " nodes: " << circuit->num_nodes() << " edges: " << circuit->num_edges());
-    if (proving()) verb_print(1, "[certify] cache hits: " << hits << " entries refused: " << refused);
+    verb_print(1, "[compile] wrote " << fname << ": " << circuit->num_nodes() << " nodes, "
+        << circuit->num_edges() << " edges" << size_of_file(fname));
+    if (!unsat && proving()) verb_print(1, "[certify] cache hits: " << hits << " entries refused: " << refused);
   }
 
 private:

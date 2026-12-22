@@ -202,6 +202,16 @@ partial def readCases (b : ByteArray) (i n : Nat) (acc : Array Case := #[]) : Pa
     | .error e => .error e
     | .ok (c, i) => readCases b i (n - 1) (acc.push c)
 
+partial def readCons (b : ByteArray) (i n : Nat) (acc : Array Con := #[]) : Parse (List Con × Nat) :=
+  if n = 0 then .ok (acc.toList, i)
+  else match readCon b i with
+    | .error e => .error e
+    | .ok (c, i) => readCons b i (n - 1) (acc.push c)
+
+def readCounted : Reader (List Nat) := fun b i => do
+  let (n, i) ← readNat b i
+  readNats b i n
+
 /-- One rule of the tree, `done` in place of its subtrees. -/
 def readRule : Reader Tree := fun b i => do
   let (c, j) ← readLetter b i
@@ -238,6 +248,9 @@ def readRule : Reader Tree := fun b i => do
     let (cut, j) ← readNat b j
     let (order, j) ← readList b j
     return (.tables { cut, order }, j)
+  else if c = 'y'.toUInt8 then
+    let (order, j) ← readList b j
+    return (.sweep { order }, j)
   else if c = 'o'.toUInt8 then
     let (k, j) ← readNat b j
     let (n, j) ← readNat b j
@@ -252,11 +265,31 @@ def readRule : Reader Tree := fun b i => do
     let (forms, j) ← readForms b j n
     let (swaps, j) ← readMany readSym b j (n - 1)
     return (.binom { forms, swaps } .done, j)
+  else if c = 'g'.toUInt8 then
+    let (xs, j) ← readList b j
+    return (.step (.unused xs) .done, j)
+  else if c = 'u'.toUInt8 then
+    let (x, j) ← readPos b j
+    let (help, j) ← readCounted b j
+    let (n, j) ← readNat b j
+    let (cons, j) ← readCons b j n
+    return (.step (.define x help cons) .done, j)
+  else if c = 'w'.toUInt8 then
+    let (out, j) ← readCounted b j
+    let (help, j) ← readCounted b j
+    let (n, j) ← readNat b j
+    let (cons, j) ← readCons b j n
+    return (.step (.replace out help cons) .done, j)
+  else if c = 'r'.toUInt8 then
+    let (x, j) ← readPos b j
+    let (k, j) ← readNat b j
+    let (is, j) ← readCounted b j
+    return (.step (.orOf x k is) .done, j)
   else unexpected b i "a rule of the tree"
 
 def arity : Tree → Nat
-  | .done | .zero | .refute .. | .use .. | .tables .. => 0
-  | .elim .. | .elims .. | .orbit .. => 1
+  | .done | .zero | .refute .. | .use .. | .tables .. | .sweep .. => 0
+  | .elim .. | .elims .. | .step .. | .orbit .. => 1
   | .binom o _ => o.forms.length + 1
   | _ => 2
 
@@ -280,6 +313,7 @@ def build : Tree → List Tree → List Tree
   | .cube fs _ _, t :: u :: l => .cube fs t u :: l
   | .sub i _ _, t :: u :: l => .sub i t u :: l
   | .parts vs _ _, t :: u :: l => .parts vs t u :: l
+  | .step s _, t :: l => .step s t :: l
   | .orbit o i _, t :: l => .orbit o i t :: l
   | .orbitRest o _ _, t :: u :: l => .orbitRest o t u :: l
   | .binom o _, l => .binom o (picks (l.take (o.forms.length + 1))) :: l.drop (o.forms.length + 1)
@@ -290,12 +324,6 @@ def readTree : Reader Tree := fun b i => do
   match rules.foldr build [] with
   | [t] => return (t, i)
   | _ => .error "the tree is broken"
-
-partial def readCons (b : ByteArray) (i n : Nat) (acc : Array Con := #[]) : Parse (List Con × Nat) :=
-  if n = 0 then .ok (acc.toList, i)
-  else match readCon b i with
-    | .error e => .error e
-    | .ok (c, i) => readCons b i (n - 1) (acc.push c)
 
 def readLemma : Reader (Option Stated) := fun b i => do
   let (c, j) ← readLetter b i
@@ -325,7 +353,7 @@ def parseCountProof (s : String) : Parse CountProof := do
   return { rewrite, lemmas, tree }
 
 namespace CountParse
-deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Case, Orbit, Binom, Tree, Stated
+deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Sweep, Rule, Case, Orbit, Binom, Tree, Stated
 
 private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) : Bool :=
   match parseCountProof s with
@@ -375,6 +403,8 @@ private def bad (s msg : String) : Bool :=
   ⟨[], [], []⟩ (.orbit ⟨[[(1, 2, false), (2, 1, true)]], ⟨[1], false⟩, [⟨⟨[2], true⟩, 0, 0, [7]⟩]⟩ 2
     (.orbitRest ⟨[], ⟨[1], false⟩, []⟩ .done
       (.binom ⟨[⟨[1], false⟩, ⟨[2], false⟩], [[(1, 2, false)]]⟩ (.pick .done (.pick .zero .done)))))
+#guard ok "count 1 k 0 g 3 2 0 u 5 1 0 1 1 0 2 0 w 2 0 3 0 0 r 7 1 2 0 2 y 4 1 0" ⟨[], [], []⟩
+  (.step (.unused [3, 2]) (.step (.define 5 [0] [[⟨[2], false⟩]]) (.step (.replace [0, 3] [] []) (.step (.orOf 7 1 [0, 2]) (.sweep ⟨[4, 1]⟩)))))
 #guard bad "count 1\nk 0\nc 0 - 1 0" "line 3: a literal expected, not -"
 #guard bad "count 1\nk 0\nl 1 0 t" "line 3: a rule of the tree expected, not the end"
 end CountParse

@@ -2,10 +2,32 @@ import Certify.Reuse
 import Certify.Batch
 import Certify.Tables
 import Certify.Symmetry
+import Certify.Define
+import Certify.Sweep
 
 /-! The tree of rules of a count proof, with lemmas. -/
 
 namespace Certify
+
+/-- Rules that give one new problem with the same count, see `Define.lean`. -/
+inductive Rule where
+  | unused (xs : List Nat)
+  | define (x : Nat) (help : List Nat) (cons : List Con)
+  | replace (out help : List Nat) (cons : List Con)
+  | orOf (x i : Nat) (is : List Nat)
+
+def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
+  | .unused xs => Define.removeVars xs
+  | .define x help cons => Define.removeVar x help cons
+  | .replace out help cons => Define.replace out help cons
+  | .orOf x i is => Define.substOr x i is
+
+theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run V R = some (V', R') → Fresh V → Over V R →
+    Define.Keeps V R V' R'
+  | .unused _, h, hf, ho => Define.removeVars_ok h hf ho
+  | .define .., h, hf, ho => Define.removeVar_ok h hf ho
+  | .replace .., h, hf, ho => Define.replace_ok h hf ho
+  | .orOf .., h, hf, ho => Define.substOr_ok h hf ho
 
 /-- How the count follows from those of smaller problems. -/
 inductive Tree where
@@ -17,6 +39,7 @@ inductive Tree where
   | elim (x i : Nat) (t : Tree)
   /-- The same for many `(x, i)` at once, none of which needs another. -/
   | elims (xs : List (Nat × Nat)) (t : Tree)
+  | step (s : Rule) (t : Tree)
   /-- `f` is true, or false. -/
   | split (f : Form) (yes no : Tree)
   /-- Without constraint `i`, minus where it fails. -/
@@ -31,6 +54,8 @@ inductive Tree where
   | use (j : Nat) (images : List Lit)
   /-- Sums the variables out of tables. -/
   | tables (e : Elim)
+  /-- Counts by layers of states. -/
+  | sweep (s : Sweep)
   /-- Forms of which exactly one is true, by constraint `i`, and that symmetries take to each other. -/
   | orbit (o : Orbit) (i : Nat) (t : Tree)
   /-- At most one is true; `rest` counts that none is. -/
@@ -85,7 +110,12 @@ def Tree.run (E : Array Lemma) :
     match elimBatch xs V R with
     | some (V', R') => t.run E 0 V' R'
     | none => none
+  | .step s t, _, V, R =>
+    match s.run V R with
+    | some (V', R') => t.run E 0 V' R'
+    | none => none
   | .tables e, _, V, R => e.run V R
+  | .sweep s, _, V, R => s.run V R
   | .orbit o i t, _, V, R => o.run i V R (t.run E 0 V)
   | .orbitRest o t rest, _, V, R => o.runRest V R (t.run E 0 V) (rest.run E 0 V)
   | .binom o subs, _, V, R => o.run V R fun k => subs.run E k V
@@ -282,7 +312,16 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
       rw [same σ]
       exact Tree.run_ok hE h hf' ho' σ
     · cases h
+  | .step s t, _, V, R, k, h, hf, ho, σ => by
+    unfold Tree.run at h
+    split at h
+    · rename_i V' R' e
+      obtain ⟨hf', ho', same⟩ := Rule.run_ok e hf ho
+      rw [same σ]
+      exact Tree.run_ok hE h hf' ho' σ
+    · cases h
   | .tables e, _, V, R, k, h, hf, ho, σ => Elim.sound e V R k h hf ho σ
+  | .sweep s, _, V, R, k, h, hf, ho, σ => Sweep.sound s V R k h hf ho σ
   | .orbit o i t, _, V, R, k, h, hf, ho, σ =>
     Orbit.run_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
   | .orbitRest o t rest, _, V, R, k, h, hf, ho, σ =>
@@ -358,6 +397,11 @@ private def ors : List Con := [[⟨[1], false⟩, ⟨[2], false⟩], [⟨[3], fa
 #guard tree (.elims [(1, 0), (2, 1)] .done) [1, 2, 3, 4] (xor3 ++ [[⟨[2, 4], false⟩]]) = none
 #guard tree (.tables ⟨0, [1, 2, 3, 4]⟩) [1, 2, 3, 4] ors = some 9
 #guard tree (.tables ⟨0, [1, 2, 3]⟩) [1, 2, 3, 4] ors = none
+
+#guard tree (.sweep ⟨[4, 1, 2, 3]⟩) [1, 2, 3, 4] ors = some 9
+#guard tree (.sweep ⟨[1, 2, 3]⟩) [1, 2, 3, 4] ors = none
+#guard tree (.step (.unused [3]) (.elims [(1, 0)] .done)) [1, 2, 3] ([⟨[1], false⟩] :: xor3) = some 2
+#guard tree (.step (.unused [3]) .done) [1, 2, 3] ([⟨[3], false⟩] :: xor3) = none
 
 private def three : Orbit := ⟨[[(1, 2, false), (2, 1, false)], [(2, 3, false), (3, 2, false)]], ⟨[1], false⟩,
   [⟨⟨[2], false⟩, 0, 0, [1]⟩, ⟨⟨[3], false⟩, 0, 1, [3, 2]⟩]⟩

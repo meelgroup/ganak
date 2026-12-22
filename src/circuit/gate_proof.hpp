@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "affine_forms.hpp"
+#include "formula.hpp"
+
+namespace GanakInt::circuit {
+
+// What the checker's rules work on: variables to count over
+// and constraints, in the checker's order. Constraints are normalized: no constant
+// form, no form twice or with its flip, ascending variables.
+struct Problem {
+    std::vector<int> vars;
+    std::vector<Disjunction> rows;
+};
+
+// Removes the variables that the others determine and that occur in their
+// definition only, until none is left. The count stays the same. Appends the proof
+// line, if there are any, to `text`, and returns their number. If the budget runs
+// out, it throws, and `text` and `problem` are to be discarded.
+size_t remove_unused(Problem &problem, Budget &budget, std::string &text);
+
+} // namespace GanakInt::circuit

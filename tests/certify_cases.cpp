@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include "bdnnf.hpp"
+#include "cnf_strict.hpp"
 
 int bdnnf_certify(int argc, char** argv);
 int bdnnf_verify_proof(int argc, char** argv);
@@ -48,6 +49,7 @@ struct Case {
   uint32_t nvars;
   std::function<uint64_t(bdnnf::Writer&)> circuit;  // returns the root
   const char* want;                                  // part of the output
+  const char* proj = nullptr;                        // the circuit's projection
 };
 
 std::string run(int (*fn)(int, char**), Args args) {
@@ -108,6 +110,48 @@ const std::vector<Case> cases = {
    }, "share var 1"},
   {"other number of variables", "p cnf 3 1\n1 2 0\n", 2,
    [](bdnnf::Writer& w) { return decide(w, {1}, w.add_and(K{}, V{}, V{2}), {-1, 2}, T); }, "the circuit has 2 vars, the CNF 3"},
+
+  {"projected", "p cnf 2 1\nc p show 1 0\n1 2 0\n", 2,
+   [](bdnnf::Writer& w) { return decide(w, {1}, T, {-1, 2}, T); }, "s CERTIFIED\nc s exact arb int 2\n", "1"},
+  {"nothing is shown", "p cnf 2 1\nc p show 0\n1 2 0\n", 2,
+   [](bdnnf::Writer& w) { return w.add_and(K{}, V{-1, 2}, V{}); }, "s CERTIFIED\nc s exact arb int 1\n", ""},
+  {"nothing is shown, unsat", "p cnf 1 2\nc p show 0\n1 0\n-1 0\n", 1,
+   [](bdnnf::Writer&) { return F; }, "s CERTIFIED\nc s exact arb int 0\n", ""},
+  {"everything is shown", "p cnf 2 1\nc p show 2 1 0\n1 2 0\n", 2,
+   [](bdnnf::Writer& w) { return decide(w, {1}, w.add_and(K{}, V{}, V{2}), {-1, 2}, T); }, "s CERTIFIED\nc s exact arb int 3\n", "1 2"},
+  {"a projected model is missing", "p cnf 2 1\nc p show 1 0\n1 2 0\n", 2,
+   [](bdnnf::Writer& w) { return w.add_and(K{}, V{1}, V{2}); }, "the circuit lacks a model of the CNF: -1 2\n", "1"},
+  {"the arcs differ only outside the projection", "p cnf 2 1\nc p show 1 0\n1 2 0\n", 2,
+   [](bdnnf::Writer& w) { return decide(w, {2}, w.add_and(K{}, V{}, V{1}), {1, -2}, T); }, "differ only outside the projection", "1"},
+  {"a wrong witness", "p cnf 2 1\nc p show 1 0\n1 2 0\n", 2,
+   [](bdnnf::Writer& w) { return decide(w, {1}, T, {-1, -2}, T); }, "is not implied", "1"},
+  {"the projections differ", "p cnf 2 1\nc p show 2 0\n1 2 0\n", 2,
+   [](bdnnf::Writer& w) { return decide(w, {1}, T, {-1, 2}, T); }, "different projections", "1"},
+};
+
+// what read_cnf() says about the text: the shown variables, or its error
+std::string shown(const std::string& path) {
+  try {
+    const Cnf c = read_cnf(path);
+    std::string r = c.projected ? "shows" : "all";
+    if (c.projected) for (uint32_t v = 1; v <= c.nvars; v++) if (c.counted((int)v)) r += " " + std::to_string(v);
+    return r;
+  } catch (const bdnnf::Error& e) { return e.what(); }
+}
+const std::vector<std::pair<const char*, const char*>> show_lines = {
+  {"p cnf 3 0\n", "all"},
+  {"p cnf 3 0\nc p show 3 1 0\n", "shows 1 3"},
+  {"p cnf 3 0\nc p show 1 2 3 0\n", "all"},
+  {"p cnf 3 0\nc p show 0\n", "shows"},
+  {"p cnf 3 0\nc p optshow 1 2 0\nc p weight 1 0.5 0\nc a comment\n", "all"},
+  {"p cnf 3 0\nc p show 1\n", "has to end in 0"},
+  {"p cnf 3 0\nc p show 1 0 2 0\n", "has to end in 0"},
+  {"p cnf 3 0\nc p show 1 x 0\n", "has to end in 0"},
+  {"p cnf 3 0\nc p show 4 0\n", "bad variable"},
+  {"p cnf 3 0\nc p show -1 0\n", "bad variable"},
+  {"p cnf 3 0\nc p show 1 0\nc p show 1 0\n", "a second 'c p show'"},
+  {"c p show 1 0\np cnf 3 0\n", "before the header"},
+  {"p cnf 3 0\nc ind 1 0\n", "'c ind' is not supported"},
 };
 }  // namespace
 
@@ -117,7 +161,7 @@ int main() {
     std::ofstream(cnf) << c.cnf;
     {
       bdnnf::Writer w;
-      w.open(circ, c.nvars);
+      w.open(circ, c.nvars, c.proj ? bdnnf::KV{{"projection", c.proj}} : bdnnf::KV{});
       const uint64_t root = c.circuit(w);
       // claims nothing: certify has to find out by itself
       w.finish(root, 0);
@@ -130,8 +174,15 @@ int main() {
     if (good) expect(std::string(c.name) + ", proof",
         run(bdnnf_verify_proof, {"verify-proof", proof, "--cnf", cnf, "--circuit", circ}), "exit 0\nc steps");
   }
+  for (const auto& [text, want] : show_lines) {
+    std::ofstream(cnf) << text;
+    const auto out = shown(cnf);
+    if (std::string(want).rfind("all", 0) == 0 || std::string(want).rfind("shows", 0) == 0) {
+      if (out != want) { std::cerr << "FAILED: " << text << out << "\n"; failures++; }
+    } else expect(text, out, want);
+  }
   for (const auto& f : {cnf, circ, proof}) std::remove(f.c_str());
   if (failures) return 1;
-  std::cout << cases.size() << " cases OK\n";
+  std::cout << cases.size() + show_lines.size() << " cases OK\n";
   return 0;
 }

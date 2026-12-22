@@ -27,7 +27,8 @@ CNF, without one a lower bound; a `c p show` line in the CNF makes it the projec
 
 def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let inp ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
-  let (n, F, P) := (inp.vars, inp.cnf, inp.inProj)
+  let (n, F, shown) := (inp.vars, inp.cnf, inp.shown)
+  let P := inProj shown
   let d ← orDie circ (parseDump (← IO.FS.readFile circ))
   let steps ← match proof with
     | none => pure none

@@ -340,7 +340,7 @@ Off by default; normal counting must not get slower.
      finish in 108 s. A circuit from the domain search would be about as large, so only
      Ganak would get faster, not the checker.
    - The rest needs a new rule: symmetry, or AFFINE for parity (step 9).
-8. `[wip]` **Projection.** Simpler than SCPOG, no Skolem nodes. Let `C'` be the circuit without its
+8. `[done]` **Projection.** Simpler than SCPOG, no Skolem nodes. Let `C'` be the circuit without its
    literals on projected-out variables. If the ANDs share no variable, projected-out ones
    included, then `C'(x)` holds exactly if some `y` makes `C(x,y)` true. So the count is that of
    `C'`, given that `C ⇒ CNF` (checked as now), `CNF ⇒ C'` (the same kind of proof) and that the arcs
@@ -358,13 +358,33 @@ Off by default; normal counting must not get slower.
      ignored (without Arjun there is no other source of them): the count is defined by `c p show`.
    - `[done]` **8e. Tests and fuzzing.** Small cases in `ctest`, `fuzz.py --proof` keeps the projection,
      damaged files and a wrong projection set are rejected.
-   - `[wip]` **8f. Measure** on track 3, with `--compilestates` too.
+   - `[done]` **8f. Measure** on every 5th CNF of MC2023 and MC2024 track 3 (80). With Arjun off, 21 are
+     counted in 8 s, 5 of them only by a direct counter (step 9). `--certify`, 25 s, on the 21:
+
+     | | |
+     |---|---|
+     | compiled, same count | 8 |
+     | of these accepted by Lean | 8, in 0.1 to 46 s; the slowest is `2023_005`, with 7.5 GB |
+     | UNSAT, accepted with the SAT solver's proof | 1 |
+     | not finished, counted by a direct counter | 5 |
+     | not finished, only counted thanks to BCE (step 11) | 7 |
+
+     Plain `--compile` does not finish those 7 either, so the proof is not what is slow.
+     `--compilestates 1000` changes nothing here.
    - No outside judge here: CPOG's C checker knows no projection, `to-cpog` keeps refusing it.
 9. `[todo]` **Count without a circuit.** A certified number is acceptable where no small
    circuit exists: AFFINE for `--circuitwork`, then a symmetry rule for `--placementcnt`,
    `--labelwork`, `--relationwork`. The output must say that only the count is certified.
 10. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
     proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
+11. `[todo]` **Blocked clauses (BCE)**, last: good to have, less important than 9 and 10. The search
+    drops a clause K when flipping one projected-out literal l of K repairs any model. Off with
+    `--compile`, since the circuit's witness can then violate K. Idea, not proven: `CNF ⇒ C'` does
+    not change. For the other direction the proof names, per node, the pairs (K, l) dropped there.
+    The pass from the root down accepts a pair if l's variable is below the node and each clause with
+    `not l` still to be implied there, and not dropped before, has the negation of another literal of K
+    whose variable is below the node too. The circuit's count is then right, its witnesses are not:
+    the file has to say so, or the queries have to repair them.
 
 ## Risks
 

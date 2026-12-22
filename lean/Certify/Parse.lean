@@ -29,12 +29,14 @@ structure Input where
   proj : Option (List Nat) := none
 deriving DecidableEq
 
-def Input.inProj (i : Input) : Nat → Bool :=
-  match i.proj with
-  | none => fun _ => true
-  | some vs =>
-    let a := vs.foldl (fun (a : Array Bool) v => a.setD v true) (mkArray (i.vars + 1) false)
-    fun v => a.getD v false
+def Input.shown (i : Input) : Option (Array Bool) :=
+  i.proj.map fun vs => vs.foldl (fun a v => a.setD v true) (mkArray (i.vars + 1) false)
+
+/-- Apart from `shown`, or each lookup would build the table anew. -/
+def inProj (shown : Option (Array Bool)) (v : Nat) : Bool :=
+  match shown with
+  | none => true
+  | some a => a.getD v false
 
 def showLine (n : Nat) (ws : List String) : Parse (List Nat) := do
   let vs ← ws.mapM nat

@@ -129,7 +129,7 @@ def cnfIs (r : Input) : Parse Input → Bool | .ok q => q = r | .error _ => fals
 #guard !good (parseCnf "")
 #guard cnfIs ⟨3, [[p 1]], some [3, 1]⟩ (parseCnf "c p show 3 1 0\np cnf 3 1\n1 0\n")
 #guard cnfIs ⟨3, [[p 1]], some []⟩ (parseCnf "p cnf 3 1\n1 0\nc p show 0\n")
-#guard (List.range 5).map (Input.inProj ⟨3, [], some [3, 1]⟩) = [false, true, false, true, false]
+#guard (List.range 5).map (inProj (Input.shown ⟨3, [], some [3, 1]⟩)) = [false, true, false, true, false]
 #guard !good (parseCnf "p cnf 1 0\nc p show 1\n")
 #guard !good (parseCnf "p cnf 1 0\nc p show 2 0\n")
 #guard !good (parseCnf "p cnf 1 0\nc p show 0 1 0\n")

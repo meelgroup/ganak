@@ -129,7 +129,7 @@ private:
   bool delete_some_entries();
   void rebuild_table();
   void remap_stack_ids();
-  void check_freed_mem(uint64_t heap_before, uint64_t accounted_before) const;
+  void check_freed_mem(uint64_t heap_before, uint64_t accounted_before, uint64_t num) const;
 
   vec<T> entry_base;
   CacheTable table;
@@ -401,7 +401,7 @@ bool CompCache<T>::delete_some_entries() {
   stats.sum_extra_bytes = std::accumulate(entry_base.begin(), entry_base.end(), 0ULL,
       [](uint64_t s, const auto& e) { return s + e.extra_bytes(); });
   compute_size_allocated();
-  check_freed_mem(heap_before, accounted_before);
+  check_freed_mem(heap_before, accounted_before, num);
   verb_print(1, "deletion done. T: " << cpu_time()-start_del_time);
   return num > 0;
 }
@@ -419,7 +419,7 @@ void CompCache<T>::remap_stack_ids() {
 // The cache budget is only as good as extra_bytes(). An eviction frees nothing
 // but cache memory, so malloc must agree with what we think we just freed.
 template<typename T>
-void CompCache<T>::check_freed_mem(const uint64_t heap_before, const uint64_t accounted_before) const {
+void CompCache<T>::check_freed_mem(const uint64_t heap_before, const uint64_t accounted_before, const uint64_t num) const {
   // mallinfo2 is process-wide: other threads would pollute it, also those
   // that have no cache yet
   if (num_live_caches != 1 || num_parallel_counts != 0) return;
@@ -430,7 +430,8 @@ void CompCache<T>::check_freed_mem(const uint64_t heap_before, const uint64_t ac
   const uint64_t accounted = accounted_before > accounted_after ? accounted_before - accounted_after : 0;
   verb_print(2, "eviction freed MB: " << in_mb(real) << " accounted MB: " << in_mb(accounted));
   // page rounding of mmap'd vectors etc. is a few KB of noise
-  if (real < 1024*1024 || accounted + accounted/8 >= real) return;
+  // best fit may hand out a chunk 16B bigger than asked for
+  if (real < 1024*1024 || accounted + accounted/8 + 16*num >= real) return;
   verb_print(1, "WARNING: cache memory accounting is off, --maxcache will be exceeded."
       << " Eviction freed " << real << " bytes but only " << accounted << " were accounted for");
   assert(false && "extra_bytes()/bytes_used() undercounts the real heap usage");

@@ -327,7 +327,7 @@ Off by default; normal counting must not get slower.
    | `--placementcnt` | 4 | 0 |
    | `--labelwork`, `--conditionwork`, `--coveragework` | 2, 2, 1 | 0 |
 
-   So `--composework` and `--elimwork` would bring nothing on these. Proposed order:
+   So `--composework` and `--elimwork` would bring nothing on these. Order (decided: this, then step 8):
    - `[todo]` `--finitework`, tables without symmetry: 4 of its 8, with 0.1M-9M table nodes.
    - The other 4 use symmetry, like `--relationwork` and `--placementcnt`, and parity needs
      AFFINE: step 10.
@@ -335,6 +335,11 @@ Off by default; normal counting must not get slower.
 8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
    Skolem nodes are. No branching on opt-indep variables: those ORs are disjoint only
    modulo the CNF.
+   Idea, simpler than SCPOG, not proven yet: let `C'` be the circuit without its literals on
+   projected-out variables. If the ANDs share no variable, projected-out ones included, then
+   `C'(x)` holds exactly if some `y` makes `C(x,y)` true. So it is enough that `C ⇒ CNF` (as now),
+   that `CNF ⇒ C'` (the same kind of proof), and that the ORs are exclusive on projection
+   variables. The count is that of `C'`. No Skolem nodes.
 9. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
    proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
 10. `[todo]` **Count without a circuit.** A certified number is acceptable where no small

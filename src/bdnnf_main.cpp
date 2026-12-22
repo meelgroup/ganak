@@ -71,7 +71,7 @@ const Cmd cmds[] = {
 int main(int argc, char** argv) {
   // stderr: stdout carries the answers
   std::cerr << "c o bdnnf: queries on BDNNF d-DNNF circuits, from Ganak\n"
-               "c o Its queries follow ddnnife by Sundermann, Raab, Hess, Thum and Schaefer,\n"
+               "c o Ideas and code from ddnnife by Sundermann, Raab, Hess, Thum and Schaefer,\n"
                "c o   \"Reusing d-DNNFs for Efficient Feature-Model Counting\", ACM TOSEM 2024,\n"
                "c o   practical-kc/ddnnife on GitHub\n";
   if (argc >= 2)

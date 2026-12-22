@@ -205,7 +205,8 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` cache, `tests/comp_cache.cpp`: refused entries are passed over, a second entry for the
   same component is found, each keeps its node through eviction and removal; the size of an
   entry depends only on its content. An entry whose lemma does not apply: a case of `certify_lean`
-- `[wip]` `bdnnf certify`, `--proof` (`verify-proof` is done): hand-written circuits and proofs, numbering
+- `[done]` `bdnnf certify`, `--proof`, `tests/certify_cases.cpp`: 13 hand-written circuits, right
+  ones and one for each way to be wrong, with the exact message; numbering of the proof
 - `[done]` Lean, parsers: CNF, circuit and proof, malformed ones included
 - `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
   exclusive), `descend` and its fallback, `runSteps`; `#guard`s in `lean/Certify/Test.lean`, run

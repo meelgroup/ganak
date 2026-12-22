@@ -85,7 +85,9 @@ hence the dedicated fuzzers.
 
 ### Certified checker (`lean/`, plan in `plan-certify.md`)
 
-`cd lean && lake build`: checks every proof. Core Lean only, never `sorry` or new axioms.
+`cd lean && lake build`: checks every proof and builds the checker, which
+`count_fuzzer/fuzz.py --proof` then uses. By hand: `bdnnf dump C C.txt`,
+`bdnnf certify C --cnf F --proof P`, `lean/.lake/build/bin/certify F C.txt P`. Core Lean only, never `sorry` or new axioms.
 
 ## Tests
 ```

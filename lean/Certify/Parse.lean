@@ -1,5 +1,5 @@
 import Certify.Basic
-import Certify.Circuit
+import Certify.Forward
 
 namespace Certify
 
@@ -118,5 +118,37 @@ def parseDump (s : String) : Parse Dump := do
       d := { d with nodes := d.nodes.push n }
     | _ => .error s!"unknown line: {l}"
   return d
+
+/-- `lits 0 hints 0` -/
+def upToZero (ws : List String) : Parse (List String × List String) :=
+  match ws.span (· ≠ "0") with
+  | (a, _ :: b) => .ok (a, b)
+  | _ => .error "no 0 at the end"
+
+/-- LRAT, with two more kinds of lines: `id n NODE ARC 0` is the clause "node or not its arc"
+(nodes numbered from 2 as in the circuit, arcs from 0), `id r 0` is "the root is false". -/
+def parseStep (l : String) : Parse (Option Step) := do
+  match words l with
+  | [] => return none
+  | _ :: "d" :: ws =>
+    let (ids, rest) ← upToZero ws
+    if rest ≠ [] then .error s!"text after the end: {l}"
+    return some (.delete (← ids.mapM nat))
+  | [id, "n", node, arc, "0"] =>
+    let i ← nat node
+    if i < 2 then .error s!"bad node: {l}"
+    return some (.define (← nat id) (i - 2) (← nat arc))
+  | [id, "r", "0"] => return some (.notRoot (← nat id))
+  | id :: ws =>
+    let (c, rest) ← upToZero ws
+    let (hints, rest) ← upToZero rest
+    if rest ≠ [] then .error s!"text after the end: {l}"
+    return some (.add (← nat id) (← c.mapM lit) (← hints.mapM nat))
+
+def parseProof (s : String) : Parse (List Step) := do
+  let mut steps : Array Step := #[]
+  for l in s.splitOn "\n" do
+    if let some x ← parseStep l then steps := steps.push x
+  return steps.toList
 
 end Certify

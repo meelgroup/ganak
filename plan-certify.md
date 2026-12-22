@@ -186,7 +186,8 @@ weights, compiles with the options the test drew, and requires that
   the same models
 - `[done]` the Lean checker proves the same count as a lower bound; a randomly damaged circuit
   never gets a higher one
-- `[todo]` the Lean checker proves the exact count
+- `[done]` the Lean checker proves the exact count, and never another one when the proof, the
+  circuit or the CNF is damaged
 - `[todo]` node lemmas (step 3): the same, with a hint, literal, arc or lemma damaged
 - `[todo]` weights and projection are kept once they can be proven (step 8)
 
@@ -204,19 +205,20 @@ Off by default; normal counting must not get slower.
    - IDs are in side tables, so the clause layout is unchanged; without `--lrat` it is off.
    - The hints come from a walk from the conflict to the final clause, so `create_uip_cl()`
      is unchanged, and shrinking and recursive minimization are covered.
-2b. `[wip]` **Lean: rules and checker**, in `lean/`, core Lean 4 only (no Mathlib), no `sorry`.
-   - `[done]` Counting: true, literal, free variable, decomposable AND, exclusive OR, and
-     "circuit ≡ CNF gives the CNF's model count" (`Certify/Count.lean`).
-   - `[done]` Clause steps with hints (`Certify/Rup.lean`).
-   - `[done]` Circuits as node lists: structure and counts, node by node (`Certify/Circuit.lean`).
-   - `[done]` Reverse direction: every model of the circuit satisfies the CNF, so an accepted
-     circuit never counts too much (`Certify/Reverse.lean`).
-   - `[done]` Program `certify CNF CIRCUIT`, reading `bdnnf dump`'s text; proves a lower bound.
-   - `[wip]` Forward direction, as one LRAT proof: every node gets a variable, its definition
-     gives the clauses `node ∨ ¬arc`, and `CNF ∧ definitions ∧ ¬root` must be refuted. The
-     proof first comes from the SAT call of step 1. Learnt clauses and node lemmas (step 3)
-     are steps of the same proof, so the checker stays as it is.
-3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
+2b. `[done]` **Lean checker**, in `lean/`: core Lean 4 only (no Mathlib), no `sorry`, only the
+   standard axioms `propext` and `Quot.sound`. `certify CNF CIRCUIT [PROOF]`:
+   - Counting rules (`Count.lean`), circuits (`Circuit.lean`), and the reverse direction, i.e.
+     every model of the circuit satisfies the CNF (`Reverse.lean`). Without a proof this
+     gives a lower bound, `checkReverse_le`.
+   - Forward direction, as one LRAT proof (`Rup.lean`, `Forward.lean`): every node gets a
+     variable, its definition gives the clauses `node ∨ ¬arc`, and `CNF ∧ definitions ∧ ¬root`
+     must be refuted. `check_sound`: the printed number is the CNF's model count.
+     `check_equiv`: the circuit has exactly the CNF's models.
+   - The proof comes from the SAT call of step 1 (`bdnnf certify --proof P`). Learnt clauses
+     and node lemmas (step 3) are steps of the same kind, so the checker stays as it is.
+   - Trusted: Lean itself, the definition of `modelCount` (`Basic.lean`), and the reader of
+     the CNF (`Parse.lean`).
+3. `[wip]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
@@ -255,6 +257,8 @@ Off by default; normal counting must not get slower.
 
 ## Follow-ups
 
+- `[todo]` Speed of the Lean checker: 250k steps take over 25 s (C++: 6 s). True literals are a
+  list, clauses are checked against the circuit one by one, files are read whole.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` An LRAT proof for UNSAT inputs; now CryptoMiniSat finds them UNSAT (step 3).
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

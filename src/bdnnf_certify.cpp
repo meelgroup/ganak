@@ -21,9 +21,12 @@ THE SOFTWARE.
 ***********************************************/
 
 
+#include <cinttypes>
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "bdnnf.hpp"
@@ -40,6 +43,9 @@ class CheckingTracer : public CaDiCaL::Tracer {
 public:
   RupChecker rup;
   const std::vector<int>* adding = nullptr;  // the clause being given to CaDiCaL
+  std::string what;                          // its line in the proof, empty: a clause of the CNF
+  int64_t last = 0;  // CaDiCaL may derive clauses before it has all of the CNF: start after it
+  FILE* out = nullptr;
 
   void add_original_clause(int64_t id, bool, const std::vector<int>& cl, bool) override {
     if (!adding || !same(cl, *adding)) {
@@ -47,14 +53,32 @@ public:
       return;
     }
     rup.add_input(id, cl);
+    if (!out) return;
+    num[id] = what.empty() ? ++last_input : ++last;
+    if (!what.empty()) std::fprintf(out, "%" PRId64 " %s 0\n", last, what.c_str());
   }
   void add_derived_clause(int64_t id, bool, int, const std::vector<int>& cl,
                           const std::vector<int64_t>& hints) override {
-    rup.add_derived(id, cl, hints);
+    if (!rup.add_derived(id, cl, hints) || !out) return;
+    num[id] = ++last;
+    std::fprintf(out, "%" PRId64, last);
+    for (int l : cl) std::fprintf(out, " %d", l);
+    std::fprintf(out, " 0");
+    for (int64_t h : hints) std::fprintf(out, " %" PRId64, num.at(h));
+    std::fprintf(out, " 0\n");
   }
-  void delete_clause(int64_t id, bool, const std::vector<int>&) override { rup.del(id); }
+  void delete_clause(int64_t id, bool, const std::vector<int>&) override {
+    rup.del(id);
+    if (!out) return;
+    const auto it = num.find(id);
+    if (it == num.end()) return;
+    std::fprintf(out, "%" PRId64 " d %" PRId64 " 0\n", last, it->second);
+    num.erase(it);
+  }
 
 private:
+  std::unordered_map<int64_t, int64_t> num;  // CaDiCaL's IDs to those in the proof
+  int64_t last_input = 0;
   static bool subset(const std::vector<int>& a, const std::vector<int>& b) {
     for (int l : a) {
       bool found = false;
@@ -70,19 +94,38 @@ private:
 
 // Only "parts true => node true" is encoded: a model of the CNF that the circuit
 // lacks satisfies these clauses with a false root, so UNSAT rules it out.
-ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vector<int>>& cnf) {
+ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vector<int>>& cnf,
+                                  const std::string& proof) {
   ForwardResult res;
   if ((uint64_t)r.nvars + r.nnodes + 2 > (uint64_t)INT_MAX / 2) {
     res.err = "circuit too large for the SAT solver";
     return res;
   }
-  if (r.root == 1) return res;
-
   CheckingTracer tracer;
+  tracer.last = (int64_t)cnf.size();
+  if (!proof.empty()) {
+    tracer.out = std::fopen(proof.c_str(), "wb");
+    if (!tracer.out) {
+      res.err = "cannot write " + proof;
+      return res;
+    }
+  }
+  auto close = [&]() {
+    if (!tracer.out) return;
+    const bool bad = std::ferror(tracer.out) != 0;
+    if (std::fclose(tracer.out) != 0 || bad) res.err = "writing " + proof + " failed";
+    tracer.out = nullptr;
+  };
+  // the checker knows that the constant true is implied
+  if (r.root == 1) {
+    close();
+    return res;
+  }
   CaDiCaL::Solver s;
   s.connect_proof_tracer(&tracer, true);
-  auto add = [&](const std::vector<int>& cl) {
+  auto add = [&](const std::vector<int>& cl, const std::string& what = "") {
     tracer.adding = &cl;
+    tracer.what = what;
     s.clause(cl);
     tracer.adding = nullptr;
   };
@@ -99,18 +142,19 @@ ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vecto
           if (k == 0) return;
           if (k != 1) cl.push_back(-var(k));
         }
-        add(cl);
+        add(cl, "n " + std::to_string(id) + " 0");
         return;
       }
-      for (const auto& a : nd.arcs) {
+      for (size_t i = 0; i < nd.arcs.size(); i++) {
+        const auto& a = nd.arcs[i];
         if (a.child == 0) continue;
         cl.assign(1, var(id));
         for (int l : a.lits) cl.push_back(-l);
         if (a.child != 1) cl.push_back(-var(a.child));
-        add(cl);
+        add(cl, "n " + std::to_string(id) + " " + std::to_string(i));
       }
     });
-    add({-var(r.root)});
+    add({-var(r.root)}, "r");
   }
 
   const int ret = s.solve();
@@ -126,12 +170,13 @@ ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vecto
   }
   res.steps = tracer.rup.num_checked;
   s.disconnect_proof_tracer(&tracer);
+  close();
   return res;
 }
 
 #else
 
-ForwardResult bdnnf_forward_check(bdnnf::Reader&, const std::vector<std::vector<int>>&) {
+ForwardResult bdnnf_forward_check(bdnnf::Reader&, const std::vector<std::vector<int>>&, const std::string&) {
   ForwardResult res;
   res.err = "this bdnnf was built without CaDiCaL";
   return res;

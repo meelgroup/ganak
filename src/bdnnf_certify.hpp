@@ -35,4 +35,6 @@ struct ForwardResult {
 };
 
 // Does every model of the CNF satisfy the circuit? One SAT call, its proof checked.
-ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vector<int>>& cnf);
+// proof: where to write the refutation for the Lean checker, or empty.
+ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vector<int>>& cnf,
+                                  const std::string& proof = "");

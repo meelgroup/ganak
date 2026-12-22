@@ -2,27 +2,67 @@ import Certify
 
 open Certify
 
-def fail (m : String) : IO UInt32 := do
+def reject (m : String) : IO UInt32 := do
   IO.println s!"s NOT CERTIFIED\nc {m}"
   return 1
 
-/-- Usage: certify CNF CIRCUIT, the circuit as printed by `bdnnf dump`. -/
-def main (args : List String) : IO UInt32 := do
-  let [cnf, circ] := args | IO.eprintln "Usage: certify <cnf> <output of bdnnf dump>"; return 2
-  match parseCnf (← IO.FS.readFile cnf), parseDump (← IO.FS.readFile circ) with
-  | .error e, _ => IO.eprintln s!"{cnf}: {e}"; return 2
-  | _, .error e => IO.eprintln s!"{circ}: {e}"; return 2
-  | .ok (n, F), .ok d =>
-    -- the constants, as circuits of their own
-    let (nodes, root) := match d.root with
-      | some 1 => ([[[]]], 0)
-      | some r => (d.nodes.toList, r - 2)
-      | none => ([], 0)
-    if d.root = some 0 then
-      IO.println "s CERTIFIED LOWER BOUND\nc s lower bound 0"
-      return 0
-    match checkReverse n F nodes root with
-    | none => fail "the circuit is malformed, or has a model that the CNF does not have"
-    | some c =>
-      IO.println s!"s CERTIFIED LOWER BOUND\nc s lower bound {c}"
-      return 0
+def accept (c : Nat) : IO UInt32 := do
+  IO.println s!"s CERTIFIED\nc s exact arb int {c}"
+  return 0
+
+def lower (c : Nat) : IO UInt32 := do
+  IO.println s!"s CERTIFIED LOWER BOUND\nc s lower bound {c}"
+  return 0
+
+def orDie {α} (file : String) (r : Parse α) : IO α :=
+  match r with
+  | .ok a => return a
+  | .error e => throw (IO.userError s!"{file}: {e}")
+
+def usage : String := "Usage: certify <cnf> <circuit> [proof]
+
+The circuit is the output of `bdnnf dump`. With a proof, prints the exact model count of the
+CNF, without one a lower bound. An answer after \"s CERTIFIED\" is right by `check_sound`,
+`checkUnsat_sound` (exact) or `checkReverse_le` (lower bound)."
+
+def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
+  let (n, F) ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
+  let d ← orDie circ (parseDump (← IO.FS.readFile circ))
+  let steps ← match proof with
+    | none => pure none
+    | some p => do pure (some (← orDie p (parseProof (← IO.FS.readFile p))))
+  let some root := d.root | reject "the circuit has no root"
+  if root = 0 then
+    match steps with
+    | none => lower 0
+    | some steps => if checkUnsat F steps then accept 0 else reject "the proof does not refute the CNF"
+  else
+    -- a circuit that is just "true" has no node
+    let (nodes, root, steps) :=
+      if root = 1 then
+        let m := F.length
+        (#[[[]]], 0, steps.map fun _ => [.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]])
+      else (d.nodes, root - 2, steps)
+    match steps with
+    | none =>
+      match checkReverse n F nodes.toList root with
+      | some c => lower c
+      | none => reject "the circuit is malformed, or has a model that the CNF does not have"
+    | some steps =>
+      match check n F nodes root steps with
+      | some c => accept c
+      | none =>
+        if (checkReverse n F nodes.toList root).isSome then reject "the proof is wrong or incomplete"
+        else reject "the circuit is malformed, or has a model that the CNF does not have"
+
+def guarded (x : IO UInt32) : IO UInt32 :=
+  tryCatch x fun e => do
+    IO.eprintln s!"{e}"
+    return 2
+
+def main : List String → IO UInt32
+  | [cnf, circ] => guarded (run cnf circ none)
+  | [cnf, circ, proof] => guarded (run cnf circ (some proof))
+  | _ => do
+    IO.eprintln usage
+    return 2

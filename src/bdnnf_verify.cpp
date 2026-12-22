@@ -441,18 +441,19 @@ Cnf read_cnf(const std::string& path) {
 }  // namespace
 
 int bdnnf_certify(int argc, char** argv) {
-  std::string path, cnf_path;
+  std::string path, cnf_path, proof;
   bool bad_args = false;
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
     if (a == "--cnf" && i + 1 < argc && cnf_path.empty()) cnf_path = argv[++i];
+    else if (a == "--proof" && i + 1 < argc && proof.empty()) proof = argv[++i];
     else if (!a.empty() && a[0] != '-' && path.empty()) path = a;
     else bad_args = true;
   }
   if (bad_args || path.empty() || cnf_path.empty()) {
-    std::cerr << "Usage: bdnnf certify <in.bdnnf> --cnf F\n\n"
+    std::cerr << "Usage: bdnnf certify <in.bdnnf> --cnf F [--proof P]\n\n"
       "Proves that the circuit has exactly the models of F, and prints their number.\n"
-      "Unprojected only: compile with ganak --arjun 0.\n";
+      "Unprojected only: compile with ganak --arjun 0. P is for the checker in lean/.\n";
     return EXIT_FAILURE;
   }
   auto no = [](const std::string& m) {
@@ -475,7 +476,7 @@ int bdnnf_certify(int argc, char** argv) {
       if (cl.empty() && r.root != 0) return no("the CNF has the empty clause, the circuit has a model");
     const CnfCheck cc = check_cnf(r, cnf_path);
     if (!cc.err.empty()) return no(cc.err);
-    const ForwardResult fw = bdnnf_forward_check(r, cnf.clauses);
+    const ForwardResult fw = bdnnf_forward_check(r, cnf.clauses, proof);
     if (!fw.err.empty()) return no(fw.err);
     std::cout << "c clauses " << cnf.clauses.size() << " nodes " << r.nnodes << " proof-steps " << fw.steps << "\n"
               << "s CERTIFIED\nc s exact arb int " << model_count(path).get_str() << "\n";

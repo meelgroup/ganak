@@ -42,7 +42,7 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `twise-check SAMPLES [-t T]` | check that samples (any tool's) cover every satisfiable t-tuple |
 | `stream` | a stream of the queries above from stdin, one per line, the circuit opened once |
 | `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims;  |
-| `certify --cnf F` | prove that the circuit has exactly the models of F and print their number; F unprojected, compiled with `ganak --arjun 0` |
+| `certify --cnf F [--proof P]` | prove that the circuit has exactly the models of F and print their number, and write the proof for the Lean checker (`lean/`); F unprojected, compiled with `ganak --arjun 0` |
 | `lrat --cnf F` | check the learnt clauses that `ganak --compile C --lrat P --arjun 0` wrote to P |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `stats` | the circuit's shape as `key value` lines: node kinds, arcs, literals, depth, shared and dead nodes, definitions, frames |

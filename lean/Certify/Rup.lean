@@ -8,8 +8,7 @@ def rup : List Lit → List Clause → Bool
   | T, c :: cs =>
     match c.filter (fun l => !T.contains l.neg) with
     | [] => true
-    | [u] => rup (u :: T) cs
-    | _ => false
+    | u :: us => us.all (· == u) && rup (u :: T) cs
 
 theorem rup_conflict {σ : Assign} :
     ∀ (hints : List Clause) (T : List Lit), rup T hints = true →
@@ -32,15 +31,18 @@ theorem rup_conflict {σ : Assign} :
     unfold rup at h
     split at h
     · rename_i heq; rw [heq] at hmem; cases hmem
-    · rename_i u heq
+    · rename_i u us heq
       rw [heq] at hmem
-      have hu : l = u := by simpa using hmem
-      refine rup_conflict cs (u :: T) h ?_ (fun d hd => hc d (List.mem_cons_of_mem _ hd))
+      simp only [Bool.and_eq_true] at h
+      have hu : l = u := by
+        cases List.mem_cons.mp hmem with
+        | inl e => exact e
+        | inr m => exact by simpa using List.all_eq_true.mp h.1 l m
+      refine rup_conflict cs (u :: T) h.2 ?_ (fun d hd => hc d (List.mem_cons_of_mem _ hd))
       intro x hx
       cases List.mem_cons.mp hx with
       | inl e => rw [e, ← hu]; exact hlt
       | inr m => exact hT x m
-    · cases h
 
 /-- An accepted step is implied by its hints. -/
 theorem rup_sound {c : Clause} {hints : List Clause} (h : rup (c.map Lit.neg) hints = true)

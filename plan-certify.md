@@ -155,11 +155,16 @@ Off by default; normal counting must not get slower.
    CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. Add to `count_fuzzer`.
    *Done when* every `--compile --arjun 0` fuzz circuit passes and circuits with a
    deliberately dropped arc fail.
-2. `[todo]` **Clause IDs and learnt-clause proofs.** IDs for long clauses (a trailing word, only
-   when certifying), binaries and units. Hints come from a separate walk over the
-   implication graph after the final clause is known, so `create_uip_cl()` stays as it
-   is; binaries used by `minimize_uip_cl_with_bins()` are recorded.
-   *Done when* the checker accepts all learnt clauses in the fuzzers.
+2. `[todo]` **LRAT in Ganak.** Every clause has an ID (long: a trailing word, only when
+   certifying; binaries and units too), and every learnt clause gives the IDs of all clauses
+   it was resolved from, in propagation order, as CaDiCaL does. Pivots are not written: each
+   hint becomes unit in turn, and that literal is the pivot. So checking needs no search.
+   - Covers all of learning: 1-UIP, recursive minimization, shrinking, and the binaries
+     used by `minimize_uip_cl_with_bins()`; level-0 literals through their unit clauses.
+   - The hints come from a walk over the implication graph once the final clause is known,
+     so `create_uip_cl()` stays as it is and normal counting pays nothing.
+   - Also written as standard LRAT text, so existing LRAT checkers can read it.
+   *Done when* our checker accepts every learnt clause in the fuzzers.
 3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped

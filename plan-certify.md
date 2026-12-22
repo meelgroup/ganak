@@ -200,10 +200,10 @@ stay under 20-30 s (now 9 s with `ctest -j8`), so: small and targeted, inputs in
 generated from a fixed seed, no large CNFs in the repository.
 
 - `[wip]` `RupChecker`: `tests/rup_check.cpp`; still to add: every bug the fuzzers found
-- `[todo]` `LratLog`: learnt clauses, level-0 units, IDs across deletion and compaction, branch
-  lemmas, joins, the root
-- `[todo]` cache: an entry whose lemma does not apply is refused, a second entry for the same
-  component is found, both survive eviction
+- `[done]` `LratLog`, `tests/lrat_log.cpp`: learnt clauses, level-0 units, IDs across deletion and
+  compaction, branch lemmas, joins, the root
+- `[wip]` cache: an entry whose lemma does not apply is refused (a case of `certify_lean`); still
+  to add: a second entry for the same component is found, both survive eviction
 - `[todo]` `bdnnf certify`, `bdnnf lrat`, `--proof`: hand-written circuits and proofs, numbering
 - `[done]` Lean, parsers: CNF, circuit and proof, malformed ones included
 - `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
@@ -214,7 +214,8 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`--lrat`,
   `bdnnf certify`, `bdnnf lrat`) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
-- `[todo]` CI installs Lean, so that `certify_lean` runs there
+- `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
+  not run yet, CI only starts on pull requests and `master`
 
 ## Steps
 

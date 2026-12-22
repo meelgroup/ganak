@@ -168,6 +168,14 @@ jobs:
         -S ..
         cmake --build . --config ${{matrix.build_type}} -v
 
+    # certify_lean is skipped without it
+    - name: Build the Lean checker
+      if: contains(matrix.os, 'ubuntu')
+      run: |
+        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+        cd project/lean
+        ~/.elan/bin/lake build
+
     - name: Test (non-Windows)
       if: "!contains(matrix.os, 'windows')"
       run: ctest --test-dir project/build --output-on-failure --no-tests=error

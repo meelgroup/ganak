@@ -242,7 +242,7 @@ Off by default; normal counting must not get slower.
      and node lemmas (step 3) are steps of the same kind, so the checker stays as it is.
    - Trusted: Lean itself, the definition of `modelCount` (`Basic.lean`), and the reader of
      the CNF (`Parse.lean`).
-3. `[wip]` **Node lemmas.** `--compile C --certify P --arjun 0`: Ganak writes the forward proof
+3. `[done]` **Node lemmas.** `--compile C --certify P --arjun 0`: Ganak writes the forward proof
    itself, the Lean checker accepts it. **No SAT call left.**
    - `[done]` without a cache: one lemma per branch, one that resolves them, then the root's
      (`LratLog::close_branch`, `branch_lemma`, `join`). Clauses are never deleted from the

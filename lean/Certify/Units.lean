@@ -59,8 +59,7 @@ def search (A : Array Con) (occ : Array (List Nat)) : (fuel : Nat) → List Nat 
         search A occ n q left (a.setD x (some !flip))
       | _ => search A occ n q left a
 
-/-- How many unknown variables each constraint has, and where they are. 0 stands for a constraint with a
-variable twice, which is looked at whenever one of its variables becomes known. -/
+/-- `left` has the number of unknown variables of each constraint, `rep` whether it has one twice. -/
 structure Index where
   occ : Array (List Nat)
   last : Array Nat
@@ -74,15 +73,16 @@ def indexRow (i : Nat) : List Nat → Array (List Nat) → Array Nat → Nat →
   | [], occ, last, n, r => (occ, last, n, r)
   | v :: vs, occ, last, n, r =>
     let seen := last.getD v 0 == i + 1
-    let l := occ.getD v []
-    indexRow i vs (occ.setD v (i :: l)) (last.setD v (i + 1)) (n + 1) (r || seen)
+    if seen then indexRow i vs occ last n true
+    else
+      let l := occ.getD v []
+      indexRow i vs (occ.setD v (i :: l)) (last.setD v (i + 1)) (n + 1) r
 
 def index : Nat → List Con → Index → Index
   | _, [], s => s
   | i, c :: R, ⟨occ, last, left, rep, queue, total⟩ =>
     let (occ, last, n, r) := indexRow i (c.bind Form.vars) occ last 0 false
-    index (i + 1) R ⟨occ, last, left.push (if r then 0 else n), rep.push r,
-      if r || n ≤ 1 then i :: queue else queue, total + n + 1⟩
+    index (i + 1) R ⟨occ, last, left.push n, rep.push r, if n ≤ 1 then i :: queue else queue, total + n + 1⟩
 
 def run (V : List Nat) (R : List Con) : Option (List Nat × List Con) :=
   let size := V.foldl max 0 + 1

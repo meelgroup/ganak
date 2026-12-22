@@ -51,6 +51,8 @@ CASES = [
     ("refused lemma", 26, clauses("""-12 17 20,-21 -3 9,-8 -22 -7,-9 -3 -10,-18 -13 -12,-4 3 21,22 8 7,-20 -17 -2,4 -14 10,-17 -25 12,-10 -4 18,-12 16 2,-15 7,-20 -11 13,10 -13 -6,-5 -16 3,-24 -8 -17,-1 -12 -11,9 18 11,-20 4 19,22 8 18,15 20 16,-18 -17 -19,-11 20 -22,-14 -20 -8,19 2 16,-10 -19 -2,-17 9,4 10 6,-7 -22 -5,-14 -18 -11,-6 -7 19,-6 -15 14,-15 8 12,20 -6 -3,18 -11 5,-21 16,2 3 -21,-5 -10 -21,-10 -23,-22 8 -5,15 -12 -6,19 -12 -10,16 17 14"""), None),
 ] + [(f"generated {s}", *generated(s), None) for s in range(1, 13)]
 
+COUNTED = [("selector blocks", 10, clauses("1 2,3 4,5 6,7 8,2 -9,3 -9,5 -10,7 -10,9 10"), None)]
+
 # the same with a projection
 PROJECTED = [
     ("projected or", 2, clauses("1 2"), 2, [1]),
@@ -237,11 +239,22 @@ def check_lean(name, n, cls, want, projected=False):
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
+PROVERS = ["blocks", "labels", "circuit", "parity", "inputs", "relations", "search"]
+
+
 def check_count(name, n, cls, want):
+    total = {}
+    for prover in PROVERS:
+        for k, v in check_prover(f"{name}, {prover}", prover, n, cls, want).items():
+            total[k] = total.get(k, 0) + v
+    return total
+
+
+def check_prover(name, prover, n, cls, want):
     """A count without a circuit: ganak's proof convinces the Lean checker, for another CNF it does not."""
     if os.path.exists("p"):
         os.remove("p")
-    rc, out, err = run(GANAK, "--arjun", "0", "--certify", "p", "f.cnf")
+    rc, out, err = run(GANAK, "--arjun", "0", "--certify", "p", "--prover", prover, "f.cnf")
     if rc != 0:
         if os.path.exists("p") or "ERROR: --certify" not in err:
             die(f"{name}: ganak --certify, exit {rc}:\n{out[-500:]}{err[-500:]}")
@@ -268,7 +281,8 @@ def check_count(name, n, cls, want):
     write_cnf("f.cnf", n, cls, list(range(1, n)))
     if n and proven() is not None:
         die(f"{name}: certify --count accepts a projected CNF")
-    return {"counted": 1, "rejected": rejected}
+    write_cnf("f.cnf", n, cls)
+    return {prover: 1, "rejected": rejected}
 
 
 def check_projection(n, cls):
@@ -425,7 +439,7 @@ def main():
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        cases = [(*c, None) for c in CASES] + (PROJECTED if MODE in ("tools", "lean") else [])
+        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + (PROJECTED if MODE in ("tools", "lean") else [])
         for name, n, cls, want, proj in cases:
             write_cnf("f.cnf", n, cls, proj)
             if want is None:
@@ -444,7 +458,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "cpog": ["judged"], "count": ["counted", "rejected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "cpog": ["judged"], "count": [*PROVERS, "rejected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

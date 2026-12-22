@@ -308,6 +308,9 @@ for parity equations and few other clauses, unprojected. Format: [spec-count-pro
 lean/.lake/build/bin/certify --count in.cnf c.proof           # s CERTIFIED COUNT, and the count
 ```
 
+It tries several proof writers in turn; `--prover NAME` picks one: `blocks`, `labels`, `circuit`,
+`parity`, `inputs`, `relations` or `search`.
+
 `--compilestates N` lets `--compile` build small components (at most 62 variables) from a table
 of at most `N` states per variable, also with `--certify`. It can make compiling much faster and
 the circuit much larger; off by default.

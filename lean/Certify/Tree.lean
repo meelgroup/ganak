@@ -6,6 +6,7 @@ import Certify.Weaken
 import Certify.Define
 import Certify.Sweep
 import Certify.Bulk
+import Certify.Blocks
 import Certify.Pigeon
 import Certify.Units
 
@@ -21,6 +22,7 @@ inductive Rule where
   | orOf (x i : Nat) (is : List Nat)
   /-- See `Pigeon.lean`. -/
   | pigeons (ps : List Pigeon)
+  | twins (ts : List Twin)
   /-- See `Units.lean`. -/
   | units
 
@@ -30,6 +32,7 @@ def Rule.run : Rule → List Nat → List Con → Option (List Nat × List Con)
   | .replace out help cons => Define.replace out help cons
   | .orOf x i is => Define.substOr x i is
   | .pigeons ps => Pigeon.run ps
+  | .twins ts => Twin.run ts
   | .units => Units.run
 
 theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run V R = some (V', R') → Fresh V → Over V R →
@@ -39,6 +42,7 @@ theorem Rule.run_ok {V V' : List Nat} {R R' : List Con} : ∀ {s : Rule}, s.run 
   | .replace .., h, hf, ho => Define.replace_ok h hf ho
   | .orOf .., h, hf, ho => Define.substOr_ok h hf ho
   | .pigeons _, h, hf, ho => Pigeon.run_ok h hf ho
+  | .twins _, h, hf, ho => Twin.run_ok h hf ho
   | .units, h, hf, ho => Units.run_ok h hf ho
 
 /-- How the count follows from those of smaller problems. -/
@@ -68,6 +72,8 @@ inductive Tree where
   | tables (e : Elim)
   /-- Counts by layers of states. -/
   | sweep (s : Sweep)
+  /-- Blocks of variables that share a few clauses. -/
+  | blocks (b : Blocks)
   /-- Tries all values of some variables, many at a time. -/
   | bulk (b : Bulk)
   /-- Forms of which exactly one is true, by constraint `i`, and that symmetries take to each other. -/
@@ -132,6 +138,7 @@ def Tree.run (E : Array Lemma) :
     | none => none
   | .tables e, _, V, R => e.run V R
   | .sweep s, _, V, R => s.run V R
+  | .blocks b, _, V, R => b.run V R
   | .bulk b, _, V, R => b.run V R
   | .orbit o i t, _, V, R => o.run i V R (t.run E 0 V)
   | .orbitRest o t rest, _, V, R => o.runRest V R (t.run E 0 V) (rest.run E 0 V)
@@ -340,6 +347,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
     · cases h
   | .tables e, _, V, R, k, h, hf, ho, σ => Elim.sound e V R k h hf ho σ
   | .sweep s, _, V, R, k, h, hf, ho, σ => Sweep.sound s V R k h hf ho σ
+  | .blocks b, _, V, R, k, h, hf, ho, σ => Blocks.sound b V R k h hf ho σ
   | .bulk b, _, V, R, k, h, hf, ho, σ => Bulk.sound b V R k h hf ho σ
   | .orbit o i t, _, V, R, k, h, hf, ho, σ =>
     Orbit.run_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') hf ho σ

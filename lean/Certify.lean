@@ -1,4 +1,5 @@
 import Certify.Batch
+import Certify.Blocks
 import Certify.Bulk
 import Certify.Cases
 import Certify.Check

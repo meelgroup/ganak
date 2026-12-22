@@ -3,6 +3,7 @@
 #include "grouped_sweep.hpp"
 #include "placement_count.hpp"
 #include "selector_sweep.hpp"
+#include "blocks_proof.hpp"
 #include "circuit/circuit_proof.hpp"
 #include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
@@ -320,13 +321,21 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         bool hopeless = false;
     };
     std::vector<Prover> provers = {
+        {"blocks", selector::prove_blocks, options.limits.circuit},
         {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
         {"circuit", circuit::prove_circuit, options.limits.circuit},
         {"parity", circuit::prove_affine, options.limits.circuit},
-        {"circuit inputs", circuit::prove_forward, options.limits.circuit},
+        {"inputs", circuit::prove_forward, options.limits.circuit},
         {"relations", relations::prove_relations, options.limits.relations},
         {"search", count_proof::prove_search, options.limits.elimination},
     };
+    if (!options.prover.empty()) {
+        std::erase_if(provers, [&](const Prover &p) { return p.name != options.prover; });
+        if (provers.empty()) {
+            std::cerr << "ERROR: --prover: there is no " << options.prover << std::endl;
+            return {};
+        }
+    }
     // Each in turn with a small allowance first: which one is fast is not known before.
     for (const uint64_t allowance : {uint64_t(10'000'000), uint64_t(200'000'000), uint64_t(3'000'000'000)}) {
         for (Prover &p : provers) {

@@ -11,12 +11,14 @@ import re
 import subprocess
 
 if __package__:
-    from . import fuzz_circuit, fuzz_finite, fuzz_placement
+    from . import fuzz_circuit, fuzz_finite, fuzz_placement, fuzz_structure, fuzz_sweep
     from .fuzz_direct import scramble
 else:
     import fuzz_circuit
     import fuzz_finite
     import fuzz_placement
+    import fuzz_structure
+    import fuzz_sweep
     from fuzz_direct import scramble
 
 
@@ -30,6 +32,11 @@ def small_random(rng):
                 for _ in range(rng.randint(0, 2 * nv))]
 
 
+def selectors(rng):
+    rows, nv = fuzz_sweep.selectors(rng, 0)
+    return nv, rows
+
+
 FAMILIES = {
     "parity": scrambled(fuzz_circuit.gen_parity),
     "gates": scrambled(fuzz_circuit.gen_gates),
@@ -38,7 +45,12 @@ FAMILIES = {
     "random": scrambled(small_random),
     "finite": lambda rng: fuzz_finite.generate(rng)[:2],
     "placement": lambda rng: fuzz_placement.generate(rng)[:2],
+    "selectors": selectors,  # scrambled they are not recognized
+    **{name: lambda rng, gen=gen: gen(rng)[:2] for name, gen in fuzz_structure.FAMILIES.items()},
 }
+
+
+PROVERS = ["blocks", "labels", "circuit", "parity", "inputs", "relations", "search"]
 
 
 def write_cnf(path, nv, rows):
@@ -101,6 +113,7 @@ def main():
     ap.add_argument("--num", type=int, default=500)
     ap.add_argument("--seed", type=int, default=random.randrange(1 << 30))
     ap.add_argument("--family", choices=FAMILIES)
+    ap.add_argument("--prover", choices=PROVERS + ["all"])
     ap.add_argument("--ganak", default="build/ganak")
     ap.add_argument("--checker", default="lean/.lake/build/bin/certify")
     ap.add_argument("-j", type=int, default=12)
@@ -131,13 +144,15 @@ def main():
         rng = random.Random(seed)
         family = args.family or rng.choice(list(FAMILIES))
         nv, rows = FAMILIES[family](rng)
+        prover = args.prover or rng.choice(PROVERS + ["all"])
         base = out_dir / f"{family}-{seed}"
         cnf, proof, bad, other = (base.with_suffix(s) for s in (".cnf", ".proof", ".bad", ".other.cnf"))
         write_cnf(cnf, nv, rows)
         res = "?"
         try:
             proof.unlink(missing_ok=True)
-            r = call([args.ganak, "--verb", "1", "--arjun", "0", "--certify", proof, cnf], args.t)
+            r = call([args.ganak, "--verb", "1", "--arjun", "0", "--certify", proof,
+                      *([] if prover == "all" else ["--prover", prover]), cnf], args.t)
             if r.returncode < 0 or "Assertion" in r.stderr:
                 raise Fail(f"ganak --certify, exit {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
             if r.returncode:
@@ -174,19 +189,23 @@ def main():
         except Timeout:
             res = res + ", timeout"
         except Fail as e:
-            print(f"FAIL {family} seed {seed}: {e}\n  {cnf}", flush=True)
-            return family, "FAILED"
+            print(f"FAIL {family} seed {seed} prover {prover}: {e}\n  {cnf}", flush=True)
+            return family, prover, "FAILED"
         for f in (cnf, proof, bad, other):
             f.unlink(missing_ok=True)
-        return family, res
+        return family, prover, res
 
     with ThreadPoolExecutor(args.j) as pool:
         results = collections.Counter(pool.map(one, range(args.seed, args.seed + args.num)))
-    for (family, res), k in sorted(results.items()):
-        print(f"{family:10} {res:20} {k}")
+    for column in (0, 1):
+        table = collections.Counter()
+        for key, k in results.items():
+            table[key[column], key[2]] += k
+        for (what, res), k in sorted(table.items()):
+            print(f"{what:12} {res:20} {k}")
     for what, k in sorted(tally.items()):
         print(f"{what:31} {k}")
-    failed = sum(k for (_, res), k in results.items() if res == "FAILED")
+    failed = sum(k for (_, _, res), k in results.items() if res == "FAILED")
     print(f"{args.num} runs, {failed} failures (base seed {args.seed})")
     raise SystemExit(int(failed > 0))
 

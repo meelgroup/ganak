@@ -22,8 +22,8 @@ struct Problem {
 void word(std::string &out, uint64_t x);
 void literal_form(std::string &out, int lit);
 
-// Eliminates units until there is none (lines `E`). False if a row became
-// empty: the caller has to write `f`.
+// Eliminates units until there is none (line `U`, if there is one). False if a row became
+// empty: the caller has to write `f`, and p is not changed.
 bool propagate(Problem &p, std::string &out, Budget &budget);
 
 // Line `s`: write the tree of the first problem, then of the second.

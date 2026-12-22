@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -767,179 +768,354 @@ IDs arrange(const circuit::Formula &f, Budget &budget) {
     return rank;
 }
 
-// Rows of which any two have literals that exclude each other, and that have as many columns of
-// such literals as there are rows: then exactly one literal is true in each row. Adds that to
-// the rows of `p` that do not say it, with line `x`.
+// Rows (vertices) of literals (labels), where a label of one row can exclude the same label of
+// another. If as many rows as there are labels exclude each other, then each of them has exactly
+// one label, and each label is used: line `x`. Two such sets that differ by one row show that these
+// two rows have the same labels: line `i`, and one of them goes away.
 class Pigeonholes {
   public:
-    Pigeonholes(const Problem &problem, Budget &work) : p(problem), budget(work) {
-        for (size_t i = 0; i < p.rows.size(); ++i) {
-            const auto &row = p.rows[i];
-            if (row.size() != 2 || row[0] == row[1] || row[0] == -row[1]) continue;
-            if (!pairs.emplace(pair_key(-row[0], -row[1]), i).second) continue;
-            partners[-row[0]].push_back(-row[1]);
-            partners[-row[1]].push_back(-row[0]);
+    explicit Pigeonholes(const circuit::Formula &f, Budget &work) : budget(work), label(f.n + 1), cell(f.n + 1) {
+        std::vector<IDs> near(f.n + 1);
+        for (const auto &row : f.clauses) {
+            if (row.size() != 2 || var_of(row[0]) == var_of(row[1])) continue;
+            for (int l : row) cell[var_of(l)] += l < 0 ? 1 : -1;
         }
-        for (size_t i = 0; i < p.rows.size(); ++i)
-            if (p.rows[i].size() <= 64)
-                for (int l : p.rows[i]) in_rows[l].push_back(int(i));
-        budget.charge(20 * p.rows.size());
+        for (const auto &row : f.clauses) // a row can have two literals too
+            if (row.size() == 2 && is_cell(-row[0]) && is_cell(-row[1])) {
+                near[var_of(row[0])].push_back(var_of(row[1]));
+                near[var_of(row[1])].push_back(var_of(row[0]));
+            }
+        budget.charge(4 * f.clauses.size() + f.n);
+        int groups = 0;
+        for (unsigned v = 1; v <= f.n; ++v) {
+            if (label[v]) continue;
+            IDs todo{int(v)};
+            label[v] = ++groups;
+            while (!todo.empty()) {
+                const int now = todo.back();
+                todo.pop_back();
+                for (int w : near[now])
+                    if (!label[w]) {
+                        label[w] = groups;
+                        todo.push_back(w);
+                    }
+            }
+        }
     }
 
-    size_t apply(Problem &to, bool full, std::string &out) {
+    // Merges rows until there is nothing to merge.
+    void merge(Problem &p, std::string &out) {
+        for (;;) {
+            read(p);
+            for (const Set &s : sets)
+                if (s.width < s.rows.size()) return;
+            std::vector<char> used(sets.size());
+            for (const Set &s : sets)
+                if (s.from) used[&s - sets.data()] = used[s.from - 1] = 1;
+            if (std::none_of(used.begin(), used.end(), [](char c) { return c; })) return;
+            std::vector<size_t> at(sets.size()); // of the first column of a set
+            size_t total = 0;
+            std::string text;
+            Clauses front;
+            size_t count = 0;
+            for (size_t i = 0; i < sets.size(); ++i)
+                if (used[i]) {
+                    write(p, sets[i], 0, true, text, front);
+                    ++count;
+                }
+            for (size_t i = sets.size(); i--;)
+                if (used[i]) {
+                    at[i] = total;
+                    total += sets[i].width;
+                }
+            finish(count, text, out);
+            if (!join(p, front, at, total, out)) return;
+        }
+    }
+
+    size_t apply(Problem &p, std::string &out) {
+        read(p);
         std::vector<char> single(p.rows.size());
-        for (size_t i = 0; i < p.rows.size(); ++i) single[i] = p.rows[i].size() > 64 || exactly_one(p.rows[i]);
-        IDs order(p.rows.size());
-        std::iota(order.begin(), order.end(), 0);
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return p.rows[a].size() < p.rows[b].size(); });
-        size_t cliques = 0;
+        for (int r : rows) single[r] = exactly_one(p.rows[r]);
         std::string text;
         Clauses front;
-        for (int base : order) {
-            if (single[base]) continue;
-            auto rows = clique(base);
-            const size_t width = p.rows[base].size();
-            if (rows.size() < width) continue;
-            rows.resize(std::min(rows.size(), width + 1));
-            std::stable_partition(rows.begin(), rows.end(), [&](const Row &r) { return single[r.index]; });
+        for (Set s : sets) {
+            std::stable_partition(s.rows.begin(), s.rows.end(), [&](int i) { return single[rows[i]]; });
             size_t last = 0;
-            for (const Row &r : rows) last += !single[r.index];
-            Clauses now = write(rows, width, last, full, text);
-            for (const Row &r : rows) single[r.index] = 1;
-            now.insert(now.end(), front.begin(), front.end());
-            front = std::move(now);
-            ++cliques;
+            for (int i : s.rows) {
+                last += !single[rows[i]];
+                single[rows[i]] = 1;
+            }
+            write(p, s, last, false, text, front);
         }
-        if (!cliques) return 0;
-        out += "x ";
-        word(out, cliques);
-        out += text;
-        out.back() = '\n';
-        to.rows.insert(to.rows.begin(), front.begin(), front.end());
-        return cliques;
+        if (sets.empty()) return 0;
+        finish(sets.size(), text, out);
+        p.rows.insert(p.rows.begin(), front.begin(), front.end());
+        return sets.size();
     }
 
   private:
-    struct Row {
-        int index;
-        IDs columns;
+    struct Set {
+        IDs rows; // indices of `rows`
+        size_t width;
+        size_t from = 0; // the set, counted from 1, that has `other` in place of the last row
+        int other = 0;
     };
-    const Problem &p;
     Budget &budget;
+    IDs label, cell; // cell: the sign of the literal of v that others exclude
+    IDs rows; // indices of rows of the problem
+    std::vector<std::map<int, int>> by_label; // of each of them: label -> literal
+    std::vector<Set> sets;
     std::unordered_map<Hash, size_t> pairs;
-    std::unordered_map<int, IDs> partners, in_rows;
 
     bool exactly_one(const Clause &row) {
-        budget.charge(row.size());
+        budget.charge(row.size() * row.size());
         for (size_t i = 0; i < row.size(); ++i)
             for (size_t j = 0; j < i; ++j)
-                if (row[i] != row[j] && !pairs.count(pair_key(row[i], row[j]))) return false;
+                if (!pairs.count(pair_key(row[i], row[j]))) return false;
         return true;
     }
 
-    bool apart(const Row &a, const Row &b) {
-        const auto &x = p.rows[a.index], &y = p.rows[b.index];
-        budget.charge(x.size() * y.size());
-        for (size_t i = 0; i < x.size(); ++i)
-            for (size_t j = 0; j < y.size(); ++j)
-                if (a.columns[i] == b.columns[j] && !pairs.count(pair_key(x[i], y[j]))) return false;
-        return true;
+    bool is_cell(int l) const { return l > 0 ? cell[var_of(l)] > 0 : cell[var_of(l)] < 0; }
+
+    size_t width(const IDs &of) const {
+        IDs all;
+        for (int r : of)
+            for (const auto &[l, lit] : by_label[r]) all.push_back(l);
+        std::sort(all.begin(), all.end());
+        return size_t(std::unique(all.begin(), all.end()) - all.begin());
     }
 
-    // Starts with `base`, whose literals are the columns. Next is always the row that leaves most others.
-    std::vector<Row> clique(int base) {
-        const auto &row = p.rows[base];
-        std::vector<Row> all{{base, {}}};
-        std::unordered_map<int, int> column;
-        for (size_t i = 0; i < row.size(); ++i) {
-            all[0].columns.push_back(int(i) + 1);
-            const auto it = partners.find(row[i]);
-            if (it == partners.end()) continue;
-            for (int l : it->second)
-                if (!column.emplace(l, int(i) + 1).second) column[l] = 0;
+    void read(const Problem &p) {
+        pairs.clear();
+        rows.clear();
+        by_label.clear();
+        sets.clear();
+        std::set<std::map<int, int>> known;
+        std::unordered_map<int, IDs> in_rows;
+        for (size_t i = 0; i < p.rows.size(); ++i) {
+            const auto &row = p.rows[i];
+            budget.charge(2 * row.size());
+            if (row.size() == 2 && var_of(row[0]) != var_of(row[1])) pairs.emplace(pair_key(-row[0], -row[1]), i);
+            if (row.size() > 64) continue;
+            std::map<int, int> of;
+            for (int l : row)
+                if (is_cell(l)) of.emplace(label[var_of(l)], l);
+            if (of.empty() || of.size() != row.size() || !known.insert(of).second) continue;
+            for (int l : row) in_rows[l].push_back(int(rows.size()));
+            rows.push_back(int(i));
+            by_label.push_back(std::move(of));
         }
-        IDs near;
-        for (const auto &[l, c] : column) {
-            const auto it = in_rows.find(l);
-            if (c && it != in_rows.end()) near.insert(near.end(), it->second.begin(), it->second.end());
+        const size_t n = rows.size();
+        if (n > 2000) return;
+        std::vector<std::vector<unsigned>> count(n, std::vector<unsigned>(n));
+        for (const auto &row : p.rows) {
+            if (row.size() != 2 || label[var_of(row[0])] != label[var_of(row[1])]) continue;
+            const auto a = in_rows.find(-row[0]), b = in_rows.find(-row[1]);
+            if (a == in_rows.end() || b == in_rows.end() || pairs.at(pair_key(-row[0], -row[1])) != size_t(&row - p.rows.data()))
+                continue;
+            for (int r : a->second)
+                for (int s : b->second)
+                    if (r != s) {
+                        ++count[r][s];
+                        ++count[s][r];
+                    }
         }
-        std::sort(near.begin(), near.end());
-        near.erase(std::unique(near.begin(), near.end()), near.end());
-        budget.charge(8 * near.size());
-        for (int r : near) {
-            Row now{r, {}};
-            for (int l : p.rows[r]) {
-                const auto it = column.find(l);
-                if (it == column.end() || !it->second) break;
-                now.columns.push_back(it->second);
-            }
-            if (r != base && !now.columns.empty() && now.columns.size() == p.rows[r].size()) all.push_back(std::move(now));
-        }
-        const size_t n = all.size();
-        if (n < row.size() || n > 2000) return {};
         std::vector<std::vector<char>> edge(n, std::vector<char>(n));
-        IDs left, degree(n);
-        for (size_t i = 1; i < n; ++i) {
-            left.push_back(int(i));
-            for (size_t j = 1; j < i; ++j)
-                if (apart(all[i], all[j])) {
-                    edge[i][j] = edge[j][i] = 1;
-                    ++degree[i];
-                    ++degree[j];
+        for (size_t r = 0; r < n; ++r)
+            for (size_t s = 0; s < r; ++s) {
+                if (!count[r][s]) continue;
+                size_t common = 0;
+                for (const auto &[l, lit] : by_label[r]) common += by_label[s].count(l);
+                budget.charge(4 * by_label[r].size());
+                edge[r][s] = edge[s][r] = common == count[r][s];
+            }
+        budget.charge(n * n + 2 * p.rows.size());
+        std::vector<char> placed(n);
+        for (size_t base = 0; base < n; ++base) {
+            if (placed[base] || by_label[base].size() < 2) continue;
+            Set s{{int(base)}, 0};
+            IDs left, degree(n);
+            for (size_t i = 0; i < n; ++i)
+                if (edge[base][i]) left.push_back(int(i));
+            for (int i : left)
+                for (int j : left) degree[i] += edge[i][j];
+            budget.charge(left.size() * left.size() + n);
+            while (!left.empty()) {
+                const int next = *std::max_element(left.begin(), left.end(), [&](int a, int b) { return degree[a] < degree[b]; });
+                s.rows.push_back(next);
+                IDs keep;
+                for (int i : left)
+                    if (edge[next][i])
+                        keep.push_back(i);
+                    else
+                        for (int j : left) degree[j] -= edge[i][j];
+                budget.charge(left.size() * (left.size() - keep.size() + 1));
+                left = std::move(keep);
+            }
+            s.width = width(s.rows);
+            if (s.rows.size() < s.width) continue;
+            if (s.rows.size() > s.width) {
+                sets = {s};
+                return;
+            }
+            for (int r : s.rows) placed[r] = 1;
+            sets.push_back(std::move(s));
+            for (size_t k = sets.size() - 1; k < sets.size(); ++k)
+                for (size_t r = 0; r < n; ++r) {
+                    if (placed[r]) continue;
+                    Set now = sets[k];
+                    size_t missing = 0;
+                    for (int m : now.rows)
+                        if (!edge[r][m]) {
+                            ++missing;
+                            now.other = m;
+                        }
+                    budget.charge(now.rows.size());
+                    if (missing != 1) continue;
+                    std::erase(now.rows, now.other);
+                    now.rows.push_back(int(r));
+                    if (width(now.rows) != now.width) continue;
+                    now.from = k + 1;
+                    placed[r] = 1;
+                    sets.push_back(std::move(now));
                 }
         }
-        std::vector<Row> found{all[0]};
-        while (!left.empty()) {
-            const int next = *std::max_element(left.begin(), left.end(), [&](int a, int b) { return degree[a] < degree[b]; });
-            found.push_back(all[next]);
-            IDs keep;
-            for (int i : left)
-                if (edge[next][i])
-                    keep.push_back(i);
-                else
-                    for (int j : left) degree[j] -= edge[i][j];
-            budget.charge(left.size() * (left.size() - keep.size() + 1));
-            left = std::move(keep);
-        }
-        return found;
     }
 
-    Clauses write(const std::vector<Row> &rows, size_t width, size_t last, bool full, std::string &out) {
-        for (size_t x : {width, last, size_t(full), rows.size()}) word(out, x);
-        for (const Row &r : rows) {
-            word(out, size_t(r.index));
-            for (int c : r.columns) word(out, size_t(c));
+    static void finish(size_t count, const std::string &text, std::string &out) {
+        out += "x ";
+        word(out, count);
+        out += text;
+        out.back() = '\n';
+    }
+
+    // The new rows go in front of those of earlier sets.
+    void write(const Problem &p, const Set &s, size_t last, bool full, std::string &out, Clauses &front) {
+        const size_t m = s.rows.size();
+        std::map<int, size_t> column;
+        for (int r : s.rows)
+            for (const auto &[l, lit] : by_label[r]) column.emplace(l, 0);
+        size_t next = 0;
+        for (auto &[l, c] : column) c = ++next;
+        for (size_t x : {s.width, last, size_t(full), m}) word(out, x);
+        std::vector<size_t> excl;
+        for (size_t k = 0; k < m; ++k) {
+            const auto &row = p.rows[rows[s.rows[k]]];
+            word(out, size_t(rows[s.rows[k]]));
+            for (int l : row) {
+                const int name = label[var_of(l)];
+                word(out, column[name]);
+                for (size_t e = k; e--;) {
+                    const auto it = by_label[s.rows[e]].find(name);
+                    if (it != by_label[s.rows[e]].end()) excl.push_back(pairs.at(pair_key(l, it->second)));
+                }
+            }
             word(out, 0);
         }
-        std::vector<size_t> excl;
-        for (size_t r = 0; r < rows.size(); ++r) {
-            const auto &row = p.rows[rows[r].index];
-            for (size_t i = 0; i < row.size(); ++i)
-                for (size_t s = r; s--;) {
-                    const auto &other = p.rows[rows[s].index];
-                    for (size_t j = 0; j < other.size(); ++j)
-                        if (rows[s].columns[j] == rows[r].columns[i]) excl.push_back(pairs.at(pair_key(row[i], other[j])));
-                }
-        }
-        budget.charge(4 * excl.size());
         word(out, excl.size());
         for (size_t x : excl) word(out, x);
-        if (width < rows.size()) return {Clause{}};
-        Clauses front;
-        for (size_t r = 0; r < last; ++r) {
-            const Row &now = rows[rows.size() - 1 - r];
-            const auto &row = p.rows[now.index];
-            for (size_t i = 0; i < row.size(); ++i)
-                for (size_t j = i + 1; j < row.size(); ++j)
-                    if (now.columns[i] != now.columns[j]) front.push_back({-row[i], -row[j]});
+        budget.charge(8 * excl.size());
+        Clauses now;
+        if (s.width < m)
+            now.emplace_back();
+        else {
+            for (size_t k = 0; k < last; ++k) {
+                const auto &row = p.rows[rows[s.rows[m - 1 - k]]];
+                for (size_t i = 0; i < row.size(); ++i)
+                    for (size_t j = i + 1; j < row.size(); ++j) now.push_back({-row[i], -row[j]});
+            }
+            if (full)
+                for (auto it = column.rbegin(); it != column.rend(); ++it) now.push_back(in_column(s, it->first));
         }
-        for (size_t c = full ? width : 0; c; --c) {
-            front.emplace_back();
-            for (size_t r = rows.size(); r--;)
-                for (size_t j = 0; j < rows[r].columns.size(); ++j)
-                    if (size_t(rows[r].columns[j]) == c) front.back().push_back(p.rows[rows[r].index][j]);
+        now.insert(now.end(), front.begin(), front.end());
+        front = std::move(now);
+    }
+
+    Clause in_column(const Set &s, int name) const {
+        Clause c;
+        for (size_t k = s.rows.size(); k--;) {
+            const auto it = by_label[s.rows[k]].find(name);
+            if (it != by_label[s.rows[k]].end()) c.push_back(it->second);
         }
-        return front;
+        return c;
+    }
+
+    // `front` has the columns of the sets, those of set i from at[i] on.
+    bool join(Problem &p, const Clauses &front, const std::vector<size_t> &at, size_t total, std::string &out) {
+        std::unordered_map<int, size_t> entry; // of the variable that goes away, from 1
+        std::unordered_map<int, int> image;
+        std::unordered_set<int> seen;
+        std::string text, gone;
+        const auto place = [&](size_t i, int name) {
+            size_t after = 0;
+            std::set<int> names;
+            for (int r : sets[i].rows)
+                for (const auto &[l, lit] : by_label[r]) names.insert(l);
+            for (int l : names) after += l > name;
+            return at[i] + after;
+        };
+        for (size_t i = 0; i < sets.size(); ++i) {
+            const Set &s = sets[i];
+            if (!s.from) continue;
+            for (const auto &[name, a] : by_label[s.rows.back()]) {
+                const auto it = by_label[s.other].find(name);
+                if (it == by_label[s.other].end() || seen.count(var_of(a)) || var_of(it->second) == var_of(a)) continue;
+                const int b = it->second;
+                const size_t ci = place(s.from - 1, name), cj = place(i, name);
+                std::vector<size_t> hints;
+                for (int l : front[ci])
+                    if (l != b) hints.push_back(total + pairs.at(pair_key(a, l)));
+                for (int l : front[cj])
+                    if (l != a) hints.push_back(total + pairs.at(pair_key(b, l)));
+                literal_form(text, a);
+                literal_form(text, b);
+                word(text, ci);
+                word(text, cj);
+                const auto via = entry.find(var_of(b));
+                word(text, via == entry.end() ? 0 : via->second);
+                word(text, hints.size());
+                for (size_t h : hints) word(text, h);
+                budget.charge(8 * hints.size() + 100);
+                int to = b;
+                if (via != entry.end()) to = b > 0 ? image.at(b) : -image.at(-b);
+                image[var_of(a)] = a > 0 ? to : -to;
+                word(gone, size_t(var_of(a)));
+                word(gone, entry.size());
+                entry.emplace(var_of(a), entry.size() + 1);
+                seen.insert(var_of(a));
+                seen.insert(var_of(b));
+            }
+        }
+        if (entry.empty()) {
+            p.rows.insert(p.rows.begin(), front.begin(), front.end());
+            return false;
+        }
+        out += "j ";
+        word(out, entry.size());
+        out += text;
+        out.back() = '\n';
+        out += "E " + gone + "0\n";
+        Clauses all;
+        for (const Clauses *from : {&front, &std::as_const(p.rows)})
+            for (const auto &row : *from) {
+                Clause c;
+                bool sat = false;
+                for (int l : row) {
+                    const auto it = image.find(var_of(l));
+                    if (it != image.end()) l = l > 0 ? it->second : -it->second;
+                    if (std::find(c.begin(), c.end(), -l) != c.end()) {
+                        sat = true;
+                        break;
+                    }
+                    if (std::find(c.begin(), c.end(), l) == c.end()) c.push_back(l);
+                }
+                budget.charge(4 * row.size());
+                if (!sat) all.push_back(std::move(c));
+            }
+        p.rows = std::move(all);
+        std::erase_if(p.vars, [&](int v) { return image.count(v); });
+        return true;
     }
 };
 
@@ -959,9 +1135,10 @@ std::optional<circuit::CountProof> prove_labels(const circuit::Formula &formula,
     std::string holes;
     size_t cliques = 0;
     try {
-        const Problem before = p;
-        cliques = Pigeonholes(before, budget).apply(p, getenv("FULL"), holes);
-        if (getenv("RANK0")) { Problem q = before; std::string t; Pigeonholes(before, budget).apply(q, false, t); rank = arrange({formula.n, q.rows}, budget); } else rank = arrange({formula.n, p.rows}, budget);
+        Pigeonholes pigeonholes(formula, budget);
+        pigeonholes.merge(p, holes);
+        cliques = pigeonholes.apply(p, holes);
+        rank = arrange({formula.n, p.rows}, budget);
     } catch (const circuit::OutOfBudget &) {
         detail = "work limit";
         return {};

@@ -27,6 +27,7 @@ struct Options {
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;
     uint64_t placement_max_domain = 200'000;
+    std::string prover; // of the count proof; empty: all in turn
 };
 
 // The total includes the input multiplier. Zero mass can still be feasible.

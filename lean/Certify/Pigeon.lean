@@ -1,4 +1,5 @@
 import Certify.Define
+import Certify.Batch
 
 /-! Rows, each with a true form, and columns, in which forms of different rows exclude each other. With as many
 columns as rows, each row and each column has exactly one; with fewer, there is no solution. -/
@@ -434,4 +435,197 @@ private def two : List Con := ints [[1, 2], [3, 4], [-1, -3], [-2, -4]]
   some ([1, 2], [] :: ints [[1], [2], [-1, -2]])
 
 end Pigeon
+
+/-- Two forms that are always the same. -/
+structure Twin where
+  a : Form
+  b : Form
+  /-- Constraint `i` has `b`, and `a` excludes its other forms; `j` has `a`, and `b` excludes its other forms. -/
+  i : Nat
+  j : Nat
+  /-- If not 0: add the equation of an earlier twin, counted from 1. -/
+  via : Nat
+  /-- The constraints that say so, for the forms of `i`, then for those of `j`. -/
+  hints : List Nat
+deriving Repr, DecidableEq
+
+namespace Twin
+
+/-- If `a` is true then so is `b`. -/
+def gives (R : Array Con) (a b : Form) : Con → List Nat → Option (List Nat)
+  | [], hs => some hs
+  | f :: c, hs =>
+    if f = b then gives R a b c hs
+    else match hs with
+      | [] => none
+      | h :: hs =>
+        match R[h]? with
+        | none => none
+        | some d => if d.all fun g => g = a.not || g = f.not then gives R a b c hs else none
+
+def step (R : Array Con) (E : Array Form) (t : Twin) : Option Form :=
+  match R[t.i]?, R[t.j]? with
+  | some c, some d =>
+    if c.contains t.b && d.contains t.a then
+      match gives R t.a t.b c t.hints with
+      | none => none
+      | some hs =>
+        match gives R t.b t.a d hs with
+        | none => none
+        | some _ =>
+          let g := (t.a.add t.b).not
+          if t.via = 0 then some g
+          else match E[t.via - 1]? with
+            | none => none
+            | some f => some (g.add f).not
+    else none
+  | _, _ => none
+
+def steps (R : Array Con) : List Twin → Array Form → Option (Array Form)
+  | [], E => some E
+  | t :: ts, E =>
+    match t.step R E with
+    | none => none
+    | some g => steps R ts (E.push g)
+
+def run (ts : List Twin) (V : List Nat) (R : List Con) : Option (List Nat × List Con) :=
+  let a := ofList R
+  match steps a ts #[] with
+  | none => none
+  | some E => some (V, E.data.map (fun g => [g]) ++ R)
+
+theorem gives_ok {R : List Con} {σ : Assign} (hR : evalAll R σ = true) {a b : Form} (ea : a.eval σ = true) :
+    ∀ {c : Con} {hs hs' : List Nat}, gives ⟨R⟩ a b c hs = some hs' → Con.eval c σ = true → b.eval σ = true
+  | f :: c, hs, hs', h, e => by
+    unfold gives at h
+    have e : (f.eval σ || Con.eval c σ) = true := e
+    split at h
+    · rename_i fb
+      cases ef : f.eval σ
+      · rw [ef] at e; exact gives_ok hR ea h e
+      · exact fb ▸ ef
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · rename_i d hd
+          split at h
+          · rename_i hall
+            obtain ⟨g, mg, eg⟩ := List.any_eq_true.mp (evalAll_iff.mp hR d (Define.array_mem hd))
+            have := List.all_eq_true.mp hall g mg
+            rw [Bool.or_eq_true] at this
+            cases this with
+            | inl q => rw [of_decide_eq_true q, Form.eval_not, ea] at eg; cases eg
+            | inr q =>
+              rw [of_decide_eq_true q, Form.eval_not] at eg
+              cases ef : f.eval σ
+              · rw [ef] at e; exact gives_ok hR ea h e
+              · rw [ef] at eg; cases eg
+          · cases h
+
+def Fine (R : List Con) (g : Form) : Prop :=
+  (∀ v ∈ g.vars, ∃ c ∈ R, ∃ f ∈ c, v ∈ f.vars) ∧ ∀ σ, evalAll R σ = true → g.eval σ = true
+
+theorem add_vars {f g : Form} {v : Nat} (h : v ∈ (f.add g).not.vars) : v ∈ f.vars ∨ v ∈ g.vars :=
+  (symDiff_mem [] _ _ h).resolve_left (List.not_mem_nil v)
+
+theorem step_ok {R : List Con} {E : Array Form} {t : Twin} {g : Form} (h : t.step ⟨R⟩ E = some g)
+    (hE : ∀ f ∈ E.data, Fine R f) : Fine R g := by
+  unfold step at h
+  split at h
+  · rename_i c d hc hd
+    have hc := Define.array_mem hc
+    have hd := Define.array_mem hd
+    split at h
+    · rename_i hm
+      rw [Bool.and_eq_true] at hm
+      have mb : t.b ∈ c := by simpa using hm.1
+      have ma : t.a ∈ d := by simpa using hm.2
+      split at h
+      · cases h
+      · rename_i h1
+        split at h
+        · cases h
+        · rename_i h2
+          have base : Fine R (t.a.add t.b).not := by
+            refine ⟨fun v hv => ?_, fun σ hR => ?_⟩
+            · cases add_vars hv with
+              | inl h => exact ⟨d, hd, _, ma, h⟩
+              | inr h => exact ⟨c, hc, _, mb, h⟩
+            · rw [Form.eval_not, Form.eval_add]
+              cases ea : t.a.eval σ
+              · cases eb : t.b.eval σ
+                · rfl
+                · rw [gives_ok hR eb h2 (evalAll_iff.mp hR d hd)] at ea; cases ea
+              · rw [gives_ok hR ea h1 (evalAll_iff.mp hR c hc)]; rfl
+          simp only at h
+          split at h
+          · cases h; exact base
+          · split at h
+            · cases h
+            · rename_i f hf
+              cases h
+              have ⟨vf, ef⟩ := hE f (by
+                rw [Array.getElem?_eq_data_get?] at hf
+                exact List.mem_iff_get?.mpr ⟨_, hf⟩)
+              refine ⟨fun v hv => (add_vars hv).elim (base.1 v) (vf v), fun σ hR => ?_⟩
+              rw [Form.eval_not, Form.eval_add, base.2 σ hR, ef σ hR]; rfl
+    · cases h
+  · cases h
+
+theorem steps_ok {R : List Con} : ∀ {ts : List Twin} {E E' : Array Form}, steps ⟨R⟩ ts E = some E' →
+    (∀ f ∈ E.data, Fine R f) → ∀ f ∈ E'.data, Fine R f
+  | [], E, E', h, hE => by cases h; exact hE
+  | t :: ts, E, E', h, hE => by
+    unfold steps at h
+    split at h
+    · cases h
+    · rename_i g hg
+      refine steps_ok h fun f m => ?_
+      rw [Array.push_data] at m
+      cases List.mem_append.mp m with
+      | inl m => exact hE f m
+      | inr m => exact List.mem_singleton.mp m ▸ step_ok hg hE
+
+theorem run_ok {ts : List Twin} {V V' : List Nat} {R R' : List Con} (h : run ts V R = some (V', R'))
+    (hf : Fresh V) (ho : Over V R) : Define.Keeps V R V' R' := by
+  unfold run at h
+  simp only [ofList_eq] at h
+  split at h
+  · cases h
+  · rename_i E hE
+    cases h
+    have all := steps_ok hE fun _ m => nomatch m
+    refine ⟨hf, fun d hd f mf v hv => ?_, fun σ => Define.count_agree V σ fun τ => ?_⟩
+    · cases List.mem_append.mp hd with
+      | inr hd => exact ho d hd f mf v hv
+      | inl hd =>
+        obtain ⟨g, mg, e⟩ := List.mem_map.mp hd
+        subst e
+        cases List.mem_singleton.mp mf
+        obtain ⟨c, hc, f, hf, h⟩ := (all _ mg).1 v hv
+        exact ho c hc f hf v h
+    · rw [evalAll_append]
+      cases e : evalAll R τ
+      · rw [Bool.and_false]
+      · rw [Bool.and_true]
+        exact (evalAll_iff.mpr fun d hd => by
+          obtain ⟨g, mg, e'⟩ := List.mem_map.mp hd
+          subst e'
+          show (g.eval τ || false) = true
+          rw [(all g mg).2 τ e]; rfl).symm
+
+private def ints (ls : List (List Int)) : List Con := ls.map (·.map fun l => ⟨[l.natAbs], l < 0⟩)
+private def three : List Con := ints [[1, 2], [3, 2], [4, 2], [-1, -2], [-3, -2], [-4, -2]]
+private def lit (v : Nat) : Form := ⟨[v], false⟩
+
+#guard run [⟨lit 3, lit 1, 0, 1, 0, [4, 3]⟩, ⟨lit 4, lit 3, 1, 2, 1, [5, 4]⟩] [1, 2, 3, 4] three =
+  some ([1, 2, 3, 4], [⟨[1, 3], true⟩] :: [⟨[1, 4], true⟩] :: three)
+#guard run [⟨lit 3, lit 1, 0, 1, 0, [4]⟩] [1, 2, 3, 4] three = none
+#guard run [⟨lit 3, lit 1, 0, 1, 1, [4, 3]⟩] [1, 2, 3, 4] three = none
+#guard run [⟨lit 3, lit 1, 1, 1, 0, [4]⟩] [1, 2, 3, 4] three = none
+#guard run [⟨lit 3, lit 2, 0, 1, 0, [4, 3]⟩] [1, 2, 3, 4] three = none
+#guard run [⟨lit 3, lit 1, 0, 1, 0, [3, 4]⟩] [1, 2, 3, 4] three = none
+
+end Twin
 end Certify

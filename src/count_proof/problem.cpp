@@ -19,7 +19,8 @@ std::vector<int> &scratch(const Problem &p) {
 }
 // Also when the budget runs out.
 struct Reset {
-    std::vector<int> &table, &used;
+    std::vector<int> &table;
+    const std::vector<int> &used;
     ~Reset() { for (int v : used) table[v] = 0; }
 };
 } // namespace
@@ -36,61 +37,85 @@ void literal_form(std::string &out, int lit) {
 }
 
 bool propagate(Problem &p, std::string &out, Budget &budget) {
-    auto &value = scratch(p); // variable -> its true literal
-    std::vector<int> set;
-    const Reset reset{value, set};
-    for (;;) {
-        for (int v : set) value[v] = 0;
-        set.clear();
-        std::vector<char> used(p.rows.size());
-        std::string line;
-        for (size_t i = 0; i < p.rows.size(); ++i) {
-            const Clause &c = p.rows[i];
-            if (c.empty())
-                return false;
-            if (c.size() == 1 && !value[var_of(c[0])]) {
-                value[var_of(c[0])] = c[0];
-                set.push_back(var_of(c[0]));
-                used[i] = 1;
-                word(line, var_of(c[0]));
-                word(line, i);
-            }
-        }
-        budget.charge(p.rows.size() + p.vars.size());
-        if (set.empty())
-            return true;
-        out += "E " + line + "0\n";
-        std::erase_if(p.vars, [&](int v) { return value[v] != 0; });
-        std::vector<Clause> rows;
-        bool empty = false;
-        for (size_t i = 0; i < p.rows.size(); ++i) {
-            if (used[i])
-                continue;
-            budget.charge(p.rows[i].size());
-            Clause c;
-            bool sat = false;
-            // The checker normalizes every constraint, not only the changed ones.
-            for (int l : p.rows[i]) {
-                if (const int known = value[var_of(l)]) {
-                    if (known == l) {
-                        sat = true;
-                        break;
-                    }
-                } else if (std::find(c.begin(), c.end(), -l) != c.end()) {
-                    sat = true;
-                    break;
-                } else if (std::find(c.begin(), c.end(), l) == c.end())
-                    c.push_back(l);
-            }
-            if (sat)
-                continue;
-            empty |= c.empty();
-            rows.push_back(std::move(c));
-        }
-        p.rows = std::move(rows);
-        if (empty)
+    budget.charge(p.rows.size() + p.vars.size());
+    bool unit = false;
+    size_t total = 0;
+    for (const Clause &c : p.rows) {
+        if (c.empty())
             return false;
+        unit |= c.size() == 1;
+        total += c.size();
     }
+    if (!unit)
+        return true;
+    budget.charge(2 * total);
+    out += "U\n";
+
+    const std::vector<int> vars = p.vars;
+    auto &place = scratch(p); // variable -> 1 + its index in vars
+    const Reset reset{place, vars};
+    for (size_t k = 0; k < vars.size(); ++k)
+        place[vars[k]] = int(k) + 1;
+    auto index = [&](int l) { return size_t(place[var_of(l)] - 1); };
+    auto code = [&](int l) { return 2 * index(l) + (l < 0); };
+
+    // The checker normalizes every constraint, not only the changed ones.
+    std::vector<Clause> rows(p.rows.size());
+    std::vector<char> gone(rows.size());
+    std::vector<size_t> last(2 * vars.size()); // literal -> 1 + the last row with it
+    std::vector<size_t> begin(2 * vars.size() + 1);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        for (int l : p.rows[i]) {
+            const size_t k = code(l);
+            if (last[k] == i + 1)
+                continue;
+            last[k] = i + 1;
+            gone[i] |= last[k ^ 1] == i + 1;
+            rows[i].push_back(l);
+            ++begin[k];
+        }
+    }
+    std::partial_sum(begin.begin(), begin.end(), begin.begin());
+    std::vector<size_t> where(begin.back());
+    std::vector<size_t> left(rows.size()); // literals that are not in the done part of the trail
+    std::vector<int> value(vars.size()), trail;
+    auto assign = [&](int l) {
+        int &v = value[index(l)];
+        if (!v)
+            trail.push_back(v = l);
+    };
+    for (size_t i = 0; i < rows.size(); ++i) {
+        left[i] = rows[i].size();
+        for (int l : rows[i])
+            where[--begin[code(l)]] = i;
+        if (left[i] == 1)
+            assign(rows[i][0]);
+    }
+    for (size_t t = 0; t < trail.size(); ++t) {
+        const size_t yes = code(trail[t]), no = yes ^ 1;
+        for (size_t j = begin[yes]; j < begin[yes + 1]; ++j)
+            gone[where[j]] = 1;
+        for (size_t j = begin[no]; j < begin[no + 1]; ++j) {
+            const size_t i = where[j];
+            if (gone[i])
+                continue;
+            if (--left[i] == 0)
+                return false;
+            if (left[i] == 1)
+                for (int l : rows[i])
+                    assign(l); // at most one has no value yet
+        }
+    }
+
+    std::erase_if(p.vars, [&](int v) { return value[index(v)] != 0; });
+    p.rows.clear();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (gone[i])
+            continue;
+        std::erase_if(rows[i], [&](int l) { return value[index(l)] != 0; });
+        p.rows.push_back(std::move(rows[i]));
+    }
+    return true;
 }
 
 std::pair<Problem, Problem> split(const Problem &p, int lit, std::string &out) {

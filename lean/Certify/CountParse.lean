@@ -253,6 +253,15 @@ partial def readBulk (b : ByteArray) (i : Nat) (acc : Array Bulk.Step := #[]) : 
   | .ok (none, i) => .ok (acc.toList, i)
   | .ok (some s, i) => readBulk b i (acc.push s)
 
+def readTwin : Reader Twin := fun b i => do
+  let (f, i) ← readForm b i
+  let (g, i) ← readForm b i
+  let (j, i) ← readNat b i
+  let (k, i) ← readNat b i
+  let (via, i) ← readNat b i
+  let (hints, i) ← readCounted b i
+  return ({ a := f, b := g, i := j, j := k, via, hints }, i)
+
 /-- One rule of the tree, `done` in place of its subtrees. -/
 def readRule : Reader Tree := fun b i => do
   let (c, j) ← readLetter b i
@@ -292,6 +301,10 @@ def readRule : Reader Tree := fun b i => do
   else if c = 'y'.toUInt8 then
     let (order, j) ← readList b j
     return (.sweep { order }, j)
+  else if c = 'i'.toUInt8 then
+    let (n, j) ← readNat b j
+    let (blocks, j) ← readMany (fun b i => readList b i) b j n
+    return (.blocks { blocks }, j)
   else if c = 'v'.toUInt8 then
     let (inner, j) ← readList b j
     let (steps, j) ← readBulk b j
@@ -334,6 +347,10 @@ def readRule : Reader Tree := fun b i => do
     let (is, j) ← readCounted b j
     return (.step (.orOf x k is) .done, j)
   else if c = 'U'.toUInt8 then return (.step .units .done, j)
+  else if c = 'j'.toUInt8 then
+    let (n, j) ← readNat b j
+    let (ts, j) ← readMany readTwin b j n
+    return (.step (.twins ts) .done, j)
   else if c = 'x'.toUInt8 then
     let (n, j) ← readNat b j
     let (ps, j) ← readMany readPigeon b j n
@@ -341,7 +358,7 @@ def readRule : Reader Tree := fun b i => do
   else unexpected b i "a rule of the tree"
 
 def arity : Tree → Nat
-  | .done | .zero | .refute .. | .use .. | .tables .. | .sweep .. | .bulk .. => 0
+  | .done | .zero | .refute .. | .use .. | .tables .. | .sweep .. | .blocks .. | .bulk .. => 0
   | .elim .. | .elims .. | .step .. | .orbit .. | .weaken .. => 1
   | .binom o _ => o.forms.length + 1
   | _ => 2
@@ -407,7 +424,7 @@ def parseCountProof (s : String) : Parse CountProof := do
   return { rewrite, lemmas, tree }
 
 namespace CountParse
-deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Sweep, Bulk, Rule, Case, Orbit, Binom, Tree, Stated
+deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Sweep, Blocks, Bulk, Rule, Case, Orbit, Binom, Tree, Stated
 
 private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) : Bool :=
   match parseCountProof s with
@@ -461,6 +478,9 @@ private def bad (s msg : String) : Bool :=
   (.step (.unused [3, 2]) (.step (.define 5 [0] [[⟨[2], false⟩]]) (.step (.replace [0, 3] [] []) (.step (.orOf 7 1 [0, 2]) (.sweep ⟨[4, 1]⟩)))))
 #guard ok "count 1 k 0 x 1 2 1 0 2 0 1 2 0 5 2 0 1 7 t" ⟨[], [], []⟩ (.step (.pigeons [⟨2, 1, false, [(0, [1, 2]), (5, [2])], [7]⟩]) .done)
 #guard ok "count 1 k 0 U U t" ⟨[], [], []⟩ (.step .units (.step .units .done))
+#guard ok "count 1 k 0 i 2 1 2 0 3 0" ⟨[], [], []⟩ (.blocks ⟨[[1, 2], [3]]⟩)
+
+#guard ok "count 1 k 0 j 1 0 3 0 1 1 0 4 5 2 2 7 8 t" ⟨[], [], []⟩ (.step (.twins [⟨⟨[3], false⟩, ⟨[1], true⟩, 4, 5, 2, [7, 8]⟩]) .done)
 #guard bad "count 1\nk 0\nc 0 - 1 0" "line 3: a literal expected, not -"
 #guard bad "count 1\nk 0\nl 1 0 t" "line 3: a rule of the tree expected, not the end"
 end CountParse

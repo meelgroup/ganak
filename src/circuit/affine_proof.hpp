@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Count proofs for systems of parity equations: the interface of affine_proof.cpp, one of the provers that
+// `ganak --certify` tries without --compile. Also has CountProof, which all of these provers return.
 #pragma once
 #include "formula.hpp"
 

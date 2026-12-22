@@ -1,6 +1,8 @@
+/-
+Finds out why `checkReverse` rejected a circuit, for the error message.
+Only messages: nothing here is proven or has to be trusted.
+-/
 import Certify.Reverse
-
-/-! Why `checkReverse` rejected a circuit. Only messages, nothing here is proven or trusted. -/
 
 namespace Certify
 

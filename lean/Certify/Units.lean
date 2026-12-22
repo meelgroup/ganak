@@ -1,7 +1,9 @@
+/-
+Rule `U` of count proofs: puts in the values of all units, until there is none left.
+The search may miss some; what it finds follows from the constraints.
+-/
 import Certify.Batch
 import Certify.Define
-
-/-! All units at once, to the fixpoint. The search may miss some; what it finds follows from the constraints. -/
 
 namespace Certify
 namespace Units

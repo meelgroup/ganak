@@ -1,3 +1,7 @@
+/-
+Reads the CNF, the circuit (binary or the text of `bdnnf dump`) and its proof (binary or text).
+Only the CNF reader has to be trusted: a circuit or proof that is read wrongly can only be rejected.
+-/
 import Certify.Basic
 import Certify.Forward
 

@@ -1,7 +1,9 @@
+/-
+Rules `o` and `h` of count proofs: cases that are images of each other under a symmetry
+have the same count, so only one of them is counted.
+-/
 import Certify.Con
 import Certify.Marks
-
-/-! Counting by symmetry: cases that are images of each other have the same count. -/
 
 namespace Certify
 

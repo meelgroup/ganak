@@ -1,3 +1,5 @@
+// Reads a text file line by line, gzipped or not.
+// Used for the CNFs that `bdnnf` and --certify read.
 #pragma once
 
 #include <string>

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+// Changes to a problem of clauses together with their proof lines: setting literals, splitting into parts, and lemmas
+// that are used again with renamed variables. Shared by the provers.
+
 #include "problem.hpp"
 
 #include <algorithm>

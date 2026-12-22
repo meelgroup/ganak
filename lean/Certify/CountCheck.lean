@@ -1,6 +1,8 @@
+/-
+The whole check of a count proof, which needs no circuit: `ganak --certify` without `--compile`.
+The main theorem `checkCount_sound`: if `checkCount` gives a number, it is the count of the CNF.
+-/
 import Certify.Tree
-
-/-! A CNF and a counting proof give the count. -/
 
 namespace Certify
 

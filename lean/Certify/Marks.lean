@@ -1,3 +1,7 @@
+/-
+Fast data structures for the checker: arrays made from long lists without using up the stack,
+and sets of numbers that can be emptied in constant time.
+-/
 import Certify.Basic
 
 namespace Certify

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Count proofs of random parity systems: read back by a simple checker, and
-// the count compared with enumeration.
+// Unit test of circuit/affine_proof.cpp: count proofs of random parity systems, read back by a simple checker,
+// and the count compared with enumeration.
+
 #include "src/circuit/affine_proof.hpp"
 #include "src/circuit/methods.hpp"
 

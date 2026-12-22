@@ -1,3 +1,7 @@
+/-
+The direction "CNF implies circuit": the steps of the proof from `ganak --compile --certify`, which
+refute "the CNF is true, the circuit is false". Format: spec-proof.md.
+-/
 import Certify.Reverse
 import Certify.Rup
 

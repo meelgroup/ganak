@@ -20,7 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
-// What the bdnnf commands share: argument errors, numbers, output files.
+// What all `bdnnf` commands share: errors for wrong arguments, reading numbers from the
+// command line, --verb, and output files that say what was written.
 #pragma once
 
 #include <algorithm>

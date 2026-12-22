@@ -20,6 +20,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
+// Lets CryptoMiniSat write its proof to a temporary file, and reads that back as steps with our own numbering,
+// for CNFs that have no solution.
+
 #include "sat_proof.hpp"
 
 #include <cryptominisat5/cryptominisat.h>

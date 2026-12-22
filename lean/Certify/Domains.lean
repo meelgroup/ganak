@@ -1,8 +1,9 @@
+/-
+Rule `D` of count proofs: a search over domains, groups of variables of which exactly one is true, with pairs of
+variables that exclude each other. The checker does the search itself, on bit masks.
+-/
 import Certify.Bulk
 import Certify.Blocks
-
-/-! Counting by a search over domains: groups of variables of which exactly one is true, and pairs of
-variables that exclude each other. The checker does the search itself, on bit masks. -/
 
 namespace Certify
 

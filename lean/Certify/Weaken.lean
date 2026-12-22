@@ -1,6 +1,8 @@
+/-
+Rule `n` of count proofs: a problem has no solution
+if some of its constraints have none.
+-/
 import Certify.Symmetry
-
-/-! A problem has no solution if some of its constraints have none. -/
 
 namespace Certify
 

@@ -1,8 +1,9 @@
+/-
+Rule `v` of count proofs: tries all values of the inputs of a circuit, `2 ^ inner.length` of them at a time:
+bit `j` of a number is the value in case `j`. The other variables are defined by gates.
+-/
 import Certify.Symmetry
 import Certify.Define
-
-/-! Counts by trying all values of some input variables, `2 ^ inner.length` of them at a time: bit `j` of a
-number is the value in case `j`. The other variables are defined by gates. -/
 
 namespace Certify
 namespace Bulk

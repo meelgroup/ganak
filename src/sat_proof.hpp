@@ -20,6 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
+// The proof for CNFs without a solution, taken over from CryptoMiniSat:
+// the interface of sat_proof.cpp, used by --certify with and without --compile.
 #pragma once
 
 #include <cstdint>

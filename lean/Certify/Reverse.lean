@@ -1,3 +1,7 @@
+/-
+The direction "circuit implies CNF": `checkReverse` checks the structure of the circuit and that each of its
+models satisfies the CNF. Without a proof this gives a lower bound of the count.
+-/
 import Certify.Descend
 
 namespace Certify

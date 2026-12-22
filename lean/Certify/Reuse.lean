@@ -1,8 +1,10 @@
+/-
+Rule `c` of count proofs: the count is that of a lemma,
+whose variables are renamed or flipped.
+-/
 import Certify.Cases
 import Certify.Circuit
 import Certify.Rewrite
-
-/-! Reuse of a count: a lemma, applied with its variables renamed or flipped. -/
 
 namespace Certify
 

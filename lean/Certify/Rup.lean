@@ -1,3 +1,7 @@
+/-
+Unit propagation over the hints of a proof step, and the proof that a clause for which
+this ends in a conflict really follows.
+-/
 import Certify.Marks
 
 namespace Certify

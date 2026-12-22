@@ -20,8 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
-// The cache as --certify uses it: entries whose lemma does not apply are passed over, a
-// comp can have several, and each keeps its circuit node through eviction and removal.
+// Unit test of the component cache as --certify uses it: entries whose lemma does not apply are passed over,
+// a comp can have several, and each keeps its circuit node through eviction and removal.
 
 #include <algorithm>
 #include <iostream>

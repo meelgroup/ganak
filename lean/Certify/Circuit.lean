@@ -1,3 +1,7 @@
+/-
+The circuit (d-DNNF): what its nodes mean, the check that ANDs share no variable and that the arcs of an OR
+exclude each other, and the proof that its models can then be counted node by node.
+-/
 import Certify.Count
 import Certify.Marks
 

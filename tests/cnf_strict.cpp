@@ -20,7 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
-// What read_cnf() makes of `c p show` lines, right and wrong ones.
+// Unit test of cnf_strict.hpp:
+// what read_cnf() makes of `c p show` lines, right and wrong ones.
 
 #include <cstdio>
 #include <fstream>

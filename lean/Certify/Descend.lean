@@ -1,3 +1,7 @@
+/-
+A fast check that a circuit implies all clauses of the CNF: walks down from the root with the clauses
+that are still open, instead of going through the whole circuit for each clause.
+-/
 import Certify.Circuit
 
 namespace Certify

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// The checker's view of a problem that has only clauses, and the lines of
-// spec-count-proof.md that change it. Rows are named by their index, so every
-// function here has to keep the order that the checker has.
+// The checker's view of a problem that has only clauses, and the proof lines that change it (spec-count-proof.md).
+// Shared by the provers. Rows are named by their index, so every function here has to keep the order
+// that the checker has.
 #pragma once
 #include "../circuit/formula.hpp"
 

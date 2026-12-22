@@ -20,6 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
+// Reads a CNF exactly as it is in the file, all clauses in order, and refuses anything unclear. For --certify and
+// `bdnnf to-scpog`, where proofs name the clauses by their place in the file.
 #pragma once
 
 #include <algorithm>

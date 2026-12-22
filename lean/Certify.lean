@@ -1,3 +1,7 @@
+/-
+The library of the proof checker `certify`: importing this file gives all of it.
+Start reading at Check.lean (circuit and proof) and CountCheck.lean (count proof without a circuit).
+-/
 import Certify.Batch
 import Certify.Blocks
 import Certify.Bulk

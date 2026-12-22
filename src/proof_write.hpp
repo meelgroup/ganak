@@ -20,6 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
+// Writes the binary proof of `ganak --compile --certify`, step by step.
+// The format is in spec-proof.md, lean/Certify/Parse.lean reads it.
 #pragma once
 
 #include <cstdint>

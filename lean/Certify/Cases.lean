@@ -1,7 +1,9 @@
+/-
+Rule `z` of count proofs: the constraints have no solution,
+shown by clauses that follow from each other by unit propagation, down to the empty one.
+-/
 import Certify.Parity
 import Certify.Forward
-
-/-! Cases given as cubes. The cases are complete if the constraints and the negated cubes are refuted. -/
 
 namespace Certify
 

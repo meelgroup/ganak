@@ -1,3 +1,7 @@
+/-
+The main part of a count proof: a tree of rules, where each gives a count from the counts of smaller problems.
+Calls the rules in the other files, and proves the tree right from their theorems.
+-/
 import Certify.Reuse
 import Certify.Batch
 import Certify.Tables
@@ -12,8 +16,6 @@ import Certify.Color
 import Certify.Extend
 import Certify.Pigeon
 import Certify.Units
-
-/-! The tree of rules of a count proof, with lemmas. -/
 
 namespace Certify
 

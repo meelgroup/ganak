@@ -20,7 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
-
+// Logs the search for `ganak --compile --certify`: why each learnt clause and each circuit node is right,
+// as proof steps with hints. The interface of lrat_log.cpp, used by counter.cpp and compiler.cpp.
 #pragma once
 
 #include <cstdint>

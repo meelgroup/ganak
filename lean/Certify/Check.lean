@@ -1,3 +1,7 @@
+/-
+The whole check of a circuit and its proof, from Reverse.lean and Forward.lean. The main theorem
+`check_sound`: if `check` gives a number, it is the count of the CNF.
+-/
 import Certify.Forward
 
 namespace Certify

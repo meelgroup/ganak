@@ -20,6 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
+// Reads the binary proof of `ganak --compile --certify`, for `bdnnf dump-proof` and `bdnnf to-scpog`.
+// Only converts: the checking is done by lean/.
 #pragma once
 
 #include <array>

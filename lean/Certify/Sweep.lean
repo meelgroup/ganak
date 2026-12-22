@@ -1,7 +1,8 @@
+/-
+Rule `y` of count proofs: sets the variables in a fixed order. After each one, the ways to set the variables
+so far that satisfy the same open constraints are merged into one state with their number.
+-/
 import Certify.Con
-
-/-! Counting by a sweep: the variables are set in a fixed order. After each one, the ways to set
-the variables so far that satisfy the same open constraints are merged into one state with their number. -/
 
 namespace Certify
 

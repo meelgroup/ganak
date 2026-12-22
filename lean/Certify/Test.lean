@@ -1,8 +1,10 @@
+/-
+Unit tests of the checker: small CNFs, circuits and proofs, right and wrong ones.
+They run during `lake build`, which fails if one of them does.
+-/
 import Certify.CountCheck
 import Certify.Check
 import Certify.Parse
-
-/-! Unit tests, run by `lake build`. -/
 
 namespace Certify.Test
 

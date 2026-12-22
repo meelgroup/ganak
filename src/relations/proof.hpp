@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
+// Count proofs for label systems, rows that choose labels with conflicts between equal labels: the interface
+// of proof.cpp, one of the provers that `ganak --certify` tries without --compile.
 #pragma once
 #include "../circuit/affine_proof.hpp"
 
 namespace GanakInt::relations {
 
-// Counts label systems (rows that choose labels, conflicts between equal labels)
-// by branching on how many of a row's interchangeable labels it has, and proves it.
+// The clauses are those of the file, in order.
 std::optional<circuit::CountProof> prove_relations(const circuit::Formula &formula, circuit::Budget &budget,
                                                    std::string &detail);
 

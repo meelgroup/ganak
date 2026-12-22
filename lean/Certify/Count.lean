@@ -1,3 +1,7 @@
+/-
+General facts about counting models: when counts can be multiplied or added, and that the order
+of the variables does not matter. Used for circuits and for count proofs.
+-/
 import Certify.Basic
 
 namespace Certify

@@ -1,9 +1,10 @@
+/-
+Rule `K` of count proofs: colorings of a graph, vertex by vertex. A state is the colors of the vertices that still
+have uncolored neighbors. States that differ only by swapped colors have the same count.
+-/
 import Certify.Domains
 import Certify.Sweep
 import Certify.Symmetry
-
-/-! Counting the colorings of a graph, vertex by vertex. A state is the colors of the vertices that still
-have uncolored neighbors. States that differ only by swapped colors have the same count. -/
 
 namespace Certify
 

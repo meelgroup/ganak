@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Proof lines name constraints by their position, so every change of `rows` has to
-// keep the order that the rules in lean/Certify give.
+// Writes count proofs for circuits: removes unused gates, eliminates equations, splits into parts, and sweeps over them
+// (rule `y`). Proof lines name constraints by their position, so every change of `rows` has to keep the order
+// that the rules in lean/Certify give.
+
 #include "../control/count.hpp"
 #include "../count_proof/problem.hpp"
 #include "circuit_proof.hpp"

@@ -20,6 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
+// Turns what the counter knows during the search (conflicts, reasons, closed branches, cache entries) into
+// proof steps with all their hints, so that the checker never has to search. Format: spec-proof.md.
 
 #include "lrat_log.hpp"
 

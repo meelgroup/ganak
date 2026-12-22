@@ -1,7 +1,9 @@
+/-
+Rules `g`, `u` and `w` of count proofs: remove variables that the others determine, or replace a few
+constraints by equivalent ones. Checked by a truth table, or directly for a wide OR or AND.
+-/
 import Certify.Marks
 import Certify.Parity
-
-/-! Rules that remove or replace constraints on a few variables, checked by a truth table. -/
 
 namespace Certify
 namespace Define

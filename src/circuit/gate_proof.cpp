@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Proof line `g` for unused definitions, checked by removeVars in lean/Certify/Define.lean.
+// Finds variables that the others determine and that nothing else uses, removes them, and writes the
+// proof line (rule `g`, checked by removeVars in lean/Certify/Define.lean).
+
 #include "gate_proof.hpp"
 
 #include <bit>

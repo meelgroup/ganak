@@ -1,7 +1,8 @@
+/-
+What all methods that count without a circuit share. A constraint is a disjunction of parity
+forms, so clauses and parity equations are both constraints.
+-/
 import Certify.Count
-
-/-! What all methods that count without a circuit share. A constraint is a disjunction of parity
-forms, so clauses and parity equations are both constraints. -/
 
 namespace Certify
 

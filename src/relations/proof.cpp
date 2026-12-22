@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+// Counts label systems by branching on how many of a row's interchangeable labels it has,
+// and writes the count proof (mostly rule `h`, lean/Certify/Symmetry.lean).
+
 #include "proof.hpp"
 #include "../count_proof/problem.hpp"
 

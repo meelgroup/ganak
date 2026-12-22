@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+// Finds the one-hot domains, or the graph if it is a coloring, and writes the count proof (rules `D` and `K`). The proof
+// only names the domains: lean/Certify/Domains.lean and Color.lean do the search again. Declines all other CNFs.
+
 #include "domains_proof.hpp"
 
 #include "../count_proof/problem.hpp"

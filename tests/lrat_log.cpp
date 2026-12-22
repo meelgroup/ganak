@@ -20,7 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
-// The exact proof text that LratLog writes for small, hand-made search states.
+// Unit test of lrat_log.cpp:
+// the exact proof steps that it writes for small, hand-made search states.
 
 #include <cstdio>
 #include <fstream>

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Proof line `v`, checked by lean/Certify/Forward2.lean.
+// Counts a circuit by trying all values of its inputs, many at a time, as forward.cpp does, and writes
+// the count proof (rule `v`, checked by lean/Certify/Bulk.lean).
+
 #include "forward_proof.hpp"
 #include "../count_proof/problem.hpp"
 #include "binary_clauses.hpp"

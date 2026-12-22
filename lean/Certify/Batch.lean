@@ -1,7 +1,9 @@
+/-
+Rule `E` of count proofs: many eliminations with parity equations in one pass over the constraints.
+Each variable that an equation determines is replaced everywhere.
+-/
 import Certify.Parity
 import Certify.Marks
-
-/-! Many eliminations in one pass over the constraints. -/
 
 namespace Certify
 

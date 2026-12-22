@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
+// Count proofs for labeled exact covers, such as Latin squares: the interface of placement_proof.cpp,
+// one of the provers that `ganak --certify` tries without --compile.
 #pragma once
 #include "circuit/affine_proof.hpp"
 
 namespace GanakInt::placement {
 
-// Counts a labeled exact cover (placement_count.hpp) and proves it by
-// branching on variables, with one lemma per residual problem that recurs, up
-// to renaming. Declines what placement::decode() declines and proofs of more
-// than about 1 GB.
+// The clauses are those of the file, in order.
 std::optional<circuit::CountProof> prove_placement(const circuit::Formula &formula, circuit::Budget &budget,
                                                    std::string &detail);
 

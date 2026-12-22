@@ -1,8 +1,10 @@
+/-
+The checks of Check.lean and CountCheck.lean in small pieces, so that the program can show how far it is and
+say which step is wrong. Theorems say that the pieces give the same answer.
+-/
 import Certify.Check
 import Certify.CountCheck
 import Certify.WhyNot
-
-/-! The checks in pieces, to show how far they are. The theorems say that the pieces give the same answer. -/
 
 namespace Certify
 

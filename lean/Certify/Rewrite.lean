@@ -1,7 +1,9 @@
+/-
+The first part of a count proof (lines `a`, `k`, `d`): replaces the clauses of the CNF by other
+constraints, for example parity equations, and checks that they are equivalent.
+-/
 import Certify.Con
 import Certify.Marks
-
-/-! Constraints that are equivalent to a CNF: the first part of a count proof. -/
 
 namespace Certify
 namespace Rewrite

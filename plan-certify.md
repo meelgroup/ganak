@@ -4,9 +4,9 @@ Goal: next to the circuit, Ganak writes a proof that the circuit is equivalent t
 the input CNF. A small independent checker reads CNF + circuit + proof and prints
 the (weighted) count. Ganak itself is then not trusted.
 
-Scope for now: Arjun off, unprojected, and always a circuit. Order: the regular Ganak
-search, then the direct counters, then projection, then counts without a circuit, then a
-separate proof for Arjun.
+Scope: Arjun off (a proof for it is a different project) and unweighted. Order: the regular
+Ganak search, then the direct counters, then projection, then counts without a circuit, then
+projected ones.
 
 Papers: CPOG (SAT'23), SCPOG (SAT'25, projected). Code: `../cpog`.
 
@@ -423,12 +423,11 @@ Off by default; normal counting must not get slower.
        interchangeable labels, which the search does not use.
      - `[todo]` the same with values in binary, and states that differ only by swapped labels counted once:
        `2023_137`, `2023_173`, `2024_112`, `2024_115`, `2024_117`.
-   - `[todo]` **9e. Projected**: hidden variables.
-   - `[wip]` **9f. Checker speed**: a sweep goes over all open constraints for every variable; an
+   - `[wip]` **9e. Checker speed**: a sweep goes over all open constraints for every variable; an
      elimination over every constraint, normalizing it. Recursion depth on the stack.
    - Not covered so far: orbit joins in `--labelwork` that divide by the size of a symmetry group.
-10. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
-    proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
+10. `[todo]` **Projected model counting**, for the counts without a circuit (step 9): hidden variables.
+    With a circuit it is done (step 8).
 11. `[todo]` **Blocked clauses (BCE)**, last: good to have, less important than 9 and 10. The search
     drops a clause K when flipping one projected-out literal l of K repairs any model. Off with
     `--compile`, since the circuit's witness can then violate K. Idea, not proven: `CNF ⇒ C'` does
@@ -452,7 +451,8 @@ Off by default; normal counting must not get slower.
 - A cache hit whose lemma does not apply is a cache miss, in the first version.
 - The checker is in Lean 4 only, no C++ one as long as Lean is fast enough. CPOG is not forked.
 - Circuit first. A certified count without a circuit is fine, but later (step 9).
-- Direct counters, projection, counts without a circuit, and only then Arjun.
+- Direct counters, projection, counts without a circuit, then projected ones. A proof for Arjun is a
+  different project, not part of this plan.
 - `--buddy` is left out: off by default.
 
 ## Follow-ups
@@ -466,4 +466,3 @@ Off by default; normal counting must not get slower.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
 - `[todo]` Lemmas of evicted cache entries stay in memory.
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.
-- `[todo]` `c p optshow`, once Arjun's proof is done (step 10).

@@ -227,6 +227,38 @@ void dominoes() {
           "partial count or wrong budget debit");
 }
 
+// A signed permutation matrix with 4,950 conditional constraints.
+// For a bijection f modulo 11 require f(i+j) = f(i)+f(j) whenever i
+// and j are distinct and nonzero. Taking j=1 and i=2,...,10 forces
+// f(2),...,f(10),f(0) into an arithmetic progression with nonzero
+// step f(1). The missing value f(2)-f(1) must equal f(1). Thus f(i)
+// is i*f(1), and every nonzero multiplier works.
+void conditional_permutations() {
+    constexpr int n = 11;
+    auto x = [](int i, int a) {
+        int v = 1 + (i % n) * n + a % n;
+        return v % 3 ? v : -v;
+    };
+    fd::Clauses cs;
+    for (int i = 0; i < n; ++i) {
+        std::vector<int> row, col;
+        for (int a = 0; a < n; ++a) {
+            row.push_back(x(i, a));
+            col.push_back(x(a, i));
+        }
+        add_choice(cs, row);
+        add_choice(cs, col);
+    }
+    for (int i = 1; i < n; ++i)
+        for (int j = 1; j < i; ++j)
+            for (int a = 0; a < n; ++a)
+                for (int b = 0; b < n; ++b)
+                    if (a != b) cs.push_back({-x(i, a), -x(j, b), x(i + j, a + b)});
+    fd::Budget budget(10'000'000);
+    std::string info;
+    check(fd::count_choices(n * n, cs, budget, info) == n - 1, "dense conditional choices miscounted");
+}
+
 void subtotals() {
     const fd::Word max = ~fd::Word(0);
     fd::Subtotal sum = max - 1;
@@ -251,6 +283,7 @@ int main() try {
     coloring();
     choices();
     dominoes();
+    conditional_permutations();
     subtotals();
     // Two three-label groups, with 91 additional Boolean variables.
     const fd::Clauses two_rows = {{1, 2, 3}, {4, 5, 6}, {-1, -2}, {-1, -3},   {-2, -3},

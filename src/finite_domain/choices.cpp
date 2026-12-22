@@ -68,6 +68,9 @@ struct Choices {
         // Every used variable occurs in a choice. At propagation fixpoint
         // a satisfied choice has no unset member, by its binary exclusions.
         if (!best) return 1;
+        // A dense implication network can force most remaining choices
+        // after a few decisions. Avoid building huge keys in that case.
+        if (side.size() > 4096) return branch(*best);
 
         // Equal unset sets leave identical residual choices and binaries.
         // A binary with one assigned endpoint is satisfied, since otherwise
@@ -92,9 +95,15 @@ struct Choices {
             return it->second;
         }
 
+        mpz_class total = branch(*best);
+        if (memo.size() < 32768) memo.emplace(std::move(key), total);
+        return total;
+    }
+
+    mpz_class branch(const Clause &row) {
         mpz_class total = 0;
         const size_t top = trail.size();
-        for (int x : *best) {
+        for (int x : row) {
             if (value[var_of(x)]) continue;
             assign(x);
             if (propagate(top)) total += solve();
@@ -103,7 +112,6 @@ struct Choices {
                 trail.pop_back();
             }
         }
-        if (memo.size() < 32768) memo.emplace(std::move(key), total);
         return total;
     }
 };
@@ -147,7 +155,6 @@ Result count_choices(unsigned n, const Clauses &cs, Budget &budget, std::string 
             for (int x : c) covered[var_of(x)] = true;
         } else {
             search.side.push_back(&c);
-            if (search.side.size() > 4096) return {};
         }
     }
     unsigned free = 0;

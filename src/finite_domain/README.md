@@ -263,10 +263,13 @@ contributes the cached count separately. Every used variable must occur
 in a certified choice. Unused variables contribute a factor of two each.
 
 The attempt shares `--finitework` and charges at most 50 million units.
-It accepts up to 1,024 variables, 200,000 clauses and 4,096 wide side
-clauses within the usual finite-domain limits. After 32,768 memo entries
-the search stops inserting new ones. Failure to certify coverage or finish
-within budget gives no partial answer.
+It accepts up to 1,024 variables and 200,000 clauses within the usual
+finite-domain limits. After 32,768 memo entries the search stops inserting
+new ones. With more than 4,096 wide side clauses it skips memoization
+entirely to bound the key size. Dense systems of conditional implications
+can still propagate quickly, as in the signed permutation test for
+addition modulo 11. Failure to certify coverage or finish within budget
+gives no partial answer.
 
 The `finite_domain_counts` suite checks random signed overlaps against
 Boolean enumeration. Its longer example tiles 300 cells with two colors

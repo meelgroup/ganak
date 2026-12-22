@@ -310,8 +310,28 @@ Off by default; normal counting must not get slower.
      clause-frontier sweep never has more states, as the live variables' values decide which
      clauses are open. So `--compilestates` does not have the 128 states cap that
      `--frontierstates` has above 64 clauses (`2024_118`: 4x smaller, 3x faster).
-7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
-   `--finitework` without symmetry.
+7. `[wip]` **Whole-input counters.** First measured what they are needed for: every second CNF
+   of MC2023 and MC2024 track 1 (200), 6 s limit. They count 67. Of these, plain `--compile`
+   (12 s, no proof, with or without `--compilestates 1024`) finishes 18, all with the same count:
+
+   | Counter | Counts | `--compile` does too |
+   |---|---|---|
+   | `--composework` | 5 | 5 |
+   | `--elimwork` | 3 | 3 |
+   | `--groupedsweep`, whole input | 7 | 4 |
+   | `--controlwork` | 6 | 2 |
+   | `--circuitwork`, parity | 15 | 4 |
+   | `--circuitwork`, conditioned gates | 3 | 0 |
+   | `--relationwork` | 11 | 0 |
+   | `--finitework` | 8 | 0 |
+   | `--placementcnt` | 4 | 0 |
+   | `--labelwork`, `--conditionwork`, `--coveragework` | 2, 2, 1 | 0 |
+
+   So `--composework` and `--elimwork` would bring nothing on these. Proposed order:
+   - `[todo]` `--finitework`, tables without symmetry: 4 of its 8, with 0.1M-9M table nodes.
+   - The other 4 use symmetry, like `--relationwork` and `--placementcnt`, and parity needs
+     AFFINE: step 10.
+   - Not planned: `--composework`, `--elimwork`.
 8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
    Skolem nodes are. No branching on opt-indep variables: those ORs are disjoint only
    modulo the CNF.

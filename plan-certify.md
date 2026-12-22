@@ -255,7 +255,7 @@ Off by default; normal counting must not get slower.
      empty and `bdnnf certify --proof` has to write it.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
-4. `[wip]` **Outside judge and sanity checks.**
+4. `[done]` **Outside judge and sanity checks.**
    - `[done]` **CPOG export**, in our `bdnnf` tool like `to-d4`:
      `bdnnf to-cpog C --cnf F --proof P [out.cpog]`, for the proof of `ganak --certify` or of
      `bdnnf certify --proof`. The refutation assumes that the root is false, CPOG cannot: each
@@ -268,7 +268,7 @@ Off by default; normal counting must not get slower.
      On the CPOG paper's unweighted CNFs that compile in 12 s, all 15 are accepted; the export is
      0.7x to 24x our proof. `track1_079`: 10 MB, 195 MB as CPOG, export 5.8 s, their check 1.7 s. The
      export walks the whole circuit for each clause, fine for a test tool.
-   - `[todo]` Their verified Lean checker on a few small cases, it needs Lean 4.4 + Mathlib.
+   - Their Lean checker is not used (decided): it needs Lean 4.4 + Mathlib, the C one is enough.
    - `[done]` **Sanity checks of what we write**, as `bdnnf verify` is for circuits: small, no Lean
      needed, not certified. `bdnnf verify-proof P --cnf F [--circuit C]`: syntax, IDs that grow,
      literals, nodes, arcs and hints that exist, every step follows, the empty clause is reached;

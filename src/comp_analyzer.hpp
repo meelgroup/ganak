@@ -26,8 +26,8 @@ THE SOFTWARE.
 #include "clauseallocator.hpp"
 #include "counter_config.hpp"
 #include "statistics.hpp"
-#include "comp_types/comp.hpp"
-#include "comp_types/comp_archetype.hpp"
+#include "components/comp.hpp"
+#include "components/comp_archetype.hpp"
 
 #include <array>
 #include <span>

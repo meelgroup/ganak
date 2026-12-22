@@ -49,7 +49,7 @@ THE SOFTWARE.
 #include <utility>
 #include <arjun/arjun.h>
 #include "common.hpp"
-#include "comp_types/comp.hpp"
+#include "components/comp.hpp"
 #include "cryptominisat5/solvertypesmini.h"
 #include "counter_config.hpp"
 #include "stack.hpp"

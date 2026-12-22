@@ -54,7 +54,7 @@ set(BUDDY_SOURCES
 set(SOURCES
     bce.cpp
     comp_analyzer.cpp
-    comp_types/comp_archetype.cpp
+    components/comp_archetype.cpp
     comp_management.cpp
     compiler.cpp
     counter.cpp
@@ -63,7 +63,7 @@ set(SOURCES
     sat_proof.cpp
     statistics.cpp
     clauseallocator.cpp
-    MurmurHash3.cpp
+    components/MurmurHash3.cpp
     ${BUDDY_SOURCES}
     ganak.cpp
     ganak_c.cpp
@@ -78,7 +78,7 @@ endif()
 
 # MurmurHash3.cpp intentionally falls through in its switch; silence the warning.
 if (NOT MSVC)
-  set_source_files_properties(MurmurHash3.cpp PROPERTIES COMPILE_OPTIONS "-Wno-implicit-fallthrough")
+  set_source_files_properties(components/MurmurHash3.cpp PROPERTIES COMPILE_OPTIONS "-Wno-implicit-fallthrough")
 endif()
 
 target_include_directories(ganak
@@ -163,18 +163,18 @@ if(TARGET cadical)
     target_link_libraries(ganak-bin PRIVATE cadical)
     target_compile_definitions(ganak-bin PRIVATE GANAK_CONTROL_CADICAL)
 endif()
-add_executable(example-bin example.cpp)
-add_executable(example-c-bin example.c)
+add_executable(example-bin readme_examples/example.cpp)
+add_executable(example-c-bin readme_examples/example.c)
 add_executable(bdnnf-bin bdnnf/bdnnf_main.cpp bdnnf/bdnnf_verify.cpp bdnnf/bdnnf_query.cpp
   bdnnf/bdnnf_dump.cpp bdnnf/bdnnf_to_d4.cpp bdnnf/bdnnf_to_scpog.cpp bdnnf/bdnnf_dot.cpp bdnnf/bdnnf_compact.cpp bdnnf/bdnnf_stats.cpp)
 target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
-add_executable(ganak-model-bin gmodel_main.cpp gmodel_parse.cpp gmodel_encode.cpp)
-add_executable(bdnnf-compact-fuzz bdnnf/bdnnf_compact_fuzz.cpp)
+add_executable(ganak-model-bin gmodel/gmodel_main.cpp gmodel/gmodel_parse.cpp gmodel/gmodel_encode.cpp)
+add_executable(bdnnf-compact-fuzz fuzzers/bdnnf_compact_fuzz.cpp)
 set_target_properties(bdnnf-compact-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
-add_executable(bdnnf-query-fuzz bdnnf/bdnnf_query_fuzz.cpp)
+add_executable(bdnnf-query-fuzz fuzzers/bdnnf_query_fuzz.cpp)
 target_link_libraries(bdnnf-query-fuzz PRIVATE PkgConfig::GMP)
 set_target_properties(bdnnf-query-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
-add_executable(buddy-fuzz buddy_fuzz.cpp ${BUDDY_SOURCES})
+add_executable(buddy-fuzz fuzzers/buddy_fuzz.cpp ${BUDDY_SOURCES})
 target_compile_definitions(buddy-fuzz PRIVATE CACHESTATS)
 target_include_directories(buddy-fuzz PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/ ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/src/)

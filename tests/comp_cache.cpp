@@ -29,8 +29,8 @@ THE SOFTWARE.
 #include <vector>
 
 #include "comp_cache.hpp"
-#include "comp_types/difference_packed_comp.hpp"
-#include "comp_types/hashed_comp.hpp"
+#include "components/difference_packed_comp.hpp"
+#include "components/hashed_comp.hpp"
 
 using namespace GanakInt;
 

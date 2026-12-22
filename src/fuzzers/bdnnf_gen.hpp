@@ -35,7 +35,7 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
-#include "bdnnf.hpp"
+#include "../bdnnf/bdnnf.hpp"
 
 namespace bdnnf_gen {
 

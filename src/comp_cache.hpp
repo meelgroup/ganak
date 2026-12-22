@@ -23,7 +23,7 @@ THE SOFTWARE.
 #pragma once
 
 #include "common.hpp"
-#include "comp_types/cacheable_comp.hpp"
+#include "components/cacheable_comp.hpp"
 #include "statistics.hpp"
 #include "counter_config.hpp"
 #include "Vec.hpp"
@@ -40,7 +40,7 @@ THE SOFTWARE.
 #include "comp_cache_if.hpp"
 #include "cache_table.hpp"
 
-#include "comp_types/comp.hpp"
+#include "components/comp.hpp"
 #include "stack.hpp"
 namespace GanakInt {
 

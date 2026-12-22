@@ -48,11 +48,11 @@ THE SOFTWARE.
 #include <type_traits>
 #include <arjun/arjun.h>
 #include "src/argparse.hpp"
-#include "mpoly.hpp"
-#include "mparity.hpp"
+#include "modes/mpoly.hpp"
+#include "modes/mparity.hpp"
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
-#include "file_read_helper.h"
+#include "file_read_helper.hpp"
 #include "bdnnf/cnf_strict.hpp"
 #include "bdnnf/proof_write.hpp"
 #include "direct_count/root_count.hpp"

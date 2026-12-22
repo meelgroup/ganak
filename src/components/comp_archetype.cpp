@@ -7,7 +7,7 @@
 
 #include "comp_archetype.hpp"
 #include "common.hpp"
-#include "comp_types/comp.hpp"
+#include "components/comp.hpp"
 
 using namespace GanakInt;
 

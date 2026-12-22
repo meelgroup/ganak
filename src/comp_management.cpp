@@ -22,7 +22,7 @@ THE SOFTWARE.
 
 #include "comp_management.hpp"
 #include "common.hpp"
-#include "comp_types/cacheable_comp.hpp"
+#include "components/cacheable_comp.hpp"
 #include "counter.hpp"
 
 using namespace GanakInt;

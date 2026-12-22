@@ -24,7 +24,7 @@ THE SOFTWARE.
 
 
 #include "common.hpp"
-#include "comp_types/cacheable_comp.hpp"
+#include "components/cacheable_comp.hpp"
 #include "statistics.hpp"
 #include <gmpxx.h>
 #include "stack.hpp"

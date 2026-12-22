@@ -359,7 +359,7 @@ Note that this can _only_ be used with `--mode 0`, i.e. in unweighted
 counting.
 
 ## Using as a Library
-Ganak can be used as a library. The file `src/example.cpp` gives an example of
+Ganak can be used as a library. The file `src/readme_examples/example.cpp` gives an example of
 how to use Ganak as a library. Let's go through it step by step:
 ```cpp
   std::unique_ptr<CMSat::FieldGen> fg = std::make_unique<ArjunNS::FGenMpq>();

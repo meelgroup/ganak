@@ -61,7 +61,7 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/bdnnf/bdnnf_to_scpog.cpp`, `src/bdnnf/proof_{read,write}.hpp`, `src/lrat_log.*`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
 | `src/direct_count/**/*proof.*`, `src/direct_count/count_proof/`, `lean/Certify/Tree.lean` and what it uses | `scripts/fuzz_count_proof.py --num 700` | `fuzz-count-proof-out/` |
 | `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DNOKAHYPAR=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
-| `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
+| `src/gmodel/`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 
 count_fuzzer never generates graph colorings, Sudoku/Latin-square exact covers,
 finite-domain CSPs, gate circuits, parity systems, table-counter-shaped CNFs,
@@ -75,7 +75,7 @@ hence the dedicated fuzzers.
   the `build/bdnnf` queries against ganak, never by enumeration.
 - Minimize: `./minim_bdnnf.py file.cnf [--check verify|count|sample|structural|weights]`.
 - `build/bdnnf-compact-fuzz [--num N]` for `bdnnf compact`; `build/bdnnf-query-fuzz [--num N]`
-  for the other `bdnnf` queries, on random circuits (`src/bdnnf/bdnnf_gen.hpp`).
+  for the other `bdnnf` queries, on random circuits (`src/fuzzers/bdnnf_gen.hpp`).
 - `--compilecheck 1` (or a `SLOW_DEBUG` build) checks every node at emission.
 - `./ddnnife_diff.py --num 500` compares with ddnnife (`cd ../ddnnife && cargo
   +nightly build --release -p ddnnife_cli`); `scripts/bench_bdnnf.py` (~6 min)
@@ -108,10 +108,10 @@ learning, restarts; main loop `outer_count()`) → `comp_management.cpp`
 Circuit code (`--compile`, `build/bdnnf`): `src/bdnnf/`. Counters for special structure,
 tried before the search: `src/direct_count/`, chosen in `root_count.cpp`.
 Config in `counter_config.hpp`, stats in `statistics.hpp`, component types in
-`comp_types/`. ganak-model: `src/gmodel_*.cpp`, `spec-ganak-model.md`.
+`components/`. ganak-model: `src/gmodel/`, `spec-ganak-model.md`.
 
 Arithmetic is polymorphic over `CMSat::Field`/`FieldGen` (`FF`/`FG` are
-`unique_ptr`s); complex fields in arjun's `arjun.h`, `mparity.hpp`, `mpoly.hpp`.
+`unique_ptr`s); complex fields in arjun's `arjun.h`, `src/modes/`.
 
 | `--mode` | Field |
 |---|---|

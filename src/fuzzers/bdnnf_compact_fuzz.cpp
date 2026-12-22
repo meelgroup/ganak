@@ -40,7 +40,7 @@ THE SOFTWARE.
 #include <unistd.h>
 #include <vector>
 
-#include "bdnnf_compact.hpp"
+#include "../bdnnf/bdnnf_compact.hpp"
 #include "bdnnf_gen.hpp"
 
 namespace {

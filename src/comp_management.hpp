@@ -23,7 +23,7 @@ THE SOFTWARE.
 #pragma once
 
 #include "common.hpp"
-#include "comp_types/comp.hpp"
+#include "components/comp.hpp"
 #include "comp_cache_if.hpp"
 #include "comp_analyzer.hpp"
 
@@ -33,8 +33,8 @@ THE SOFTWARE.
 #include "containers.hpp"
 #include "stack.hpp"
 #include "counter_config.hpp"
-#include "comp_types/hashed_comp.hpp"
-#include "comp_types/difference_packed_comp.hpp"
+#include "components/hashed_comp.hpp"
+#include "components/difference_packed_comp.hpp"
 #include "comp_cache.hpp"
 
 namespace GanakInt {

@@ -27,7 +27,7 @@ THE SOFTWARE.
 #include <cstdint>
 #include <cstring>
 #include <new>
-#include "hashval.hpp"
+#include "components/hashval.hpp"
 #ifdef __SSE2__
 #include <emmintrin.h>
 #endif

@@ -30,7 +30,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include "bdnnf/bdnnf.hpp"
-#include "bdnnf/cnf_strict.hpp"
+#include "proof/cnf_strict.hpp"
 
 namespace {
 int failures = 0;

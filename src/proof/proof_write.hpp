@@ -29,7 +29,7 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
-#include "bdnnf.hpp"
+#include "../bdnnf/bdnnf.hpp"
 
 // Proofs of --certify, in the binary form of spec-proof.md. The IDs of the steps follow those of the CNF's clauses, without gaps.
 class ProofWriter {

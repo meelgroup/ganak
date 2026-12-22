@@ -35,8 +35,8 @@ THE SOFTWARE.
 // placements of all labels partition the cells. Anything else declines.
 #pragma once
 
-#include "circuit/disjoint_sets.hpp"
-#include "circuit/formula.hpp"
+#include "../circuit/disjoint_sets.hpp"
+#include "../circuit/formula.hpp"
 
 #include <algorithm>
 #include <array>

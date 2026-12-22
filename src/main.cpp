@@ -29,7 +29,7 @@ THE SOFTWARE.
 #include "ganak.hpp"
 #include "GitSHA1.hpp"
 #include "common.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 
 #include <cstdio>
 #include <new>
@@ -47,14 +47,14 @@ THE SOFTWARE.
 #include <random>
 #include <type_traits>
 #include <arjun/arjun.h>
-#include "src/argparse.hpp"
+#include "src/utils/argparse.hpp"
 #include "modes/mpoly.hpp"
 #include "modes/mparity.hpp"
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
-#include "file_read_helper.hpp"
-#include "bdnnf/cnf_strict.hpp"
-#include "bdnnf/proof_write.hpp"
+#include "utils/file_read_helper.hpp"
+#include "proof/cnf_strict.hpp"
+#include "proof/proof_write.hpp"
 #include "direct_count/root_count.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;

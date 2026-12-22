@@ -28,7 +28,7 @@ THE SOFTWARE.
 #include <memory>
 #include <vector>
 
-#include "comp_cache.hpp"
+#include "components/comp_cache.hpp"
 #include "components/difference_packed_comp.hpp"
 #include "components/hashed_comp.hpp"
 

@@ -3,8 +3,8 @@
 // (rule `i`). The proof has the order of the variables, lean/Certify/Blocks.lean does the counting again.
 
 #include "blocks_proof.hpp"
-#include "circuit/disjoint_sets.hpp"
-#include "count_proof/problem.hpp"
+#include "../circuit/disjoint_sets.hpp"
+#include "../count_proof/problem.hpp"
 #include "selector_sweep.hpp"
 
 #include <algorithm>

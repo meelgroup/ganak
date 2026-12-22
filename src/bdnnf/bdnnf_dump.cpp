@@ -32,7 +32,7 @@ THE SOFTWARE.
 #include <string>
 
 #include "bdnnf_cli.hpp"
-#include "proof_read.hpp"
+#include "../proof/proof_read.hpp"
 
 namespace {
 

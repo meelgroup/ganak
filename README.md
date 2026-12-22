@@ -152,8 +152,8 @@ unweighted, w = weighted, proj = projected):
 
 | Option | Input | Counts |
 | --- | --- | --- |
-| [`--placementcnt`](src/direct_count/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
-| [`--groupedsweep`](src/direct_count/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
+| [`--placementcnt`](src/direct_count/placement/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
+| [`--groupedsweep`](src/direct_count/frontier/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
 | [`--relationwork`](src/direct_count/relations/README.md) | unw | Set-valued choices, label symmetries |
 | [`--labelwork`](src/direct_count/labels/README.md) | unw | Label grids, Latin-square orbits, permutation orders, two-bit colorings |
 | [`--finitework`](src/direct_count/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
@@ -170,8 +170,8 @@ These count components during search:
 
 | Option | Input | Counts |
 | --- | --- | --- |
-| [`--frontierstates`](src/direct_count/frontier.hpp) | unw, w | Small components, by tables |
-| [`--groupedsweep`](src/direct_count/grouped_sweep.hpp) | unw, w | Components with over 64 clauses |
+| [`--frontierstates`](src/direct_count/frontier/frontier.hpp) | unw, w | Small components, by tables |
+| [`--groupedsweep`](src/direct_count/frontier/grouped_sweep.hpp) | unw, w | Components with over 64 clauses |
 | [`--buddy`](src/buddy-2.4/) | unw, w | Small components, by BDDs (off by default) |
 
 

@@ -29,7 +29,7 @@ THE SOFTWARE.
 #include <unordered_map>
 #include <vector>
 
-#include "bdnnf/proof_write.hpp"
+#include "proof/proof_write.hpp"
 #include "sat_proof.hpp"
 #include "structures.hpp"
 

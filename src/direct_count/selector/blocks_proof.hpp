@@ -2,7 +2,7 @@
 // Count proofs for blocks of variables that share only a few clauses: the interface of
 // blocks_proof.cpp, one of the provers that `ganak --certify` tries without --compile.
 #pragma once
-#include "circuit/affine_proof.hpp"
+#include "../circuit/affine_proof.hpp"
 
 namespace GanakInt::selector {
 

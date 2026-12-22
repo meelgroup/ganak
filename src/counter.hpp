@@ -36,14 +36,14 @@ THE SOFTWARE.
 #include "clauseallocator.hpp"
 #include "common.hpp"
 #include "counter_config.hpp"
-#include "comp_management.hpp"
+#include "components/comp_management.hpp"
 #include "compiler.hpp"
-#include "lrat_log.hpp"
+#include "proof/lrat_log.hpp"
 #include "cryptominisat5/solvertypesmini.h"
 #include "statistics.hpp"
 #include <treedecomp/TreeDecomposition.hpp>
 #include "structures.hpp"
-#include "heap.hpp"
+#include "utils/heap.hpp"
 #ifdef BUDDY_ENABLED
 #include "bdd.h"
 #endif

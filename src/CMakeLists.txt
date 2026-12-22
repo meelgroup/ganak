@@ -53,21 +53,21 @@ set(BUDDY_SOURCES
 
 set(SOURCES
     bce.cpp
-    comp_analyzer.cpp
+    components/comp_analyzer.cpp
     components/comp_archetype.cpp
-    comp_management.cpp
+    components/comp_management.cpp
     compiler.cpp
     counter.cpp
-    lrat_log.cpp
+    proof/lrat_log.cpp
     outer_counter.cpp
-    sat_proof.cpp
+    proof/sat_proof.cpp
     statistics.cpp
     clauseallocator.cpp
     components/MurmurHash3.cpp
     ${BUDDY_SOURCES}
     ganak.cpp
     ganak_c.cpp
-    comp_cache_if.cpp
+    components/comp_cache_if.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/GitSHA1.cpp
 )
 
@@ -134,8 +134,8 @@ add_library(ganak-direct STATIC
     direct_count/coverage/count.cpp
     direct_count/circuit/affine.cpp
     direct_count/circuit/affine_proof.cpp
-    direct_count/blocks_proof.cpp
-    direct_count/placement_proof.cpp
+    direct_count/selector/blocks_proof.cpp
+    direct_count/placement/placement_proof.cpp
     direct_count/circuit/circuit_proof.cpp
     direct_count/circuit/forward_proof.cpp
     direct_count/circuit/gate_proof.cpp

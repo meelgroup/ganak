@@ -55,10 +55,10 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | vivification, watches, backtracking | `scripts/fuzz_vivif.py --num 300` (needs `build-vivif/` with `-DCMAKE_CXX_FLAGS="-DCHECK_VIVIF -DSLOW_DEBUG"`) | `fuzz-vivif-out/` |
 | `src/direct_count/finite_domain/` | `scripts/fuzz_finite.py --num 500` | `fuzz-finite-out/` |
 | `src/direct_count/circuit/` | `scripts/fuzz_circuit.py --num 500` | `fuzz-circuit-out/` |
-| `src/direct_count/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
-| `src/direct_count/{frontier*,grouped_sweep,selector_*}.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
+| `src/direct_count/placement/` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
+| `src/direct_count/{frontier,selector}/`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
 | `src/direct_count/{labels,control,elimination}/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
-| `src/bdnnf/bdnnf_to_scpog.cpp`, `src/bdnnf/proof_{read,write}.hpp`, `src/lrat_log.*`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
+| `src/bdnnf/bdnnf_to_scpog.cpp`, `src/proof/`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
 | `src/direct_count/**/*proof.*`, `src/direct_count/count_proof/`, `lean/Certify/Tree.lean` and what it uses | `scripts/fuzz_count_proof.py --num 700` | `fuzz-count-proof-out/` |
 | `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DNOKAHYPAR=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
 | `src/gmodel/`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
@@ -105,9 +105,9 @@ break them.
 `outer_counter.cpp` (one `Counter` per thread) → `counter.cpp` (DPLL search,
 learning, restarts; main loop `outer_count()`) → `comp_management.cpp`
 (`CompManager`: `CompAnalyzer` finds components, `CompCache` memoizes counts).
-Circuit code (`--compile`, `build/bdnnf`): `src/bdnnf/`. Counters for special structure,
+Circuit code (`--compile`, `build/bdnnf`): `src/bdnnf/`, its proof: `src/proof/`. Counters for special structure,
 tried before the search: `src/direct_count/`, chosen in `root_count.cpp`.
-Config in `counter_config.hpp`, stats in `statistics.hpp`, component types in
+Config in `counter_config.hpp`, stats in `statistics.hpp`, components in
 `components/`. ganak-model: `src/gmodel/`, `spec-ganak-model.md`.
 
 Arithmetic is polymorphic over `CMSat::Field`/`FieldGen` (`FF`/`FG` are

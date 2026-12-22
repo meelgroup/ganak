@@ -32,7 +32,7 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
-#include "bdnnf.hpp"
+#include "../bdnnf/bdnnf.hpp"
 #include "proof_write.hpp"
 
 // A step of a proof, see spec-proof.md. line: of the text form

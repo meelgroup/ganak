@@ -35,8 +35,8 @@ THE SOFTWARE.
 #include <vector>
 
 #include "bdnnf_cli.hpp"
-#include "cnf_strict.hpp"
-#include "proof_read.hpp"
+#include "../proof/cnf_strict.hpp"
+#include "../proof/proof_read.hpp"
 
 namespace {
 using bdnnf::Error;

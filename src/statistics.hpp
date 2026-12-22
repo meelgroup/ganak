@@ -29,7 +29,7 @@ THE SOFTWARE.
 #include "counter_config.hpp"
 #include <array>
 #include <string>
-#include "comp_cache_if.hpp"
+#include "components/comp_cache_if.hpp"
 #include "common.hpp"
 #include "lit.hpp"
 

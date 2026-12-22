@@ -26,7 +26,7 @@ THE SOFTWARE.
 #include "components/cacheable_comp.hpp"
 #include "statistics.hpp"
 #include "counter_config.hpp"
-#include "Vec.hpp"
+#include "utils/Vec.hpp"
 #include <algorithm>
 #include <numeric>
 #include <atomic>
@@ -36,7 +36,7 @@ THE SOFTWARE.
 #endif
 #include <gmpxx.h>
 #include "structures.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 #include "comp_cache_if.hpp"
 #include "cache_table.hpp"
 

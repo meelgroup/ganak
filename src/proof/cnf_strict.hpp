@@ -31,8 +31,8 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
-#include "bdnnf.hpp"
-#include "line_file.hpp"
+#include "../bdnnf/bdnnf.hpp"
+#include "../bdnnf/line_file.hpp"
 
 struct Cnf {
   uint32_t nvars = 0;

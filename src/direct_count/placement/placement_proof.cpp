@@ -5,7 +5,7 @@
 
 #include "placement_proof.hpp"
 
-#include "count_proof/problem.hpp"
+#include "../count_proof/problem.hpp"
 #include "placement_count.hpp"
 
 #include <algorithm>

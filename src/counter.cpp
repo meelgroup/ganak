@@ -21,8 +21,8 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "counter.hpp"
-#include "direct_count/frontier_tables.hpp"
-#include "direct_count/grouped_sweep.hpp"
+#include "direct_count/frontier/frontier_tables.hpp"
+#include "direct_count/frontier/grouped_sweep.hpp"
 #include "GitSHA1.hpp"
 
 #include <algorithm>
@@ -54,7 +54,7 @@ THE SOFTWARE.
 #include "counter_config.hpp"
 #include "stack.hpp"
 #include "structures.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 #include <treedecomp/IFlowCutter.hpp>
 #include <treedecomp/graph.hpp>
 #ifdef BUDDY_ENABLED
@@ -64,7 +64,7 @@ THE SOFTWARE.
 #ifdef KAHYPAR_ENABLED
 #include <libkahypar.h>
 #endif
-#include "timer.hpp"
+#include "utils/timer.hpp"
 
 using std::set;
 using std::setprecision;

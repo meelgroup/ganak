@@ -31,7 +31,7 @@ THE SOFTWARE.
 #include <cstdint>
 #include "lit.hpp"
 #include "common.hpp"
-#include "Vec.hpp"
+#include "utils/Vec.hpp"
 
 namespace GanakInt {
 

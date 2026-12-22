@@ -27,7 +27,7 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
-#include "direct_count/frontier.hpp"
+#include "direct_count/frontier/frontier.hpp"
 #include "structures.hpp"
 
 namespace GanakInt {

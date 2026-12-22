@@ -36,7 +36,7 @@ THE SOFTWARE.
 #include <memory>
 #include <map>
 #include <gmpxx.h>
-#include "containers.hpp"
+#include "utils/containers.hpp"
 #include "stack.hpp"
 #include "structures.hpp"
 #include "bce.hpp"

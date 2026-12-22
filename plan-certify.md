@@ -256,7 +256,7 @@ Off by default; normal counting must not get slower.
    (2026-12-22): Ganak now proves UNSAT inputs itself, and Lean checks the rest.
 2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
    level-0 unit with the IDs of all clauses it follows from, in propagation order;
-   the checker needs no search. `src/lrat_log.cpp`:
+   the checker needs no search. `src/proof/lrat_log.cpp`:
    - A long clause has its ID in its header (2026-12-22), as in CaDiCaL: 8 bytes, normal counting is
      as fast as before (10 files, 3 runs each). Binary clauses, only in the watch lists, need a map.
      Without `--certify` nothing is logged.

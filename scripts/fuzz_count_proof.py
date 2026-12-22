@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# Fuzz the proofs of the direct counters (ganak --certify without --compile) with the Lean checker.
+# Usage: scripts/fuzz_count_proof.py [--num N] [--seed S] [--family F] [-j 12]
+"""Every accepted proof must have the count of a plain run, also when the proof or the CNF was changed."""
+import argparse
+import collections
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import random
+import re
+import subprocess
+
+if __package__:
+    from . import fuzz_circuit, fuzz_finite, fuzz_placement
+    from .fuzz_direct import scramble
+else:
+    import fuzz_circuit
+    import fuzz_finite
+    import fuzz_placement
+    from fuzz_direct import scramble
+
+
+def scrambled(gen):
+    return lambda rng: scramble(rng, *gen(rng), shuffle_literals=True)
+
+
+def small_random(rng):
+    nv = rng.randint(1, 12)
+    return nv, [[v * rng.choice([-1, 1]) for v in rng.choices(range(1, nv + 1), k=rng.randint(1, 4))]
+                for _ in range(rng.randint(0, 2 * nv))]
+
+
+FAMILIES = {
+    "parity": scrambled(fuzz_circuit.gen_parity),
+    "gates": scrambled(fuzz_circuit.gen_gates),
+    "words": scrambled(fuzz_circuit.gen_words),
+    "mixed": scrambled(fuzz_circuit.gen_mixed),
+    "random": scrambled(small_random),
+    "finite": lambda rng: fuzz_finite.generate(rng)[:2],
+    "placement": lambda rng: fuzz_placement.generate(rng)[:2],
+}
+
+
+def write_cnf(path, nv, rows):
+    with path.open("w") as f:
+        print("p cnf", nv, len(rows), file=f)
+        for row in rows:
+            print(*row, 0, file=f)
+
+
+def damage(rng, text):
+    """One token or line changed."""
+    lines = text.splitlines()
+    i = rng.randrange(len(lines))
+    how = rng.choice(["token", "token", "drop", "swap", "line", "cut"])
+    toks = lines[i].split()
+    if how == "line":
+        del lines[i]
+    elif how == "cut":
+        del lines[i:]
+    elif how == "drop":
+        del toks[rng.randrange(len(toks))]
+        lines[i] = " ".join(toks)
+    elif how == "swap" and len(toks) > 1:
+        a, b = rng.sample(range(len(toks)), 2)
+        toks[a], toks[b] = toks[b], toks[a]
+        lines[i] = " ".join(toks)
+    else:
+        nums = [j for j, t in enumerate(toks) if t.isdigit()]
+        if nums:
+            j = rng.choice(nums)
+            toks[j] = str(max(0, int(toks[j]) + rng.choice([-1, 1])))
+        else:
+            toks[0] = rng.choice("tfesmp")
+        lines[i] = " ".join(toks)
+    return "".join(x + "\n" for x in lines)
+
+
+class Fail(Exception):
+    pass
+
+
+class Timeout(Exception):
+    pass
+
+
+def call(cmd, timeout):
+    try:
+        return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Timeout from None
+
+
+def count_of(out):
+    m = re.search(r"^c s exact arb int (\d+)$", out, re.M)
+    return int(m[1]) if m else None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--num", type=int, default=500)
+    ap.add_argument("--seed", type=int, default=random.randrange(1 << 30))
+    ap.add_argument("--family", choices=FAMILIES)
+    ap.add_argument("--ganak", default="build/ganak")
+    ap.add_argument("--checker", default="lean/.lake/build/bin/certify")
+    ap.add_argument("-j", type=int, default=12)
+    ap.add_argument("-t", type=float, default=10)
+    args = ap.parse_args()
+    out_dir = Path("fuzz-count-proof-out")
+    out_dir.mkdir(exist_ok=True)
+
+    def plain(cnf):
+        r = call([args.ganak, "--verb", "0", "--arjun", "0", cnf], args.t)
+        got = count_of(r.stdout)
+        if r.returncode or got is None:
+            raise Fail(f"plain run, exit {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
+        return got
+
+    def check(cnf, proof):
+        r = call([args.checker, "--count", cnf, proof], 3 * args.t)
+        yes = "s CERTIFIED COUNT\n" in r.stdout
+        no = "s NOT CERTIFIED\n" in r.stdout
+        # a damaged file may also be refused as unreadable
+        if r.returncode < 0 or yes != (r.returncode == 0) or (yes and no):
+            raise Fail(f"no verdict, exit {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
+        return count_of(r.stdout) if yes else None
+
+    tally = collections.Counter()
+
+    def one(seed):
+        rng = random.Random(seed)
+        family = args.family or rng.choice(list(FAMILIES))
+        nv, rows = FAMILIES[family](rng)
+        base = out_dir / f"{family}-{seed}"
+        cnf, proof, bad, other = (base.with_suffix(s) for s in (".cnf", ".proof", ".bad", ".other.cnf"))
+        write_cnf(cnf, nv, rows)
+        res = "?"
+        try:
+            proof.unlink(missing_ok=True)
+            r = call([args.ganak, "--verb", "1", "--arjun", "0", "--certify", proof, cnf], args.t)
+            if r.returncode < 0 or "Assertion" in r.stderr:
+                raise Fail(f"ganak --certify, exit {r.returncode}: {(r.stdout + r.stderr)[-500:]}")
+            if r.returncode:
+                if proof.exists():
+                    raise Fail("a proof file is left behind though ganak failed")
+                res = "declined"
+            else:
+                want = plain(cnf)
+                if count_of(r.stdout) != want:
+                    raise Fail(f"ganak --certify counts {count_of(r.stdout)}, a plain run {want}")
+                got = check(cnf, proof)
+                if got != want:
+                    raise Fail(f"the checker proves {got}, ganak counts {want}")
+                res, text = "certified", proof.read_text()
+                for _ in range(4):
+                    bad.write_text(damage(rng, text))
+                    got = check(cnf, bad)
+                    if got is not None and got != want:
+                        raise Fail(f"a damaged proof proves {got}, there are {want}")
+                    tally["damaged proof " + ("rejected" if got is None else "still right")] += 1
+                if rows:
+                    changed = [list(row) for row in rows]
+                    i = rng.randrange(len(changed))
+                    if rng.random() < 0.5:
+                        del changed[i]
+                    else:
+                        j = rng.randrange(len(changed[i]))
+                        changed[i][j] = -changed[i][j]
+                    write_cnf(other, nv, changed)
+                    got = check(other, proof)
+                    if got is not None and got != plain(other):
+                        raise Fail(f"with a changed CNF the proof proves {got}")
+                    tally["changed CNF " + ("rejected" if got is None else "still right")] += 1
+        except Timeout:
+            res = res + ", timeout"
+        except Fail as e:
+            print(f"FAIL {family} seed {seed}: {e}\n  {cnf}", flush=True)
+            return family, "FAILED"
+        for f in (cnf, proof, bad, other):
+            f.unlink(missing_ok=True)
+        return family, res
+
+    with ThreadPoolExecutor(args.j) as pool:
+        results = collections.Counter(pool.map(one, range(args.seed, args.seed + args.num)))
+    for (family, res), k in sorted(results.items()):
+        print(f"{family:10} {res:20} {k}")
+    for what, k in sorted(tally.items()):
+        print(f"{what:31} {k}")
+    failed = sum(k for (_, res), k in results.items() if res == "FAILED")
+    print(f"{args.num} runs, {failed} failures (base seed {args.seed})")
+    raise SystemExit(int(failed > 0))
+
+
+if __name__ == "__main__":
+    main()

@@ -3,6 +3,7 @@
 #include "grouped_sweep.hpp"
 #include "placement_count.hpp"
 #include "selector_sweep.hpp"
+#include "circuit/methods.hpp"
 #include "labels/decode.hpp"
 #ifdef GANAK_CONTROL_CADICAL
 #include "control/enumerate.hpp"
@@ -288,5 +289,26 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                                                 << remainder.formula.n << " variables");
     }
     return {};
+}
+
+std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const Options &options,
+                                         const CounterConfiguration &conf) {
+    std::string detail;
+    if (formula.n && !circuit::within_limits(formula.n, formula.clauses)) {
+        verb_print(1, "[certify] the CNF is too large for the direct counters");
+        return {};
+    }
+    circuit::Budget budget(options.limits.circuit);
+    auto proof = circuit::prove_affine(formula, budget, detail);
+    verb_print(1, "[certify] " << (proof ? "counted by " : "not counted by ") << detail << " | work " << budget.used());
+    if (!proof) return {};
+    const auto other = circuit::with_budget(options.limits.circuit, detail, nullptr, [&](circuit::Budget &work) {
+        return circuit::count_affine(formula, work, detail);
+    });
+    if (other && *other != proof->count) {
+        std::cerr << "ERROR: the count proof is for " << proof->count << " models, but there are " << *other << std::endl;
+        std::abort();
+    }
+    return proof;
 }
 } // namespace GanakInt::root

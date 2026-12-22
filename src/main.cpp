@@ -134,6 +134,7 @@ ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
 int compile_check_thorough = 0;
 string certify_fname;
+bool certify_count = false; // --certify without a circuit
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
@@ -235,7 +236,7 @@ void add_ganak_options()
     add_arg("--compilestates", conf.compile_states, "With --compile, compile residual components of at most 62 independent vars from a clause-frontier sweep of at most this many states per variable. 0 = off");
     add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
-    add_arg("--certify", certify_fname, "With --compile and --arjun 0: write a proof that the circuit has all models of the CNF to this file, for the checker in lean/ (see README.md)");
+    add_arg("--certify", certify_fname, "With --arjun 0: write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF. Without: of the count, if a direct counter can prove it, otherwise it is an error");
     add_arg("--lrat", conf.lrat_fname, "With --compile and --arjun 0: write every clause the search learns to this file, as an LRAT proof (`bdnnf verify-proof` checks it)");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
@@ -495,16 +496,17 @@ void parse_supported_options(int argc, char** argv) {
       num_threads = 1;
       cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
-    if (!certify_fname.empty()) {
-      if (!conf.lrat_fname.empty()) {
+    if (!certify_fname.empty() && !conf.lrat_fname.empty()) {
         cerr << "ERROR: give only one of --lrat and --certify" << endl;
         exit(EXIT_FAILURE);
-      }
+    }
+    certify_count = !certify_fname.empty() && conf.compile_fname.empty() && !do_arjun;
+    if (!certify_fname.empty() && !certify_count) {
       conf.lrat_fname = certify_fname;
       conf.lrat_nodes = true;
     }
     if (!conf.lrat_fname.empty() && (conf.compile_fname.empty() || do_arjun)) {
-      cerr << "ERROR: --lrat and --certify need --compile and --arjun 0" << endl;
+      cerr << "ERROR: --lrat needs --compile and --arjun 0, --certify needs --arjun 0" << endl;
       exit(EXIT_FAILURE);
     }
     if (bits_jobs < 0 || bits_jobs > 20) {
@@ -740,10 +742,11 @@ void set_compile_map(const ArjunNS::SimplifiedCNF& cnf, const bool with_arjun) {
 }
 
 // Proof checkers number the clauses by their place in the file, but the parser
-// drops tautologies: find the place of every clause it kept.
-void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& cls) {
+// drops tautologies: find the place of every clause it kept. With `raw`, also
+// gives the clauses as they are in the file.
+void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& cls, vector<vector<int>>* raw = nullptr) {
   auto fail = [&](const string& m) {
-    cerr << "ERROR: --lrat: " << fname << ": " << m << endl;
+    cerr << "ERROR: " << (raw ? "--certify: " : "--lrat: ") << fname << ": " << m << endl;
     exit(EXIT_FAILURE);
   };
   LineFile f(fname);
@@ -757,6 +760,10 @@ void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& c
       const int l = std::atoi(tok.c_str());
       if (l != 0) { cl.emplace_back((uint32_t)std::abs(l) - 1, l < 0); continue; }
       conf.lrat_num_input++;
+      if (raw) {
+        raw->emplace_back();
+        for (const auto& x : cl) raw->back().push_back(x.sign() ? -(int)(x.var() + 1) : (int)(x.var() + 1));
+      }
       if (ArjunNS::SimplifiedCNF::normalize_clause(cl)) {
         const size_t at = conf.lrat_input_ids.size();
         if (at >= cls.size() || cls[at] != cl) fail("clause " + std::to_string(conf.lrat_num_input) + " was parsed differently");
@@ -767,6 +774,30 @@ void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& c
   }
   if (f.broken()) fail("damaged gzip file");
   if (conf.lrat_input_ids.size() != cls.size()) fail("not all clauses found");
+}
+
+// --certify without --compile. The proof is written only when it is complete.
+mpz_class write_count_proof(const ArjunNS::SimplifiedCNF& cnf, const string& in_fname) {
+  auto fail = [&](const string& m) {
+    cerr << "ERROR: --certify without --compile: " << m << endl;
+    exit(EXIT_FAILURE);
+  };
+  if (mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one()) fail("only for unweighted counting, --mode 0");
+  if (cnf.get_projected() || cnf.get_sampl_vars().size() < cnf.nVars()) fail("the CNF is projected");
+  if (in_fname == "-") fail("needs the CNF as a file");
+  GanakInt::circuit::Formula f{cnf.nVars(), {}};
+  set_lrat_input_ids(in_fname, cnf.get_clauses(), &f.clauses);
+  const auto proof = root::prove(f, direct, conf);
+  if (!proof) fail("no direct counter can prove the count of this CNF, use --compile");
+  std::ofstream out(certify_fname, std::ios::binary);
+  out << proof->text;
+  out.close();
+  if (!out) {
+    std::remove(certify_fname.c_str());
+    fail("cannot write " + certify_fname);
+  }
+  verb_print(1, "[certify] wrote " << proof->text.size() << " bytes to " << certify_fname);
+  return proof->count;
 }
 
 // The CNF the circuit is compiled from, over the input's vars: the simplified
@@ -1278,6 +1309,13 @@ int main(int argc, char *argv[]) try {
   if (!conf.compile_fname.empty() && cnf.get_sampl_vars().size() < cnf.nVars()) {
     conf.compile_projected = true;
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
+  }
+
+  if (certify_count) {
+    const ArjunNS::FMpz total(write_count_proof(cnf, in_fname));
+    print_count(total.dup(), total.is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", false, start_time);
+    mpfr_free_cache();
+    return 0;
   }
 
   // Compilation and debug exports require every original variable identity.

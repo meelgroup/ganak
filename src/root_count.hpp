@@ -2,6 +2,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "circuit/affine_proof.hpp"
 #include "composition/count.hpp"
 #include "counter_config.hpp"
 #include "coverage/count.hpp"
@@ -38,5 +39,9 @@ struct Answer {
 // sampling set. A decline leaves an equivalent CNF and multiplier.
 std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
                             const CounterConfiguration &conf);
+
+// Counts the clauses exactly as given and proves the count. A decline is reported at verbosity 1.
+std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const Options &options,
+                                         const CounterConfiguration &conf);
 
 } // namespace GanakInt::root

@@ -132,6 +132,7 @@ add_library(ganak-direct STATIC
     priced/count.cpp
     coverage/count.cpp
     circuit/affine.cpp
+    circuit/affine_proof.cpp
     circuit/and_tables.cpp
     circuit/forward.cpp
     circuit/image.cpp

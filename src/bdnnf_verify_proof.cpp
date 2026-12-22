@@ -67,7 +67,7 @@ void verify_proof(const std::string& path, const Cnf& cnf, const std::string& ci
       const auto var = [&](uint64_t node) { return (int)(n + (int64_t)node - 1); };
       auto add = [&](const std::vector<int32_t>& lits, const std::vector<uint64_t>& kids) {
         std::vector<int> cl{var(id)};
-        for (int l : lits) cl.push_back(-l);
+        for (int l : lits) if (cnf.counted(l)) cl.push_back(-l);
         for (uint64_t k : kids) {
           if (k == 0) cl.push_back(-var(id));  // the arc is false: a tautology
           else if (k != 1) cl.push_back(-var(k));
@@ -308,6 +308,7 @@ int bdnnf_verify_cpog(int argc, char** argv) {
   }
   try {
     const Cnf cnf = read_cnf(a.cnf);
+    if (cnf.projected) throw Error("CPOG has no projection");
     Cpog(cnf).run(a.path);
   } catch (const Wrong& w) {
     return verdict(w);

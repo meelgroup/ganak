@@ -235,8 +235,8 @@ void add_ganak_options()
     add_arg("--compilestates", conf.compile_states, "With --compile, compile residual components of at most 62 independent vars from a clause-frontier sweep of at most this many states per variable. 0 = off");
     add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
-    add_arg("--certify", certify_fname, "With --compile and --arjun 0, unprojected: write a proof that the circuit has all models of the CNF to this file, for the checker in lean/ (see README.md)");
-    add_arg("--lrat", conf.lrat_fname, "With --compile and --arjun 0, unprojected: write every clause the search learns to this file, as an LRAT proof (`bdnnf verify-proof` checks it)");
+    add_arg("--certify", certify_fname, "With --compile and --arjun 0: write a proof that the circuit has all models of the CNF to this file, for the checker in lean/ (see README.md)");
+    add_arg("--lrat", conf.lrat_fname, "With --compile and --arjun 0: write every clause the search learns to this file, as an LRAT proof (`bdnnf verify-proof` checks it)");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -1291,10 +1291,8 @@ int main(int argc, char *argv[]) try {
   }
 
   if (!conf.lrat_fname.empty()) {
-    if (conf.compile_projected) {
-      cerr << "ERROR: --lrat and --certify do not support projected CNFs yet" << endl;
-      exit(EXIT_FAILURE);
-    }
+    // ORs on optional vars are exclusive only given the CNF
+    strip_opt_indep = 1;
     set_lrat_input_ids(in_fname, cnf.get_clauses());
   }
 

@@ -456,7 +456,7 @@ int bdnnf_to_cpog(int argc, char** argv) {
     bdnnf::Reader r;
     r.open(path);
     if (r.nvars != cnf.nvars) throw Error("the circuit and the CNF have different numbers of vars");
-    if (r.has(r.header_kv, "projection") || !r.defs.empty())
+    if (cnf.projected || r.has(r.header_kv, "projection") || !r.defs.empty())
       throw Error("projected circuits and circuits with definitions are not supported");
     Exporter e(r, cnf);
     e.run(proof);

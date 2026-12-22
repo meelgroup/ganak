@@ -89,6 +89,8 @@ public:
     // the synthesized vars. Use that leaf instead of an OR over (stale) children.
     if (int ov = circuit->take_override(lev); ov >= 0) {
       compiled_node = ov;
+      // its lits are all projected out: always true for the proof
+      if (proving()) compiled_lemma = {ov, ov == circuit->true_node ? 0 : counter.lrat->define(ov, 0), {}};
       if (circuit->checker())
         circuit->check_covers(ov, {}, {}, comp_vars(), "SAT witness of level " + std::to_string(lev));
       return;
@@ -153,7 +155,7 @@ public:
   void do_attach_to_parent() override {
     circuit->add_child(counter.dec_level() - 1,
         (counter.decisions.end() - 2)->is_right_branch(), compiled_node);
-    if (proving()) lemmas[counter.dec_level() - 1][(counter.decisions.end() - 2)->is_right_branch()].push_back(compiled_lemma);
+    if (proving()) add_lemma(counter.dec_level() - 1, (counter.decisions.end() - 2)->is_right_branch(), compiled_lemma);
   }
 
   // The lits are taken when the branch is split into components: that is the
@@ -174,7 +176,8 @@ public:
     circuit->ensure_level(lev);
     circuit->children[lev][counter.decisions.top().is_right_branch()].clear();
     circuit->free_nonproj[lev][counter.decisions.top().is_right_branch()].clear();
-    if (proving()) lemmas[lev][counter.decisions.top().is_right_branch()].clear();
+    // the SAT oracle's levels have no lemmas
+    if (proving() && lev < (int)lemmas.size()) lemmas[lev][counter.decisions.top().is_right_branch()].clear();
   }
 
   void do_free_var(uint32_t v) override {
@@ -201,7 +204,7 @@ public:
     // backtrack); a missing node would silently undercount, so fail loudly.
     release_assert(node >= 0); // d-DNNF cache hit with no recorded compile node
     circuit->add_child(counter.dec_level(), counter.decisions.top().is_right_branch(), node);
-    if (proving()) lemmas[counter.dec_level()][counter.decisions.top().is_right_branch()].push_back(cached_lemmas.at(node));
+    if (proving()) add_lemma(counter.dec_level(), counter.decisions.top().is_right_branch(), cached_lemmas.at(node));
   }
 
   // What a state of the sweep computes: `units` and `node`, given that `lits` are
@@ -304,7 +307,7 @@ public:
         hints.push_back(counter.lrat->define(node, 0));
         l.id = counter.lrat->derive(node, top.lits, hints);
       }
-      lemmas[counter.dec_level()][counter.decisions.top().is_right_branch()].push_back(l);
+      add_lemma(counter.dec_level(), counter.decisions.top().is_right_branch(), l);
       if (counter.conf.do_use_cache) cached_lemmas[node] = std::move(l);
     }
     circuit->add_child(counter.dec_level(), counter.decisions.top().is_right_branch(), node);
@@ -357,7 +360,7 @@ public:
       std::vector<int64_t> defs;
       if (is_new_and(0, b)) defs.push_back(lr.define(inner, 0));
       if (circuit->root != inner) defs.push_back(lr.define(circuit->root, 0));
-      const auto br = lr.close_branch(0, Lit(), to_lits(lits), lemmas[0][b], counter.var_data);
+      const auto br = lr.close_branch(0, Lit(), counted_lits(lits), lemmas[0][b], counter.var_data);
       lr.root(lr.branch_lemma(circuit->root, br, defs));
     }
   }
@@ -385,13 +388,17 @@ private:
   uint64_t refused = 0;  // cache entries whose lemma did not apply
   [[nodiscard]] bool proving() const { return counter.lrat && counter.conf.lrat_nodes; }
 
-  static std::vector<Lit> to_lits(const std::vector<int>& ls) {
+  // Of an arc, the lits that the proof sees: those on the projection
+  [[nodiscard]] std::vector<Lit> counted_lits(const std::vector<int>& ls) const {
     std::vector<Lit> r;
-    for (int l : ls) r.emplace_back((uint32_t)std::abs(l), l > 0);
+    for (int l : ls) if ((uint32_t)std::abs(l) < counter.indep_support_end) r.emplace_back((uint32_t)std::abs(l), l > 0);
     return r;
   }
+  void add_lemma(const int lev, const bool b, const LratLog::Lemma& l) {
+    if (l.node != circuit->true_node) lemmas[lev][b].push_back(l);
+  }
   LratLog::Branch close_branch(const int lev, const bool b) {
-    const auto lits = to_lits(circuit->has_split[lev][b] ? circuit->split_lits[lev][b]
+    const auto lits = counted_lits(circuit->has_split[lev][b] ? circuit->split_lits[lev][b]
                               : b ? cur_level_lits() : circuit->left_lits[lev]);
     return counter.lrat->close_branch(lev, counter.top_dec_lit(), lits, lemmas[lev][b], counter.var_data);
   }

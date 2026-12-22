@@ -92,7 +92,7 @@ private:
 
 // Only "parts true => node true" is encoded: a model of the CNF that the circuit
 // lacks satisfies these clauses with a false root, so UNSAT rules it out.
-ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vector<int>>& cnf,
+ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const Cnf& cnf,
                                   const std::string& proof) {
   ForwardResult res;
   if ((uint64_t)r.nvars + r.nnodes + 2 > (uint64_t)INT_MAX / 2) {
@@ -101,7 +101,7 @@ ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vecto
   }
   CheckingTracer tracer;
   if (!proof.empty()) {
-    if (!tracer.out.open(proof, true, r.nvars, (int64_t)cnf.size())) {
+    if (!tracer.out.open(proof, true, r.nvars, (int64_t)cnf.clauses.size())) {
       res.err = "cannot write " + proof;
       return res;
     }
@@ -126,13 +126,13 @@ ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vecto
   };
   auto var = [&](uint64_t id) { return (int)(r.nvars + id - 1); };
 
-  for (const auto& cl : cnf) add(cl);
+  for (const auto& c : cnf.clauses) add(c);
   std::vector<int> cl;
   if (r.root != 0) {
     r.scan([&](uint64_t id, const bdnnf::Node& nd) {
       if (nd.kind == bdnnf::K_AND) {
         cl.assign(1, var(id));
-        for (int l : nd.units) cl.push_back(-l);
+        for (int l : nd.units) if (cnf.counted(l)) cl.push_back(-l);
         for (uint64_t k : nd.kids) {
           if (k == 0) return;
           if (k != 1) cl.push_back(-var(k));
@@ -144,7 +144,7 @@ ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vecto
         const auto& a = nd.arcs[i];
         if (a.child == 0) continue;
         cl.assign(1, var(id));
-        for (int l : a.lits) cl.push_back(-l);
+        for (int l : a.lits) if (cnf.counted(l)) cl.push_back(-l);
         if (a.child != 1) cl.push_back(-var(a.child));
         add(cl, id, i);
       }
@@ -172,7 +172,7 @@ ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vecto
 
 #else
 
-ForwardResult bdnnf_forward_check(bdnnf::Reader&, const std::vector<std::vector<int>>&, const std::string&) {
+ForwardResult bdnnf_forward_check(bdnnf::Reader&, const Cnf&, const std::string&) {
   ForwardResult res;
   res.err = "this bdnnf was built without CaDiCaL";
   return res;

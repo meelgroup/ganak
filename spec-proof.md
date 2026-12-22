@@ -14,7 +14,7 @@ the circuit (numbered from 2, as in `bdnnf dump`) is n + i - 1.
 | Text | Binary | Clause |
 |---|---|---|
 | `ID LITS 0 HINTS 0` | `4 * number of LITS`, LITS, IDs | LITS, by unit propagation over the clauses in HINTS, in that order |
-| `ID n NODE ARC 0` | `4 * NODE + 1`, ARC | the node, or not its arc: `NODE or not l1 or not l2 ...` over the arc's literals and children. Arcs are numbered from 0, an AND node has only arc 0 |
+| `ID n NODE ARC 0` | `4 * NODE + 1`, ARC | the node, or not its arc: `NODE or not l1 or not l2 ...` over the arc's children and those of its literals that are on the projection. Arcs are numbered from 0, an AND node has only arc 0 |
 | `ID r 0` | `2` | the root is false |
 | `ID d IDS 0` | `3`, IDs | none, the clauses are deleted. ID is the last one used |
 

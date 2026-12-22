@@ -35,6 +35,9 @@ THE SOFTWARE.
 struct Cnf {
   uint32_t nvars = 0;
   std::vector<std::vector<int>> clauses;
+  bool projected = false;
+  std::vector<char> proj;  // by var: is it counted?
+  [[nodiscard]] bool counted(int l) const { return proj[(size_t)std::abs(l)] != 0; }
 };
 
 // Strict: a certificate is only worth what was read as its CNF.
@@ -43,8 +46,7 @@ inline Cnf read_cnf(const std::string& path) {
   if (!f.good()) throw bdnnf::Error("cannot open " + path);
   Cnf c;
   uint64_t want = 0;
-  bool header = false, has_show = false;
-  std::vector<char> shown;
+  bool header = false;
   std::vector<int> cl;
   std::string line;
   auto bad = [&](const std::string& m) { throw bdnnf::Error(path + ": " + m + ": " + line); };
@@ -54,14 +56,20 @@ inline Cnf read_cnf(const std::string& path) {
     if (!(ss >> tok)) continue;
     if (tok == "c") {
       std::string p, show;
-      if (!(ss >> p >> show) || p != "p" || show != "show") continue;
+      ss >> p;
+      if (p == "ind") bad("'c ind' is not supported, use 'c p show'");
+      if (p != "p" || !(ss >> show) || show != "show") continue;
       if (!header) bad("'c p show' before the header");
-      has_show = true;
-      long v;
+      if (c.projected) bad("a second 'c p show'");
+      c.projected = true;
+      c.proj.assign((size_t)c.nvars + 1, 0);
+      long v = -1;
       while (ss >> v && v != 0) {
         if (v < 0 || v > (long)c.nvars) bad("bad variable");
-        shown[(size_t)v] = 1;
+        c.proj[(size_t)v] = 1;
       }
+      std::string rest;
+      if (!ss || v != 0 || ss >> rest) bad("'c p show' has to end in 0");
       continue;
     }
     if (tok[0] == 'c') continue;
@@ -69,7 +77,7 @@ inline Cnf read_cnf(const std::string& path) {
       std::string kind, rest;
       if (header || !(ss >> kind >> c.nvars >> want) || kind != "cnf" || ss >> rest) bad("bad header");
       header = true;
-      shown.assign((size_t)c.nvars + 1, 0);
+      c.proj.assign((size_t)c.nvars + 1, 1);
       continue;
     }
     if (!header) bad("clause before the header");
@@ -86,7 +94,6 @@ inline Cnf read_cnf(const std::string& path) {
   if (!header) throw bdnnf::Error(path + ": no header");
   if (!cl.empty()) throw bdnnf::Error(path + ": last clause does not end in 0");
   if (c.clauses.size() != want) throw bdnnf::Error(path + ": wrong number of clauses in the header");
-  if (has_show && std::count(shown.begin(), shown.end(), 1) != (long)c.nvars)
-    throw bdnnf::Error(path + ": projected CNFs are not supported yet");
+  if (std::count(c.proj.begin(), c.proj.end(), 1) == (long)c.nvars + (c.projected ? 0 : 1)) c.projected = false;
   return c;
 }

@@ -349,15 +349,16 @@ Off by default; normal counting must not get slower.
      the above. Comes first: if the idea is wrong, it shows here.
    - `[done]` **8b. Lean, the checker.** Read `c p show` from the CNF (trusted too), drop those literals in
      the count and in the definition clauses. Unprojected stays the special case.
-   - `[todo]` **8c. Baseline with a SAT call.** `bdnnf certify`, `verify-proof` and `trim-proof` accept
+   - `[done]` **8c. Baseline with a SAT call.** `bdnnf certify`, `verify-proof` and `trim-proof` accept
      projected CNFs, so the checker can be tested before Ganak writes such proofs.
-   - `[todo]` **8d. Ganak.** `--certify` on projected CNFs: lemmas for the witness leaves of the SAT
-     oracle, learnt clauses from its search, branches it finds UNSAT. No branching on opt-indep
+   - `[done]` **8d. Ganak.** `--certify` on projected CNFs: a witness leaf of the SAT oracle
+     is true in `C'`, its lemma is its definition. When the oracle finds UNSAT, the learnt clause
+     says why, and the search backjumps on it as in the rest of a certified run. No branching on opt-indep
      variables: those ORs are exclusive only modulo the CNF. A `c p optshow` line in the input is
      ignored (without Arjun there is no other source of them): the count is defined by `c p show`.
-   - `[todo]` **8e. Tests and fuzzing.** Small cases in `ctest`, `fuzz.py --proof` keeps the projection,
+   - `[done]` **8e. Tests and fuzzing.** Small cases in `ctest`, `fuzz.py --proof` keeps the projection,
      damaged files and a wrong projection set are rejected.
-   - `[todo]` **8f. Measure** on track 3, with `--compilestates` too.
+   - `[wip]` **8f. Measure** on track 3, with `--compilestates` too.
    - No outside judge here: CPOG's C checker knows no projection, `to-cpog` keeps refusing it.
 9. `[todo]` **Count without a circuit.** A certified number is acceptable where no small
    circuit exists: AFFINE for `--circuitwork`, then a symmetry rule for `--placementcnt`,
@@ -393,4 +394,4 @@ Off by default; normal counting must not get slower.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
 - `[todo]` Lemmas of evicted cache entries stay in memory.
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.
-- `[todo]` SCPOG's code: does it accept learnt clauses with quantified variables? (step 8)
+- `[todo]` `c p optshow`, once Arjun's proof is done (step 10).

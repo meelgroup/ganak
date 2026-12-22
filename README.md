@@ -279,8 +279,8 @@ to those of [ddnnife](https://github.com/practical-kc/ddnnife).
 
 Ganak can prove that a circuit is equivalent to the CNF. A small checker, written and proven
 correct in [Lean 4](https://lean-lang.org), checks that proof and counts the circuit's models.
-Its answer does not depend on Ganak being right. So far for unweighted, unprojected CNFs, without
-Arjun.
+Its answer does not depend on Ganak being right. With a `c p show` line in the CNF it is the
+projected count. So far without weights and without Arjun; `c p optshow` is ignored.
 
 ```shell
 (cd lean && lake build)                                       # builds the checker
@@ -309,7 +309,7 @@ the circuit much larger; off by default.
 | `verify-proof P --cnf F [--circuit C]` | quick check of each step, names the first wrong one; not proven correct |
 | `trim-proof P --cnf F OUT` | drops the steps that are not needed: smaller, and faster to check |
 | `dump-proof P [OUT]` | the binary proof as text, see [spec-proof.md](spec-proof.md) |
-| `to-cpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [CPOG](https://github.com/rebryant/cpog) |
+| `to-cpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [CPOG](https://github.com/rebryant/cpog); not projected |
 | `verify-cpog G --cnf F` | quick check of each step of a CPOG file, prints its count |
 
 ## Probabilistic models: `ganak-model`

@@ -28,13 +28,14 @@ THE SOFTWARE.
 #include <vector>
 
 #include "bdnnf.hpp"
+#include "cnf_strict.hpp"
 
 struct ForwardResult {
   std::string err;
   uint64_t steps = 0;  // proof steps checked
 };
 
-// Does every model of the CNF satisfy the circuit? One SAT call, its proof checked.
+// Does every model of the CNF satisfy the circuit without its literals on projected-out vars? One SAT call, its proof checked.
 // proof: where to write the refutation for the Lean checker, or empty.
-ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const std::vector<std::vector<int>>& cnf,
+ForwardResult bdnnf_forward_check(bdnnf::Reader& r, const Cnf& cnf,
                                   const std::string& proof = "");

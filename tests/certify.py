@@ -51,6 +51,17 @@ CASES = [
     ("refused lemma", 26, clauses("""-12 17 20,-21 -3 9,-8 -22 -7,-9 -3 -10,-18 -13 -12,-4 3 21,22 8 7,-20 -17 -2,4 -14 10,-17 -25 12,-10 -4 18,-12 16 2,-15 7,-20 -11 13,10 -13 -6,-5 -16 3,-24 -8 -17,-1 -12 -11,9 18 11,-20 4 19,22 8 18,15 20 16,-18 -17 -19,-11 20 -22,-14 -20 -8,19 2 16,-10 -19 -2,-17 9,4 10 6,-7 -22 -5,-14 -18 -11,-6 -7 19,-6 -15 14,-15 8 12,20 -6 -3,18 -11 5,-21 16,2 3 -21,-5 -10 -21,-10 -23,-22 8 -5,15 -12 -6,19 -12 -10,16 17 14"""), None),
 ] + [(f"generated {s}", *generated(s), None) for s in range(1, 13)]
 
+# the same with a projection
+PROJECTED = [
+    ("projected or", 2, clauses("1 2"), 2, [1]),
+    ("nothing shown", 3, clauses("1 2,-2 3"), 1, []),
+    ("nothing shown, unsat", 2, clauses("1 2,1 -2,-1 2,-1 -2"), 0, []),
+    ("a shown variable is implied", 4, clauses("3 4,3 -4,-3 1 2"), 3, [1, 2, 3]),
+    ("no witness for some", 4, clauses("1 3 4,1 3 -4,1 -3 4,1 -3 -4,2 3"), 2, [1, 2]),
+    ("components share nothing shown", 6, clauses("1 5,-5 2,3 6,-6 4"), 9, [1, 2, 3, 4]),
+] + [(f"projected {s}", n, cls, None, [v for v in range(1, n + 1) if (v * 7 + s) % 5 < 3])
+     for s in range(21, 33) for n, cls in [generated(s)]]
+
 
 def die(msg):
     sys.exit(f"FAILED: {msg}")
@@ -71,8 +82,9 @@ def write(name, text):
         f.write(text)
 
 
-def write_cnf(name, n, cls):
-    write(name, f"p cnf {n} {len(cls)}\n" + "".join(" ".join(map(str, c + [0])) + "\n" for c in cls))
+def write_cnf(name, n, cls, proj=None):
+    show = "" if proj is None else " ".join(map(str, ["c p show", *proj, 0])) + "\n"
+    write(name, f"p cnf {n} {len(cls)}\n" + show + "".join(" ".join(map(str, c + [0])) + "\n" for c in cls))
 
 
 def lean(what, want, *files):
@@ -159,7 +171,7 @@ def check_cpog(name, n, cls, want):
     return {"judged": 1}
 
 
-def check_tools(name, n, cls, want):
+def check_tools(name, n, cls, want, projected=False):
     """The circuit is right, every learnt clause follows, and damage is noticed."""
     rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c", "--lrat", "p", "f.cnf")
     if rc != 0 or count(out) != want:
@@ -176,7 +188,7 @@ def check_tools(name, n, cls, want):
         lines[i] = " ".join(lines[i].split()[:-2] + ["0"])
         write("bad", "\n".join(lines) + "\n")
         verify(name, "not implied by its hints", "verify-proof", "bad", "--cnf", "f.cnf")
-    if want and n:
+    if want and n and not projected:
         # one clause more, which some of the models violate
         for v in (1, -1):
             write_cnf("more.cnf", n, cls + [[v]])
@@ -188,14 +200,14 @@ def check_tools(name, n, cls, want):
     for proof in ["p"] + (["sat.p"] if want else []):
         dropped += trimmed(name, proof)
         verify(f"{name}, {proof}", None, "verify-proof", proof, "--cnf", "f.cnf", "--circuit", "c")
-        if n:
+        if n and not projected:
             to_cpog(name, proof)
             if count(verify(name, None, "verify-cpog", "g", "--cnf", "f.cnf")) != want:
                 die(f"{name}: verify-cpog has another count than {want}")
     return {"steps": steps, "dropped": dropped}
 
 
-def check_lean(name, n, cls, want):
+def check_lean(name, n, cls, want, projected=False):
     """Ganak's own proof convinces the Lean checker, a damaged one does not."""
     swept = 0
     for states in ("2", "1000"):
@@ -223,6 +235,24 @@ def check_lean(name, n, cls, want):
         write("bad", "".join(x + "\n" for x in lines if x.split()[1] != "0"))
         lean(f"{name}, empty clause missing", None, "f.cnf", "t", "bad")
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
+
+
+def check_projection(n, cls):
+    """With a longer or shorter show line, the same circuit and proof never give a wrong count."""
+    with open("f.cnf") as f:
+        shown = [int(x) for x in f.readlines()[1].split()[3:-1]]
+    others = [None] + ([shown[1:]] if shown else []) + [sorted({*shown, v}) for v in range(1, n + 1) if v not in shown][:2]
+    rejected = 0
+    for proj in others:
+        write_cnf("other.cnf", n, cls, proj)
+        if run(BDNNF, "certify", "c", "--cnf", "other.cnf")[0] == 0:
+            die(f"bdnnf certify accepts the projection {proj} for a circuit with {shown}")
+        want = count(run(GANAK, "--arjun", "0", "other.cnf")[1])
+        rc, out, err = run(LEAN, "other.cnf", "t", "p")
+        if rc not in (0, 1) or (rc == 0 and count(out) != want):
+            die(f"Lean checker, projection {proj} instead of {shown}, expected {want}, exit {rc}:\n{out}{err}")
+        rejected += rc
+    return rejected
 
 
 def check_messages():
@@ -361,12 +391,16 @@ def main():
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        for name, n, cls, want in CASES:
-            write_cnf("f.cnf", n, cls)
+        cases = [(*c, None) for c in CASES] + (PROJECTED if MODE != "cpog" else [])
+        for name, n, cls, want, proj in cases:
+            write_cnf("f.cnf", n, cls, proj)
             if want is None:
                 want = count(run(GANAK, "--arjun", "0", "--cache", "0", "f.cnf")[1])
-            for k, v in check(name, n, cls, want).items():
+            args = () if proj is None else (True,)
+            for k, v in check(name, n, cls, want, *args).items():
                 total[k] = total.get(k, 0) + v
+            if MODE == "lean" and proj is not None and want:
+                total["wrong projection"] = total.get("wrong projection", 0) + check_projection(n, cls)
         if MODE == "lean":
             check_long_lists()
         if MODE == "tools":
@@ -374,9 +408,9 @@ def main():
             check_binary()
             check_gzip()
         os.chdir("/")
-    print(f"{len(CASES)} CNFs OK, {total}")
+    print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept"], "cpog": ["judged"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "cpog": ["judged"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

@@ -310,7 +310,7 @@ Off by default; normal counting must not get slower.
      clause-frontier sweep never has more states, as the live variables' values decide which
      clauses are open. So `--compilestates` does not have the 128 states cap that
      `--frontierstates` has above 64 clauses (`2024_118`: 4x smaller, 3x faster).
-7. `[wip]` **Whole-input counters.** First measured what they are needed for: every second CNF
+7. `[done]` **Whole-input counters**, none gets its own code (decided). First measured what they are needed for: every second CNF
    of MC2023 and MC2024 track 1 (200), 6 s limit. They count 67. Of these, plain `--compile`
    (12 s, no proof, with or without `--compilestates 1024`) finishes 18, all with the same count:
 
@@ -332,21 +332,31 @@ Off by default; normal counting must not get slower.
    | `--conditionwork`, `--coveragework` | 2, 1 | 0 | 0 |
 
    - Not planned: `--composework`, `--elimwork`, they would bring nothing on these.
-   - `[wip]` `--finitework`: 4 of its 8 use symmetry (step 10). The other 4 are a plain search
+   - Skipped (decided): `--finitework`. 4 of its 8 use symmetry (step 10). The other 4 are a plain search
      over the domains, without a cache, 0.1M-9M nodes. The normal search does the two smaller ones
      itself: `2024_041` in 23 s (134k nodes, the domain search has 103k; the Lean checker accepts
      it in 11 s), `2024_039` in 68 s with `--compilestates 1000`. `2024_035` and `_037` do not
      finish in 108 s. A circuit from the domain search would be about as large, so only
      Ganak would get faster, not the checker.
    - The rest needs a new rule: symmetry, or AFFINE for parity (step 10).
-8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
-   Skolem nodes are. No branching on opt-indep variables: those ORs are disjoint only
-   modulo the CNF.
-   Idea, simpler than SCPOG, not proven yet: let `C'` be the circuit without its literals on
-   projected-out variables. If the ANDs share no variable, projected-out ones included, then
-   `C'(x)` holds exactly if some `y` makes `C(x,y)` true. So it is enough that `C ⇒ CNF` (as now),
-   that `CNF ⇒ C'` (the same kind of proof), and that the ORs are exclusive on projection
-   variables. The count is that of `C'`. No Skolem nodes.
+8. `[wip]` **Projection.** Simpler than SCPOG, no Skolem nodes. Let `C'` be the circuit without its
+   literals on projected-out variables. If the ANDs share no variable, projected-out ones
+   included, then `C'(x)` holds exactly if some `y` makes `C(x,y)` true. So the count is that of
+   `C'`, given that `C ⇒ CNF` (checked as now), `CNF ⇒ C'` (the same kind of proof) and that the arcs
+   of an OR are exclusive on projection variables.
+   - `[todo]` **8a. Lean, the rule.** Define the projected count (trusted, in `Basic.lean`), prove
+     the above. Comes first: if the idea is wrong, it shows here.
+   - `[todo]` **8b. Lean, the checker.** Read `c p show` from the CNF (trusted too), drop those literals in
+     the count and in the definition clauses. Unprojected stays the special case.
+   - `[todo]` **8c. Baseline with a SAT call.** `bdnnf certify`, `verify-proof` and `trim-proof` accept
+     projected CNFs, so the checker can be tested before Ganak writes such proofs.
+   - `[todo]` **8d. Ganak.** `--certify` on projected CNFs: lemmas for the witness leaves of the SAT
+     oracle, learnt clauses from its search, branches it finds UNSAT. No branching on opt-indep
+     variables: those ORs are exclusive only modulo the CNF.
+   - `[todo]` **8e. Tests and fuzzing.** Small cases in `ctest`, `fuzz.py --proof` keeps the projection,
+     damaged files and a wrong projection set are rejected.
+   - `[todo]` **8f. Measure** on track 3, with `--compilestates` too.
+   - No outside judge here: CPOG's C checker knows no projection, `to-cpog` keeps refusing it.
 9. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
    proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
 10. `[todo]` **Count without a circuit.** A certified number is acceptable where no small

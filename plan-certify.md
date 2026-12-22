@@ -314,24 +314,31 @@ Off by default; normal counting must not get slower.
    of MC2023 and MC2024 track 1 (200), 6 s limit. They count 67. Of these, plain `--compile`
    (12 s, no proof, with or without `--compilestates 1024`) finishes 18, all with the same count:
 
-   | Counter | Counts | `--compile` does too |
-   |---|---|---|
-   | `--composework` | 5 | 5 |
-   | `--elimwork` | 3 | 3 |
-   | `--groupedsweep`, whole input | 7 | 4 |
-   | `--controlwork` | 6 | 2 |
-   | `--circuitwork`, parity | 15 | 4 |
-   | `--circuitwork`, conditioned gates | 3 | 0 |
-   | `--relationwork` | 11 | 0 |
-   | `--finitework` | 8 | 0 |
-   | `--placementcnt` | 4 | 0 |
-   | `--labelwork`, `--conditionwork`, `--coveragework` | 2, 2, 1 | 0 |
+   Certified runs have Arjun off, so the other 49 were run again with `--arjun 0 --certify`, 26 s:
+   11 more finish, again all with the same count.
 
-   So `--composework` and `--elimwork` would bring nothing on these. Order (decided: this, then step 8):
-   - `[todo]` `--finitework`, tables without symmetry: 4 of its 8, with 0.1M-9M table nodes.
-   - The other 4 use symmetry, like `--relationwork` and `--placementcnt`, and parity needs
-     AFFINE: step 10.
-   - Not planned: `--composework`, `--elimwork`.
+   | Counter | Counts | `--compile`, Arjun on | more with `--arjun 0 --certify` |
+   |---|---|---|---|
+   | `--composework` | 5 | 5 | |
+   | `--elimwork` | 3 | 3 | |
+   | `--groupedsweep`, whole input | 7 | 4 | 0 |
+   | `--controlwork` | 6 | 2 | 1 |
+   | `--circuitwork`, parity | 15 | 4 | 1 |
+   | `--circuitwork`, conditioned gates | 3 | 0 | 0 |
+   | `--relationwork` | 11 | 0 | 6 |
+   | `--finitework` | 8 | 0 | 1 |
+   | `--placementcnt` | 4 | 0 | 0 |
+   | `--labelwork` | 2 | 0 | 2 |
+   | `--conditionwork`, `--coveragework` | 2, 1 | 0 | 0 |
+
+   - Not planned: `--composework`, `--elimwork`, they would bring nothing on these.
+   - `[wip]` `--finitework`: 4 of its 8 use symmetry (step 10). The other 4 are a plain search
+     over the domains, without a cache, 0.1M-9M nodes. The normal search does the two smaller ones
+     itself: `2024_041` in 23 s (134k nodes, the domain search has 103k; the Lean checker accepts
+     it in 11 s), `2024_039` in 68 s with `--compilestates 1000`. `2024_035` and `_037` do not
+     finish in 108 s. A circuit from the domain search would be about as large, so only
+     Ganak would get faster, not the checker.
+   - The rest needs a new rule: symmetry, or AFFINE for parity (step 10).
 8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
    Skolem nodes are. No branching on opt-indep variables: those ORs are disjoint only
    modulo the CNF.

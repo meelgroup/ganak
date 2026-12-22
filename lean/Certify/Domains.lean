@@ -112,12 +112,13 @@ theorem count_only {f : Assign → Bool} {W : List Nat} : ∀ {d : List Nat} {σ
 /-! ### The search -/
 
 /-- The variables of a domain. The others only help to choose: the first variable, the variables as
-bits from there, and their number. -/
+bits from there, their number, and one more than the number of domains with an excluded pair. -/
 structure Dom where
   vars : List Nat
   low : Nat
   mask : UInt64
   size : UInt64
+  links : UInt64
 
 def m1 : UInt64 := 0x5555555555555555
 def m2 : UInt64 := 0x3333333333333333
@@ -129,12 +130,12 @@ def ones (x : UInt64) : UInt64 :=
   let x : UInt64 := (x &&& m2) + ((x >>> 2) &&& m2)
   (((x + (x >>> 4)) &&& m4) * h01) >>> 56
 
-/-- The place of the domain with the fewest values left. Any place would do. -/
-def fewest (dead : Nat) : List Dom → (i : Nat) → (best : UInt64) → (at_ : Nat) → Nat
-  | [], _, _, j => j
-  | d :: l, i, best, j =>
+/-- The place of the domain with the fewest values left for its links. Any place would do. -/
+def fewest (dead : Nat) : List Dom → (i : Nat) → (best links : UInt64) → (at_ : Nat) → Nat
+  | [], _, _, _, j => j
+  | d :: l, i, best, links, j =>
     let k := d.size - ones ((dead >>> d.low).toUInt64 &&& d.mask)
-    if k < best then fewest dead l (i + 1) k i else fewest dead l (i + 1) best j
+    if k * links < best * d.links then fewest dead l (i + 1) k d.links i else fewest dead l (i + 1) best links j
 
 def takeAt : Nat → Dom → List Dom → Dom × List Dom
   | 0, d, l => (d, l)
@@ -155,7 +156,7 @@ def search (no : Array Nat) : Nat → Nat → List Dom → Nat
   | _, _, [] => 1
   | 0, _, _ :: _ => 0
   | n + 1, dead, d :: l =>
-    match takeAt (fewest dead (d :: l) 0 1000 0) d l with
+    match takeAt (fewest dead (d :: l) 0 1000 1 0) d l with
     | (d, l) =>
       let vs := alive dead d.vars []
       match l with
@@ -521,9 +522,13 @@ def known (L : List (List Nat)) (c : Con) : Bool :=
     | some vs => L.contains vs
     | none => false
 
-def dom (d : List Nat) : Dom :=
+def maskOf (l : List Nat) : Nat := l.foldl (fun m v => m ||| Sweep.bit v) 0
+
+def dom (no : Array Nat) (masks : List Nat) (d : List Nat) : Dom :=
+  let out := d.foldl (fun m v => m ||| no.getD v 0) 0
   let low := d.foldl min (d.headD 0)
-  ⟨d, low, d.foldl (fun m v => if v - low < 64 then m ||| 1 <<< (v - low).toUInt64 else m) 0, d.length.toUInt64⟩
+  ⟨d, low, d.foldl (fun m v => if v - low < 64 then m ||| 1 <<< (v - low).toUInt64 else m) 0, d.length.toUInt64,
+    masks.foldl (fun k m => if out &&& m = 0 then k else k + 1) 1⟩
 
 def run (p : Domains) (V : List Nat) (R : List Con) : Option Nat :=
   match getDoms (ofList R) p.doms with
@@ -532,15 +537,15 @@ def run (p : Domains) (V : List Nat) (R : List Con) : Option Nat :=
     match Blocks.takeAll L.join V, addPairs R (mkArray (V.foldl max 0 + 1) 0) with
     | some [], some no =>
       if R.all (known L) = true ∧ L.all (exclusive no) = true then
-        some (search no L.length 0 (L.map dom))
+        some (search no L.length 0 (L.map (dom no (L.map maskOf))))
       else none
     | _, _ => none
 
-theorem flat_dom : ∀ L : List (List Nat), flat (L.map dom) = L.join
+theorem flat_dom {no ms} : ∀ L : List (List Nat), flat (L.map (dom no ms)) = L.join
   | [] => rfl
   | d :: L => congrArg (d ++ ·) (flat_dom L)
 
-theorem vars_dom : ∀ L : List (List Nat), (L.map dom).map Dom.vars = L
+theorem vars_dom {no ms} : ∀ L : List (List Nat), (L.map (dom no ms)).map Dom.vars = L
   | [] => rfl
   | d :: L => congrArg (d :: ·) (vars_dom L)
 
@@ -574,15 +579,15 @@ theorem sound (p : Domains) : Sound p.run := by
               cases h with
               | inl h => exact absurd ⟨ta, tb⟩ ((pairOf_eval h).2.mp t)
               | inr h => exact absurd ⟨tb, ta⟩ ((pairOf_eval h).2.mp t)
-        have gr : ∀ d ∈ L.map dom, Group no (evalAll R) d.vars := by
+        have gr : ∀ d ∈ L.map (dom no (L.map maskOf)), Group no (evalAll R) d.vars := by
           intro d m
-          have md : d.vars ∈ L := by rw [← vars_dom L]; exact List.mem_map_of_mem _ m
+          have md : d.vars ∈ L := by rw [← vars_dom (no := no) (ms := L.map maskOf) L]; exact List.mem_map_of_mem _ m
           obtain ⟨c, mc, hv⟩ := getDoms_mem (fun h => toArray_mem h) hL _ md
           refine ⟨fresh_part md fr, fun τ e => (posVars_eval hv).mp (evalAll_iff.mp e c mc), fun a ma b mb ne => ?_⟩
           have := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp hc.2 _ md) a ma) b mb
           simp only [Bool.or_eq_true, beq_iff_eq] at this
           exact this.elim (fun e => absurd e ne) id
-        have inv : Inv no (evalAll R) σ 0 (flat (L.map dom)) ((L.map dom).map Dom.vars) := by
+        have inv : Inv no (evalAll R) σ 0 (flat (L.map (dom no (L.map maskOf)))) ((L.map (dom no (L.map maskOf))).map Dom.vars) := by
           rw [flat_dom, vars_dom]
           refine ⟨fun v _ e => (by rw [Nat.zero_testBit] at e; cases e), fun τ _ _ one two => evalAll_iff.mpr fun c mc => ?_⟩
           have hk := List.all_eq_true.mp hc.1 c mc
@@ -602,7 +607,7 @@ theorem sound (p : Domains) : Sound p.run := by
             · rename_i vs hv
               exact (posVars_eval hv).mpr (one vs (contains_mem hk))
             · cases hk
-        rw [count_perm pm, ← flat_dom]
+        rw [count_perm pm, ← flat_dom (no := no) (ms := L.map maskOf)]
         exact search_ok F (by rw [List.length_map]; exact Nat.le_refl _) (by rw [flat_dom]; exact fr) gr inv
       · cases h
     · cases h

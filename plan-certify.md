@@ -418,8 +418,9 @@ Off by default; normal counting must not get slower.
        of 87M and 644M; slot permutations for the label deadlines that still fail.
      - `[todo]` relations: the symmetric part times the renamings that are allowed.
      - `[wip]` one-hot domains (`--prover domains`, `lean/Certify/Domains.lean`): the proof names the domains,
-       the checker searches. `2024_041` 4 s, `2024_039` 68 s; `2024_035`, `037`, `040`, `170` need over 75 s,
-       since the checker's search has far more nodes than Ganak's.
+       the checker searches. `2024_041` 4 s, `2024_039` 14 s, `2024_035` 124 s; `2024_037`, `040`, `170` need
+       over 230 s. Propagating inside the checker's search saved nodes but was 4x slower in all. `170` has 8
+       interchangeable labels, which the search does not use.
      - `[todo]` the same with values in binary, and states that differ only by swapped labels counted once:
        `2023_137`, `2023_173`, `2024_112`, `2024_115`, `2024_117`.
    - `[todo]` **9e. Projected**: hidden variables.

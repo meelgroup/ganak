@@ -284,7 +284,13 @@ Off by default; normal counting must not get slower.
      the hints in memory. Tried: deleting each clause after its last use costs 12-19% of the
      size where nothing is dropped, and saves nothing before the checker streams the proof.
    - `[todo]` zstd frames: another 1.4-8.6x, but Lean has no zstd. Compress the file for storage.
-   - `[todo]` The checker streams the proof, and frees clauses that are no longer needed.
+   - Where the checker's time goes, `track1_092` (1.7M nodes, 4.7M steps, 76 s, 9 GB): the
+     circuit implies the clauses 51 s, proof 22 s, structure 5 s, reading the circuit 4 s. The
+     proof has all its hints, nothing is searched. Good enough for now (decided): no
+     micro-optimizing, features first. Later, if needed:
+     - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply
+     - `[todo]` stream the proof and free clauses: about 4 GB of the 9
+     - `[todo]` variable sets as bit masks instead of lists: memory, hardly time
 6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.

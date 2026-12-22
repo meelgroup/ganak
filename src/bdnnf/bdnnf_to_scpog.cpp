@@ -15,8 +15,8 @@
 #include <vector>
 
 #include "bdnnf_cli.hpp"
-#include "../proof/cnf_strict.hpp"
 #include "../proof/proof_read.hpp"
+#include "../utils/file_read_helper.hpp"
 
 namespace {
 using bdnnf::Error;
@@ -80,6 +80,52 @@ private:
     if (v >= val.size()) val.resize(v + v / 2 + 1, 0);
     return l > 0 ? val[v] : -val[v];
   }
+};
+
+// The CNF as it is in the file. Filled by CryptoMiniSat's parser, which needs all these functions.
+struct Cnf {
+  using Lits = std::vector<CMSat::Lit>;
+  using Vars = std::vector<uint32_t>;
+  uint32_t nvars = 0;
+  std::vector<std::vector<int>> clauses;
+  Vars shown;
+  bool shown_set = false;
+  bool projected = false;
+  std::vector<char> proj;  // by var: is it counted?
+
+  explicit Cnf(const std::string& path) {
+    bool all = false;
+    const std::unique_ptr<CMSat::FieldGen> fg = std::make_unique<CMSat::FGenDouble>();
+    read_in_a_file(path, this, all, fg);
+    projected = !all;
+    proj.assign((size_t)nvars + 1, all);
+    for (const auto v : shown) proj[v + 1] = 1;
+  }
+  [[nodiscard]] bool counted(int l) const { return proj[(size_t)std::abs(l)] != 0; }
+
+  [[nodiscard]] uint32_t nVars() const { return nvars; }
+  void new_vars(uint32_t n) { nvars += n; }
+  void new_var() { nvars++; }
+  void add_clause(const Lits& cl) {
+    clauses.emplace_back();
+    for (const auto& l : cl) clauses.back().push_back(l.sign() ? -(int)l.var() - 1 : (int)l.var() + 1);
+  }
+  void add_red_clause(const Lits&) {}
+  void add_xor_clause(const Lits&, bool) { throw bdnnf::Error("XOR lines are not supported"); }
+  void set_sampl_vars(const Vars& vars) {
+    if (shown_set) throw bdnnf::Error("a second 'c p show'");
+    shown = vars;
+    shown_set = true;
+  }
+  [[nodiscard]] bool get_sampl_vars_set() const { return shown_set; }
+  [[nodiscard]] const Vars& get_sampl_vars() const { return shown; }
+  void start_with_clean_sampl_vars() {}
+  void set_opt_sampl_vars(const Vars&) {}
+  [[nodiscard]] bool get_opt_sampl_vars_set() const { return true; }
+  void set_weighted(bool) {}
+  void set_projected(bool) {}
+  void set_lit_weight(const CMSat::Lit&, const std::unique_ptr<CMSat::Field>&) {}
+  void set_multiplier_weight(const std::unique_ptr<CMSat::Field>&) {}
 };
 
 struct Op {
@@ -374,7 +420,7 @@ int bdnnf_to_scpog(int argc, char** argv) {
   }
   if (path.empty()) throw bdnnf::UsageError("no circuit given");
   if (cnf_path.empty() || proof.empty()) throw bdnnf::UsageError("needs --cnf and --proof");
-  const Cnf cnf = read_cnf(cnf_path);
+  const Cnf cnf(cnf_path);
   bdnnf::Reader r;
   try {
     r.open(path);

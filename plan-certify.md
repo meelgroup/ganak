@@ -196,7 +196,6 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` cache, `tests/comp_cache.cpp`: refused entries are passed over, a second entry for the
   same component is found, each keeps its node through eviction and removal; the size of an
   entry depends only on its content. An entry whose lemma does not apply: a case of `certify_lean`
-- `[done]` `c p show` lines, right and wrong ones: `tests/cnf_strict.cpp`
 - `[done]` Lean, parsers: CNF, circuit and proof, malformed ones included
 - `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
   exclusive), `descend` and its fallback, `runSteps`; `#guard`s in `lean/Certify/Test.lean`, run
@@ -236,7 +235,7 @@ From a review of the whole branch (2026-12-22):
   is wrong and why.
 - `[done]` `bdnnf trim-proof` is removed: no step of the pipeline used it, and it rarely paid.
 - `[done]` C++ reads and writes only binary proofs, `dump-proof` turns them into text.
-- `[done]` `set_lrat_input_ids()` in `main.cpp` no longer parses the CNF itself, `read_cnf()` in `cnf_strict.hpp` does.
+- `[done]` the CNF is read once, by CryptoMiniSat's parser: `CertifiedCNF` in `main.cpp` notes the clauses as they are in the file.
 - `[done]` Rule `e` of the count proofs is removed, it was `E` with one variable. The parity prover now puts all variables
   that do not depend on each other into one `E`. The Lean checker is 2.5x to 9x faster on three proofs, and five that took
   over 25 s take 1 to 18 s (MC2023 `000`, `011`, `018`, `056`, `079`). Writing takes up to 1.3 s longer.

@@ -41,7 +41,7 @@ using std::cout;
 using std::endl;
 
 template<typename T> void read_in_a_file(const std::string& filename,
-        T* holder, bool& all_indep, unique_ptr<CMSat::FieldGen>& fg) {
+        T* holder, bool& all_indep, const std::unique_ptr<CMSat::FieldGen>& fg) {
     #ifndef USE_ZLIB
     FILE * in = fopen(filename.c_str(), "rb");
     CMSat::DimacsParser<CMSat::StreamBuffer<FILE*, CMSat::FN>, T> parser(holder, nullptr, 0, fg);
@@ -57,12 +57,19 @@ template<typename T> void read_in_a_file(const std::string& filename,
             << "' for reading: " << strerror(errno) << endl;
         std::exit(EXIT_FAILURE);
     }
-    if (!parser.parse_DIMACS(in, true)) exit(EXIT_FAILURE);
+    const bool parsed = parser.parse_DIMACS(in, true);
     #ifndef USE_ZLIB
         fclose(in);
     #else
+        int err = Z_OK;
+        gzerror(in, &err);
+        if (err != Z_OK && err != Z_STREAM_END) {
+            std::cerr << "ERROR: '" << filename << "' is a damaged gzip file" << endl;
+            std::exit(EXIT_FAILURE);
+        }
         gzclose(in);
     #endif
+    if (!parsed) exit(EXIT_FAILURE);
 
     if (!holder->get_sampl_vars_set()) {
         holder->start_with_clean_sampl_vars();

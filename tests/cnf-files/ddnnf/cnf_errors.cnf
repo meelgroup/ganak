@@ -1,0 +1,76 @@
+c c What ganak --certify and bdnnf to-scpog say about CNFs that are not in the DIMACS format.
+c c RUN: %solver --arjun 0 --compile %t.c --certify %t.p %s
+c c RUN: rm -f %t.log
+c c RUN: printf 'p cnf 3 5\n1 2 0\n-1 3 0\n' > %t.clauses
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.clauses >> %t.log 2>&1
+c c CHECK: ^ERROR: header says 5 clauses, but the file has 2$
+c c RUN: not %bdnnf to-scpog --cnf %t.clauses --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: ^ERROR: header says 5 clauses, but the file has 2$
+c c RUN: printf '1 2 0\n' > %t.noheader
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.noheader >> %t.log 2>&1
+c c CHECK: DIMACS header .* never found
+c c RUN: not %bdnnf to-scpog --cnf %t.noheader --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: DIMACS header .* never found
+c c RUN: printf 'p cnf 2 1\n1 3 0\n' > %t.var
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.var >> %t.log 2>&1
+c c CHECK: Variable requested is larger than the header told us
+c c RUN: not %bdnnf to-scpog --cnf %t.var --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: Variable requested is larger than the header told us
+c c RUN: printf 'p cnf 2 1\n1 x 0\n' > %t.word
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.word >> %t.log 2>&1
+c c CHECK: At line 2 we expected a number
+c c RUN: not %bdnnf to-scpog --cnf %t.word --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: At line 2 we expected a number
+c c RUN: printf 'p cnf 2 1\n1 2\n' > %t.open
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.open >> %t.log 2>&1
+c c CHECK: After last element on the line must be 0
+c c RUN: not %bdnnf to-scpog --cnf %t.open --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: After last element on the line must be 0
+c c RUN: printf 'p cnf 2 1\n1\n2 0\n' > %t.lines
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.lines >> %t.log 2>&1
+c c CHECK: After last element on the line must be 0
+c c RUN: not %bdnnf to-scpog --cnf %t.lines --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: After last element on the line must be 0
+c c RUN: printf 'p cnf 2 2\n1 2 0 -1 2 0\n' > %t.one
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.one >> %t.log 2>&1
+c c CHECK: we expected an end of line
+c c RUN: not %bdnnf to-scpog --cnf %t.one --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: we expected an end of line
+c c RUN: printf 'p cnf 3 1\nc p show 1\n1 2 0\n' > %t.show
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.show >> %t.log 2>&1
+c c CHECK: we expected a number
+c c RUN: not %bdnnf to-scpog --cnf %t.show --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: we expected a number
+c c RUN: printf 'p cnf 3 1\nc p show 4 0\n1 2 0\n' > %t.showvar
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.showvar >> %t.log 2>&1
+c c CHECK: ^ERROR: Sampling var 4 is larger than number of vars in formula: 3$
+c c RUN: not %bdnnf to-scpog --cnf %t.showvar --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: ^ERROR: Sampling var 4 is larger than number of vars in formula: 3$
+c c RUN: printf 'p cnf 3 1\nc p show 1 0\nc p show 2 0\n1 2 0\n' > %t.twice
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.twice >> %t.log 2>&1
+c c CHECK: ^ERROR: Sampling variables have already been set
+c c RUN: not %bdnnf to-scpog --cnf %t.twice --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: a second 'c p show'$
+c c RUN: printf 'p cnf 2 1\nx1 2 0\n' > %t.xor
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.xor >> %t.log 2>&1
+c c RUN: not %bdnnf to-scpog --cnf %t.xor --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: XOR lines are not supported$
+c c A .gz that was cut short:
+c c RUN: printf 'p cnf 9 9\n1 0\n2 0\n3 0\n4 0\n5 0\n6 0\n7 0\n8 0\n9 0\n' | gzip -c | head -c 40 > %t.gz
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.gz >> %t.log 2>&1
+c c CHECK: ^ERROR: '.*\.gz' is a damaged gzip file$
+c c RUN: not %bdnnf to-scpog --cnf %t.gz --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: ^ERROR: '.*\.gz' is a damaged gzip file$
+c c RUN: rm -f %t.none
+c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.none >> %t.log 2>&1
+c c CHECK: ^ERROR! Could not open file .*\.none' for reading: No such file or directory$
+c c RUN: not %bdnnf to-scpog --cnf %t.none --proof %t.p %t.c >> %t.log 2>&1
+c c CHECK: ^ERROR! Could not open file .*\.none' for reading: No such file or directory$
+c c Nothing was counted, and no proof was written:
+c c RUN: not grep "exact arb int" %t.log
+c c RUN: not test -s %t.p2
+c c RUN: %OutputCheck %s < %t.log
+p cnf 5 3
+1 2 0
+-1 3 0
+4 -5 2 0

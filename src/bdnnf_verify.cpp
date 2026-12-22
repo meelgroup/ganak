@@ -41,7 +41,6 @@ THE SOFTWARE.
 #include <gmpxx.h>
 
 #include "bdnnf.hpp"
-#include "bdnnf_certify.hpp"
 #include "cnf_strict.hpp"
 
 namespace {
@@ -381,60 +380,6 @@ std::string check_clean(const std::string& path, const Streamed& st) {
 }
 
 }  // namespace
-
-int bdnnf_certify(int argc, char** argv) {
-  std::string path, cnf_path, proof;
-  bool bad_args = false;
-  for (int i = 1; i < argc; i++) {
-    const std::string a = argv[i];
-    if (a == "--cnf" && i + 1 < argc && cnf_path.empty()) cnf_path = argv[++i];
-    else if (a == "--proof" && i + 1 < argc && proof.empty()) proof = argv[++i];
-    else if (!a.empty() && a[0] != '-' && path.empty()) path = a;
-    else bad_args = true;
-  }
-  if (bad_args || path.empty() || cnf_path.empty()) {
-    std::cerr << "Usage: bdnnf certify <in.bdnnf> --cnf F [--proof P]\n\n"
-      "Proves that the circuit has exactly the models of F, and prints their number.\n"
-      "With a 'c p show' line in F, the projected count. The circuit has to be compiled with\n"
-      "ganak --arjun 0. P is for the checker in lean/.\n";
-    return EXIT_FAILURE;
-  }
-  auto no = [](const std::string& m) {
-    std::cout << "s NOT CERTIFIED\nc " << m << "\n";
-    return EXIT_FAILURE;
-  };
-  try {
-    const Cnf cnf = read_cnf(cnf_path);
-    const Streamed st = streamed_check(path, true, true, false);
-    if (!st.err.empty()) return no(st.err);
-    bdnnf::Reader r;
-    r.open(path);
-    if (r.nvars != cnf.nvars)
-      return no("the circuit has " + std::to_string(r.nvars) + " vars, the CNF " + std::to_string(cnf.nvars));
-    if (std::filesystem::file_size(path) <= (64ULL << 20)) r.cache_all();
-    else r.scan([](uint64_t, const bdnnf::Node&) {});
-    if (!r.defs.empty()) return no("circuits with definitions are not supported yet");
-    std::vector<char> proj((size_t)r.nvars + 1, 1);
-    if (r.has(r.header_kv, "projection")) {
-      proj.assign((size_t)r.nvars + 1, 0);
-      for (uint32_t v : bdnnf::parse_var_list(r.get(r.header_kv, "projection"))) if (v <= r.nvars) proj[v] = 1;
-    }
-    if (!std::equal(proj.begin() + 1, proj.end(), cnf.proj.begin() + 1))
-      return no("the circuit and the CNF have different projections");
-    for (const auto& cl : cnf.clauses)
-      if (cl.empty() && r.root != 0) return no("the CNF has the empty clause, the circuit has a model");
-    const CnfCheck cc = check_cnf(r, cnf_path);
-    if (!cc.err.empty()) return no(cc.err);
-    const ForwardResult fw = bdnnf_forward_check(r, cnf, proof);
-    if (!fw.err.empty()) return no(fw.err);
-    std::cout << "c clauses " << cnf.clauses.size() << " nodes " << r.nnodes << " proof-steps " << fw.steps << "\n"
-              << "s CERTIFIED\nc s exact arb int " << model_count(path).get_str() << "\n";
-  } catch (const bdnnf::Error& e) {
-    std::cerr << "bdnnf certify: " << e.what() << "\n";
-    return EXIT_FAILURE;
-  }
-  return EXIT_SUCCESS;
-}
 
 int bdnnf_verify(int argc, char** argv) {
   std::string path;

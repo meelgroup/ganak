@@ -1,6 +1,6 @@
 # Proof format
 
-What `ganak --certify` and `bdnnf certify --proof` write: a proof that a circuit
+What `ganak --certify` writes: a proof that a circuit
 ([spec-bdnnf.md](spec-bdnnf.md)) has every model of a CNF. `bdnnf dump-proof` turns the binary
 form into text. The checkers read both. `ganak --lrat` writes text, plain
 [LRAT](https://www.cs.utexas.edu/~marijn/publications/lrat.pdf).

@@ -90,6 +90,8 @@ public:
   Lemma branch_lemma(int node, const Branch& b, const std::vector<int64_t>& defs);
   Lemma join(const Lemma& a, const Lemma& b, Lit dec);
   void root(const Lemma& l);
+  // UNSAT: CryptoMiniSat's proof in text form, without XORs, on the clauses in the order of the inputs
+  void refutation(std::FILE* proof);
   // "node (if not 0), or one of cl", with given hints
   int64_t derive(int node, const std::vector<Lit>& cl, const std::vector<int64_t>& why) {
     hints = why;
@@ -103,6 +105,7 @@ private:
   ProofWriter out;
   bool reading = true;
   size_t next_input = 0;
+  bool refuted = false;  // the inputs alone gave the empty clause
   std::unordered_map<ClauseOfs, int64_t> long_id;
   std::unordered_map<uint64_t, int64_t> bin_id;
   std::vector<int64_t> unit_id;  // by var, 0: none

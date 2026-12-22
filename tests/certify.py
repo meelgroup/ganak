@@ -111,14 +111,10 @@ def verify(what, message, *args):
 
 
 def own_proof(name, want, *opts):
-    """Compiles f.cnf to c with the proof p, from the SAT solver if there are no models."""
+    """Compiles f.cnf to c with the proof p."""
     rc, out, err = run(GANAK, "--arjun", "0", *opts, "--compile", "c", "--certify", "p", "f.cnf")
     if rc != 0 or count(out) != want:
         die(f"{name}: --certify, exit {rc}:\n{out}{err}")
-    if run(BDNNF, "certify", "c", "--cnf", "f.cnf", "--proof", "sat.p")[0] != 0:
-        die(f"{name}: bdnnf certify --proof")
-    if want == 0:
-        os.replace("sat.p", "p")
     return out
 
 
@@ -158,14 +154,13 @@ def check_cpog(name, n, cls, want):
     if n == 0 and want == 0:
         return {}
     own_proof(name, want)
-    for proof in ["p"] + (["sat.p"] if want else []):
-        to_cpog(name, proof)
-        rc, out, err = run(CPOG, "f.cnf", "g")
-        if rc != 0 or "FULL-PROOF SUCCESS" not in out or f"Regular model count = {want}\n" not in out:
-            die(f"{name}: cpog-check on {proof}, expected {want}, exit {rc}:\n{out}{err}")
+    to_cpog(name, "p")
+    rc, out, err = run(CPOG, "f.cnf", "g")
+    if rc != 0 or "FULL-PROOF SUCCESS" not in out or f"Regular model count = {want}\n" not in out:
+        die(f"{name}: cpog-check, expected {want}, exit {rc}:\n{out}{err}")
     with open("g") as f:
         lines = f.read().splitlines()
-    dels = [i for i, line in enumerate(lines) if line[0] == "d"]
+    dels = [i for i, line in enumerate(lines) if line[0] == "d" and int(line.split()[1]) <= len(cls)]
     if not dels:
         return {}
     write("bad", "\n".join(lines[:dels[-1]] + lines[dels[-1] + 1:]) + "\n")
@@ -180,9 +175,9 @@ def check_tools(name, n, cls, want, projected=False):
     rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c", "--lrat", "p", "f.cnf")
     if rc != 0 or count(out) != want:
         die(f"{name}: --lrat, exit {rc}:\n{out}{err}")
-    rc, out, err = run(BDNNF, "certify", "c", "--cnf", "f.cnf")
-    if rc != 0 or count(out) != want:
-        die(f"{name}: bdnnf certify, exit {rc}:\n{out}{err}")
+    rc, out, err = run(BDNNF, "verify", "c", "--cnf", "f.cnf")
+    if rc != 0:
+        die(f"{name}: bdnnf verify, exit {rc}:\n{out}{err}")
     out = verify(name, None, "verify-proof", "p", "--cnf", "f.cnf")
     steps = int(re.search(r"^c steps (\d+)", out, re.M)[1])
     if steps:
@@ -197,17 +192,15 @@ def check_tools(name, n, cls, want, projected=False):
         for v in (1, -1):
             write_cnf("more.cnf", n, cls + [[v]])
             fewer = count(run(GANAK, "--arjun", "0", "more.cnf")[1]) != want
-            if (run(BDNNF, "certify", "c", "--cnf", "more.cnf")[0] == 1) != fewer:
-                die(f"{name}: bdnnf certify is wrong about an additional clause")
+            if (run(BDNNF, "verify", "c", "--cnf", "more.cnf")[0] == 1) != fewer:
+                die(f"{name}: bdnnf verify is wrong about an additional clause")
     own_proof(name, want)
-    dropped = 0
-    for proof in ["p"] + (["sat.p"] if want else []):
-        dropped += trimmed(name, proof)
-        verify(f"{name}, {proof}", None, "verify-proof", proof, "--cnf", "f.cnf", "--circuit", "c")
-        if n and not projected:
-            to_cpog(name, proof)
-            if count(verify(name, None, "verify-cpog", "g", "--cnf", "f.cnf")) != want:
-                die(f"{name}: verify-cpog has another count than {want}")
+    dropped = trimmed(name, "p")
+    verify(name, None, "verify-proof", "p", "--cnf", "f.cnf", "--circuit", "c")
+    if n and not projected:
+        to_cpog(name, "p")
+        if count(verify(name, None, "verify-cpog", "g", "--cnf", "f.cnf")) != want:
+            die(f"{name}: verify-cpog has another count than {want}")
     return {"steps": steps, "dropped": dropped}
 
 
@@ -225,8 +218,6 @@ def check_lean(name, n, cls, want, projected=False):
     if run(BDNNF, "dump", "c", "t")[0] != 0:
         die(f"{name}: bdnnf dump")
     lean(name, want, "f.cnf", "t", "p")
-    if want:
-        lean(f"{name}, proof from the SAT solver", want, "f.cnf", "t", "sat.p")
     rc, out, err = run(LEAN, "f.cnf", "t")
     if rc != 0 or f"c s lower bound {want}\n" not in out:
         die(f"{name}: lower bound, exit {rc}:\n{out}{err}")
@@ -295,8 +286,6 @@ def check_projection(n, cls):
     rejected = 0
     for proj in others:
         write_cnf("other.cnf", n, cls, proj)
-        if run(BDNNF, "certify", "c", "--cnf", "other.cnf")[0] == 0:
-            die(f"bdnnf certify accepts the projection {proj} for a circuit with {shown}")
         want = count(run(GANAK, "--arjun", "0", "other.cnf")[1])
         rc, out, err = run(LEAN, "other.cnf", "t", "p")
         if rc not in (0, 1) or (rc == 0 and count(out) != want):

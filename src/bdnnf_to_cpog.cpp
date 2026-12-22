@@ -447,7 +447,7 @@ int bdnnf_to_cpog(int argc, char** argv) {
   }
   if (bad_args || path.empty() || cnf_path.empty() || proof.empty()) {
     std::cerr << "Usage: bdnnf to-cpog <in.bdnnf> --cnf F --proof P [out.cpog]      (\"-\" or omitted out => stdout)\n\n"
-      "The circuit and its proof P (ganak --certify, bdnnf certify --proof) as a CPOG file,\n"
+      "The circuit and its proof P (ganak --certify) as a CPOG file,\n"
       "for the checkers in https://github.com/rebryant/cpog\n";
     return EXIT_FAILURE;
   }

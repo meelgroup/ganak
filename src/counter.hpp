@@ -212,7 +212,13 @@ private:
   DataAndStatistics stats;
   bool num_vars_set = false;
   std::mt19937_64 mtrand;
+  struct SatProof {
+    std::string name;
+    std::FILE* f = nullptr;
+    ~SatProof() { if (f) { std::fclose(f); std::remove(name.c_str()); } }
+  } sat_proof;  // before sat_solver, which writes to it until it is gone
   std::unique_ptr<CMSat::SATSolver> sat_solver;
+  void refute();
   std::unique_ptr<CompManager> comp_manager;
   BCE* bce = nullptr; // owned by comp_manager's analyzer
   void collect_bce_stats();

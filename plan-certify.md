@@ -160,7 +160,7 @@ pass without it, and has to pass them again.
 
 One checker, in Lean 4, proven correct: if it accepts a CNF, a circuit and a proof, the
 circuit is equivalent to the CNF and the printed count is right. No C++
-checker is planned: if a check is slow, the Lean code or the proof gets better. `bdnnf certify` and `bdnnf verify-proof` stay as test tools only.
+checker is planned: if a check is slow, the Lean code or the proof gets better. `bdnnf verify-proof` stays as a test tool only.
 
 - The rules and their soundness come first (the pieces compose), then the program that reads
   files, proven to accept only what the rules allow.
@@ -200,8 +200,7 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` cache, `tests/comp_cache.cpp`: refused entries are passed over, a second entry for the
   same component is found, each keeps its node through eviction and removal; the size of an
   entry depends only on its content. An entry whose lemma does not apply: a case of `certify_lean`
-- `[done]` `bdnnf certify`, `--proof`, `tests/certify_cases.cpp`: 13 hand-written circuits, right
-  ones and one for each way to be wrong, with the exact message; numbering of the proof
+- `[done]` `c p show` lines, right and wrong ones: `tests/cnf_strict.cpp`
 - `[done]` Lean, parsers: CNF, circuit and proof, malformed ones included
 - `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
   exclusive), `descend` and its fallback, `runSteps`; `#guard`s in `lean/Certify/Test.lean`, run
@@ -209,7 +208,7 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
 - `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`--lrat`,
-  `bdnnf certify`, `verify-proof`, `to-cpog`, `verify-cpog`), `ctest -R certify_cpog` (CPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
+  `bdnnf verify`, `verify-proof`, `to-cpog`, `verify-cpog`), `ctest -R certify_cpog` (CPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
   not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
@@ -235,7 +234,8 @@ Off by default; normal counting must not get slower.
 
 1. `[done]` **Baseline with one SAT call.** `bdnnf certify C --cnf F`: structure + reverse, then
    CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. CaDiCaL is not trusted: each of its proof
-   steps goes through `src/rup_check.hpp`, which steps 2 and 3 reuse.
+   steps goes through `src/rup_check.hpp`, which steps 2 and 3 reuse. **Removed again**
+   (2026-12-22): Ganak now proves UNSAT inputs itself, and Lean checks the rest.
 2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
    level-0 unit with the IDs of all clauses it follows from, in propagation order;
    `bdnnf verify-proof P --cnf F` checks them, without search. `src/lrat_log.cpp`:
@@ -251,7 +251,7 @@ Off by default; normal counting must not get slower.
      variable, its definition gives the clauses `node ∨ ¬arc`, and `CNF ∧ definitions ∧ ¬root`
      must be refuted. `check_sound`: the printed number is the CNF's model count.
      `check_equiv`: the circuit has exactly the CNF's models.
-   - The proof comes from the SAT call of step 1 (`bdnnf certify --proof P`). Learnt clauses
+   - At first the proof came from the SAT call of step 1. Learnt clauses
      and node lemmas (step 3) are steps of the same kind, so the checker stays as it is.
    - Trusted: Lean itself, the definition of `modelCount` (`Basic.lean`), and the reader of
      the CNF (`Parse.lean`).
@@ -263,13 +263,14 @@ Off by default; normal counting must not get slower.
    - `[done]` with the cache: a lookup skips entries whose lemma does not apply, so the comp is
      counted again and gets a second entry. `--verb 1` prints how many were refused.
    - `[done]` UNSAT inputs (decided): CryptoMiniSat finds them before the search, so `--certify`
-     writes nothing and `bdnnf certify --proof` writes the SAT solver's refutation.
+     copies CryptoMiniSat's refutation into our proof: its XLRUP output with XOR finding off,
+     which is plain LRUP.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
 4. `[done]` **Outside judge and sanity checks.**
    - `[done]` **CPOG export**, in our `bdnnf` tool like `to-d4`:
-     `bdnnf to-cpog C --cnf F --proof P [out.cpog]`, for the proof of `ganak --certify` or of
-     `bdnnf certify --proof`. The refutation assumes that the root is false, CPOG cannot: each
+     `bdnnf to-cpog C --cnf F --proof P [out.cpog]`, for the proof of
+     `ganak --certify`. The refutation assumes that the root is false, CPOG cannot: each
      clause that depends on it gets the literal `root`, so the empty clause becomes the unit
      clause `root`. Hints are filtered by replaying them, unused clauses are dropped. About 10x
      the size of our proof on the CNFs in `tests/`. Not for UNSAT without variables, CPOG cannot say that.
@@ -362,7 +363,7 @@ Off by default; normal counting must not get slower.
      the above. Comes first: if the idea is wrong, it shows here.
    - `[done]` **8b. Lean, the checker.** Read `c p show` from the CNF (trusted too), drop those literals in
      the count and in the definition clauses. Unprojected stays the special case.
-   - `[done]` **8c. Baseline with a SAT call.** `bdnnf certify`, `verify-proof` and `trim-proof` accept
+   - `[done]` **8c. Baseline with a SAT call.** `verify-proof` and `trim-proof` accept
      projected CNFs, so the checker can be tested before Ganak writes such proofs.
    - `[done]` **8d. Ganak.** `--certify` on projected CNFs: a witness leaf of the SAT oracle
      is true in `C'`, its lemma is its definition. When the oracle finds UNSAT, the learnt clause

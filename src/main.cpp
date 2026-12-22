@@ -1391,8 +1391,6 @@ int main(int argc, char *argv[]) try {
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || !conf.compile_fname.empty())
     *total *= *counter.count(bits_jobs, num_threads, debug_threads);
-  if (conf.lrat_nodes && total->is_zero())
-    cout << "c o [certify] UNSAT: the proof is incomplete, `bdnnf certify --proof` writes one" << endl;
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
               cnf.get_projected(), start_time, &counter);
   mpfr_free_cache();

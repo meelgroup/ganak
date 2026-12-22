@@ -1025,10 +1025,20 @@ void Counter::fix_weights() {
   debug_print("Fixed weights via " << __func__);
 }
 
+void Counter::refute() {
+  if (!conf.lrat_nodes) return;
+  if (sat_solver->solve() != CMSat::l_False) {
+    cerr << "ERROR: --certify: the SAT solver does not agree that there is no solution" << endl;
+    exit(EXIT_FAILURE);
+  }
+  lrat->refutation(sat_proof.f);
+}
+
 FF Counter::outer_count() {
   fix_weights();
   if (!conf.compile_fname.empty()) compiler = make_ddnnf_compiler(*this, conf.compile_fname);
   if (!ok) {
+    refute();
     compiler->finalize_and_write(/*unsat=*/true);
     return fg->zero();
   }
@@ -1065,6 +1075,7 @@ FF Counter::outer_count() {
     return count;
   }
   auto ret = sat_solver->solve();
+  if (ret == CMSat::l_False) refute();
 
   start_time = cpu_time();
   count_wall_start = std::chrono::steady_clock::now();
@@ -6514,6 +6525,18 @@ void Counter::new_vars(const uint32_t n) {
   if (num_vars_set) {
     cerr << "ERROR: you can only call new_vars() once!" << endl;
     exit(EXIT_FAILURE);
+  }
+  if (conf.lrat_nodes) {
+    sat_proof.name = conf.lrat_fname + ".sat.tmp";
+    sat_proof.f = std::fopen(sat_proof.name.c_str(), "w+b");
+    if (!sat_proof.f) {
+      cerr << "ERROR: --certify cannot create " << sat_proof.name << endl;
+      exit(EXIT_FAILURE);
+    }
+    std::remove(sat_proof.name.c_str());  // now, so that a killed run leaves nothing; Windows does it at the end
+    sat_solver->set_find_xors(false);  // else its proof has XOR steps
+    sat_solver->set_xlrup(sat_proof.f);
+    sat_solver->reserve_input_clause_ids(conf.lrat_input_ids.size());
   }
   sat_solver->new_vars(n);
   if (!conf.lrat_fname.empty()) lrat = std::make_unique<LratLog>(conf, *alloc, n);

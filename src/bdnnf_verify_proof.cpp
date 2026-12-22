@@ -270,8 +270,8 @@ int bdnnf_verify_proof(int argc, char** argv) {
   Args a;
   if (!parse(argc, argv, true, a)) {
     std::cerr << "Usage: bdnnf verify-proof <proof> --cnf F [--circuit C]\n\n"
-      "Checks each step of a proof: ganak --lrat, or with its circuit C ganak --certify\n"
-      "and bdnnf certify --proof. Not the certified checker, that is in lean/.\n";
+      "Checks each step of a proof: ganak --lrat, or with its circuit C ganak --certify.\n"
+      "Not the certified checker, that is in lean/.\n";
     return EXIT_FAILURE;
   }
   try {

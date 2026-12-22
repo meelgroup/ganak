@@ -29,7 +29,6 @@ THE SOFTWARE.
 #include <string>
 
 int bdnnf_verify(int argc, char** argv);
-int bdnnf_certify(int argc, char** argv);
 int bdnnf_verify_proof(int argc, char** argv);
 int bdnnf_verify_cpog(int argc, char** argv);
 int bdnnf_dump_proof(int argc, char** argv);
@@ -51,8 +50,7 @@ struct Cmd {
 };
 const Cmd cmds[] = {
   {"verify", bdnnf_verify, "check the format, every claimed property, and (--cnf) the CNF"},
-  {"certify", bdnnf_certify, "prove that the circuit is equivalent to a CNF, print the model count"},
-  {"verify-proof", bdnnf_verify_proof, "check each step of a proof of ganak --lrat, ganak --certify or certify"},
+  {"verify-proof", bdnnf_verify_proof, "check each step of a proof of ganak --lrat or ganak --certify"},
   {"verify-cpog", bdnnf_verify_cpog, "check each step of a to-cpog file, print the model count"},
   {"count", bdnnf_query, "weighted/projected model count, under --assume"},
   {"sample", bdnnf_query, "weighted/uniform random models, under --assume"},

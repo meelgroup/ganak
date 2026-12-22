@@ -137,6 +137,96 @@ void coloring() {
     check(!fd::count_cnf(800, independent, 100, ignored), "exhausted budget returned a count");
 }
 
+void add_choice(fd::Clauses &cs, const std::vector<int> &row) {
+    cs.push_back(row);
+    for (size_t i = 0; i < row.size(); ++i)
+        for (size_t j = 0; j < i; ++j)
+            cs.push_back({-row[i], -row[j]});
+}
+
+void choices() {
+    // Call the normalized kernel directly so an earlier table success
+    // cannot hide a propagation or cache error.
+    auto trial = [](unsigned n, const fd::Clauses &cs) {
+        fd::Budget budget(1'000'000);
+        std::string info;
+        return fd::count_choices(n, cs, budget, info);
+    };
+    fd::Clauses guarded;
+    for (int i = 1; i <= 10; i += 3)
+        add_choice(guarded, {i, i + 1, i + 2});
+    // Picking 1 or 2 leaves the same variables unset. Only 1 requires
+    // a witness to the rest of the clause, excluding eight assignments.
+    guarded.push_back({-1, 4, 7, 10});
+    check(trial(12, guarded) == 73, "side clause missing from memo key");
+    guarded.push_back({1, 13});
+    check(!trial(13, guarded), "uncovered variable accepted");
+    fd::Clauses incomplete;
+    add_choice(incomplete, {1, -2, 3});
+    incomplete.pop_back();
+    check(!trial(3, incomplete), "missing exclusion accepted");
+
+    std::mt19937 rng(37593);
+    for (unsigned t = 0; t < 400; ++t) {
+        fd::Clauses cs;
+        int n = 3 + rng() % 8;
+        auto sign = [&](int v) { return rng() % 2 ? v : -v; };
+        add_choice(cs, {sign(1), sign(2), sign(3)});
+        for (int i = 4; i <= n;) {
+            int a = 1 + rng() % (i - 1);
+            if (i + 2 <= n && rng() % 3 == 0) {
+                add_choice(cs, {sign(i), sign(i + 1), sign(i + 2)});
+                i += 3;
+            } else if (i + 1 <= n && rng() % 2) {
+                add_choice(cs, {sign(a), sign(i), sign(i + 1)});
+                i += 2;
+            } else {
+                int b = a % (i - 1) + 1;
+                add_choice(cs, {sign(a), sign(b), sign(i)});
+                ++i;
+            }
+        }
+        std::vector<int> vars(n);
+        std::iota(vars.begin(), vars.end(), 1);
+        for (unsigned i = 0; i < t % 6; ++i) {
+            std::shuffle(vars.begin(), vars.end(), rng);
+            auto &c = cs.emplace_back();
+            int width = 1 + rng() % n;
+            for (int j = 0; j < width; ++j) c.push_back(sign(vars[j]));
+        }
+        std::shuffle(cs.begin(), cs.end(), rng);
+        for (auto &row : cs) std::shuffle(row.begin(), row.end(), rng);
+        check(trial(n + 1, cs) == brute(n + 1, cs), "overlapping signed choices disagree with brute force");
+    }
+}
+
+// Tile a line with two colors of monomer and one kind of domino. A domino
+// belongs to both adjacent choices. The first tile gives the recurrence.
+void dominoes() {
+    constexpr int n = 300;
+    fd::Clauses cs;
+    mpz_class prev = 0, expected = 1;
+    for (int i = 0; i < n; ++i) {
+        std::vector<int> row = {2 * i + 1, 2 * i + 2};
+        if (i) row.push_back(2 * n + i);
+        if (i + 1 < n) row.push_back(2 * n + i + 1);
+        add_choice(cs, row);
+        mpz_class next = 2 * expected + prev;
+        prev = expected;
+        expected = next;
+    }
+    cs.front().push_back(1); // duplicate literal
+    cs.push_back({3 * n, -3 * n}); // free variable
+    expected <<= 1;
+    std::string info;
+    uint64_t used = 0;
+    auto z = fd::count_cnf(3 * n, cs, 10'000'000, info, &used);
+    check(z == expected && info.starts_with("choices "), "domino count or choice routing failed");
+    uint64_t spent = 0;
+    check(!fd::count_cnf(3 * n, cs, used - 1, info, &spent) && spent == used - 1,
+          "partial count or wrong budget debit");
+}
+
 void subtotals() {
     const fd::Word max = ~fd::Word(0);
     fd::Subtotal sum = max - 1;
@@ -159,6 +249,8 @@ void subtotals() {
 int main() try {
     random_lifts();
     coloring();
+    choices();
+    dominoes();
     subtotals();
     // Two three-label groups, with 91 additional Boolean variables.
     const fd::Clauses two_rows = {{1, 2, 3}, {4, 5, 6}, {-1, -2}, {-1, -3},   {-2, -3},

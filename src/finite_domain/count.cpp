@@ -371,9 +371,20 @@ Result count_cnf(unsigned variables, Clauses clauses, Budget &budget, std::strin
         auto result = attempt(variables, clauses);
         if (result || !budget.remaining()) return result;
         auto view = circuit::inline_disjunction_tree(variables, clauses, budget);
-        if (!view) return {};
-        result = attempt(view->n, view->clauses);
-        if (result)
+        if (view) result = attempt(view->n, view->clauses);
+        // Keep both table attempts first. Only try overlapping choices
+        // on the final normalized view, using the remaining allowance.
+        if (!result && budget.remaining()) {
+            try {
+                result = budget.limited(50'000'000, [&](Budget &trial) {
+                    return count_choices(view ? view->n : variables, view ? view->clauses : clauses,
+                                         trial, detail);
+                });
+            } catch (const circuit::OutOfBudget &) {
+                detail = "choices budget exhausted";
+            }
+        }
+        if (view && result)
             detail = "inlined " + std::to_string(variables - view->n) + " ORs, " + detail;
         return result;
     } catch (const Unsupported &) {

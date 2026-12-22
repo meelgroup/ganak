@@ -238,3 +238,38 @@ unique extensions are removed. A second lift uses the remaining work
 after the first attempt and the rewrite. The optional work report lets
 the [component dispatcher](../composition/README.md) debit failed calls
 as well as successful ones.
+
+### Overlapping exact-one choices
+
+When table lifting or search declines, `choices.cpp` uses the last normalized
+view (after any OR inlining). For example, a domino placement is a choice
+for **both** of its cells. A partition into disjoint domains can obscure
+that sharing. The fallback treats a clause of at least three literals as
+a choice only if each pair of literals x and y has an explicit exclusion
+(¬x ∨ ¬y). The clause itself requires at least one true literal, so branching
+on which one is true is disjoint and exhaustive. Different rows may use
+the same variable with opposite signs.
+
+All clauses participate in unit propagation, including arbitrary side
+conditions such as (¬a ∨ ¬b ∨ c). At a propagation fixed point, a choice
+with any unset member cannot already be satisfied. Its exclusions would
+have forced every other member false. Also, a binary clause with at least
+one assigned variable must be satisfied. Otherwise propagation would force
+the remaining literal or report a conflict. Thus the unset variables
+determine all residual choices and binaries. For each other clause of
+length at least three, one extra bit records whether it is satisfied.
+Equal keys give identical residual formulas, and each incoming assignment
+contributes the cached count separately. Every used variable must occur
+in a certified choice. Unused variables contribute a factor of two each.
+
+The attempt shares `--finitework` and charges at most 50 million units.
+It accepts up to 1,024 variables, 200,000 clauses and 4,096 wide side
+clauses within the usual finite-domain limits. After 32,768 memo entries
+the search stops inserting new ones. Failure to certify coverage or finish
+within budget gives no partial answer.
+
+The `finite_domain_counts` suite checks random signed overlaps against
+Boolean enumeration. Its longer example tiles 300 cells with two colors
+of monomer and one kind of domino. Placing the first tile gives
+T(n) = 2 T(n−1) + T(n−2), with T(0) = 1 and T(1) = 2. This independently
+checks the GMP result, including a separate free-variable factor.

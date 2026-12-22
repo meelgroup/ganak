@@ -142,6 +142,7 @@ add_library(ganak-direct STATIC
     circuit/gates.cpp
     circuit/simplify.cpp
     finite_domain/count.cpp
+    finite_domain/choices.cpp
     finite_domain/lift.cpp
     finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)

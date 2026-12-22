@@ -184,7 +184,9 @@ weights, compiles with the options the test drew, and requires that
 - `[done]` every learnt clause checks, and a proof with one hint removed is rejected
 - `[done]` the circuit is rejected against a CNF with a clause more or less, unless that has
   the same models
-- `[todo]` the Lean checker agrees with all of this, from the first version that can run
+- `[done]` the Lean checker proves the same count as a lower bound; a randomly damaged circuit
+  never gets a higher one
+- `[todo]` the Lean checker proves the exact count
 - `[todo]` node lemmas (step 3): the same, with a hint, literal, arc or lemma damaged
 - `[todo]` weights and projection are kept once they can be proven (step 8)
 
@@ -206,10 +208,14 @@ Off by default; normal counting must not get slower.
    - `[done]` Counting: true, literal, free variable, decomposable AND, exclusive OR, and
      "circuit ≡ CNF gives the CNF's model count" (`Certify/Count.lean`).
    - `[done]` Clause steps with hints (`Certify/Rup.lean`).
-   - `[todo]` Circuits as node lists: check structure and counts, node by node.
-   - `[todo]` Reverse direction: every model of the circuit satisfies the CNF.
-   - `[todo]` Program that reads a CNF, a circuit (`bdnnf dump`) and LRAT; into `count_fuzzer`.
-   - `[todo]` Forward direction: the node lemmas of step 3, first without a cache.
+   - `[done]` Circuits as node lists: structure and counts, node by node (`Certify/Circuit.lean`).
+   - `[done]` Reverse direction: every model of the circuit satisfies the CNF, so an accepted
+     circuit never counts too much (`Certify/Reverse.lean`).
+   - `[done]` Program `certify CNF CIRCUIT`, reading `bdnnf dump`'s text; proves a lower bound.
+   - `[wip]` Forward direction, as one LRAT proof: every node gets a variable, its definition
+     gives the clauses `node ∨ ¬arc`, and `CNF ∧ definitions ∧ ¬root` must be refuted. The
+     proof first comes from the SAT call of step 1. Learnt clauses and node lemmas (step 3)
+     are steps of the same proof, so the checker stays as it is.
 3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped

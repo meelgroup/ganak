@@ -174,6 +174,20 @@ come much later. `bdnnf certify` and `bdnnf lrat` stay as test tools only.
   its proofs on partitioned formulas and counting are worth reusing (MIT). CPOG's tools are
   a second opinion in tests, then go.
 
+## Fuzzing
+
+All in `../count_fuzzer`, no fuzzer of our own: `./fuzz.py --proof` checks only proofs, and
+20% of the normal tests do it too (`--proofperc`). Each test drops the projection and the
+weights, compiles with the options the test drew, and requires that
+
+- `[done]` the circuit is certified and its count is that of a plain ganak run
+- `[done]` every learnt clause checks, and a proof with one hint removed is rejected
+- `[done]` the circuit is rejected against a CNF with a clause more or less, unless that has
+  the same models
+- `[todo]` the Lean checker agrees with all of this, from the first version that can run
+- `[todo]` node lemmas (step 3): the same, with a hint, literal, arc or lemma damaged
+- `[todo]` weights and projection are kept once they can be proven (step 8)
+
 ## Steps
 
 Status: `[todo]`, `[wip]`, `[done]`. Each step ends with its check passing and a commit.
@@ -182,22 +196,19 @@ Off by default; normal counting must not get slower.
 1. `[done]` **Baseline with one SAT call.** `bdnnf certify C --cnf F`: structure + reverse, then
    CaDiCaL on `F ∧ circuit definitions ∧ ¬root`. CaDiCaL is not trusted: each of its proof
    steps goes through `src/rup_check.hpp`, which steps 2 and 3 reuse.
-   `scripts/fuzz_certify.py`: circuits pass against their CNF and fail against a CNF with
-   one clause more or less.
 2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
    level-0 unit with the IDs of all clauses it follows from, in propagation order;
    `bdnnf lrat P --cnf F` checks them, without search. `src/lrat_log.cpp`:
    - IDs are in side tables, so the clause layout is unchanged; without `--lrat` it is off.
    - The hints come from a walk from the conflict to the final clause, so `create_uip_cl()`
      is unchanged, and shrinking and recursive minimization are covered.
-   `scripts/fuzz_certify.py` checks the proofs, and that one with a hint missing is rejected.
 2b. `[wip]` **Lean: rules and checker**, in `lean/`, core Lean 4 only (no Mathlib), no `sorry`.
    - `[done]` Counting: true, literal, free variable, decomposable AND, exclusive OR, and
      "circuit ≡ CNF gives the CNF's model count" (`Certify/Count.lean`).
    - `[done]` Clause steps with hints (`Certify/Rup.lean`).
    - `[todo]` Circuits as node lists: check structure and counts, node by node.
    - `[todo]` Reverse direction: every model of the circuit satisfies the CNF.
-   - `[todo]` Program that reads a CNF, a circuit (`bdnnf dump`) and LRAT; into the fuzzer.
+   - `[todo]` Program that reads a CNF, a circuit (`bdnnf dump`) and LRAT; into `count_fuzzer`.
    - `[todo]` Forward direction: the node lemmas of step 3, first without a cache.
 3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**

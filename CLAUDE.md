@@ -41,6 +41,7 @@ cd ../count_fuzzer
 ./fuzz.py --threads K            # pass --threads K to ganak
 ./fuzz.py -t T                   # per-instance timeout (default 4s)
 ./fuzz.py --valgrind P           # P% of runs under valgrind (default 1)
+./fuzz.py --proof                # only check proofs (else 20% of tests: --proofperc)
 ./fuzz.py                        # non-stop, everything
 ```
 
@@ -57,7 +58,7 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
 | `src/labels/`, `src/control/`, `src/elimination/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
-| `src/bdnnf_certify.*`, `src/rup_check.hpp`, `src/lrat_log.*`, conflict analysis | `scripts/fuzz_certify.py --num 400` | `fuzz-certify-out/` |
+| `src/bdnnf_certify.*`, `src/rup_check.hpp`, `src/lrat_log.*`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
 | `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DNOKAHYPAR=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
 | `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 

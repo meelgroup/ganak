@@ -265,8 +265,8 @@ Off by default; normal counting must not get slower.
    - `[done]` **Their C checker judges it**: `build/cpog-check`, built from `../cpog`
      (`-DCPOG_DIR`), in `fuzz.py --proof` and in `ctest -R certify_cpog`, the count included.
      Without that checkout the test is skipped. First fuzz: 263 of 263 accepted.
-     On the CPOG paper's unweighted CNFs that compile in 12 s, all 13 are accepted; the export is
-     0.7x to 28x our proof. `track1_079`: 10 MB, 195 MB as CPOG, export 5.8 s, their check 1.7 s. The
+     On the CPOG paper's unweighted CNFs that compile in 12 s, all 15 are accepted; the export is
+     0.7x to 24x our proof. `track1_079`: 10 MB, 195 MB as CPOG, export 5.8 s, their check 1.7 s. The
      export walks the whole circuit for each clause, fine for a test tool.
    - `[todo]` Their verified Lean checker on a few small cases, it needs Lean 4.4 + Mathlib.
    - `[done]` **Sanity checks of what we write**, as `bdnnf verify` is for circuits: small, no Lean

@@ -191,6 +191,26 @@ weights, compiles with the options the test drew, and requires that
 - `[done]` the same with the proof Ganak writes itself (`--certify`)
 - `[todo]` weights and projection are kept once they can be proven (step 8)
 
+## Unit tests
+
+Every major part of the pipeline gets small, fixed tests, run by `ctest` and in CI. Each has
+inputs that must pass and inputs that must be rejected, for the right reason. The fuzzers find
+new bugs, these show which part broke.
+
+- `[wip]` `RupChecker`: `tests/rup_check.cpp`; still to add: every bug the fuzzers found
+- `[todo]` `LratLog`: learnt clauses, level-0 units, IDs across deletion and compaction, branch
+  lemmas, joins, the root
+- `[todo]` cache: an entry whose lemma does not apply is refused, a second entry for the same
+  component is found, both survive eviction
+- `[todo]` `bdnnf certify`, `bdnnf lrat`, `--proof`: hand-written circuits and proofs, numbering
+- `[todo]` Lean, parsers: CNF, circuit and proof, malformed ones included
+- `[todo]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
+  exclusive), `descend` and its fallback, `runSteps`; as `#guard`s, so `lake build` runs them
+- `[todo]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
+  circuit, rejected
+- `[todo]` end to end: CNF -> `ganak --certify` -> `bdnnf dump` -> `certify`, for a fixed set of
+  small CNFs. Skipped, and says so, where Lean is not installed; CI must have it
+
 ## Steps
 
 Status: `[todo]`, `[wip]`, `[done]`. Each step ends with its check passing and a commit.

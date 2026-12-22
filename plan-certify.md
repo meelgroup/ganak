@@ -204,8 +204,10 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` Lean, the first wrong step and why, for each kind of damage: `check_messages` in `tests/certify.py`
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
-- `[done]` end to end, `tests/certify.py` on 28 small CNFs: `ctest -R certify_tools` (`bdnnf verify`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
-  checker; skipped where it is not built)
+- `[done]` end to end, `tests/certify.py` on 28 small CNFs: `ctest -R certify_tools` (`bdnnf verify`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, the Lean
+  checker on the text and the binary circuit; skipped where it is not built)
+- `[done]` the Lean checker reads the circuit file itself, if written with `--uncompressed`
+  (core Lean has no zstd), and `.gz` CNFs through `gzip`
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
   not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
   `if: github.head_ref != ...` lines in `.github/workflows/` before merging

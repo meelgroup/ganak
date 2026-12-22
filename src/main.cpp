@@ -235,6 +235,10 @@ void add_ganak_options()
     add_arg("--compilecheck", conf.compile_check, "With --compile, check every node of the circuit as it is written (decomposable, deterministic, smooth if unprojected, and counting what was counted for its level), and abort at the first wrong one");
     add_arg("--compilestates", conf.compile_states, "With --compile, compile residual components of at most 62 independent vars from a clause-frontier sweep of at most this many states per variable. 0 = off");
     add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
+    program.add_argument("--uncompressed")
+        .action([&](const auto&) { conf.compile_uncompressed = true; })
+        .flag()
+        .help("With --compile, write the circuit without zstd compression, so that the checker in lean/ can read it");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, relations");
     add_arg("--certify", certify_fname, "With --arjun 0: write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF. Without: of the count, if a direct counter can prove it, otherwise it is an error");

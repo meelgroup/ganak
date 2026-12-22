@@ -22,6 +22,21 @@ def orDie {α} (file : String) (r : Parse α) : IO α :=
   | .ok a => return a
   | .error e => throw (IO.userError s!"{file}: {e}")
 
+/-- A CNF, unpacked by `gzip` if its name says so. -/
+def readCnf (file : String) : IO Input := do
+  if !file.endsWith ".gz" then return ← orDie file (parseCnf (← IO.FS.readFile file))
+  let r ← IO.Process.output { cmd := "gzip", args := #["-dc", "--", file] }
+  if r.exitCode ≠ 0 then throw (IO.userError s!"{file}: gzip failed: {r.stderr}")
+  orDie file (parseCnf r.stdout)
+
+/-- Reads a file that is binary or text. -/
+def readEither {α} (file : String) (isBin : ByteArray → Bool) (bin : ByteArray → Parse α) (text : String → Parse α) : IO α := do
+  let b ← IO.FS.readBinFile file
+  if isBin b then return ← orDie file (bin b)
+  match String.fromUTF8? b with
+  | some s => orDie file (text s)
+  | none => throw (IO.userError s!"{file}: neither text nor a binary file of ganak")
+
 /-- Milliseconds as seconds. -/
 def secs (ms : Nat) : String :=
   let r := toString (ms % 1000 / 10)
@@ -61,7 +76,8 @@ def stepStats (steps : List Step) (ms : Nat) : IO Unit := do
 def usage : String := "Usage: certify <cnf> <circuit> [proof]
        certify --count <cnf> <counting proof>
 
-The circuit is the output of `bdnnf dump`, the proof can be binary or text. With a proof, prints the exact model count of the
+The circuit is from `ganak --compile C --uncompressed`, or the output of `bdnnf dump`. The proof can be binary or text.
+A CNF that ends in .gz is unpacked with `gzip`. With a proof, prints the exact model count of the
 CNF, without one a lower bound; a `c p show` line in the CNF makes it the projected count. An answer after \"s CERTIFIED\" is right by `check_sound`,
 `checkUnsat_sound` (exact) or `checkReverse_le` (lower bound).
 
@@ -72,16 +88,13 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
   let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
-  let inp ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
+  let inp ← readCnf cnf
   let (n, F, shown) := (inp.vars, inp.cnf, inp.shown)
   let P := inProj shown
-  let d ← orDie circ (parseDump (← IO.FS.readFile circ))
+  let d ← readEither circ isCircuit parseCircuit parseDump
   let steps ← match proof with
     | none => pure none
-    | some p => do
-      let b ← IO.FS.readBinFile p
-      let steps ← if isBinary b then pure (parseBinary b) else parseProof <$> IO.FS.readFile p
-      pure (some (← orDie p steps))
+    | some p => some <$> readEither p isBinary parseBinary parseProof
   let readMs := (← IO.monoMsNow) - start
   state.set "circuit against the CNF"
   let total := (steps.map List.length).getD 0
@@ -125,7 +138,7 @@ def runCount (cnf proof : String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
   let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
-  let inp ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
+  let inp ← readCnf cnf
   let P := inProj inp.shown
   if !(List.range inp.vars).all fun v => P (v + 1) then
     return ← reject "the CNF is projected, which --count does not support"

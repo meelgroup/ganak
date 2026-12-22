@@ -179,11 +179,12 @@ def check_lean(name, n, cls, want, projected=False):
         if run(BDNNF, "dump", "c", "t")[0] != 0:
             die(f"{name}: bdnnf dump")
         lean(f"{name}, --compilestates {states}", want, "f.cnf", "t", "p")
-    out = own_proof(name, want)
+    out = own_proof(name, want, "--uncompressed", "--compileframe", "100")
     m = re.search(r"cache hits: (\d+) entries refused: (\d+)", out)
     if run(BDNNF, "dump", "c", "t")[0] != 0:
         die(f"{name}: bdnnf dump")
     lean(name, want, "f.cnf", "t", "p")
+    lean(f"{name}, binary circuit", want, "f.cnf", "c", "p")
     rc, out, err = run(LEAN, "f.cnf", "t")
     if rc != 0 or f"c s lower bound {want}\n" not in out:
         die(f"{name}: lower bound, exit {rc}:\n{out}{err}")
@@ -289,7 +290,7 @@ def check_gzip():
     """A gzipped CNF gives the same proof; a cut or damaged one is refused."""
     n, cls, want = next(c[1:] for c in CASES if c[0] == "mixed")
     write_cnf("f.cnf", n, cls)
-    own_proof("plain", want)
+    own_proof("plain", want, "--uncompressed")
     with open("p", "rb") as f:
         plain = f.read()
     with open("f.cnf", "rb") as f:
@@ -304,6 +305,10 @@ def check_gzip():
             die(f"{name} gzip file: bdnnf verify did not check all clauses:\n{out}{err}")
         if (rc == 0) != good:
             die(f"{name} gzip file: bdnnf verify, exit {rc}:\n{out}{err}")
+        if os.path.exists(LEAN):
+            rc, out, err = run(LEAN, "f.cnf.gz", "c", "p")
+            if (rc, count(out)) != ((0, want) if good else (2, None)):
+                die(f"{name} gzip file: Lean checker, exit {rc}:\n{out}{err}")
         rc, out, err = run(GANAK, "--arjun", "0", "--compile", "c2", "--certify", "p2", "f.cnf.gz")
         if (rc == 0) != good:
             die(f"{name} gzip file: ganak --certify, exit {rc}:\n{out}{err}")
@@ -333,6 +338,32 @@ def check_binary():
             refused += rc != 0
     if refused < len(good):
         die(f"only {refused} damaged binary proofs were refused")
+
+
+def check_binary_circuit():
+    """The same for the circuit: never another count. A compressed one is refused."""
+    n, cls, want = next(c[1:] for c in CASES if c[0] == "mixed")
+    write_cnf("f.cnf", n, cls)
+    own_proof("binary circuit", want, "--uncompressed")
+    with open("c", "rb") as f:
+        good = f.read()
+    start = 16 + int.from_bytes(good[12:16], "little")
+    refused = 0
+    for i in range(start, len(good)):
+        for bad in (good[:i], good[:i] + bytes([good[i] ^ 0x81]) + good[i + 1:], good[:i] + bytes([good[i] ^ 3]) + good[i + 1:]):
+            with open("bad", "wb") as f:
+                f.write(bad)
+            rc, out, err = run(LEAN, "f.cnf", "bad", "p")
+            if rc not in (0, 1, 2) or (rc == 0 and count(out) != want):
+                die(f"binary circuit damaged at byte {i}: exit {rc}:\n{out}{err}")
+            refused += rc != 0
+    if refused < len(good) - start:
+        die(f"only {refused} damaged binary circuits were refused")
+    with open("bad", "wb") as f:
+        f.write(good[:start + 1] + b"\1" + good[start + 2:])
+    rc, out, err = run(LEAN, "f.cnf", "bad", "p")
+    if rc != 2 or "use ganak --uncompressed" not in err:
+        die(f"compressed circuit: exit {rc}:\n{out}{err}")
 
 
 def check_long_lists():
@@ -376,6 +407,7 @@ def main():
             check_long_lists()
             check_messages()
             check_binary()
+            check_binary_circuit()
         if MODE == "tools":
             check_gzip()
         os.chdir("/")

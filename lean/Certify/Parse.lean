@@ -262,4 +262,88 @@ def parseBinary (b : ByteArray) : Parse (List Step) := do
       steps := steps.push (.delete ids)
   return steps.toList
 
+/-! ### The circuit file itself, `spec-bdnnf.md`. As with the proof, nothing has to be trusted here. -/
+
+def circuitMagic : ByteArray := ⟨#[0x89, 0x42, 0x44, 0x4E, 0x4E, 0x46, 0x0D, 0x0A]⟩
+
+def isCircuit (b : ByteArray) : Bool := (b.extract 0 8).data == circuitMagic.data
+
+def u32 (b : ByteArray) (i : Nat) : Parse Nat :=
+  if i + 4 ≤ b.size then
+    .ok ((List.range 4).foldl (fun x k => x + (b.get! (i + k)).toNat <<< (8 * k)) 0)
+  else .error "the file ends too early"
+
+/-- An ascending list, stored as its gaps. -/
+def gaps (b : ByteArray) (i : Nat) : Parse (Array Nat × Nat) := do
+  let (k, j) ← number b i
+  let mut i := j
+  let mut last := 0
+  let mut a : Array Nat := #[]
+  for t in [0:k] do
+    let (x, j) ← number b i
+    i := j
+    last := if t = 0 then x else last + x + 1
+    a := a.push last
+  return (a, i)
+
+def litItem (c : Nat) : Item := .lit ⟨c / 2, c % 2 = 0⟩
+
+/-- A child of node `self`, how far back. -/
+def childAt (b : ByteArray) (self i : Nat) : Parse (Arc × Nat) := do
+  let (r, i) ← number b i
+  if r = 0 then .error "an arc to false"
+  if r = 1 then return ([], i)
+  if self < r + 1 then .error "bad node"
+  return ([.node (self - r - 1)], i)
+
+def readNode (b : ByteArray) (self i : Nat) : Parse (Node × Nat) := do
+  let (tag, j) ← number b i
+  let (k, j) ← number b j
+  let mut i := j
+  if tag = 1 then
+    let mut arcs : Array Arc := #[]
+    for _ in [0:k] do
+      let (ls, j) ← gaps b i
+      let (c, j) ← childAt b self j
+      i := j
+      arcs := arcs.push ((ls.map litItem).toList ++ c)
+    return (arcs.toList, i)
+  if tag % 4 ≠ 0 || tag ≥ 16 then .error "unknown kind of node"
+  let mut a : Array Item := #[]
+  for _ in [0:k] do
+    let (c, j) ← childAt b self i
+    i := j
+    a := a ++ c.toArray
+  if tag / 4 % 2 = 1 then
+    let (ls, j) ← gaps b i
+    i := j
+    a := a ++ ls.map litItem
+  if tag / 8 % 2 = 1 then
+    let (vs, j) ← gaps b i
+    i := j
+    a := a ++ vs.map Item.free
+  return ([a.toList], i)
+
+def parseCircuit (b : ByteArray) : Parse Dump := do
+  if (← u32 b 8) ≠ 2 then .error "unknown version of the circuit format"
+  let mut i := 16 + (← u32 b 12)
+  let mut nodes : Array Node := #[]
+  while i + 20 ≤ b.size do
+    let kind := b.get! i
+    if b.get! (i + 1) ≠ 0 then
+      .error "the circuit is compressed: use ganak --uncompressed, or the output of bdnnf dump"
+    let size ← u32 b (i + 8)
+    let mut j := i + 20
+    if kind = 2 then
+      for _ in [0:3] do j := (← number b j).2
+      return { nodes, root := some (← number b j).1 }
+    if kind ≠ 1 then .error "the circuit has definitions"
+    for _ in [0:← u32 b (i + 4)] do
+      let (n, k) ← readNode b (nodes.size + 2) j
+      j := k
+      nodes := nodes.push n
+    if j ≠ i + 20 + size then .error "a block of nodes has the wrong size"
+    i := j + 4
+  .error "the file ends too early"
+
 end Certify

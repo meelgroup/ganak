@@ -277,53 +277,27 @@ to those of [ddnnife](https://github.com/practical-kc/ddnnife).
 
 ### Certified counts: `certify`
 
-Ganak can prove that a circuit is equivalent to the CNF. A small checker, written and proven
-correct in [Lean 4](https://lean-lang.org), checks that proof and counts the circuit's models.
-Its answer does not depend on Ganak being right. With a `c p show` line in the CNF it is the
-projected count. So far without weights and without Arjun; `c p optshow` is ignored.
+Ganak can write a proof of its count. A small checker, proven correct in
+[Lean 4](https://lean-lang.org), checks it, so you don't have to trust Ganak:
 
 ```shell
-(cd lean && lake build)                                       # builds the checker
-./ganak --arjun 0 --compile c.bdnnf --certify c.proof in.cnf
-./bdnnf dump c.bdnnf c.txt
-lean/.lake/build/bin/certify in.cnf c.txt c.proof             # s CERTIFIED, and the count
+(cd lean && lake build)     # once: builds the checker
+./ganak --arjun 0 --compile circuit.bdnnf --uncompressed --certify circuit.proof input.cnf.gz
+lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof
 ```
 
-`ganak` and `bdnnf` also read a gzipped CNF. The Lean checker does not, so that it need not
-trust a decompressor: `certify <(zcat in.cnf.gz) c.txt c.proof`.
+This prints `s CERTIFIED` and the count, the projected one if the CNF has a `c p show` line.
+Weights and Arjun are not supported yet.
 
-| Checker | Answer | Exit code |
-|---|---|---|
-| `certify CNF CIRCUIT PROOF` | `s CERTIFIED` and the exact count | 0 |
-| `certify CNF CIRCUIT` | `s CERTIFIED LOWER BOUND`: every model of the circuit is one of the CNF | 0 |
-| either | `s NOT CERTIFIED` and why; for a proof the first wrong step, by its ID in `dump-proof` | 1 |
-| either | a file cannot be read | 2 |
-
-Where there is no small circuit, a direct counter may still prove its count: the same, without a circuit.
-The checker then certifies only the count. If no counter can do it, `ganak` stops with an error. So far
-for parity equations and few other clauses, unprojected. Format: [spec-count-proof.md](spec-count-proof.md).
+Without `--compile`, only the count is proven, with no circuit. This works only for some kinds of
+CNFs, for example parity equations. For all others, Ganak stops with an error:
 
 ```shell
-./ganak --arjun 0 --certify c.proof in.cnf
-lean/.lake/build/bin/certify --count in.cnf c.proof           # s CERTIFIED COUNT, and the count
+./ganak --arjun 0 --certify count.proof input.cnf.gz
+lean/.lake/build/bin/certify --count input.cnf.gz count.proof
 ```
 
-If no direct counter can prove the count, use `--compile`.
-
-The checker shows its progress, and at the end how much it checked of what, also per second.
-
-It tries several proof writers in turn; `--prover NAME` picks one: `sat`
-(CryptoMiniSat, if there is no solution), `blocks`, `domains`, `labels`, `placement`,
-`circuit`, `control`, `parity`, `inputs` or `relations`.
-
-`--compilestates N` lets `--compile` build small components (at most 62 variables) from a table
-of at most `N` states per variable, also with `--certify`. It can make compiling much faster and
-the circuit much larger; off by default.
-
-| `bdnnf` command | What it does |
-|---|---|
-| `dump-proof P [OUT]` | the binary proof as text, see [spec-proof.md](spec-proof.md) |
-| `to-scpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [SCPOG](https://github.com/rebryant/scpog) |
+Proof formats: [spec-proof.md](spec-proof.md), [spec-count-proof.md](spec-count-proof.md).
 
 ## Probabilistic models: `ganak-model`
 

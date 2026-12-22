@@ -215,6 +215,19 @@ generated from a fixed seed, no large CNFs in the repository.
   not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
   `if: github.head_ref != ...` lines in `.github/workflows/` before merging
 
+## Where to continue
+
+Stopped on 2026-12-22 in step 9, with 87 of the 113 directly counted track 1 files certified (one by one, the
+full set was not run again at the end). Next, easiest first:
+
+1. `[todo]` The colorings `2023_173`, `2024_112`, `2024_115`: time the check with a longer limit, no result so far
+   (cut off at 60 s; a run with 235 s was stopped before it ended). If too slow, speed up `Color.lean`: the
+   profile is flat, over the table, the renaming and the numbers for the states.
+2. `[todo]` `2024_021`, `2024_096`: give each independent part to the proof writer that suits it (9c, `--composework`).
+3. `[todo]` The rule that joins two sweeps at a cut, for about 10 circuit files (9d).
+4. `[todo]` Hardest, maybe skip: `--coveragework` (`2024_102`, `106`, `111`), quadratic parity systems.
+5. `[todo]` Before merging PR 173: CI on again, see the end of "Unit tests".
+
 ## Steps
 
 Status: `[todo]`, `[wip]`, `[done]`. Each step ends with its check passing and a commit.
@@ -426,7 +439,7 @@ Off by default; normal counting must not get slower.
        checker goes through the states, up to renamed colors. `2023_137` 1 s.
      - `[done]` new variables with a definition (`lean/Certify/Extend.lean`, line `A`). With it and the rules that were
        there, the proof goes from values in binary to one variable per value: `2024_117` 3 s.
-     - `[wip]` `2023_173`, `2024_112`, `2024_115`: written in 6 s, 1.4M to 7.1M states, checked in over 60 s.
+     - `[wip]` `2023_173`, `2024_112`, `2024_115`: written in 6 s, 1.4M to 7.1M states, the check takes over 60 s and has not finished yet.
    - `[wip]` **9e. Checker speed**: a sweep goes over all open constraints for every variable; an
      elimination over every constraint, normalizing it. Recursion depth on the stack.
    - Not covered so far: orbit joins in `--labelwork` that divide by the size of a symmetry group.

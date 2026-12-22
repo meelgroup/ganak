@@ -2,7 +2,7 @@
 
 Goal: next to the circuit, Ganak writes a proof that the circuit is equivalent to
 the input CNF. A small independent checker reads CNF + circuit + proof and prints
-the (weighted) count. Ganak itself is then not trusted.
+the count. Ganak itself is then not trusted.
 
 Scope: Arjun off (a proof for it is a different project) and unweighted. Order: the regular
 Ganak search, then the direct counters, then projection, then counts without a circuit, then
@@ -16,7 +16,7 @@ Papers: CPOG (SAT'23), SCPOG (SAT'25, projected). Code: `../cpog`, `../scpog`.
 |---|---|---|
 | Structure | ANDs decomposable, ORs deterministic | `bdnnf verify` checks it |
 | Reverse | circuit ⇒ CNF (no over-count) | `bdnnf verify --cnf` checks it, 64 clauses per pass, no proof needed |
-| Forward | CNF ⇒ circuit (nothing left out) | **missing**, this is the work |
+| Forward | CNF ⇒ circuit (nothing left out) | the proof of `--certify` |
 
 ## The SAT call
 
@@ -96,11 +96,8 @@ The checker need not trust how it is read, a proof read wrongly can only be reje
   and does not repeat its arcs or its definition clauses
 - the checker streams both files and frees clauses at their delete record
 
-The exporter gives us the existing
-Lean-verified checker as an outside judge from early on, while our own format can be
-compact and can grow. CPOG text itself is a poor native format: it needs a hinted
-deletion of every added and every input clause, and the hints for one input clause
-can be as long as the circuit.
+The exporter gives us SCPOG's checker as an outside judge, while our own format can be compact and can
+grow. Their text is a poor native format, about 10x the size of our proof on small CNFs.
 
 ### Making it more flexible, for the direct counters
 
@@ -166,13 +163,12 @@ checker is planned: if a check is slow, the Lean code or the proof gets better. 
   files, proven to accept only what the rules allow.
 - It first reads simple text; the compact binary format comes once the rules are settled.
 - Not a fork of CPOG's Lean checker (6200 lines, Lean 4.4 rc, tied to its text format), but
-  its proofs on partitioned formulas and counting are worth reusing (MIT). CPOG's tools are
-  a second opinion in tests, then go.
+  its proofs on partitioned formulas and counting are worth reusing (MIT).
 
 ## Fuzzing
 
 All in `../count_fuzzer`, no fuzzer of our own: `./fuzz.py --proof` checks only proofs, and
-20% of the normal tests do it too (`--proofperc`). Each test drops the projection and the
+20% of the normal tests do it too (`--proofperc`). Each test drops the
 weights, compiles with the options the test drew, and requires that
 
 - `[done]` the circuit is certified and its count is that of a plain ganak run
@@ -184,7 +180,8 @@ weights, compiles with the options the test drew, and requires that
 - `[done]` the Lean checker proves the exact count, and never another one when the proof, the
   circuit or the CNF is damaged
 - `[done]` the same with the proof Ganak writes itself (`--certify`)
-- `[todo]` weights and projection are kept once they can be proven (step 8)
+- `[done]` projected CNFs too (step 8); `[todo]` weights, once they can be proven
+- `[done]` SCPOG's own checker proves the same count (step 8g)
 
 ## Unit tests
 
@@ -207,7 +204,7 @@ generated from a fixed seed, no large CNFs in the repository.
   by `lake build`
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
-- `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`bdnnf verify`,
+- `[done]` end to end, `tests/certify.py` on 28 small CNFs: `ctest -R certify_tools` (`bdnnf verify`,
   `verify-proof`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
@@ -225,7 +222,23 @@ full set was not run again at the end). Next, easiest first:
 2. `[todo]` `2024_021`, `2024_096`: give each independent part to the proof writer that suits it (9c, `--composework`).
 3. `[todo]` The rule that joins two sweeps at a cut, for about 10 circuit files (9d).
 4. `[todo]` Hardest, maybe skip: `--coveragework` (`2024_102`, `106`, `111`), quadratic parity systems.
-5. `[todo]` Before merging PR 173: CI on again, see the end of "Unit tests".
+5. `[todo]` The simplifications below, those that are wanted.
+6. `[todo]` Before merging PR 173: CI on again, see the end of "Unit tests".
+
+## Possible simplifications
+
+From a review of the whole branch (2026-12-22), not decided yet:
+
+- `[todo]` `bdnnf verify-proof` and `rup_check.hpp`: Lean checks all of it. It only adds which step is wrong and
+  why, so the Lean checker should name the step first.
+- `[todo]` `bdnnf trim-proof`: no step of the pipeline uses it, and it rarely pays.
+- `[todo]` After these two: C++ no longer has to read proofs in text form, only `dump-proof` writes it.
+- `[todo]` `set_lrat_input_ids()` in `main.cpp` parses the CNF by itself, `read_cnf()` in `cnf_strict.hpp` can do it.
+- `[todo]` Rule `e` of the count proofs is `E` with one variable. Only the parity prover writes it. Time it first.
+- `[todo]` The circuit, parity and relations provers have their own versions of what is in `count_proof/problem.*`
+  (components, renaming, keys, writing numbers and forms).
+
+Not to be removed: any prover or any other rule. Each is used by some CNF of MC2022-2026 track 1.
 
 ## Steps
 
@@ -271,24 +284,15 @@ Off by default; normal counting must not get slower.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
 4. `[done]` **Outside judge and sanity checks.**
-   - `[done]` **CPOG export**, in our `bdnnf` tool like `to-d4`. Now replaced by SCPOG, see 8g:
-     `bdnnf to-cpog C --cnf F --proof P [out.cpog]`, for the proof of
-     `ganak --certify`. The refutation assumes that the root is false, CPOG cannot: each
-     clause that depends on it gets the literal `root`, so the empty clause becomes the unit
-     clause `root`. Hints are filtered by replaying them, unused clauses are dropped. About 10x
-     the size of our proof on the CNFs in `tests/`. Not for UNSAT without variables, CPOG cannot say that.
-   - `[done]` **Their C checker judges it**: `build/cpog-check`, built from `../cpog`
-     (`-DCPOG_DIR`), in `fuzz.py --proof` and in `ctest -R certify_cpog`, the count included.
-     Without that checkout the test is skipped. First fuzz: 263 of 263 accepted.
-     On the CPOG paper's unweighted CNFs that compile in 12 s, all 15 are accepted; the export is
-     0.7x to 24x our proof. `track1_079`: 10 MB, 195 MB as CPOG, export 5.8 s, their check 1.7 s. The
-     export walks the whole circuit for each clause, fine for a test tool.
-   - Their Lean checker is not used (decided): it needs Lean 4.4 + Mathlib, the C one is enough.
+   - `[done]` An export for an outside checker, first CPOG's, now only SCPOG's: `bdnnf to-scpog`, see 8g. The
+     refutation assumes that the root is false, (S)CPOG cannot: each clause that depends on it gets the
+     literal `root`, so the empty clause becomes the unit clause `root`. Hints are filtered by replaying them,
+     unused clauses are dropped. With CPOG, all 15 of its paper's unweighted CNFs that compile in 12 s were accepted.
+   - Their verified checkers are not used in tests (decided), the C one is enough.
    - `[done]` **Sanity checks of what we write**, as `bdnnf verify` is for circuits: small, no Lean
      needed, not certified. `bdnnf verify-proof P --cnf F [--circuit C]`: syntax, IDs that grow,
      literals, nodes, arcs and hints that exist, every step follows, the empty clause is reached;
      the first error with its line, and figures. Replaces `bdnnf lrat`.
-   - `bdnnf verify-cpog` is **removed again** (2026-12-22): CPOG's C checker does this.
    - `[done]` Fuzz and unit tests for each: good files pass, each kind of damage is named
      (`check_messages` in `tests/certify.py`).
 5. `[wip]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits

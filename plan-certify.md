@@ -156,7 +156,7 @@ pass without it, and has to pass them again.
 | Restarts, chronological backtracking, BCE, threads | off (already so with `--compile`) | not planned |
 | Clause minimization with binaries | off with `--lrat` | `[todo]` follow-up |
 | Block-wise shrinking, recursive minimization | on: the hint walk covers them | - |
-| Component cache | off: every component is solved anew, no lemma is reused | `[todo]` step 3, second part |
+| Component cache | off: every component is solved anew, no lemma is reused | `[done]` step 3 |
 | Top-level probing, subsumption | off (they only run after a restart) | not planned |
 | Vivification | off (already so with `--compile`) | `[todo]` after step 3 |
 | `--frontierstates`, `--groupedsweep`, `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
@@ -223,7 +223,8 @@ Off by default; normal counting must not get slower.
    - `[done]` without a cache: one lemma per branch, one that resolves them, then the root's
      (`LratLog::close_branch`, `branch_lemma`, `join`). Clauses are never deleted from the
      proof, a closed left branch still needs its reasons.
-   - `[wip]` with the cache: failing hits become misses.
+   - `[done]` with the cache: a lookup skips entries whose lemma does not apply, so the comp is
+     counted again and gets a second entry. `--verb 1` prints how many were refused.
    - `[todo]` UNSAT inputs: CryptoMiniSat decides them before the search, so the proof stays
      empty and `bdnnf certify --proof` has to write it.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
@@ -268,5 +269,6 @@ Off by default; normal counting must not get slower.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
+- `[todo]` Lemmas of evicted cache entries stay in memory.
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.
 - `[todo]` SCPOG's code: does it accept learnt clauses with quantified variables? (step 8)

@@ -53,6 +53,9 @@ public:
   // Ids held outside the cache, remapped by eviction like the comp stack's
   void set_anchor_source(std::function<void(vector<CacheEntryID*>&)> f) { anchor_source = std::move(f); }
   std::function<void(vector<CacheEntryID*>&)> anchor_source;
+  // --certify: may the circuit node of an entry be used here? If not, no hit. Several
+  // entries can then hold the same comp.
+  std::function<bool(int)> node_usable;
   [[nodiscard]] virtual uint64_t get_num_entries_used() const = 0;
   [[nodiscard]] virtual uint64_t get_max_num_entries() const = 0;
   [[nodiscard]] virtual bool exists(CacheEntryID id) const = 0;

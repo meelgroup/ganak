@@ -185,7 +185,8 @@ bool CompCache<T>::find_probe_and_incorporate_cnt(StackLevel &top, const uint32_
   const CacheEntryID id = table.find(h, [&](const CacheEntryID i) {
     const T& e = entry(i);
     if (e.get_full_hashkey() != h) return false;
-    if (!e.content_differs(probe)) return true;
+    if (!e.content_differs(probe))
+      return !node_usable || node_usable(i < compile_nodes.size() ? compile_nodes[i] : -1);
     verb_print(1, "WARNING: hash collision -- cache entry ID " << i
          << " has the same hashkey (0x" << std::hex << h << std::dec
          << ") as the looked-up component but DIFFERENT content."

@@ -53,6 +53,8 @@ struct Compiler {
   void free_var(uint32_t v)    { if (active_) do_free_var(v); }
   void free_proj_var(uint32_t v) { if (active_) do_free_proj_var(v); }
   void cache_hit(int node)     { if (active_) do_cache_hit(node); }
+  // --certify: is the proof of this node valid under the current assignment?
+  virtual bool node_usable(int /*node*/) { return true; }
   void sat_witness_capture(int sat_start_dec_level) {
     if (active_) do_sat_witness_capture(sat_start_dec_level);
   }

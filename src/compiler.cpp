@@ -25,6 +25,7 @@ THE SOFTWARE.
 #include "ddnnf.hpp"
 #include <sstream>
 
+#include <unordered_map>
 #include <vector>
 
 namespace GanakInt {
@@ -146,6 +147,7 @@ public:
 
   void do_record_comp_node() override {
     counter.comp_manager->set_comp_node(counter.decisions.top().super_comp(), compiled_node);
+    if (proving()) cached_lemmas[compiled_node] = compiled_lemma;
   }
 
   void do_attach_to_parent() override {
@@ -197,9 +199,20 @@ public:
   void do_cache_hit(int node) override {
     // A cached component must have its sub-DAG recorded (set_comp_node in
     // backtrack); a missing node would silently undercount, so fail loudly.
-    release_assert(!proving() && "--certify runs without a cache");
     release_assert(node >= 0); // d-DNNF cache hit with no recorded compile node
     circuit->add_child(counter.dec_level(), counter.decisions.top().is_right_branch(), node);
+    if (proving()) lemmas[counter.dec_level()][counter.decisions.top().is_right_branch()].push_back(cached_lemmas.at(node));
+  }
+
+  // A learnt clause can make a lemma depend on literals that are not false at every hit
+  bool node_usable(const int node) override {
+    const auto it = cached_lemmas.find(node);
+    release_assert(it != cached_lemmas.end());
+    const auto& ls = it->second.lits;
+    const bool ok = std::all_of(ls.begin(), ls.end(), [&](Lit l) { return counter.val(l) == F_TRI; });
+    if (ok) hits++;
+    else refused++;
+    return ok;
   }
 
   void do_sat_witness_capture(int sat_start_dec_level) override {
@@ -252,6 +265,7 @@ public:
     const auto& conf = counter.get_conf();
     verb_print(0, "[compile] d-DNNF written to " << fname
         << " nodes: " << circuit->num_nodes() << " edges: " << circuit->num_edges());
+    if (proving()) verb_print(1, "[certify] cache hits: " << hits << " entries refused: " << refused);
   }
 
 private:
@@ -259,6 +273,9 @@ private:
   std::vector<std::array<std::vector<LratLog::Lemma>, 2>> lemmas = std::vector<std::array<std::vector<LratLog::Lemma>, 2>>(1);  // of the children, by level and branch
   std::vector<LratLog::Branch> left_branch = std::vector<LratLog::Branch>(1);
   LratLog::Lemma compiled_lemma;
+  std::unordered_map<int, LratLog::Lemma> cached_lemmas;  // by node
+  uint64_t hits = 0;
+  uint64_t refused = 0;  // cache entries whose lemma did not apply
   [[nodiscard]] bool proving() const { return counter.lrat && counter.conf.lrat_nodes; }
 
   static std::vector<Lit> to_lits(const std::vector<int>& ls) {

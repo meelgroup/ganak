@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 
 /-
-Reads the CNF, the circuit (binary or the text of `bdnnf dump`) and its proof (binary or text).
+Reads the CNF, the circuit and its proof.
 Only the CNF reader has to be trusted: a circuit or proof that is read wrongly can only be rejected.
 -/
 import Certify.Basic
@@ -90,111 +90,9 @@ def parseCnf (s : String) : Parse Input := do
       | some vs => some <$> showLine n vs
     return { vars := n, cnf := cls.toList, proj }
 
-structure Dump where
-  nodes : Array Node := #[]
-  /-- 0: false, 1: true, i + 2: node i. -/
-  root : Option Nat := none
-
-/-- A child: nothing to add for "true"; nodes are numbered from 2. -/
-def child (s : String) : Parse Arc :=
-  if s = "T" then .ok []
-  else if s = "F" then .error "an arc to false"
-  else do
-    let i ← nat s
-    if i < 2 then .error s!"bad node: {s}"
-    return [.node (i - 2)]
-
-def andArc : List String → Parse Arc
-  | ws => do
-    let mut a : Array Item := #[]
-    let mut part := 0
-    for w in ws do
-      if w = "units" then part := 1
-      else if w = "free" then part := 2
-      else if part = 0 then a := a ++ (← child w).toArray
-      else if part = 1 then a := a.push (.lit (← lit w))
-      else a := a.push (.free (← nat w))
-    return a.toList
-
-def orArcs (ws : List String) : Parse Node := do
-  let mut arcs : Array Arc := #[]
-  let mut a : Array Item := #[]
-  let mut done := false
-  let mut arrow := false
-  for w in ws do
-    if w = ";" then
-      if !done then .error "an arc without a child"
-      arcs := arcs.push a.toList
-      a := #[]
-      done := false
-    else if done then .error "text after an arc's child"
-    else if arrow then
-      a := a ++ (← child w).toArray
-      arrow := false
-      done := true
-    else if w = "->" then arrow := true
-    else a := a.push (.lit (← lit w))
-  if !done then .error "an arc without a child"
-  return (arcs.push a.toList).toList
-
-/-- The output of `bdnnf dump`. -/
-def parseDump (s : String) : Parse Dump := do
-  let mut d : Dump := {}
-  for l in s.splitOn "\n" do
-    match words l with
-    | [] | "bdnnf" :: _ | "meta" :: _ | "props" :: _ => continue
-    | ["root", r] =>
-      if d.root.isSome then .error "two roots"
-      d := { d with root := some (← if r = "F" then .ok 0 else if r = "T" then .ok 1 else nat r) }
-    | id :: kind :: ws =>
-      if (← nat id) ≠ d.nodes.size + 2 then .error s!"node out of order: {l}"
-      let n ← match kind with
-        | "and" => do pure [← andArc ws]
-        | "or" => orArcs ws
-        | _ => .error s!"unknown line: {l}"
-      d := { d with nodes := d.nodes.push n }
-    | _ => .error s!"unknown line: {l}"
-  return d
-
-/-- `lits 0 hints 0` -/
-def upToZero (ws : List String) : Parse (List String × List String) :=
-  match ws.span (· ≠ "0") with
-  | (a, _ :: b) => .ok (a, b)
-  | _ => .error "no 0 at the end"
-
-/-- LRAT, with two more kinds of lines: `id n NODE ARC 0` is the clause "node or not its arc"
-(nodes numbered from 2 as in the circuit, arcs from 0), `id r 0` is "the root is false". -/
-def parseStep (l : String) : Parse (Option Step) := do
-  match words l with
-  | [] => return none
-  | _ :: "d" :: ws =>
-    let (ids, rest) ← upToZero ws
-    if rest ≠ [] then .error s!"text after the end: {l}"
-    return some (.delete (← ids.mapM nat))
-  | [id, "n", node, arc, "0"] =>
-    let i ← nat node
-    if i < 2 then .error s!"bad node: {l}"
-    return some (.define (← nat id) (i - 2) (← nat arc))
-  | [id, "r", "0"] => return some (.notRoot (← nat id))
-  | id :: ws =>
-    let (c, rest) ← upToZero ws
-    let (hints, rest) ← upToZero rest
-    if rest ≠ [] then .error s!"text after the end: {l}"
-    return some (.add (← nat id) (← c.mapM lit) (← hints.mapM nat))
-
-def parseProof (s : String) : Parse (List Step) := do
-  let mut steps : Array Step := #[]
-  let mut line := 0
-  for l in s.splitOn "\n" do
-    line := line + 1
-    match parseStep l with
-    | .error e => .error s!"line {line}: {e}"
-    | .ok x => if let some x := x then steps := steps.push x
-  return steps.toList
-
 def magic : ByteArray := "GNKPROOF".toUTF8
 
-def isBinary (b : ByteArray) : Bool := (b.extract 0 8).data == magic.data
+def isProof (b : ByteArray) : Bool := (b.extract 0 8).data == magic.data
 
 /-- The number at `i`, and where the next one starts. At most 10 bytes. -/
 def varint (b : ByteArray) : (fuel i shift acc : Nat) → Parse (Nat × Nat)
@@ -225,9 +123,10 @@ def idList (b : ByteArray) (now i : Nat) : Parse (List Nat × Nat) := do
     ids := ids.push (if h % 2 = 1 then h / 2 else now - h / 2)
   return (ids.toList, i)
 
-/-- The binary form of a proof, `spec-proof.md`. Nothing has to be trusted here: a proof
+/-- The proof, `spec-proof.md`. Nothing has to be trusted here: a proof
 that is read wrongly can only be rejected. -/
-def parseBinary (b : ByteArray) : Parse (List Step) := do
+def parseProof (b : ByteArray) : Parse (List Step) := do
+  if !isProof b then .error "not a proof for a circuit"
   let (n, i) ← number b 8
   let (m, i) ← number b i
   let mut i := i
@@ -268,7 +167,7 @@ def parseBinary (b : ByteArray) : Parse (List Step) := do
       steps := steps.push (.delete ids)
   return steps.toList
 
-/-! ### The circuit file itself, `spec-bdnnf.md`. As with the proof, nothing has to be trusted here. -/
+/-! ### The circuit, `spec-bdnnf.md`. As with the proof, nothing has to be trusted here. -/
 
 def circuitMagic : ByteArray := ⟨#[0x89, 0x42, 0x44, 0x4E, 0x4E, 0x46, 0x0D, 0x0A]⟩
 
@@ -330,19 +229,21 @@ def readNode (b : ByteArray) (self i : Nat) : Parse (Node × Nat) := do
     a := a ++ vs.map Item.free
   return ([a.toList], i)
 
-def parseCircuit (b : ByteArray) : Parse Dump := do
+/-- The nodes and the root. Root 0: false, 1: true, i + 2: node i. -/
+def parseCircuit (b : ByteArray) : Parse (Array Node × Nat) := do
+  if !isCircuit b then .error "not a circuit"
   if (← u32 b 8) ≠ 2 then .error "unknown version of the circuit format"
   let mut i := 16 + (← u32 b 12)
   let mut nodes : Array Node := #[]
   while i + 20 ≤ b.size do
     let kind := b.get! i
     if b.get! (i + 1) ≠ 0 then
-      .error "the circuit is compressed. Convert it with 'bdnnf dump CIRCUIT CIRCUIT.txt' and check CIRCUIT.txt with the same proof, or run ganak with --uncompressed"
+      .error "the circuit is compressed, run ganak with --uncompressed"
     let size ← u32 b (i + 8)
     let mut j := i + 20
     if kind = 2 then
       for _ in [0:3] do j := (← number b j).2
-      return { nodes, root := some (← number b j).1 }
+      return (nodes, (← number b j).1)
     if kind ≠ 1 then .error "the circuit has definitions"
     for _ in [0:← u32 b (i + 4)] do
       let (n, k) ← readNode b (nodes.size + 2) j

@@ -141,26 +141,25 @@ def cnfIs (r : Input) : Parse Input → Bool | .ok q => q = r | .error _ => fals
 #guard !good (parseCnf "p cnf 1 0\nc p show -1 0\n")
 #guard !good (parseCnf "p cnf 1 0\nc p show 1 0\nc p show 1 0\n")
 #guard !good (parseCnf "p cnf 1 0\nc ind 1 0\n")
-def dumpIs (nodes : List Node) (root : Nat) : Parse Dump → Bool
-  | .ok d => d.root = some root ∧ d.nodes.data = nodes
-  | .error _ => false
-#guard dumpIs [[[.lit (p 1)], [.lit (n 1), .lit (p 2)]], [[.node 0, .lit (n 4), .free 3]]] 3
-  (parseDump "bdnnf 2 nvars 2\n2 or 1 -> T ; -1 2 -> T\n3 and 2 units -4 free 3\nroot 3\n")
-#guard !good (parseDump "3 and free 1\n")
-#guard !good (parseDump "2 or 1 -> F\n")
-#guard !good (parseDump "2 or 1\n")
-#guard !good (parseDump "2 xor 1\n")
-#guard !good (parseDump "root 1\nroot 1\n")
-def proofIsRight : Parse (List Step) → Bool
-  | .ok [.define 2 0 0, .add 3 c [1, 2], .notRoot 4, .delete [1, 2], .add 5 [] [3, 4]] => c = [p 1, n 2]
-  | _ => false
-#guard proofIsRight (parseProof "2 n 2 0 0\n3 1 -2 0 1 2 0\n4 r 0\n4 d 1 2 0\n5 0 3 4 0\n")
-#guard !good (parseProof "3 1 0 1\n")
-#guard !good (parseProof "3 1 0 1 0 7\n")
-#guard !good (parseProof "3 n 1 0 0\n")
 
--- the same, with 2 clauses in the CNF, whose variables are 1 and 2
-def bin (bs : List UInt8) : Parse (List Step) := parseBinary ⟨magic.data ++ bs.toArray⟩
+def circuitFile (nodes : List UInt8) : Parse (Array Node × Nat) :=
+  let block := fun (kind count : UInt8) (data : List UInt8) =>
+    [kind, 0, 0, 0, count, 0, 0, 0, data.length.toUInt8, 0, 0, 0] ++ List.replicate 8 0 ++ data ++ List.replicate 4 0
+  parseCircuit ⟨circuitMagic.data ++ ([2, 0, 0, 0, 0, 0, 0, 0] ++ block 1 2 nodes ++ block 2 0 [2, 0, 0, 3]).toArray⟩
+def circuitIs (nodes : List Node) (root : Nat) : Parse (Array Node × Nat) → Bool
+  | .ok (ns, r) => r = root ∧ ns.data = nodes
+  | .error _ => false
+-- 2 or 1 -> T ; -1 2 -> T, 3 and 2 units -4 free 3
+#guard circuitIs [[[.lit (p 1)], [.lit (n 1), .lit (p 2)]], [[.node 0, .lit (n 4), .free 3]]] 3
+  (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3])
+#guard !good (circuitFile [1, 2, 1, 2, 0, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3]) -- an arc to false
+#guard !good (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 3, 1, 9, 1, 3]) -- there is no node 1
+#guard !good (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 2, 1, 2]) -- unknown kind
+#guard !good (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3, 0]) -- a byte too many
+#guard !good (parseCircuit "bdnnf 2 nvars 2".toUTF8)
+
+-- 2 clauses in the CNF, whose variables are 1 and 2
+def bin (bs : List UInt8) : Parse (List Step) := parseProof ⟨magic.data ++ bs.toArray⟩
 def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 10, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2, 4, 2]
 def binProofIsRight : Parse (List Step) → Bool
   | .ok [.define 3 0 0, .add 4 c [1, 2], .notRoot 5, .delete [1, 2], .add 6 [] [4, 5]] => c = [p 1, n 2]
@@ -168,7 +167,7 @@ def binProofIsRight : Parse (List Step) → Bool
 def shorter : Parse (List Step) → Bool
   | .ok steps => steps.length < 5
   | .error _ => true
-#guard isBinary ⟨magic.data ++ #[1]⟩ && !isBinary "3 1 0 1 0".toUTF8 && !isBinary ⟨#[]⟩
+#guard !good (parseProof "3 1 0 1 0".toUTF8) && !good (parseProof ⟨#[]⟩)
 #guard binProofIsRight (bin binProof)
 #guard (List.range (binProof.length - 1)).all fun k => shorter (bin (binProof.take (k + 1)))
 -- nodes 4 and 3 are the variables 5 and 4; there is no node 1

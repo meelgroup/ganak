@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+import to_binary
+
 SKIP = 77
 MODE, GANAK, BDNNF, LEAN, SCPOG = sys.argv[1:6]
 
@@ -87,6 +89,11 @@ def count(out):
 def write(name, text):
     with open(name, "w") as f:
         f.write(text)
+
+
+def write_bytes(name, data):
+    with open(name, "wb") as f:
+        f.write(data)
 
 
 def write_cnf(name, n, cls, proj=None):
@@ -176,25 +183,22 @@ def check_lean(name, n, cls, want, projected=False):
     """Ganak's own proof convinces the Lean checker, a damaged one does not."""
     swept = 0
     for states in ("2", "1000"):
-        out = own_proof(name, want, "--compilestates", states, "--compilecheck", "1")
+        out = own_proof(name, want, "--uncompressed", "--compilestates", states, "--compilecheck", "1")
         swept += int(re.search(r"residual attempts \d+ finished (\d+)", out)[1]) if want else 0
-        if run(BDNNF, "dump", "c", "t")[0] != 0:
-            die(f"{name}: bdnnf dump")
-        lean(f"{name}, --compilestates {states}", want, "f.cnf", "t", "p")
+        lean(f"{name}, --compilestates {states}", want, "f.cnf", "c", "p")
     out = own_proof(name, want, "--uncompressed", "--compileframe", "100")
     m = re.search(r"cache hits: (\d+) entries refused: (\d+)", out)
-    if run(BDNNF, "dump", "c", "t")[0] != 0:
-        die(f"{name}: bdnnf dump")
-    lean(name, want, "f.cnf", "t", "p")
-    lean(f"{name}, binary circuit", want, "f.cnf", "c", "p")
-    rc, out, err = run(LEAN, "f.cnf", "t")
+    lean(name, want, "f.cnf", "c", "p")
+    rc, out, err = run(LEAN, "f.cnf", "c")
     if rc != 0 or f"c s lower bound {want}\n" not in out:
         die(f"{name}: lower bound, exit {rc}:\n{out}{err}")
     lines = proof_text(name, "p")
+    with open("p", "rb") as f:
+        if f.read() != to_binary.proof(lines, n, len(cls)):
+            die(f"{name}: the text of the proof is not the proof")
     if lines:  # an always true circuit needs no proof
-        lean(f"{name}, the proof as text", want, "f.cnf", "t", "p.txt")
-        write("bad", "".join(x + "\n" for x in lines if x.split()[1] != "0"))
-        lean(f"{name}, empty clause missing", None, "f.cnf", "t", "bad")
+        write_bytes("bad", to_binary.proof([x for x in lines if x.split()[1] != "0"], n, len(cls)))
+        lean(f"{name}, empty clause missing", None, "f.cnf", "c", "bad")
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
@@ -253,7 +257,7 @@ def check_projection(n, cls):
     for proj in others:
         write_cnf("other.cnf", n, cls, proj)
         want = count(run(GANAK, "--arjun", "0", "other.cnf")[1])
-        rc, out, err = run(LEAN, "other.cnf", "t", "p")
+        rc, out, err = run(LEAN, "other.cnf", "c", "p")
         if rc not in (0, 1) or (rc == 0 and count(out) != want):
             die(f"Lean checker, projection {proj} instead of {shown}, expected {want}, exit {rc}:\n{out}{err}")
         rejected += rc
@@ -263,29 +267,32 @@ def check_projection(n, cls):
 def check_messages():
     """The Lean checker names the first wrong step, and what is wrong with it."""
     write_cnf("f.cnf", 2, [[1, 2]])
-    if run(GANAK, "--arjun", "0", "--compile", "c", "f.cnf")[0] != 0:
+    if run(GANAK, "--arjun", "0", "--compile", "c", "--uncompressed", "f.cnf")[0] != 0:
         die("messages: no circuit")
     rc, _, err = run(BDNNF, "dump", "c", "t")
     if rc != 0 or not re.search(r"^c o wrote t: 2 vars, \d+ AND nodes, \d+ OR nodes with \d+ arcs, \d+ bytes$", err, re.M):
         die(f"messages: bdnnf dump, exit {rc}:\n{err}")
-    for proof, rc, message in [
-        ("5 1 2 0 1", 2, "line 1: no 0 at the end"),
-        ("5 1 2 0 1 0\n6 1 x 0 1 0", 2, "line 2: not a number: x"),
-        ("5 1 2 0 1 0 7", 2, "line 1: text after the end"),
-        ("5 q 0", 2, "line 1: "),
-        ("5 1 2 0 1 0", 1, "the proof does not end in the empty clause"),
-        ("5 1 2 0 1 0\n5 1 2 0 1 0", 1, "step 5: its ID is not larger"),
-        ("5 1 2 0 4 0", 1, "step 5: hint 4 does not exist"),
-        ("1 d 1 0\n5 1 2 0 1 0", 1, "step 5: hint 1 does not exist"),
-        ("5 1 0 1 0", 1, "step 5: [1] does not follow from its hints: no conflict after the last hint"),
-        ("5 0 1 0", 1, "step 5: [] does not follow from its hints: hint 1, [1 2], is not a unit: [1 2] is left"),
-        ("5 n 99 0 0", 1, "step 5: the circuit has no node 99"),
-        ("5 n 2 99 0", 1, "step 5: node 2 has no arc 99"),
+    for proof, message in [
+        ("2 1 2 0 1 0", "the proof does not end in the empty clause"),
+        ("2 1 2 0 9 0", "step 2: hint 2 does not exist"),
+        ("1 d 1 0\n2 1 2 0 1 0", "step 2: hint 1 does not exist"),
+        ("2 1 0 1 0", "step 2: [1] does not follow from its hints: no conflict after the last hint"),
+        ("2 0 1 0", "step 2: [] does not follow from its hints: hint 1, [1 2], is not a unit: [1 2] is left"),
+        ("2 n 99 0 0", "step 2: the circuit has no node 99"),
+        ("2 n 2 99 0", "step 2: node 2 has no arc 99"),
     ]:
-        write("bad", proof + "\n")
-        got, out, err = run(LEAN, "f.cnf", "t", "bad")
-        if got != rc or message not in out + err:
+        write_bytes("bad", to_binary.proof(proof.split("\n"), 2, 1))
+        got, out, err = run(LEAN, "f.cnf", "c", "bad")
+        if got != 1 or message not in out + err:
             die(f"proof {proof!r}: the Lean checker should say '{message}', exit {got}:\n{out}{err}")
+    for node, message in [
+        ("2 and units 1 free 1 2", "two parts of an AND share a variable"),
+        ("2 or 1 -> T ; 2 -> T", "two arcs of an OR do not exclude each other"),
+    ]:
+        write_bytes("bad", to_binary.circuit([node, "root 2"]))
+        got, out, err = run(LEAN, "f.cnf", "bad")
+        if got != 1 or f"node 2 of the circuit is wrong: {message}" not in out:
+            die(f"circuit {node!r}: the Lean checker should say '{message}', exit {got}:\n{out}{err}")
 
 
 def check_gzip():
@@ -324,17 +331,14 @@ def check_binary():
     """Cut or changed anywhere, a binary proof is read as something else or refused, no crash."""
     n, cls, want = next(c[1:] for c in CASES if c[0] == "mixed")
     write_cnf("f.cnf", n, cls)
-    own_proof("binary", want)
-    if run(BDNNF, "dump", "c", "t")[0] != 0:
-        die("binary: bdnnf dump")
+    own_proof("binary", want, "--uncompressed")
     with open("p", "rb") as f:
         good = f.read()
     refused = 0
     for i in range(8, len(good)):
         for bad in (good[:i], good[:i] + bytes([good[i] ^ 0x81]) + good[i + 1:]):
-            with open("bad", "wb") as f:
-                f.write(bad)
-            rc, out, err = run(LEAN, "f.cnf", "t", "bad")
+            write_bytes("bad", bad)
+            rc, out, err = run(LEAN, "f.cnf", "c", "bad")
             if rc not in (0, 1, 2) or (rc == 0 and (count(out) != want or len(bad) < len(good))):
                 die(f"binary proof damaged at byte {i}: exit {rc}:\n{out}{err}")
             refused += rc != 0
@@ -353,18 +357,16 @@ def check_binary_circuit():
     refused = 0
     for i in range(start, len(good)):
         for bad in (good[:i], good[:i] + bytes([good[i] ^ 0x81]) + good[i + 1:], good[:i] + bytes([good[i] ^ 3]) + good[i + 1:]):
-            with open("bad", "wb") as f:
-                f.write(bad)
+            write_bytes("bad", bad)
             rc, out, err = run(LEAN, "f.cnf", "bad", "p")
             if rc not in (0, 1, 2) or (rc == 0 and count(out) != want):
                 die(f"binary circuit damaged at byte {i}: exit {rc}:\n{out}{err}")
             refused += rc != 0
     if refused < len(good) - start:
         die(f"only {refused} damaged binary circuits were refused")
-    with open("bad", "wb") as f:
-        f.write(good[:start + 1] + b"\1" + good[start + 2:])
+    write_bytes("bad", good[:start + 1] + b"\1" + good[start + 2:])
     rc, out, err = run(LEAN, "f.cnf", "bad", "p")
-    if rc != 2 or "bdnnf dump" not in err or "--uncompressed" not in err:
+    if rc != 2 or "--uncompressed" not in err:
         die(f"compressed circuit: exit {rc}:\n{out}{err}")
 
 
@@ -373,13 +375,13 @@ def check_long_lists():
     import resource
     k = 100000
     write("f.cnf", f"p cnf 1 {k}\n" + "1 0\n" * k)
-    write("t", "".join(f"{i + 2} and units 1\n" for i in range(k)) + f"root {k + 1}\n")
+    write_bytes("c", to_binary.circuit([f"{i + 2} and units 1" for i in range(k)] + [f"root {k + 1}"]))
     steps = [f"{k + 1} n {k + 1} 0 0", f"{k + 2} r 0"] + [f"{k + 3 + i} 1 0 1 0" for i in range(k)]
-    write("p", "\n".join(steps + [f"{2 * k + 3} 0 1 {k + 1} {k + 2} 0"]) + "\n")
+    write_bytes("p", to_binary.proof(steps + [f"{2 * k + 3} 0 1 {k + 1} {k + 2} 0"], 1, k))
 
     def small_stack():
         resource.setrlimit(resource.RLIMIT_STACK, (256 * 1024, resource.getrlimit(resource.RLIMIT_STACK)[1]))
-    rc, out, err = run(LEAN, "f.cnf", "t", "p", preexec_fn=small_stack)
+    rc, out, err = run(LEAN, "f.cnf", "c", "p", preexec_fn=small_stack)
     if rc != 0 or count(out) != 1:
         die(f"long lists: exit {rc}:\n{out[-500:]}{err[-500:]}")
 

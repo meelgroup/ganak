@@ -1,8 +1,8 @@
 # Proof format
 
 What `ganak --certify` writes: a proof that a circuit
-([spec-bdnnf.md](spec-bdnnf.md)) has every model of a CNF. `bdnnf dump-proof` turns the binary
-form into text. The Lean checker reads both. The steps are those of
+([spec-bdnnf.md](spec-bdnnf.md)) has every model of a CNF. `bdnnf dump-proof` prints it
+as text. The steps are those of
 [LRAT](https://www.cs.utexas.edu/~marijn/publications/lrat.pdf).
 
 A proof derives clauses, one per step, until the empty one. Clause IDs: the CNF's clauses are

@@ -31,8 +31,8 @@ def orDie {α} (file : String) (r : Parse α) : IO α :=
 /-- What a file starts like, if known. -/
 def kind (b : ByteArray) : Option String :=
   let starts := fun (m : ByteArray) => (b.extract 0 m.size).data == m.data
-  if isCircuit b || starts "bdnnf ".toUTF8 then some "a circuit"
-  else if isBinary b then some "a proof for a circuit"
+  if isCircuit b then some "a circuit"
+  else if isProof b then some "a proof for a circuit"
   else if starts "count ".toUTF8 then some "a proof for --count"
   else if starts "p cnf".toUTF8 || starts "c ".toUTF8 then some "a CNF"
   else none
@@ -49,7 +49,7 @@ def readBytes (file want : String) : IO ByteArray := do
 def text {α} (file : String) (b : ByteArray) (parse : String → Parse α) : IO α :=
   match String.fromUTF8? b with
   | some s => orDie file (parse s)
-  | none => failFile file "not a text file, and not a binary file of ganak"
+  | none => failFile file "not a text file"
 
 def readCnf (file : String) : IO Input := do
   let b ← readBytes file "a CNF"
@@ -115,22 +115,18 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let inp ← readCnf cnf
   let (n, F, shown) := (inp.vars, inp.cnf, inp.shown)
   let P := inProj shown
-  let b ← readBytes circ "a circuit"
-  let d ← if isCircuit b then orDie circ (parseCircuit b) else text circ b parseDump
+  let (nodes, root) ← orDie circ (parseCircuit (← readBytes circ "a circuit"))
   let steps ← match proof with
     | none => pure none
-    | some p => do
-      let b ← readBytes p "a proof for a circuit"
-      some <$> if isBinary b then orDie p (parseBinary b) else text p b parseProof
+    | some p => some <$> orDie p (parseProof (← readBytes p "a proof for a circuit"))
   let readMs := (← IO.monoMsNow) - start
   state.set "circuit against the CNF"
   let total := (steps.map List.length).getD 0
   let left := fun k => state.set s!"steps {total - k}/{total}"
   let report := fun (ms : Nat) => do
-    say s!"checked {F.length} clauses, {d.nodes.size} nodes, {d.nodes.foldl (fun k nd => k + nd.length) 0} arcs"
+    say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
     if let some steps := steps then stepStats steps ms
     say s!"time: reading {secs readMs}, checking {secs ms}"
-  let some root := d.root | reject "the circuit has no root"
   if root = 0 then
     match steps with
     | none => lower 0
@@ -146,7 +142,7 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
       if root = 1 then
         let m := F.length
         (#[[[]]], 0, steps.map fun _ => [.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]])
-      else (d.nodes, root - 2, steps)
+      else (nodes, root - 2, steps)
     match steps with
     | none =>
       match ← timed (IO.lazyPure fun _ => checkReverse n P F nodes.toList root) with

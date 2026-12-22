@@ -406,7 +406,7 @@ std::optional<Formula> coalesce_aliases(unsigned n, const Clauses &rows, Budget 
 }
 
 std::vector<Component> partition(unsigned n, const Clauses &rows, unsigned &unused,
-                                 Budget &budget, std::optional<unsigned> cut) {
+                                 Budget &budget, std::optional<unsigned> cut, ComponentSources *sources) {
     budget.charge(4ULL * n + rows.size());
     DisjointSets sets(n + 1);
     std::vector<int> owner(n + 1, -1), index(n + 1);
@@ -435,6 +435,13 @@ std::vector<Component> partition(unsigned n, const Clauses &rows, unsigned &unus
         }
         owner[v] = id;
         index[v] = int(++blocks[id].n);
+    }
+    if (sources) {
+        budget.charge(n + blocks.size());
+        sources->assign(blocks.size(), {0});
+        for (unsigned v = 1; v <= n; ++v)
+            if (index[v])
+                (*sources)[owner[v]].push_back(v);
     }
     for (unsigned i = 0; i < rows.size(); ++i) {
         const auto &row = rows[i];

@@ -237,16 +237,145 @@ void sparse() {
     check(!count(n, dense, visible, p, tight, info), "partial pin sum escaped");
     visible[n] = visible[n - 1] = 0;
     compare(dense, visible, p, {{-3, -2}, true}, "priced asymmetric pins=3");
+    // Two independent copies have six unequal pairs globally. Each
+    // projected component can use circuit conditioning with three pins.
+    auto doubled = dense;
+    for (auto row : dense) {
+        for (int &x : row)
+            x += x > 0 ? n : -n;
+        doubled.push_back(std::move(row));
+    }
+    auto mask = visible;
+    mask.insert(mask.end(), visible.begin() + 1, visible.end());
+    auto prices = p;
+    prices.insert(prices.end(), p.begin() + 1, p.end());
+    compare(doubled, mask, prices, {{5, 12}, true}, "priced conditioning branches=0");
+
     p[1][0] = p[2][1] = {0, 0};
     compare(dense, visible, p, {{0, 0}, true}, "priced asymmetric pins=3");
     p[5][0] = p[6][0] = {0, -2};
-    Budget budget(default_work);
-    std::string detail;
-    check(!count(n, dense, visible, p, budget, detail), "sparse cap");
+    compare(dense, visible, p, {{0, 0}, true}, "priced conditioning branches=1");
     dense.push_back({1});
     compare(dense, visible, p, {{0, 0}, true}, "priced width=0 ");
     dense.push_back({-n});
     compare(dense, visible, p, {{0, 0}, false}, "priced contradiction");
+}
+
+void coupled_blocks() {
+    // False selector forces every block true. True selector releases
+    // independent choices. Each block contains 21 equal bits, interleaved
+    // in the input, with one existential copy and 20 unequal price pairs.
+    constexpr int k = 12, size = 21, n = k * size + 1;
+    Clauses rows;
+    Projection visible(n + 1, 1);
+    visible[0] = 0;
+    Prices p = units(n);
+    p[n] = {Price{mpq_class(-1, 3), 0}, Price{0, mpq_class(2, 5)}};
+    Price forced = p[n][0], released = p[n][1];
+    for (int i = 1; i <= k; ++i) {
+        visible[i] = 0;
+        Price t{1, 0};
+        for (int v = i; v < n; v += k) {
+            rows.push_back({n, v});
+            for (int u = i; u < v; u += k) {
+                rows.push_back({-v, u});
+                rows.push_back({v, -u});
+            }
+            if (visible[v]) {
+                p[v][1] = {mpq_class(i + 1, i + 2), 1};
+                t = multiply(t, p[v][1]);
+            }
+        }
+        forced = multiply(forced, t);
+        t.real += 1;
+        released = multiply(released, t);
+    }
+    const Answer expected{{forced.real + released.real, forced.imag + released.imag}, true};
+    const std::string method = "priced conditioning branches=13";
+    auto work = compare(rows, visible, p, expected, method);
+    check(compare(rows, visible, p, expected, method, work) == work, "block budget changed");
+    Budget short_budget(work - 1);
+    std::string detail;
+    check(!count(n, rows, visible, p, short_budget, detail), "partial block product escaped");
+
+    // A separator need not be asymmetric itself.
+    p[n][1] = p[n][0];
+    released = multiply(released, {0, mpq_class(5, 6)});
+    compare(rows, visible, p, {{forced.real + released.real, forced.imag + released.imag}, true}, method);
+
+    // A genuinely free cancelling price must not suppress an UNSAT block.
+    visible.push_back(1);
+    p.push_back({Price{1, 0}, Price{-1, 0}});
+    compare(rows, visible, p, {{0, 0}, true}, method);
+    rows.push_back({1, 1 + k});
+    rows.push_back({-1, -1 - k});
+    compare(rows, visible, p, {{0, 0}, false}, "priced conditioning");
+}
+
+void wide_oracle() {
+    // Extend bit 1 by a clique of signed copies with unique extensions.
+    // The clique forces a wide graph even when the small original has few
+    // clauses. Its prices and witness multiplicities are unchanged.
+    std::mt19937 gen(41771);
+    for (unsigned trial = 0; trial < 120; ++trial) {
+        constexpr int n = 10, extra = 21;
+        Projection visible(n + 1, 1);
+        visible[0] = 0;
+        auto p = units(n);
+        for (int v = 1; v <= n; ++v) {
+            if (v > 6 && gen() % 2) {
+                visible[v] = 0;
+                continue;
+            }
+            p[v][0] = {int(gen() % 5) - 2, mpq_class(1, 3)};
+            p[v][1] = {mpq_class(-3, 5), int(gen() % 3) - 1};
+        }
+        Clauses rows;
+        for (int j = 0; j < 12; ++j) {
+            Clause row;
+            while (row.size() < 3) {
+                int x = 1 + int(gen() % n);
+                if (std::none_of(row.begin(), row.end(), [&](int y) { return std::abs(y) == x; }))
+                    row.push_back(gen() % 2 ? x : -x);
+            }
+            rows.push_back(row);
+        }
+        if (trial % 3 == 0)
+            rows.push_back({-5});
+        Answer expected = oracle(rows, visible, p);
+        Clause copies{1};
+        for (int j = 1; j <= extra; ++j) {
+            int x = j % 2 ? n + j : -(n + j);
+            for (int y : copies) {
+                rows.push_back({-y, x});
+                rows.push_back({y, -x});
+            }
+            copies.push_back(x);
+            p.push_back({Price{1, 0}, Price{1, 0}});
+            visible.push_back(trial % 2);
+        }
+        std::shuffle(rows.begin(), rows.end(), gen);
+        compare(rows, visible, p, expected, "priced conditioning");
+    }
+}
+
+void depth_limit() {
+    // Each positive decision removes only one vertex of this clique.
+    // The true branch reaches the depth cap while still too wide.
+    constexpr int n = 50;
+    Clauses rows;
+    auto p = units(n);
+    Projection visible(n + 1, 1);
+    visible[0] = 0;
+    for (int i = 1; i <= n; ++i) {
+        p[i][1] = {2, 0};
+        for (int j = 1; j < i; ++j)
+            rows.push_back({i, j});
+    }
+    Budget budget(default_work);
+    std::string detail;
+    check(!count(n, rows, visible, p, budget, detail) && detail == "priced unsupported",
+          "depth-limited partial count escaped");
 }
 
 void malformed() {
@@ -278,6 +407,9 @@ int main() {
     gate_chain();
     shared_support();
     sparse();
+    coupled_blocks();
+    wide_oracle();
+    depth_limit();
     malformed();
-    std::cout << "Priced counts passed, including 1800 exhaustive CNFs\n";
+    std::cout << "Priced counts passed, including 1920 exhaustive CNFs\n";
 }

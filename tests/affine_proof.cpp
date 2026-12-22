@@ -2,8 +2,8 @@
 // Unit test of circuit/affine_proof.cpp: count proofs of random parity systems, read back by a simple checker,
 // and the count compared with enumeration.
 
-#include "src/circuit/affine_proof.hpp"
-#include "src/circuit/methods.hpp"
+#include "src/direct_count/circuit/affine_proof.hpp"
+#include "src/direct_count/circuit/methods.hpp"
 
 #include <cstdio>
 #include <cstdlib>

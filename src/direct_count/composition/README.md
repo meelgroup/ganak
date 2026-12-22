@@ -5,7 +5,7 @@ unweighted input it can then use different exact counters on different
 parts of the same CNF. This is useful when, for example, a finite-domain
 constraint graph and a parity system share one clause.
 
-`src/root_count.cpp` checks the counting mode and runs placement and
+`src/direct_count/root_count.cpp` checks the counting mode and runs placement and
 grouped sweep. In `count.cpp`, `count_whole` and the component dispatcher
 share the same four methods and their remaining work allowances. Whole
 formulas try label relations first to avoid expensive table searches on

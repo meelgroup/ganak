@@ -21,8 +21,8 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "counter.hpp"
-#include "frontier_tables.hpp"
-#include "grouped_sweep.hpp"
+#include "direct_count/frontier_tables.hpp"
+#include "direct_count/grouped_sweep.hpp"
 #include "GitSHA1.hpp"
 
 #include <algorithm>

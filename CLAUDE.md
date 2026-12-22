@@ -53,13 +53,13 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 |---|---|---|
 | `src/buddy-2.4/`, `--buddy` code (also after any significant change) | `cmake --build build --target buddy-fuzz -j16`, then `seq 1 16 \| xargs -P16 -I{} sh -c './build/buddy-fuzz --num 2000 --seed {} \| tail -1'` | prints seed + CNF |
 | vivification, watches, backtracking | `scripts/fuzz_vivif.py --num 300` (needs `build-vivif/` with `-DCMAKE_CXX_FLAGS="-DCHECK_VIVIF -DSLOW_DEBUG"`) | `fuzz-vivif-out/` |
-| `src/finite_domain/` | `scripts/fuzz_finite.py --num 500` | `fuzz-finite-out/` |
-| `src/circuit/` | `scripts/fuzz_circuit.py --num 500` | `fuzz-circuit-out/` |
-| `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
-| `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
-| `src/labels/`, `src/control/`, `src/elimination/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
-| `src/bdnnf_to_scpog.cpp`, `src/proof_{read,write}.hpp`, `src/lrat_log.*`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
-| `src/*/*_proof.*`, `src/count_proof/`, `lean/Certify/Tree.lean` and what it uses | `scripts/fuzz_count_proof.py --num 700` | `fuzz-count-proof-out/` |
+| `src/direct_count/finite_domain/` | `scripts/fuzz_finite.py --num 500` | `fuzz-finite-out/` |
+| `src/direct_count/circuit/` | `scripts/fuzz_circuit.py --num 500` | `fuzz-circuit-out/` |
+| `src/direct_count/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
+| `src/direct_count/{frontier*,grouped_sweep,selector_*}.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
+| `src/direct_count/{labels,control,elimination}/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
+| `src/bdnnf/bdnnf_to_scpog.cpp`, `src/bdnnf/proof_{read,write}.hpp`, `src/lrat_log.*`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
+| `src/direct_count/**/*proof.*`, `src/direct_count/count_proof/`, `lean/Certify/Tree.lean` and what it uses | `scripts/fuzz_count_proof.py --num 700` | `fuzz-count-proof-out/` |
 | `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DNOKAHYPAR=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
 | `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 
@@ -75,7 +75,7 @@ hence the dedicated fuzzers.
   the `build/bdnnf` queries against ganak, never by enumeration.
 - Minimize: `./minim_bdnnf.py file.cnf [--check verify|count|sample|structural|weights]`.
 - `build/bdnnf-compact-fuzz [--num N]` for `bdnnf compact`; `build/bdnnf-query-fuzz [--num N]`
-  for the other `bdnnf` queries, on random circuits (`src/bdnnf_gen.hpp`).
+  for the other `bdnnf` queries, on random circuits (`src/bdnnf/bdnnf_gen.hpp`).
 - `--compilecheck 1` (or a `SLOW_DEBUG` build) checks every node at emission.
 - `./ddnnife_diff.py --num 500` compares with ddnnife (`cd ../ddnnife && cargo
   +nightly build --release -p ddnnife_cli`); `scripts/bench_bdnnf.py` (~6 min)
@@ -105,6 +105,8 @@ break them.
 `outer_counter.cpp` (one `Counter` per thread) → `counter.cpp` (DPLL search,
 learning, restarts; main loop `outer_count()`) → `comp_management.cpp`
 (`CompManager`: `CompAnalyzer` finds components, `CompCache` memoizes counts).
+Circuit code (`--compile`, `build/bdnnf`): `src/bdnnf/`. Counters for special structure,
+tried before the search: `src/direct_count/`, chosen in `root_count.cpp`.
 Config in `counter_config.hpp`, stats in `statistics.hpp`, component types in
 `comp_types/`. ganak-model: `src/gmodel_*.cpp`, `spec-ganak-model.md`.
 

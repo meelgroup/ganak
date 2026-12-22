@@ -53,9 +53,9 @@ THE SOFTWARE.
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
-#include "cnf_strict.hpp"
-#include "proof_write.hpp"
-#include "root_count.hpp"
+#include "bdnnf/cnf_strict.hpp"
+#include "bdnnf/proof_write.hpp"
+#include "direct_count/root_count.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
 

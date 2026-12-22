@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "src/circuit/and_tables.hpp"
-#include "src/circuit/truth_table.hpp"
+#include "src/direct_count/circuit/and_tables.hpp"
+#include "src/direct_count/circuit/truth_table.hpp"
 #include <algorithm>
 #include <bit>
 #include <numeric>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "src/elimination/count.hpp"
-#include "src/elimination/dense.hpp"
+#include "src/direct_count/elimination/count.hpp"
+#include "src/direct_count/elimination/dense.hpp"
 
 #include <algorithm>
 #include <climits>

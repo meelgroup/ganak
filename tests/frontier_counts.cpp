@@ -1,5 +1,5 @@
-#include "src/frontier_tables.hpp"
-#include "src/grouped_sweep.hpp"
+#include "src/direct_count/frontier_tables.hpp"
+#include "src/direct_count/grouped_sweep.hpp"
 #include <iostream>
 #include <random>
 #include <stdexcept>

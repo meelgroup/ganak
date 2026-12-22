@@ -29,8 +29,8 @@ THE SOFTWARE.
 #include <string>
 #include <vector>
 
-#include "bdnnf.hpp"
-#include "cnf_strict.hpp"
+#include "bdnnf/bdnnf.hpp"
+#include "bdnnf/cnf_strict.hpp"
 
 namespace {
 int failures = 0;

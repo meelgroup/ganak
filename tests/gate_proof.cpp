@@ -2,7 +2,7 @@
 // Unit test of circuit/gate_proof.cpp: removing unused gates must not change the count,
 // and must write the right proof line.
 
-#include "src/circuit/gate_proof.hpp"
+#include "src/direct_count/circuit/gate_proof.hpp"
 #include <iostream>
 #include <random>
 #include <stdexcept>

@@ -125,53 +125,53 @@ endif()
 # Keep one implementation of the direct methods for the CLI and the
 # stand-alone exhaustive tests. They depend on GMP, not on solver state.
 add_library(ganak-direct STATIC
-    composition/count.cpp
-    elimination/count.cpp
-    control/count.cpp
-    labels/count.cpp
-    relations/count.cpp
-    priced/count.cpp
-    coverage/count.cpp
-    circuit/affine.cpp
-    circuit/affine_proof.cpp
-    blocks_proof.cpp
-    placement_proof.cpp
-    circuit/circuit_proof.cpp
-    circuit/forward_proof.cpp
-    circuit/gate_proof.cpp
-    count_proof/problem.cpp
-    elimination/proof.cpp
-    finite_domain/domains_proof.cpp
-    finite_domain/proof.cpp
-    relations/proof.cpp
-    circuit/and_tables.cpp
-    circuit/forward.cpp
-    circuit/image.cpp
-    circuit/inline.cpp
-    circuit/projected.cpp
-    circuit/quadratic.cpp
-    circuit/circuit.cpp
-    circuit/count.cpp
-    circuit/gates.cpp
-    circuit/simplify.cpp
-    finite_domain/count.cpp
-    finite_domain/lift.cpp
-    finite_domain/small_domains.cpp)
+    direct_count/composition/count.cpp
+    direct_count/elimination/count.cpp
+    direct_count/control/count.cpp
+    direct_count/labels/count.cpp
+    direct_count/relations/count.cpp
+    direct_count/priced/count.cpp
+    direct_count/coverage/count.cpp
+    direct_count/circuit/affine.cpp
+    direct_count/circuit/affine_proof.cpp
+    direct_count/blocks_proof.cpp
+    direct_count/placement_proof.cpp
+    direct_count/circuit/circuit_proof.cpp
+    direct_count/circuit/forward_proof.cpp
+    direct_count/circuit/gate_proof.cpp
+    direct_count/count_proof/problem.cpp
+    direct_count/elimination/proof.cpp
+    direct_count/finite_domain/domains_proof.cpp
+    direct_count/finite_domain/proof.cpp
+    direct_count/relations/proof.cpp
+    direct_count/circuit/and_tables.cpp
+    direct_count/circuit/forward.cpp
+    direct_count/circuit/image.cpp
+    direct_count/circuit/inline.cpp
+    direct_count/circuit/projected.cpp
+    direct_count/circuit/quadratic.cpp
+    direct_count/circuit/circuit.cpp
+    direct_count/circuit/count.cpp
+    direct_count/circuit/gates.cpp
+    direct_count/circuit/simplify.cpp
+    direct_count/finite_domain/count.cpp
+    direct_count/finite_domain/lift.cpp
+    direct_count/finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
-add_executable(ganak-bin main.cpp root_count.cpp)
+add_executable(ganak-bin main.cpp direct_count/root_count.cpp)
 if(TARGET cadical)
     target_link_libraries(ganak-bin PRIVATE cadical)
     target_compile_definitions(ganak-bin PRIVATE GANAK_CONTROL_CADICAL)
 endif()
 add_executable(example-bin example.cpp)
 add_executable(example-c-bin example.c)
-add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_query.cpp
-  bdnnf_dump.cpp bdnnf_to_d4.cpp bdnnf_to_scpog.cpp bdnnf_dot.cpp bdnnf_compact.cpp bdnnf_stats.cpp)
+add_executable(bdnnf-bin bdnnf/bdnnf_main.cpp bdnnf/bdnnf_verify.cpp bdnnf/bdnnf_query.cpp
+  bdnnf/bdnnf_dump.cpp bdnnf/bdnnf_to_d4.cpp bdnnf/bdnnf_to_scpog.cpp bdnnf/bdnnf_dot.cpp bdnnf/bdnnf_compact.cpp bdnnf/bdnnf_stats.cpp)
 target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
 add_executable(ganak-model-bin gmodel_main.cpp gmodel_parse.cpp gmodel_encode.cpp)
-add_executable(bdnnf-compact-fuzz bdnnf_compact_fuzz.cpp)
+add_executable(bdnnf-compact-fuzz bdnnf/bdnnf_compact_fuzz.cpp)
 set_target_properties(bdnnf-compact-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
-add_executable(bdnnf-query-fuzz bdnnf_query_fuzz.cpp)
+add_executable(bdnnf-query-fuzz bdnnf/bdnnf_query_fuzz.cpp)
 target_link_libraries(bdnnf-query-fuzz PRIVATE PkgConfig::GMP)
 set_target_properties(bdnnf-query-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
 add_executable(buddy-fuzz buddy_fuzz.cpp ${BUDDY_SOURCES})

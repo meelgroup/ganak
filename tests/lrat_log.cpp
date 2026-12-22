@@ -34,7 +34,7 @@ THE SOFTWARE.
 #include "clauseallocator.hpp"
 #include "counter_config.hpp"
 #include "lrat_log.hpp"
-#include "proof_read.hpp"
+#include "bdnnf/proof_read.hpp"
 
 using namespace GanakInt;
 

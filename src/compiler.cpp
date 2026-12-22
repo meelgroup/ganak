@@ -22,7 +22,7 @@ THE SOFTWARE.
 
 #include "compiler.hpp"
 #include "counter.hpp"
-#include "ddnnf.hpp"
+#include "bdnnf/ddnnf.hpp"
 #include <sstream>
 
 #include <unordered_map>

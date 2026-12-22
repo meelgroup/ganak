@@ -1,0 +1,335 @@
+import Certify.Circuit
+
+namespace Certify
+
+theorem Clause.eval_of_mem {c : Clause} {l : Lit} {σ : Assign} (h : l ∈ c) (e : l.eval σ = true) :
+    Clause.eval c σ = true := List.any_eq_true.mpr ⟨l, h, e⟩
+
+theorem Sem.set_other {S : Sem} {k i : Nat} {f : Assign → Bool} (h : i ≠ k) : S.set k f i = S i := by
+  simp [Sem.set, h]
+
+theorem Sem.set_self {S : Sem} {k : Nat} {f : Assign → Bool} : S.set k f k = f := by
+  simp [Sem.set]
+
+/-- Later nodes do not change what earlier ones compute. -/
+theorem semFrom_lt : ∀ {ns : List Node} {k : Nat} {S : Sem} {i : Nat}, i < k → semFrom ns k S i = S i
+  | [], _, _, _, _ => rfl
+  | n :: ns, k, S, i, h => by
+    unfold semFrom
+    rw [semFrom_lt (Nat.lt_succ_of_lt h), Sem.set_other (Nat.ne_of_lt h)]
+
+theorem checkItem_agree {S T : Sem} {infos : Array Info} (h : ∀ i, i < infos.size → S i = T i)
+    {x : Item} {p : Info} (e : checkItem infos x = some p) (σ : Assign) : x.eval S σ = x.eval T σ := by
+  cases x with
+  | lit l => rfl
+  | free v => rfl
+  | node i => exact congrFun (h i (lt_of_get e)) σ
+
+theorem gather_agree {S T : Sem} {infos : Array Info} (h : ∀ i, i < infos.size → S i = T i)
+    (σ : Assign) : ∀ {a : Arc} {vs : List (List Nat)} {c : Nat} {r : List (List Nat) × Nat},
+      gather infos a vs c = some r → Arc.eval S σ a = Arc.eval T σ a
+  | [], _, _, _, _ => rfl
+  | x :: a, vs, c, r, e => by
+    unfold gather at e
+    split at e
+    · rename_i hx
+      show (x.eval S σ && Arc.eval S σ a) = (x.eval T σ && Arc.eval T σ a)
+      rw [checkItem_agree h hx, gather_agree h σ e]
+    · cases e
+
+theorem checkArc_agree {S T : Sem} {infos : Array Info} (h : ∀ i, i < infos.size → S i = T i)
+    (σ : Assign) {a : Arc} {p : Info} (e : checkArc infos a = some p) : Arc.eval S σ a = Arc.eval T σ a := by
+  unfold checkArc at e
+  split at e
+  · cases e
+  · rename_i hg; exact gather_agree h σ hg
+
+theorem checkNode_agree {S T : Sem} {infos : Array Info} (h : ∀ i, i < infos.size → S i = T i)
+    (σ : Assign) : ∀ {n : Node} {p : Info}, checkNode infos n = some p → Node.eval S σ n = Node.eval T σ n
+  | [], _, _ => rfl
+  | [a], p, e => by
+    show (Arc.eval S σ a || false) = (Arc.eval T σ a || false)
+    rw [checkArc_agree h σ e]
+  | a :: b :: n, p, e => by
+    unfold checkNode at e
+    split at e
+    · rename_i ha hn
+      show (Arc.eval S σ a || Node.eval S σ (b :: n)) = (Arc.eval T σ a || Node.eval T σ (b :: n))
+      rw [checkArc_agree h σ ha, checkNode_agree h σ hn]
+    · cases e
+
+/-- In an accepted circuit, a node computes the OR of its arcs over what its children compute. -/
+theorem semFrom_node (σ : Assign) : ∀ {ns : List Node} {S : Sem} {infos r : Array Info},
+    checkNodes ns infos = some r → ∀ (i : Nat) (nd : Node), ns[i]? = some nd →
+      semFrom ns infos.size S (infos.size + i) σ = Node.eval (semFrom ns infos.size S) σ nd
+  | [], _, _, _, _, i, nd, h => by simp at h
+  | n :: ns, S, infos, r, e, i, nd, h => by
+    unfold checkNodes at e
+    split at e
+    · rename_i p hp
+      cases i with
+      | zero =>
+        have hn : n = nd := by simpa using h
+        subst hn
+        unfold semFrom
+        show semFrom ns (infos.size + 1) _ infos.size σ = _
+        rw [semFrom_lt (Nat.lt_succ_self _), Sem.set_self]
+        refine checkNode_agree (fun j hj => ?_) σ hp
+        rw [semFrom_lt (Nat.lt_succ_of_lt hj), Sem.set_other (Nat.ne_of_lt hj)]
+      | succ i =>
+        have := semFrom_node σ (S := S.set infos.size fun σ => Node.eval S σ n) e i nd (by simpa using h)
+        rw [Array.size_push] at this
+        unfold semFrom
+        rw [show infos.size + (i + 1) = infos.size + 1 + i by omega]
+        exact this
+    · cases e
+
+/-! One pass from the root down. A node has a list of clauses, by number, that it must imply.
+On each of its arcs, such a clause has a true literal, or is handed to a child of the arc. -/
+
+abbrev Todo := Array (List Nat)
+
+def InTodo (t : Todo) (j x : Nat) : Prop := ∃ l, t[j]? = some l ∧ x ∈ l
+
+def dedup : Marks → List Nat → List Nat → List Nat × Marks
+  | m, acc, [] => (acc, m)
+  | m, acc, x :: xs => if m.has x then dedup m acc xs else dedup (m.set x) (x :: acc) xs
+
+structure Work where
+  clauses : Marks
+  lits : Marks
+  kids : Marks
+  /-- For a variable, 1 + the last seen child that has it. Only a hint. -/
+  owner : Array Nat
+
+def setOwner (j : Nat) : List Nat → Array Nat → Array Nat
+  | [], o => o
+  | v :: vs, o => setOwner j vs (if h : v < o.size then o.set ⟨v, h⟩ (j + 1) else o)
+
+def markArc (infos : Array Info) : Arc → Work → Work
+  | [], w => w
+  | .lit l :: a, ⟨c, l', k, o⟩ => markArc infos a ⟨c, l'.set l.code, k, o⟩
+  | .free _ :: a, w => markArc infos a w
+  | .node j :: a, ⟨c, l', k, o⟩ =>
+    markArc infos a ⟨c, l', k.set j, match infos[j]? with | some p => setOwner j p.1 o | none => o⟩
+
+def pick (w : Work) : Clause → Option Nat
+  | [] => none
+  | l :: c =>
+    match w.owner[l.var]? with
+    | some (j + 1) => if w.kids.has j then some j else pick w c
+    | _ => pick w c
+
+def route (F : Array Clause) (i : Nat) (w : Work) : List Nat → Todo → Option Todo
+  | [], t => some t
+  | x :: xs, t =>
+    match F[x]? with
+    | none => none
+    | some c =>
+      if c.any (fun l => w.lits.has l.code) then route F i w xs t
+      else match pick w c with
+        | none => none
+        | some j =>
+          if h : j < t.size then
+            if w.kids.has j && decide (j < i) then route F i w xs (t.set ⟨j, h⟩ (x :: t[j])) else none
+          else none
+
+def routeArcs (F : Array Clause) (infos : Array Info) (i : Nat) (xs : List Nat) :
+    Node → Work → Todo → Option (Todo × Work)
+  | [], w, t => some (t, w)
+  | a :: n, ⟨c, l, k, o⟩, t =>
+    let w := markArc infos a ⟨c, l.clear, k.clear, o⟩
+    match route F i w xs t with
+    | none => none
+    | some t => routeArcs F infos i xs n w t
+
+def descend (F : Array Clause) (infos : Array Info) (nodes : Array Node) : Nat → Todo → Work → Bool
+  | 0, _, _ => true
+  | i + 1, t, ⟨c, l, k, o⟩ =>
+    if h : i < t.size then
+      match nodes[i]? with
+      | none => false
+      | some nd =>
+        let xs := t[i]
+        let t := t.set ⟨i, h⟩ []
+        match dedup c.clear [] xs with
+        | (xs, c) =>
+          match routeArcs F infos i xs nd ⟨c, l, k, o⟩ t with
+          | none => false
+          | some (t, w) => descend F infos nodes i t w
+    else false
+
+theorem dedup_mem : ∀ {xs acc : List Nat} {m : Marks}, (∀ y, m.has y = true → y ∈ acc) →
+    ∀ y, (y ∈ acc ∨ y ∈ xs) → y ∈ (dedup m acc xs).1
+  | [], acc, m, _, y, h => by
+    cases h with
+    | inl h => exact h
+    | inr h => cases h
+  | x :: xs, acc, m, hm, y, h => by
+    unfold dedup
+    split
+    · rename_i hx
+      refine dedup_mem hm y ?_
+      cases h with
+      | inl h => exact .inl h
+      | inr h =>
+        cases List.mem_cons.mp h with
+        | inl e => exact .inl (e ▸ hm x hx)
+        | inr h => exact .inr h
+    · refine dedup_mem (fun z hz => ?_) y ?_
+      · cases Marks.has_set hz with
+        | inl e => exact e ▸ List.mem_cons_self _ _
+        | inr e => exact List.mem_cons_of_mem _ (hm z e)
+      · cases h with
+        | inl h => exact .inl (List.mem_cons_of_mem _ h)
+        | inr h =>
+          cases List.mem_cons.mp h with
+          | inl e => exact .inl (e ▸ List.mem_cons_self _ _)
+          | inr h => exact .inr h
+
+theorem InTodo.set {t : Todo} {i j x : Nat} {l : List Nat} (hi : i < t.size) (h : InTodo t j x)
+    (hl : i = j → x ∈ l) : InTodo (t.set ⟨i, hi⟩ l) j x := by
+  obtain ⟨m, hm, hx⟩ := h
+  by_cases e : i = j
+  · subst e; exact ⟨l, Array.getElem?_set_eq _ _ _, hl rfl⟩
+  · exact ⟨m, by rw [Array.getElem?_set_ne t ⟨i, hi⟩ l e]; exact hm, hx⟩
+
+/-- What the marks of an arc say. -/
+def WorkOk (a : Arc) (w : Work) : Prop :=
+  (∀ l : Lit, w.lits.has l.code = true → .lit l ∈ a) ∧ ∀ j, w.kids.has j = true → .node j ∈ a
+
+theorem markArc_ok {infos} {b : Arc} : ∀ {a : Arc} {w : Work}, WorkOk b w → (∀ x ∈ a, x ∈ b) →
+    WorkOk b (markArc infos a w)
+  | [], _, h, _ => h
+  | .lit l :: a, ⟨_, _, _, _⟩, h, hs => by
+    unfold markArc
+    refine markArc_ok ⟨fun m hm => ?_, h.2⟩ fun x hx => hs x (List.mem_cons_of_mem _ hx)
+    cases Marks.has_set hm with
+    | inl e => rw [Lit.code_inj e]; exact hs _ (List.mem_cons_self _ _)
+    | inr e => exact h.1 m e
+  | .free _ :: a, _, h, hs => by
+    unfold markArc
+    exact markArc_ok h fun x hx => hs x (List.mem_cons_of_mem _ hx)
+  | .node j :: a, ⟨_, _, _, _⟩, h, hs => by
+    unfold markArc
+    refine markArc_ok ⟨h.1, fun m hm => ?_⟩ fun x hx => hs x (List.mem_cons_of_mem _ hx)
+    cases Marks.has_set hm with
+    | inl e => rw [e]; exact hs _ (List.mem_cons_self _ _)
+    | inr e => exact h.2 m e
+
+/-- Clause number `x` is taken care of on the arc `a`. -/
+def Handled (F : Array Clause) (i : Nat) (t : Todo) (a : Arc) (x : Nat) : Prop :=
+  ∃ c, F[x]? = some c ∧ ((∃ l ∈ c, Item.lit l ∈ a) ∨ ∃ j, j < i ∧ Item.node j ∈ a ∧ InTodo t j x)
+
+def Grows (t t' : Todo) : Prop := ∀ j x, InTodo t j x → InTodo t' j x
+
+theorem Handled.mono {F i t t' a x} (h : Handled F i t a x) (g : Grows t t') : Handled F i t' a x := by
+  obtain ⟨c, hc, h⟩ := h
+  refine ⟨c, hc, ?_⟩
+  cases h with
+  | inl h => exact .inl h
+  | inr h => obtain ⟨j, hj, hn, ht⟩ := h; exact .inr ⟨j, hj, hn, g j x ht⟩
+
+theorem route_ok {F i a} {w : Work} (hw : WorkOk a w) : ∀ {xs : List Nat} {t t' : Todo},
+    route F i w xs t = some t' → Grows t t' ∧ ∀ x ∈ xs, Handled F i t' a x
+  | [], _, _, e => by cases e; exact ⟨fun _ _ h => h, fun _ h => by cases h⟩
+  | x :: xs, t, t', e => by
+    unfold route at e
+    split at e
+    · cases e
+    · rename_i c hc
+      split at e
+      · rename_i hsat
+        obtain ⟨g, h⟩ := route_ok hw e
+        refine ⟨g, fun y hy => ?_⟩
+        cases List.mem_cons.mp hy with
+        | inr hy => exact h y hy
+        | inl hy =>
+          subst hy
+          obtain ⟨l, hl, hm⟩ := List.any_eq_true.mp hsat
+          exact ⟨c, hc, .inl ⟨l, hl, hw.1 l hm⟩⟩
+      · split at e
+        · cases e
+        · rename_i j _
+          split at e
+          · rename_i hj
+            split at e
+            · rename_i hk
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at hk
+              obtain ⟨g, h⟩ := route_ok hw e
+              have g0 : Grows t (t.set ⟨j, hj⟩ (x :: t[j])) := fun k y hy => hy.set hj fun e => by
+                subst e
+                obtain ⟨l, hl, hy⟩ := hy
+                rw [Array.getElem?_eq_getElem _ _ hj] at hl
+                cases hl
+                exact List.mem_cons_of_mem _ hy
+              refine ⟨fun k y hy => g k y (g0 k y hy), fun y hy => ?_⟩
+              cases List.mem_cons.mp hy with
+              | inr hy => exact h y hy
+              | inl hy =>
+                subst hy
+                exact ⟨c, hc, .inr ⟨j, hk.2, hw.2 j hk.1,
+                  g j y ⟨_, Array.getElem?_set_eq _ _ _, List.mem_cons_self _ _⟩⟩⟩
+            · cases e
+          · cases e
+
+theorem routeArcs_ok {F infos i xs} : ∀ {n : Node} {w w' : Work} {t t' : Todo},
+    routeArcs F infos i xs n w t = some (t', w') →
+      Grows t t' ∧ ∀ a ∈ n, ∀ x ∈ xs, Handled F i t' a x
+  | [], _, _, _, _, e => by cases e; exact ⟨fun _ _ h => h, fun _ h => by cases h⟩
+  | a :: n, ⟨c, l, k, o⟩, w', t, t', e => by
+    unfold routeArcs at e
+    simp only at e
+    split at e
+    · cases e
+    · rename_i t1 h1
+      have hw : WorkOk a (markArc infos a ⟨c, l.clear, k.clear, o⟩) :=
+        markArc_ok ⟨fun m hm => absurd hm (by rw [Marks.has_clear]; exact Bool.false_ne_true),
+          fun m hm => absurd hm (by rw [Marks.has_clear]; exact Bool.false_ne_true)⟩ fun _ h => h
+      obtain ⟨g1, r1⟩ := route_ok hw h1
+      obtain ⟨g2, r2⟩ := routeArcs_ok e
+      refine ⟨fun j x h => g2 j x (g1 j x h), fun b hb x hx => ?_⟩
+      cases List.mem_cons.mp hb with
+      | inl e => rw [e]; exact (r1 x hx).mono g2
+      | inr hb => exact r2 b hb x hx
+
+theorem descend_ok {F : Array Clause} {infos : Array Info} {nodes : Array Node} {S : Sem} {σ : Assign}
+    (hs : ∀ i nd, nodes[i]? = some nd → S i σ = Node.eval S σ nd) :
+    ∀ {i : Nat} {t : Todo} {w : Work}, descend F infos nodes i t w = true →
+      ∀ j, j < i → ∀ x, InTodo t j x → S j σ = true → ∀ c, F[x]? = some c → Clause.eval c σ = true
+  | 0, _, _, _, _, hj, _, _, _, _, _ => absurd hj (Nat.not_lt_zero _)
+  | i + 1, t, ⟨c, l, k, o⟩, h, j, hj, x, hx, hS, cl, hcl => by
+    unfold descend at h
+    split at h
+    · rename_i hi
+      split at h
+      · cases h
+      · rename_i nd hnd
+        simp only at h
+        split at h
+        · cases h
+        · rename_i t' w' hr
+          obtain ⟨g, r⟩ := routeArcs_ok hr
+          have ih := descend_ok hs h
+          by_cases e : i = j
+          · subst e
+            obtain ⟨m, hm, hx⟩ := hx
+            rw [Array.getElem?_eq_getElem _ _ hi] at hm
+            cases hm
+            have hx' := dedup_mem (m := c.clear) (acc := []) (xs := t[i])
+              (fun y hy => absurd hy (by rw [Marks.has_clear]; exact Bool.false_ne_true)) x (.inr hx)
+            rw [hs i nd hnd] at hS
+            obtain ⟨a, ha, hae⟩ := List.any_eq_true.mp hS
+            obtain ⟨d, hd, hh⟩ := r a ha x hx'
+            rw [hcl] at hd; cases hd
+            cases hh with
+            | inl hh =>
+              obtain ⟨m, hm, hma⟩ := hh
+              exact Clause.eval_of_mem hm (List.all_eq_true.mp hae _ hma)
+            | inr hh =>
+              obtain ⟨j, hj, hja, ht⟩ := hh
+              exact ih j hj x ht (List.all_eq_true.mp hae _ hja) cl hcl
+          · exact ih j (by omega) x (g j x (hx.set hi fun e' => absurd e' e)) hS cl hcl
+    · cases h
+
+end Certify

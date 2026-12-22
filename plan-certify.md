@@ -208,7 +208,7 @@ Off by default; normal counting must not get slower.
 2b. `[done]` **Lean checker**, in `lean/`: core Lean 4 only (no Mathlib), no `sorry`, only the
    standard axioms `propext` and `Quot.sound`. `certify CNF CIRCUIT [PROOF]`:
    - Counting rules (`Count.lean`), circuits (`Circuit.lean`), and the reverse direction, i.e.
-     every model of the circuit satisfies the CNF (`Reverse.lean`). Without a proof this
+     every model of the circuit satisfies the CNF (`Reverse.lean`, `Descend.lean`). Without a proof this
      gives a lower bound, `checkReverse_le`.
    - Forward direction, as one LRAT proof (`Rup.lean`, `Forward.lean`): every node gets a
      variable, its definition gives the clauses `node ∨ ¬arc`, and `CNF ∧ definitions ∧ ¬root`
@@ -264,8 +264,10 @@ Off by default; normal counting must not get slower.
 
 ## Follow-ups
 
-- `[todo]` Speed of the Lean checker: 250k steps take over 25 s (C++: 6 s). True literals are a
-  list, clauses are checked against the circuit one by one, files are read whole.
+- `[wip]` Speed of the Lean checker. Done: constant-time sets (`Marks.lean`), a merge sort for
+  the variables, and one pass from the root for the reverse direction (`Descend.lean`) in place
+  of one per clause. MC2023 track1_146 (86k clauses, 51 MB circuit as text): 9 s, was over 30 s.
+  Next: reading the files, 4.7M steps (track1_092) still take over 30 s.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

@@ -35,7 +35,7 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   if root = 0 then
     match steps with
     | none => lower 0
-    | some steps => if checkUnsat F steps then accept 0 else reject "the proof does not refute the CNF"
+    | some steps => if checkUnsat n F steps then accept 0 else reject "the proof does not refute the CNF"
   else
     -- a circuit that is just "true" has no node
     let (nodes, root, steps) :=

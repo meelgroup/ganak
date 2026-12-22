@@ -1,7 +1,9 @@
 import Certify.Check
 import Certify.Circuit
 import Certify.Count
+import Certify.Descend
 import Certify.Forward
+import Certify.Marks
 import Certify.Parse
 import Certify.Reverse
 import Certify.Rup

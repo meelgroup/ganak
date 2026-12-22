@@ -1,4 +1,5 @@
 import Certify.Count
+import Certify.Marks
 
 namespace Certify
 
@@ -33,6 +34,28 @@ def merge : List Nat → List Nat → List Nat
   | x :: v, y :: w => if x ≤ y then x :: merge v (y :: w) else y :: merge (x :: v) w
 termination_by v w => v.length + w.length
 
+def mergeTR (acc : List Nat) : List Nat → List Nat → List Nat
+  | [], w => acc.reverseAux w
+  | v, [] => acc.reverseAux v
+  | x :: v, y :: w => if x ≤ y then mergeTR (x :: acc) v (y :: w) else mergeTR (y :: acc) (x :: v) w
+termination_by v w => v.length + w.length
+
+theorem mergeTR_eq (v w acc : List Nat) : mergeTR acc v w = acc.reverseAux (merge v w) := by
+  induction v, w using merge.induct generalizing acc with
+  | case1 w => rw [mergeTR, merge]
+  | case2 v h =>
+    cases v with
+    | nil => exact absurd rfl h
+    | cons x v => rw [mergeTR, merge] <;> simp
+  | case3 x v y w h ih => rw [mergeTR, merge, if_pos h, if_pos h, ih]; rfl
+  | case4 x v y w h ih => rw [mergeTR, merge, if_neg h, if_neg h, ih]; rfl
+
+def mergeFast (v w : List Nat) : List Nat := mergeTR [] v w
+
+@[csimp] theorem merge_eq_mergeFast : @merge = @mergeFast := by
+  funext v w
+  exact (mergeTR_eq v w []).symm
+
 def ascending : List Nat → Bool
   | x :: y :: l => x < y && ascending (y :: l)
   | _ => true
@@ -42,12 +65,31 @@ def checkItem (infos : Array Info) : Item → Option Info
   | .free v => some ([v], 2)
   | .node i => infos[i]?
 
-def checkArc (infos : Array Info) : Arc → Option Info
-  | [] => some ([], 1)
-  | x :: a =>
-    match checkItem infos x, checkArc infos a with
-    | some (v, c), some (w, d) => if ascending (merge v w) then some (merge v w, c * d) else none
-    | _, _ => none
+/-- The variables of the items, one list each, and the product of their counts. -/
+def gather (infos : Array Info) : Arc → List (List Nat) → Nat → Option (List (List Nat) × Nat)
+  | [], vs, c => some (vs, c)
+  | x :: a, vs, c =>
+    match checkItem infos x with
+    | some (v, d) => gather infos a (v :: vs) (d * c)
+    | none => none
+
+def pairs : List (List Nat) → List (List Nat)
+  | v :: w :: vs => merge v w :: pairs vs
+  | vs => vs
+
+def mergeAll : Nat → List (List Nat) → List Nat
+  | _, [] => []
+  | _, [v] => v
+  | 0, vs => vs.join
+  | k + 1, vs => mergeAll k (pairs vs)
+
+def checkArc (infos : Array Info) (a : Arc) : Option Info :=
+  match gather infos a [] 1 with
+  | none => none
+  | some (vs, c) =>
+    -- 64 rounds: more lists than fit in memory
+    let v := mergeAll 64 vs
+    if ascending v then some (v, c) else none
 
 /-- Two arcs that cannot both be true: a literal of one is negated in the other. -/
 def exclusive (a b : Arc) : Bool :=
@@ -88,6 +130,38 @@ theorem merge_perm (v w : List Nat) : Perm (v ++ w) (merge v w) := by
     | cons x v => rw [merge, List.append_nil]; exact refl _; simp
   | case3 x v y w h ih => rw [merge, if_pos h]; exact .cons x ih
   | case4 x v y w h ih => rw [merge, if_neg h]; exact .trans (front y (x :: v) w) (.cons y ih)
+
+theorem Perm.refl : ∀ l : List Nat, Perm l l
+  | [] => .nil
+  | x :: l => .cons x (Perm.refl l)
+
+theorem Perm.append_left : ∀ (u : List Nat) {v w : List Nat}, Perm v w → Perm (u ++ v) (u ++ w)
+  | [], _, _, p => p
+  | x :: u, _, _, p => .cons x (Perm.append_left u p)
+
+theorem Perm.append_right (u : List Nat) {v w : List Nat} (p : Perm v w) : Perm (v ++ u) (w ++ u) := by
+  induction p with
+  | nil => exact Perm.refl _
+  | cons x _ ih => exact .cons x ih
+  | swap x y l => exact .swap x y _
+  | trans _ _ ih1 ih2 => exact .trans ih1 ih2
+
+theorem pairs_perm : ∀ vs : List (List Nat), Perm vs.join (pairs vs).join
+  | [] => .nil
+  | [_] => Perm.refl _
+  | v :: w :: vs => by
+    show Perm (v ++ (w ++ vs.join)) (merge v w ++ (pairs vs).join)
+    rw [← List.append_assoc]
+    exact .trans (Perm.append_right _ (merge_perm v w)) (Perm.append_left _ (pairs_perm vs))
+
+theorem mergeAll_perm : ∀ (k : Nat) (vs : List (List Nat)), Perm vs.join (mergeAll k vs)
+  | 0, [] => .nil
+  | _ + 1, [] => .nil
+  | 0, [v] | _ + 1, [v] => by
+    show Perm (v ++ []) v
+    rw [List.append_nil]; exact Perm.refl _
+  | 0, _ :: _ :: _ => Perm.refl _
+  | k + 1, v :: w :: vs => .trans (pairs_perm (v :: w :: vs)) (mergeAll_perm k _)
 
 theorem ascending_tail {x : Nat} {l : List Nat} (h : ascending (x :: l) = true) :
     ascending l = true := by
@@ -154,19 +228,54 @@ theorem checkItem_ok {S infos} (h : InfosOk S infos) {x : Item} {p : Info}
   | free v => cases e; exact Counts.free v
   | node i => exact h i p e
 
-theorem checkArc_ok {S infos} (h : InfosOk S infos) :
-    ∀ {a : Arc} {p : Info}, checkArc infos a = some p → Counts (fun σ => Arc.eval S σ a) p.1 p.2
-  | [], p, e => by cases e; exact Counts.true_
-  | x :: a, p, e => by
-    unfold checkArc at e
+theorem Distinct.right {v w : List Nat} (h : Distinct (v ++ w)) : Distinct w := by
+  induction v with
+  | nil => exact h
+  | cons x v ih => cases h with | cons _ hl => exact ih hl
+
+theorem gather_distinct {infos} : ∀ {a : Arc} {vs ws : List (List Nat)} {c d : Nat},
+    gather infos a vs c = some (ws, d) → Distinct ws.join → Distinct vs.join
+  | [], _, _, _, _, e, h => by cases e; exact h
+  | x :: a, vs, ws, c, d, e, h => by
+    unfold gather at e
     split at e
-    · rename_i v c w d hx ha
-      split at e
-      · rename_i hasc
-        cases e
-        have hd := ((ascending_distinct hasc).perm (merge_perm v w)).disjoint
-        exact ((checkItem_ok h hx).and (checkArc_ok h ha) hd).perm (merge_perm v w)
-      · cases e
+    · exact (gather_distinct e h).right
+    · cases e
+
+theorem gather_ok {S infos} (h : InfosOk S infos) : ∀ {a : Arc} {vs ws : List (List Nat)} {c d : Nat}
+    {f : Assign → Bool}, Counts f vs.join c → gather infos a vs c = some (ws, d) → Distinct ws.join →
+      Counts (fun σ => f σ && Arc.eval S σ a) ws.join d
+  | [], _, _, _, _, f, hf, e, _ => by
+    cases e
+    have : (fun σ => f σ && Arc.eval S σ []) = f := by funext σ; simp [Arc.eval]
+    rw [this]; exact hf
+  | x :: a, vs, ws, c, d, f, hf, e, hd => by
+    unfold gather at e
+    split at e
+    · rename_i v k hx
+      have := gather_ok h ((checkItem_ok h hx).and hf (gather_distinct e hd).disjoint) e hd
+      have eq : (fun σ => f σ && Arc.eval S σ (x :: a)) =
+          fun σ => (x.eval S σ && f σ) && Arc.eval S σ a := by
+        funext σ
+        show (f σ && (x.eval S σ && Arc.eval S σ a)) = _
+        cases f σ <;> cases x.eval S σ <;> rfl
+      rw [eq]; exact this
+    · cases e
+
+theorem checkArc_ok {S infos} (h : InfosOk S infos) {a : Arc} {p : Info}
+    (e : checkArc infos a = some p) : Counts (fun σ => Arc.eval S σ a) p.1 p.2 := by
+  unfold checkArc at e
+  split at e
+  · cases e
+  · rename_i vs c hg
+    simp only at e
+    split at e
+    · rename_i hasc
+      cases e
+      have hp := mergeAll_perm 64 vs
+      have := gather_ok h Counts.true_ hg ((ascending_distinct hasc).perm hp)
+      simp only [Bool.true_and] at this
+      exact this.perm hp
     · cases e
 
 theorem exclusive_ok {S : Sem} {a b : Arc} (h : exclusive a b = true) (σ : Assign) :
@@ -222,11 +331,6 @@ def semFrom : List Node → Nat → Sem → Sem
 
 /-- What the circuit's nodes compute, given in an order with children first. -/
 def sem (ns : List Node) : Sem := semFrom ns 0 fun _ _ => false
-
-theorem lt_of_get {α} {a : Array α} {i : Nat} {x : α} (h : a[i]? = some x) : i < a.size := by
-  cases Nat.lt_or_ge i a.size with
-  | inl h => exact h
-  | inr g => rw [Array.getElem?_len_le a g] at h; cases h
 
 theorem checkNodes_ok : ∀ {ns : List Node} {S : Sem} {infos r : Array Info}, InfosOk S infos →
     checkNodes ns infos = some r → InfosOk (semFrom ns infos.size S) r

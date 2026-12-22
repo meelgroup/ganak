@@ -1,4 +1,4 @@
-import Certify.Circuit
+import Certify.Descend
 
 namespace Certify
 
@@ -22,9 +22,6 @@ def implies (ns : List Node) (root : Nat) (c : Clause) : Bool :=
 
 def MarksOk (S : Sem) (c : Clause) (marks : Array Bool) : Prop :=
   ∀ i, marks[i]? = some true → ∀ σ, S i σ = true → Clause.eval c σ = true
-
-theorem Clause.eval_of_mem {c : Clause} {l : Lit} {σ : Assign} (h : l ∈ c) (e : l.eval σ = true) :
-    Clause.eval c σ = true := List.any_eq_true.mpr ⟨l, h, e⟩
 
 theorem tautology_ok {c : Clause} (h : tautology c = true) (σ : Assign) : Clause.eval c σ = true := by
   obtain ⟨l, hl, hn⟩ := List.any_eq_true.mp h
@@ -76,6 +73,63 @@ theorem count_mono {f g : Assign → Bool} (h : ∀ σ, f σ = true → g σ = t
     simp only [count]
     exact Nat.add_le_add (count_mono h V _) (count_mono h V _)
 
+theorem mem_range {x n : Nat} (h : x < n) : x ∈ List.range n := by
+  have key : ∀ (k : Nat) (l : List Nat), (x < k ∨ x ∈ l) → x ∈ List.range.loop k l := by
+    intro k
+    induction k with
+    | zero => intro l h; exact h.resolve_left (Nat.not_lt_zero _)
+    | succ k ih =>
+      intro l h
+      refine ih (k :: l) ?_
+      cases h with
+      | inr h => exact .inr (List.mem_cons_of_mem _ h)
+      | inl h =>
+        by_cases e : x = k
+        · exact .inr (e ▸ List.mem_cons_self _ _)
+        · exact .inl (by omega)
+  exact key n [] (.inl h)
+
+/-- Every clause is implied. The pass from the root is enough for what Ganak writes; other
+circuits may need the clauses one by one, which is slow. -/
+def impliesAll (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Info) (root : Nat) : Bool :=
+  let Fa : Array Clause := ⟨F⟩
+  let xs := (List.range F.length).filter fun x => !(match Fa[x]? with | some c => tautology c | none => false)
+  let k := ns.length
+  let w : Work := ⟨.empty F.length, .empty (2 * n + 2), .empty k, mkArray (n + 1) 0⟩
+  (if h : root < (mkArray k ([] : List Nat)).size
+    then descend Fa infos ⟨ns⟩ k ((mkArray k []).set ⟨root, h⟩ xs) w else false) ||
+    F.all (implies ns root)
+
+theorem impliesAll_ok {n F ns infos root} (hi : checkNodes ns #[] = some infos)
+    (h : impliesAll n F ns infos root = true) (σ : Assign) (e : sem ns root σ = true) :
+    Cnf.eval F σ = true := by
+  unfold impliesAll at h
+  simp only [Bool.or_eq_true] at h
+  refine List.all_eq_true.mpr fun c hc => ?_
+  cases h with
+  | inr h => exact implies_ok (List.all_eq_true.mp h c hc) σ e
+  | inl h =>
+    split at h
+    · rename_i hr
+      have hk : root < ns.length := by simpa using hr
+      obtain ⟨x, hx, hxc⟩ := List.getElem_of_mem hc
+      cases ht : tautology c
+      · have hFx : (⟨F⟩ : Array Clause)[x]? = some c := by
+          rw [Array.getElem?_eq_getElem _ _ hx]; exact congrArg some hxc
+        refine descend_ok (S := sem ns) (fun i nd hnd => ?_) h root hk x
+          ⟨_, Array.getElem?_set_eq _ _ _, ?_⟩ e c hFx
+        · have hlt := lt_of_get hnd
+          have hl : ns[i]? = some nd := by
+            rw [Array.getElem?_eq_getElem _ _ hlt] at hnd
+            rw [List.getElem?_eq_getElem hlt]; exact hnd
+          have := semFrom_node σ (S := fun _ _ => false) (infos := #[]) hi i nd hl
+          simpa [sem] using this
+        · rw [List.mem_filter]
+          refine ⟨mem_range hx, ?_⟩
+          rw [hFx]; simp only [ht]; rfl
+      · exact tautology_ok ht σ
+    · cases h
+
 /-- The circuit's structure, its count, and that all its models satisfy the CNF. -/
 def checkReverse (n : Nat) (F : Cnf) (ns : List Node) (root : Nat) : Option Nat :=
   match checkNodes ns #[] with
@@ -84,7 +138,7 @@ def checkReverse (n : Nat) (F : Cnf) (ns : List Node) (root : Nat) : Option Nat 
     match infos[root]? with
     | none => none
     | some (v, c) =>
-      if v = (List.range n).map (· + 1) ∧ F.all (implies ns root) = true then some c else none
+      if v = (List.range n).map (· + 1) ∧ impliesAll n F ns infos root = true then some c else none
 
 /-- The number the checker accepts is the number of models of the circuit. -/
 theorem checkReverse_count {n F ns root c} (h : checkReverse n F ns root = some c) :
@@ -110,11 +164,12 @@ theorem checkReverse_implies {n F ns root c} (h : checkReverse n F ns root = som
   unfold checkReverse at h
   split at h
   · cases h
-  · split at h
+  · rename_i hi
+    split at h
     · cases h
     · split at h
       · rename_i hc
-        exact List.all_eq_true.mpr fun cl hcl => implies_ok (List.all_eq_true.mp hc.2 cl hcl) σ e
+        exact impliesAll_ok hi hc.2 σ e
       · cases h
 
 /-- An accepted circuit never counts too much. -/

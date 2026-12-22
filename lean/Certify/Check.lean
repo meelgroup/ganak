@@ -2,77 +2,6 @@ import Certify.Forward
 
 namespace Certify
 
-theorem Sem.set_other {S : Sem} {k i : Nat} {f : Assign → Bool} (h : i ≠ k) : S.set k f i = S i := by
-  simp [Sem.set, h]
-
-theorem Sem.set_self {S : Sem} {k : Nat} {f : Assign → Bool} : S.set k f k = f := by
-  simp [Sem.set]
-
-/-- Later nodes do not change what earlier ones compute. -/
-theorem semFrom_lt : ∀ {ns : List Node} {k : Nat} {S : Sem} {i : Nat}, i < k → semFrom ns k S i = S i
-  | [], _, _, _, _ => rfl
-  | n :: ns, k, S, i, h => by
-    unfold semFrom
-    rw [semFrom_lt (Nat.lt_succ_of_lt h), Sem.set_other (Nat.ne_of_lt h)]
-
-theorem checkItem_agree {S T : Sem} {infos : Array Info} (h : ∀ i, i < infos.size → S i = T i)
-    {x : Item} {p : Info} (e : checkItem infos x = some p) (σ : Assign) : x.eval S σ = x.eval T σ := by
-  cases x with
-  | lit l => rfl
-  | free v => rfl
-  | node i => exact congrFun (h i (lt_of_get e)) σ
-
-theorem checkArc_agree {S T : Sem} {infos : Array Info} (h : ∀ i, i < infos.size → S i = T i)
-    (σ : Assign) : ∀ {a : Arc} {p : Info}, checkArc infos a = some p → Arc.eval S σ a = Arc.eval T σ a
-  | [], _, _ => rfl
-  | x :: a, p, e => by
-    unfold checkArc at e
-    split at e
-    · rename_i hx ha
-      show (x.eval S σ && Arc.eval S σ a) = (x.eval T σ && Arc.eval T σ a)
-      rw [checkItem_agree h hx, checkArc_agree h σ ha]
-    · cases e
-
-theorem checkNode_agree {S T : Sem} {infos : Array Info} (h : ∀ i, i < infos.size → S i = T i)
-    (σ : Assign) : ∀ {n : Node} {p : Info}, checkNode infos n = some p → Node.eval S σ n = Node.eval T σ n
-  | [], _, _ => rfl
-  | [a], p, e => by
-    show (Arc.eval S σ a || false) = (Arc.eval T σ a || false)
-    rw [checkArc_agree h σ e]
-  | a :: b :: n, p, e => by
-    unfold checkNode at e
-    split at e
-    · rename_i ha hn
-      show (Arc.eval S σ a || Node.eval S σ (b :: n)) = (Arc.eval T σ a || Node.eval T σ (b :: n))
-      rw [checkArc_agree h σ ha, checkNode_agree h σ hn]
-    · cases e
-
-/-- In an accepted circuit, a node computes the OR of its arcs over what its children compute. -/
-theorem semFrom_node (σ : Assign) : ∀ {ns : List Node} {S : Sem} {infos r : Array Info},
-    checkNodes ns infos = some r → ∀ (i : Nat) (nd : Node), ns[i]? = some nd →
-      semFrom ns infos.size S (infos.size + i) σ = Node.eval (semFrom ns infos.size S) σ nd
-  | [], _, _, _, _, i, nd, h => by simp at h
-  | n :: ns, S, infos, r, e, i, nd, h => by
-    unfold checkNodes at e
-    split at e
-    · rename_i p hp
-      cases i with
-      | zero =>
-        have hn : n = nd := by simpa using h
-        subst hn
-        unfold semFrom
-        show semFrom ns (infos.size + 1) _ infos.size σ = _
-        rw [semFrom_lt (Nat.lt_succ_self _), Sem.set_self]
-        refine checkNode_agree (fun j hj => ?_) σ hp
-        rw [semFrom_lt (Nat.lt_succ_of_lt hj), Sem.set_other (Nat.ne_of_lt hj)]
-      | succ i =>
-        have := semFrom_node σ (S := S.set infos.size fun σ => Node.eval S σ n) e i nd (by simpa using h)
-        rw [Array.size_push] at this
-        unfold semFrom
-        rw [show infos.size + (i + 1) = infos.size + 1 + i by omega]
-        exact this
-    · cases e
-
 def inRange (n : Nat) (F : Cnf) : Bool := F.all fun c => c.all fun l => l.var ≤ n
 
 /-- The clauses get the numbers 1, 2, ... -/
@@ -82,9 +11,10 @@ def inputs (F : Cnf) : Db := ⟨none :: F.map some⟩
 def check (n : Nat) (F : Cnf) (nodes : Array Node) (root : Nat) (proof : List Step) : Option Nat :=
   match checkReverse n F nodes.data root with
   | none => none
-  | some c => if inRange n F && runSteps n nodes (some root) proof (inputs F) then some c else none
+  | some c => if inRange n F && runSteps n nodes (some root) proof (inputs F) (Marks.empty (2 * (n + nodes.size) + 4)) then some c else none
 
-def checkUnsat (F : Cnf) (proof : List Step) : Bool := runSteps 0 #[] none proof (inputs F)
+def checkUnsat (n : Nat) (F : Cnf) (proof : List Step) : Bool :=
+  runSteps 0 #[] none proof (inputs F) (Marks.empty (2 * n + 2))
 
 theorem inputs_ok {τ : Assign} {F : Cnf} (h : Cnf.eval F τ = true) : DbOk τ (inputs F) := by
   intro i c hi
@@ -161,7 +91,7 @@ theorem check_equiv {n F nodes root proof c} (h : check n F nodes root proof = s
     have rev := checkReverse_implies hrev σ
     cases a : sem nodes.data root σ <;> cases b : Cnf.eval F σ <;> simp_all
 
-theorem checkUnsat_sound {F : Cnf} {proof : List Step} (h : checkUnsat F proof = true) (n : Nat) :
+theorem checkUnsat_sound {n : Nat} {F : Cnf} {proof : List Step} (h : checkUnsat n F proof = true) :
     modelCount n F = 0 := by
   have hf : ∀ σ, Cnf.eval F σ = false := fun σ => by
     cases e : Cnf.eval F σ

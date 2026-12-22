@@ -1,31 +1,40 @@
-import Certify.Basic
+import Certify.Marks
 
 namespace Certify
 
-/-- Unit propagation over the hints in order, from the literals `T` that are true. -/
-def rup : List Lit → List Clause → Bool
-  | _, [] => false
-  | T, c :: cs =>
-    match c.filter (fun l => !T.contains l.neg) with
-    | [] => true
-    | u :: us => us.all (· == u) && rup (u :: T) cs
+/-- Unit propagation over the hints in order, from the literals in `m`, which are true. -/
+def rup : Marks → List Clause → Bool × Marks
+  | m, [] => (false, m)
+  | m, c :: cs =>
+    match c.filter (fun l => !m.has l.neg.code) with
+    | [] => (true, m)
+    | u :: us => if us.all (· == u) then rup (m.set u.code) cs else (false, m)
+
+/-- Mark the negation of every literal. -/
+def assume (m : Marks) : Clause → Marks
+  | [] => m
+  | l :: c => assume (m.set l.neg.code) c
+
+def AllTrue (σ : Assign) (m : Marks) : Prop := ∀ l : Lit, m.has l.code = true → l.eval σ = true
+
+theorem AllTrue.set {σ m} (h : AllTrue σ m) {u : Lit} (hu : u.eval σ = true) : AllTrue σ (m.set u.code) := by
+  intro l hl
+  cases Marks.has_set hl with
+  | inl e => rw [Lit.code_inj e]; exact hu
+  | inr e => exact h l e
 
 theorem rup_conflict {σ : Assign} :
-    ∀ (hints : List Clause) (T : List Lit), rup T hints = true →
-      (∀ l ∈ T, l.eval σ = true) → (∀ c ∈ hints, Clause.eval c σ = true) → False
-  | [], _, h, _, _ => by simp [rup] at h
-  | c :: cs, T, h, hT, hc => by
-    have hsat : ∃ l ∈ c, l.eval σ = true := by
-      have := hc c (List.mem_cons_self _ _)
-      simpa [Clause.eval] using this
-    obtain ⟨l, hl, hlt⟩ := hsat
-    have hmem : l ∈ c.filter (fun l => !T.contains l.neg) := by
+    ∀ (hints : List Clause) (m : Marks), (rup m hints).1 = true →
+      AllTrue σ m → (∀ c ∈ hints, Clause.eval c σ = true) → False
+  | [], _, h, _, _ => by cases h
+  | c :: cs, m, h, hm, hc => by
+    obtain ⟨l, hl, hlt⟩ := List.any_eq_true.mp (hc c (List.mem_cons_self _ _))
+    have hmem : l ∈ c.filter (fun l => !m.has l.neg.code) := by
       rw [List.mem_filter]
       refine ⟨hl, ?_⟩
-      cases hcon : T.contains l.neg
+      cases hcon : m.has l.neg.code
       · rfl
-      · have hm : l.neg ∈ T := by simpa using hcon
-        have := hT _ hm
+      · have := hm _ hcon
         rw [Lit.eval_neg, hlt] at this
         cases this
     unfold rup at h
@@ -33,31 +42,30 @@ theorem rup_conflict {σ : Assign} :
     · rename_i heq; rw [heq] at hmem; cases hmem
     · rename_i u us heq
       rw [heq] at hmem
-      simp only [Bool.and_eq_true] at h
-      have hu : l = u := by
-        cases List.mem_cons.mp hmem with
-        | inl e => exact e
-        | inr m => exact by simpa using List.all_eq_true.mp h.1 l m
-      refine rup_conflict cs (u :: T) h.2 ?_ (fun d hd => hc d (List.mem_cons_of_mem _ hd))
-      intro x hx
-      cases List.mem_cons.mp hx with
-      | inl e => rw [e, ← hu]; exact hlt
-      | inr m => exact hT x m
+      split at h
+      · rename_i hall
+        have hu : l = u := by
+          cases List.mem_cons.mp hmem with
+          | inl e => exact e
+          | inr i => exact by simpa using List.all_eq_true.mp hall l i
+        exact rup_conflict cs _ h (hm.set (hu ▸ hlt)) (fun d hd => hc d (List.mem_cons_of_mem _ hd))
+      · cases h
+
+theorem assume_ok {σ : Assign} : ∀ {c : Clause} {m : Marks}, AllTrue σ m → Clause.eval c σ = false →
+    AllTrue σ (assume m c)
+  | [], _, h, _ => h
+  | l :: c, m, h, hc => by
+    have hc : (l.eval σ || Clause.eval c σ) = false := hc
+    rw [Bool.or_eq_false_iff] at hc
+    exact assume_ok (m := m.set l.neg.code) (h.set (by rw [Lit.eval_neg, hc.1]; rfl)) hc.2
 
 /-- An accepted step is implied by its hints. -/
-theorem rup_sound {c : Clause} {hints : List Clause} (h : rup (c.map Lit.neg) hints = true)
+theorem rup_sound {c : Clause} {m : Marks} {hints : List Clause}
+    (h : (rup (assume m.clear c) hints).1 = true)
     {σ : Assign} (hs : ∀ d ∈ hints, Clause.eval d σ = true) : Clause.eval c σ = true := by
   cases hc : Clause.eval c σ
-  · exfalso
-    refine rup_conflict hints _ h ?_ hs
-    intro l hl
-    obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hl
-    rw [Lit.eval_neg]
-    cases hv : m.eval σ
-    · rfl
-    · have : Clause.eval c σ = true := List.any_eq_true.mpr ⟨m, hm, hv⟩
-      rw [hc] at this
-      cases this
+  · refine (rup_conflict hints _ h (assume_ok (fun l hl => ?_) hc) hs).elim
+    rw [Marks.has_clear] at hl; cases hl
   · rfl
 
 end Certify

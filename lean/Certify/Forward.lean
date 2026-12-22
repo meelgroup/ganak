@@ -45,17 +45,18 @@ def itemInRange (n : Nat) : Item → Bool
   | .lit l => l.var ≤ n
   | _ => true
 
-def runSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : List Step → Db → Bool
-  | [], _ => false
-  | .add id c hints :: ss, db =>
+def runSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : List Step → Db → Marks → Bool
+  | [], _, _ => false
+  | .add id c hints :: ss, db, m =>
     match lookup db hints with
     | none => false
     | some cs =>
-      rup (c.map Lit.neg) cs &&
-        (c.isEmpty || match insert db id c with
+      match rup (assume m.clear c) cs with
+      | (false, _) => false
+      | (true, m) => c.isEmpty || match insert db id c with
           | none => false
-          | some db => runSteps n nodes root ss db)
-  | .define id i k :: ss, db =>
+          | some db => runSteps n nodes root ss db m
+  | .define id i k :: ss, db, m =>
     match nodes[i]? with
     | none => false
     | some nd =>
@@ -64,15 +65,15 @@ def runSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : List Step → 
       | some a =>
         a.all (itemInRange n) && match insert db id (⟨n + 1 + i, true⟩ :: a.filterMap (negItem n)) with
           | none => false
-          | some db => runSteps n nodes root ss db
-  | .notRoot id :: ss, db =>
+          | some db => runSteps n nodes root ss db m
+  | .notRoot id :: ss, db, m =>
     match root with
     | none => false
     | some r =>
       match insert db id [⟨n + 1 + r, false⟩] with
       | none => false
-      | some db => runSteps n nodes root ss db
-  | .delete ids :: ss, db => runSteps n nodes root ss (remove db ids)
+      | some db => runSteps n nodes root ss db m
+  | .delete ids :: ss, db, m => runSteps n nodes root ss (remove db ids) m
 
 def DbOk (τ : Assign) (db : Db) : Prop := ∀ (i : Nat) (c : Clause), db[i]? = some (some c) → Clause.eval c τ = true
 
@@ -177,25 +178,27 @@ theorem define_ok {n : Nat} {S : Sem} {σ : Assign} {i : Nat} {nd : Node} {a : A
 theorem runSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {S : Sem} {σ : Assign}
     (hs : ∀ i nd, nodes[i]? = some nd → S i σ = Node.eval S σ nd)
     (hr : ∀ r, root = some r → S r σ = false) :
-    ∀ {ss : List Step} {db : Db}, DbOk (ext n S σ) db → runSteps n nodes root ss db = true → False
-  | [], _, _, e => by cases e
-  | .add id c hints :: ss, db, h, e => by
+    ∀ {ss : List Step} {db : Db} {m : Marks}, DbOk (ext n S σ) db → runSteps n nodes root ss db m = true → False
+  | [], _, _, _, e => by cases e
+  | .add id c hints :: ss, db, m, h, e => by
     unfold runSteps at e
     split at e
     · cases e
     · rename_i cs hcs
-      simp only [Bool.and_eq_true] at e
-      have hc : Clause.eval c (ext n S σ) = true := rup_sound e.1 (lookup_ok h hcs)
-      cases c with
-      | nil => cases hc
-      | cons l c =>
-        have e := e.2
-        simp only [List.isEmpty_cons, Bool.false_or] at e
-        split at e
-        · cases e
-        · rename_i db' hi
-          exact runSteps_ok hs hr (insert_ok h hc hi) e
-  | .define id i k :: ss, db, h, e => by
+      split at e
+      · cases e
+      · rename_i m' hrup
+        have hc : Clause.eval c (ext n S σ) = true :=
+          rup_sound (m := m) (by rw [hrup]) (lookup_ok h hcs)
+        cases c with
+        | nil => cases hc
+        | cons l c =>
+          simp only [List.isEmpty_cons, Bool.false_or] at e
+          split at e
+          · cases e
+          · rename_i db' hi
+            exact runSteps_ok hs hr (insert_ok h hc hi) e
+  | .define id i k :: ss, db, m, h, e => by
     unfold runSteps at e
     split at e
     · cases e
@@ -209,7 +212,7 @@ theorem runSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {S : Sem}
         · cases e
         · rename_i db' hi
           exact runSteps_ok hs hr (insert_ok h (define_ok (hs i nd hnd) (mem_of_get ha) e1) hi) e
-  | .notRoot id :: ss, db, h, e => by
+  | .notRoot id :: ss, db, m, h, e => by
     unfold runSteps at e
     split at e
     · cases e
@@ -220,7 +223,7 @@ theorem runSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {S : Sem}
         refine runSteps_ok hs hr (insert_ok h ?_ hi) e
         refine Clause.eval_of_mem (List.mem_cons_self _ _) ?_
         simp only [Lit.eval, ext_node, hr r rfl]; rfl
-  | .delete ids :: ss, db, h, e => by
+  | .delete ids :: ss, db, m, h, e => by
     unfold runSteps at e
     exact runSteps_ok hs hr (remove_ok ids h) e
 

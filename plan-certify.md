@@ -279,9 +279,13 @@ Off by default; normal counting must not get slower.
      exclusive sums, every deletion follows, only the root is left, the model count.
    - `[done]` Fuzz and unit tests for each: good files pass, each kind of damage is named
      (`check_messages` in `tests/certify.py`).
-5. `[todo]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
+5. `[wip]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
    only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.
+   Measured on the CPOG paper's 15 unweighted CNFs that compile in 12 s: in 8 every step is
+   needed, in the others 27-97% of the bytes are (`track1_047` 27%, `_051` 41%, `_079` 69%).
+   zstd alone makes the text 3-11x smaller. So first a compact binary format, which helps every
+   proof, then the backward pass, which helps those with many conflicts.
 6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.

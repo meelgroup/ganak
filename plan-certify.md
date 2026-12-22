@@ -126,7 +126,7 @@ The question for each: does its run describe a circuit of similar size?
 | `--groupedsweep` in search | covered | states are assignments of the live variables, never fewer than those of `--frontierstates` in the same order |
 | `--composework` | yes | components: AND. Removed clause (`∏A - ∏U`): DIFF |
 | `--elimwork` | yes, the elimination part | each table cell is a node; sharing isomorphic joins must be off |
-| `--buddy` | yes | BDD nodes are decision nodes; one or two RUP steps per apply-cache miss |
+| `--buddy` | left out (decided) | it is off by default. It could be done: BDD nodes are decision nodes, one or two RUP steps per apply-cache miss |
 | `--finitework` | without symmetry | labels are cubes, states are nodes; loses the `m!` and label-renaming savings |
 | `--conditionwork`, `--controlwork` | partly | shared disjunctions: DIFF. Prefixes: multi-arc OR, final UNSAT from CaDiCaL's LRAT |
 | `--pricedwork` | later | like elimination, needs projection |
@@ -153,7 +153,7 @@ pass without it, and has to pass them again.
 | Vivification | off (already so with `--compile`) | `[todo]` after step 3 |
 | `--frontierstates` | off (already so with `--compile`) | `[done]` as `--compilestates`, step 6 |
 | `--groupedsweep` | off (already so with `--compile`) | not needed, step 6 |
-| `--buddy` | off (already so with `--compile`) | `[todo]` step 6 |
+| `--buddy` | off (already so with `--compile`) | left out, off by default anyway |
 
 ## The checker is in Lean 4
 
@@ -294,7 +294,8 @@ Off by default; normal counting must not get slower.
      - `[todo]` circuit implies clauses: each node now gets a list of all clauses it must imply
      - `[todo]` stream the proof and free clauses: about 4 GB of the 9
      - `[todo]` variable sets as bit masks instead of lists: memory, hardly time
-6. `[wip]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
+6. `[done]` **In-search counters.** `--frontierstates` and `--groupedsweep`; `--buddy` is left
+   out (decided), it is off by default.
    - `[done]` `--compilestates N`: `--compile`, also with `--certify`, builds small components
      from the states of the clause-frontier sweep. A state with one dead side is only a
      literal. Two proof steps per node, hints are input clauses and the children's lemmas. The word table
@@ -309,7 +310,6 @@ Off by default; normal counting must not get slower.
      clause-frontier sweep never has more states, as the live variables' values decide which
      clauses are open. So `--compilestates` does not have the 128 states cap that
      `--frontierstates` has above 64 clauses (`2024_118`: 4x smaller, 3x faster).
-   - `[todo]` `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.
 8. `[todo]` **Projection.** Ganak's circuits already carry the SAT witness, which is what SCPOG's
@@ -336,6 +336,7 @@ Off by default; normal counting must not get slower.
 - The checker is in Lean 4 only; a C++ one much later, if at all. CPOG is not forked.
 - Circuit first. A certified count without a circuit is fine, but later (step 10).
 - Direct counters before projection. No Arjun and no projection until then.
+- `--buddy` is left out: off by default.
 
 ## Follow-ups
 

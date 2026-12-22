@@ -195,7 +195,9 @@ weights, compiles with the options the test drew, and requires that
 
 Every major part of the pipeline gets small, fixed tests, run by `ctest` and in CI. Each has
 inputs that must pass and inputs that must be rejected, for the right reason. The fuzzers find
-new bugs, these show which part broke.
+new bugs, these show which part broke, also when nobody runs a fuzzer. The whole suite must
+stay under 20-30 s (now 9 s with `ctest -j8`), so: small and targeted, inputs inline or
+generated from a fixed seed, no large CNFs in the repository.
 
 - `[wip]` `RupChecker`: `tests/rup_check.cpp`; still to add: every bug the fuzzers found
 - `[todo]` `LratLog`: learnt clauses, level-0 units, IDs across deletion and compaction, branch
@@ -203,13 +205,16 @@ new bugs, these show which part broke.
 - `[todo]` cache: an entry whose lemma does not apply is refused, a second entry for the same
   component is found, both survive eviction
 - `[todo]` `bdnnf certify`, `bdnnf lrat`, `--proof`: hand-written circuits and proofs, numbering
-- `[todo]` Lean, parsers: CNF, circuit and proof, malformed ones included
-- `[todo]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
-  exclusive), `descend` and its fallback, `runSteps`; as `#guard`s, so `lake build` runs them
-- `[todo]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
-  circuit, rejected
-- `[todo]` end to end: CNF -> `ganak --certify` -> `bdnnf dump` -> `certify`, for a fixed set of
-  small CNFs. Skipped, and says so, where Lean is not installed; CI must have it
+- `[done]` Lean, parsers: CNF, circuit and proof, malformed ones included
+- `[done]` Lean, rules: `Marks`, `rup`, `checkArc`/`checkNode` (shared variable, arcs that are not
+  exclusive), `descend` and its fallback, `runSteps`; `#guard`s in `lean/Certify/Test.lean`, run
+  by `lake build`
+- `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
+  circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
+- `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`--lrat`,
+  `bdnnf certify`, `bdnnf lrat`) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
+  checker; skipped where it is not built)
+- `[todo]` CI installs Lean, so that `certify_lean` runs there
 
 ## Steps
 
@@ -287,7 +292,7 @@ Off by default; normal counting must not get slower.
 - `[wip]` Speed of the Lean checker. Done: constant-time sets (`Marks.lean`), a merge sort for
   the variables, and one pass from the root for the reverse direction (`Descend.lean`) in place
   of one per clause. MC2023 track1_146 (86k clauses, 51 MB circuit as text): 9 s, was over 30 s.
-  Next: reading the files, 4.7M steps (track1_092) still take over 30 s.
+  Next: reading the files. 4.7M steps (track1_092, 430 MB) take 74 s and 10 GB.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

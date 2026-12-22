@@ -704,6 +704,16 @@ if(ENABLE_TESTING)
   add_direct_test(priced-test priced)
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
+  # Without Lean, certify_lean is reported as skipped
+  if(TARGET cadical AND NOT WIN32)
+    set(CERTIFY_LEAN ${CMAKE_CURRENT_SOURCE_DIR}/lean/.lake/build/bin/certify)
+    foreach(mode tools lean)
+      add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}
+        $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN})
+      set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+  endif()
 
   if(BUILD_PYTHON_EXTENSION)
     find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)

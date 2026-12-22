@@ -7,3 +7,4 @@ import Certify.Marks
 import Certify.Parse
 import Certify.Reverse
 import Certify.Rup
+import Certify.Test

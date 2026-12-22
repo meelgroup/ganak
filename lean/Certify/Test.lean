@@ -1,0 +1,121 @@
+import Certify.Check
+import Certify.Parse
+
+/-! Unit tests, run by `lake build`. -/
+
+namespace Certify.Test
+
+def p (v : Nat) : Lit := ⟨v, true⟩
+def n (v : Nat) : Lit := ⟨v, false⟩
+
+/-! ### Marks -/
+#guard ((Marks.empty 4).set 2).has 2
+#guard !((Marks.empty 4).set 2).has 1
+#guard !((Marks.empty 4).set 2).clear.has 2
+#guard !((Marks.empty 4).set 9).has 9
+#guard !(Marks.empty 4).has 0
+
+/-! ### rup -/
+def follows (c : Clause) (hints : List Clause) : Bool := (rup (assume (Marks.empty 20) c) hints).1
+#guard follows [p 2] [[p 1], [n 1, p 2]]
+#guard follows [] [[p 1], [n 1]]
+#guard follows [p 2] [[n 1, p 2], [p 1]]
+#guard follows [p 3] [[p 1], [p 2], [n 1, n 2, p 3]]
+#guard !follows [p 3] [[n 1, n 2, p 3], [p 1], [p 2]] -- the first hint is not unit yet
+#guard !follows [p 2] [[p 1]] -- no conflict
+#guard !follows [p 3] [[p 1, p 2], [n 1], [n 2, p 3]]
+#guard follows [p 1] [[p 1, p 1]]
+#guard !follows [] []
+
+/-! ### merging and structure -/
+#guard mergeAll 64 [[3], [1, 5], [2], [4]] = [1, 2, 3, 4, 5]
+#guard mergeAll 0 [[3], [1]] = [3, 1]
+#guard ascending [1, 2, 5]
+#guard !ascending [1, 1]
+#guard checkArc #[] [.lit (n 3), .free 1] = some ([1, 3], 2)
+#guard checkArc #[] [.lit (p 1), .lit (p 1)] = none
+#guard checkArc #[([1, 2], 3), ([2, 4], 3)] [.node 0, .node 1] = none -- share variable 2
+#guard checkArc #[([1, 2], 3), ([4], 2)] [.node 1, .node 0] = some ([1, 2, 4], 6)
+#guard checkArc #[] [.node 0] = none
+#guard checkNode #[] [[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]] = some ([1, 2], 3)
+#guard checkNode #[] [[.lit (p 1)], [.lit (p 1)]] = none -- not exclusive
+#guard checkNode #[] [[.lit (p 1)], [.lit (n 1), .free 2]] = none -- other variables
+#guard checkNode #[] [] = none
+
+/-! ### `1 ∨ 2` as a circuit: node 0 is `1 (free 2) ; -1 2` -/
+def F : Cnf := [[p 1, p 2]]
+def nodes : Array Node := #[[[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]]]
+#guard checkReverse 2 F nodes.data 0 = some 3
+#guard checkReverse 3 F nodes.data 0 = none -- variable 3 is missing
+#guard checkReverse 2 F nodes.data 1 = none
+#guard checkReverse 2 [[p 1]] nodes.data 0 = none -- has a model that the CNF lacks
+#guard checkReverse 2 [[p 1, p 2], [p 1, n 1]] nodes.data 0 = some 3 -- tautology
+
+/-! ### descend, by itself -/
+def pass (F : Cnf) (nodes : Array Node) (root vars : Nat) : Bool :=
+  match checkNodes nodes.data #[] with
+  | none => false
+  | some infos =>
+    let w : Work := ⟨.empty F.length, .empty (2 * vars + 2), .empty nodes.size, mkArray (vars + 1) 0⟩
+    descend ⟨F⟩ infos nodes nodes.size ((mkArray nodes.size []).setD root (List.range F.length)) w
+/-- Two components, each `a ∨ b`, under an AND. -/
+def two : Array Node :=
+  #[[[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]],
+    [[.lit (p 3), .free 4], [.lit (n 3), .lit (p 4)]],
+    [[.node 0, .node 1]]]
+#guard pass [[p 1, p 2], [p 3, p 4]] two 2 4
+#guard !pass [[p 1, p 2], [n 3, p 4]] two 2 4
+#guard checkReverse 4 [[p 1, p 2], [p 3, p 4]] two.data 2 = some 9
+-- only the second child implies it: the pass picks the first, the fallback finds it
+#guard !pass [[p 1, p 3, p 4]] two 2 4
+#guard checkReverse 4 [[p 1, p 3, p 4]] two.data 2 = some 9
+
+/-! ### the whole check. Clause 1 is the input, node 0 is variable 3. -/
+def proof : List Step :=
+  [.define 2 0 0, .define 3 0 1, .add 4 [p 3, n 1] [2], .add 5 [p 3] [4, 1, 3], .notRoot 6, .add 7 [] [5, 6]]
+#guard check 2 F nodes 0 proof = some 3
+#guard check 2 F nodes 0 proof.dropLast = none
+#guard check 2 F nodes 0 [] = none
+#guard check 2 F nodes 0 (.delete [1] :: proof) = none
+#guard check 2 F nodes 0 (.define 1 0 0 :: proof) = none -- number 1 is taken
+#guard check 2 F nodes 0 (.define 2 0 2 :: (proof.drop 1)) = none -- no such arc
+#guard check 2 F nodes 0 (.define 2 1 0 :: (proof.drop 1)) = none -- no such node
+#guard check 1 F nodes 0 proof = none
+/-- `1 2` alone has too few models of `1 ∨ 2`. -/
+def small : Array Node := #[[[.lit (p 1), .lit (p 2)]]]
+#guard checkReverse 2 F small.data 0 = some 1
+#guard check 2 F small 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]] = none
+#guard checkUnsat 1 [[p 1], [n 1]] [.add 3 [] [1, 2]]
+#guard !checkUnsat 1 [[p 1], [n 1]] []
+#guard !checkUnsat 1 [[p 1], [n 1]] [.notRoot 3, .add 4 [] [1, 2]]
+
+/-! ### parsers -/
+def good {α} : Parse α → Bool | .ok _ => true | .error _ => false
+def cnfIs (r : Nat × Cnf) : Parse (Nat × Cnf) → Bool | .ok q => q = r | .error _ => false
+#guard cnfIs (2, [[p 1, n 2], [p 2]]) (parseCnf "c x\np cnf 2 2\n1 -2 0 2\n0\n")
+#guard good (parseCnf "p cnf 1 1\n0\n") -- the empty clause
+#guard !good (parseCnf "1 0\n")
+#guard !good (parseCnf "p cnf 1 1\n2 0\n")
+#guard !good (parseCnf "p cnf 1 2\n1 0\n")
+#guard !good (parseCnf "p cnf 1 1\n1\n")
+#guard !good (parseCnf "p cnf 1 1\nx 0\n")
+#guard !good (parseCnf "")
+def dumpIs (nodes : List Node) (root : Nat) : Parse Dump → Bool
+  | .ok d => d.root = some root ∧ d.nodes.data = nodes
+  | .error _ => false
+#guard dumpIs [[[.lit (p 1)], [.lit (n 1), .lit (p 2)]], [[.node 0, .lit (n 4), .free 3]]] 3
+  (parseDump "bdnnf 2 nvars 2\n2 or 1 -> T ; -1 2 -> T\n3 and 2 units -4 free 3\nroot 3\n")
+#guard !good (parseDump "3 and free 1\n")
+#guard !good (parseDump "2 or 1 -> F\n")
+#guard !good (parseDump "2 or 1\n")
+#guard !good (parseDump "2 xor 1\n")
+#guard !good (parseDump "root 1\nroot 1\n")
+def proofIsRight : Parse (List Step) → Bool
+  | .ok [.define 2 0 0, .add 3 c [1, 2], .notRoot 4, .delete [1, 2], .add 5 [] [3, 4]] => c = [p 1, n 2]
+  | _ => false
+#guard proofIsRight (parseProof "2 n 2 0 0\n3 1 -2 0 1 2 0\n4 r 0\n4 d 1 2 0\n5 0 3 4 0\n")
+#guard !good (parseProof "3 1 0 1\n")
+#guard !good (parseProof "3 1 0 1 0 7\n")
+#guard !good (parseProof "3 n 1 0 0\n")
+
+end Certify.Test

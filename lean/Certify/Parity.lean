@@ -88,13 +88,6 @@ theorem Form.eval_subst {g : Form} {σ : Assign} (hg : g.eval σ = true) (x : Na
       simp_all
   · rfl
 
-theorem Form.subst_mem {g : Form} {x z : Nat} {f : Form} (h : z ∈ (g.subst x f).vars) : z ∈ f.vars ∨ z ∈ g.vars := by
-  unfold Form.subst at h
-  split at h
-  · have := symDiff_mem [] _ _ h
-    simpa using this
-  · exact .inl h
-
 def optEval (σ : Assign) : Option Con → Bool
   | some d => Con.eval d σ
   | none => true
@@ -155,13 +148,6 @@ theorem norm_mem {f : Form} : ∀ {c acc d : Con}, norm acc c = some d → f ∈
             | inl e => exact .inr (e ▸ List.mem_cons_self _ _)
             | inr h => exact .inl h
           | inr h => exact .inr (List.mem_cons_of_mem _ h)
-
-theorem eval_map_subst {g : Form} {σ : Assign} (hg : g.eval σ = true) (x : Nat) (c : Con) :
-    Con.eval (c.map (g.subst x)) σ = Con.eval c σ := by
-  unfold Con.eval
-  induction c with
-  | nil => rfl
-  | cons f c ih => simp only [List.map_cons, List.any_cons, Form.eval_subst hg, ih]
 
 theorem evalAll_reverse (R : List Con) (σ : Assign) : evalAll R.reverse σ = evalAll R σ := by
   apply Bool.eq_iff_iff.mpr; simp [evalAll_iff]

@@ -146,6 +146,23 @@ The question for each: does its run describe a circuit of similar size?
 apply at a cache hit. It is off under `--compile` today, so this also speeds up plain
 `--compile`. Cost: all layers must be kept, not just the last one.
 
+## Checkers and Lean
+
+Our own tools, no CPOG in the end. `cpog-check` and its Lean checker are only a second
+opinion while ours are young. Proposed order (to be discussed):
+
+1. **The rules, in Lean 4** (step 2b), before the node lemmas are coded. An abstract model:
+   circuits, clauses, the proof rules; no files, no parsing. The theorem: if every rule
+   application is valid, then circuit ≡ CNF and the count is right. This is where "the
+   pieces compose" is proven, and where a wrong rule is cheap to fix.
+2. **The C++ checker**, grown together with Ganak's output (steps 2, 3). The format will
+   still change, and the fuzzers need speed.
+3. **An executable Lean checker** (step 5b), once the format has settled, proven to accept only
+   what the rules of 1 allow. It reads the same files, and is fuzzed against the C++ one.
+
+Not a fork of CPOG's Lean checker (6200 lines, Lean 4.4 rc, tied to its text format and
+hash maps), but its proofs on partitioned formulas and counting are worth reusing (MIT).
+
 ## Steps
 
 Status: `[todo]`, `[wip]`, `[done]`. Each step ends with its check passing and a commit.
@@ -166,6 +183,7 @@ Off by default; normal counting must not get slower.
      so `create_uip_cl()` stays as it is and normal counting pays nothing.
    - Also written as standard LRAT text, so existing LRAT checkers can read it.
    *Done when* our checker accepts every learnt clause in the fuzzers.
+2b. `[todo]` **Rules in Lean.** The abstract model and its soundness theorem, no `sorry`.
 3. `[todo]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
    end in the empty clause. **No SAT call left.**
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
@@ -175,6 +193,7 @@ Off by default; normal counting must not get slower.
 5. `[todo]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
    only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.
+5b. `[todo]` **Executable Lean checker**, proven against the rules of 2b.
 6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.
@@ -207,4 +226,3 @@ Off by default; normal counting must not get slower.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.
 - `[todo]` SCPOG's code: does it accept learnt clauses with quantified variables? (step 8)
-- `[todo]` A formally verified checker for our own format.

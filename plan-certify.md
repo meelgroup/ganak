@@ -255,8 +255,24 @@ Off by default; normal counting must not get slower.
      empty and `bdnnf certify --proof` has to write it.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
-4. `[todo]` **Outside judge.** `bdnnf to-cpog`; fuzz with `cpog-check`, and the Lean checker on
-   small cases.
+4. `[wip]` **Outside judge and sanity checks.**
+   - `[wip]` **CPOG export**, in our `bdnnf` tool like `to-d4`:
+     `bdnnf to-cpog C --cnf F --proof P [out.cpog]`, for the proof of `ganak --certify` or of
+     `bdnnf certify --proof`. The refutation assumes that the root is false, CPOG cannot: each
+     clause that depends on it gets the literal `root`, so the empty clause becomes the unit
+     clause `root`. Hints are filtered by replaying them, unused clauses are dropped.
+   - `[todo]` **Their tools judge it**: `cpog-check` (C) in `fuzz.py --proof` and in a small
+     `ctest`, count included; damaged exports must be rejected. Skipped, and says so, where it
+     is not built. Their verified Lean checker on a few small cases, it needs Lean 4.4 + Mathlib.
+   - `[todo]` **Sanity checks of what we write**, as `bdnnf verify` is for circuits: small, fast,
+     no Lean needed, not certified. `bdnnf verify-proof P --cnf F [--circuit C]`: syntax, IDs that
+     grow, literals in range, hints that exist and are not deleted, nodes and arcs that exist,
+     every step follows, the end is reached; the first error with its line. Also figures: steps
+     by kind, hints, unused steps, size. Replaces `bdnnf lrat`.
+   - `[todo]` The same for CPOG files, `bdnnf verify-cpog`: syntax, IDs, children defined before
+     use, disjoint products, everything deleted but the root. Our tests then notice a bad export
+     also where CPOG's tools are missing.
+   - `[todo]` Fuzz and unit tests for each: good files pass, each kind of damage is named.
 5. `[todo]` **Scale.** Drop unused learnt clauses with a backward pass. Reverse check that visits
    only nodes implying the clause. Less memory for variable sets (now nodes × vars bits).
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.

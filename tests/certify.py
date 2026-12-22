@@ -105,6 +105,13 @@ def own_proof(name, want):
     return out
 
 
+def proof_text(name, proof):
+    if run(BDNNF, "dump-proof", proof, "p.txt")[0] != 0:
+        die(f"{name}: bdnnf dump-proof")
+    with open("p.txt") as f:
+        return f.read().splitlines()
+
+
 def to_cpog(name, proof):
     rc, out, err = run(BDNNF, "to-cpog", "c", "--cnf", "f.cnf", "--proof", proof, "g")
     if rc != 0:
@@ -179,9 +186,10 @@ def check_lean(name, n, cls, want):
     rc, out, err = run(LEAN, "f.cnf", "t")
     if rc != 0 or f"c s lower bound {want}\n" not in out:
         die(f"{name}: lower bound, exit {rc}:\n{out}{err}")
-    with open("p") as f:
-        lines = f.read().splitlines()
+    # an always true circuit needs no proof
+    lines = proof_text(name, "p")
     if lines:
+        lean(f"{name}, the proof as text", want, "f.cnf", "t", "p.txt")
         write("bad", "".join(x + "\n" for x in lines if x.split()[1] != "0"))
         lean(f"{name}, empty clause missing", None, "f.cnf", "t", "bad")
     return {"hits": int(m[1]), "refused": int(m[2])} if m else {}
@@ -246,6 +254,26 @@ def check_messages():
             die(f"verify-cpog counts wrong:\n{out}")
 
 
+def check_binary():
+    """Cut or changed anywhere, a binary proof is read as something else or refused, no crash."""
+    n, cls, want = next(c[1:] for c in CASES if c[0] == "mixed")
+    write_cnf("f.cnf", n, cls)
+    own_proof("binary", want)
+    with open("p", "rb") as f:
+        good = f.read()
+    refused = 0
+    for i in range(8, len(good)):
+        for bad in (good[:i], good[:i] + bytes([good[i] ^ 0x81]) + good[i + 1:]):
+            with open("bad", "wb") as f:
+                f.write(bad)
+            rc, out, err = run(BDNNF, "verify-proof", "bad", "--cnf", "f.cnf", "--circuit", "c")
+            if rc not in (0, 1) or (rc == 0) != ("s VERIFIED\n" in out) or (rc == 0 and len(bad) < len(good)):
+                die(f"binary proof damaged at byte {i}: exit {rc}:\n{out}{err}")
+            refused += rc
+    if refused < len(good):
+        die(f"only {refused} damaged binary proofs were refused")
+
+
 def check_long_lists():
     """No recursion over the nodes, clauses or steps: 100,000 of each in a 256 KB stack."""
     import resource
@@ -283,6 +311,7 @@ def main():
             check_long_lists()
         if MODE == "tools":
             check_messages()
+            check_binary()
         os.chdir("/")
     print(f"{len(CASES)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for

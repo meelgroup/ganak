@@ -151,4 +151,80 @@ def parseProof (s : String) : Parse (List Step) := do
     if let some x ← parseStep l then steps := steps.push x
   return steps.toList
 
+def magic : ByteArray := "GNKPROOF".toUTF8
+
+def isBinary (b : ByteArray) : Bool := (b.extract 0 8).data == magic.data
+
+/-- The number at `i`, and where the next one starts. At most 10 bytes. -/
+def varint (b : ByteArray) : (fuel i shift acc : Nat) → Parse (Nat × Nat)
+  | 0, _, _, _ => .error "number too large"
+  | f + 1, i, shift, acc =>
+    if i < b.size then
+      let x := (b.get! i).toNat
+      let acc := acc + (x &&& 127) <<< shift
+      if x < 128 then .ok (acc, i + 1) else varint b f (i + 1) (shift + 7) acc
+    else .error "the file ends too early"
+
+def number (b : ByteArray) (i : Nat) : Parse (Nat × Nat) := varint b 10 i 0 0
+
+/-- `d` is a zigzag-coded difference to the last node mentioned. -/
+def nextNode (last d : Nat) : Parse Nat := do
+  let x := if d % 2 = 0 then last + d / 2 else last - (d / 2 + 1)
+  if x < 2 then .error "bad node"
+  return x
+
+/-- A list of IDs: odd for a clause of the CNF, else the distance from `now`. -/
+def idList (b : ByteArray) (now i : Nat) : Parse (List Nat × Nat) := do
+  let (k, i) ← number b i
+  let mut i := i
+  let mut ids : Array Nat := #[]
+  for _ in [0:k] do
+    let (h, j) ← number b i
+    i := j
+    ids := ids.push (if h % 2 = 1 then h / 2 else now - h / 2)
+  return (ids.toList, i)
+
+/-- The binary form of a proof, `spec-proof.md`. Nothing has to be trusted here: a proof
+that is read wrongly can only be rejected. -/
+def parseBinary (b : ByteArray) : Parse (List Step) := do
+  let (n, i) ← number b 8
+  let (m, i) ← number b i
+  let mut i := i
+  let mut last := m
+  let mut node := 0
+  let mut steps : Array Step := #[]
+  while i < b.size do
+    let (x, j) ← number b i
+    i := j
+    let rest := x / 4
+    match x % 4 with
+    | 0 =>
+      last := last + 1
+      let mut c : Array Lit := #[]
+      for _ in [0:rest] do
+        let (l, j) ← number b i
+        i := j
+        let mut v := l / 4
+        if l % 2 = 1 then
+          node ← nextNode node v
+          v := n + node - 1
+        c := c.push ⟨v, l / 2 % 2 = 0⟩
+      let (hints, j) ← idList b last i
+      i := j
+      steps := steps.push (.add last c.toList hints)
+    | 1 =>
+      last := last + 1
+      node ← nextNode node rest
+      let (arc, j) ← number b i
+      i := j
+      steps := steps.push (.define last (node - 2) arc)
+    | 2 =>
+      last := last + 1
+      steps := steps.push (.notRoot last)
+    | _ =>
+      let (ids, j) ← idList b (last + 1) i
+      i := j
+      steps := steps.push (.delete ids)
+  return steps.toList
+
 end Certify

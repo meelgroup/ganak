@@ -284,6 +284,21 @@ int bdnnf_verify_proof(int argc, char** argv) {
   return EXIT_SUCCESS;
 }
 
+int bdnnf_dump_proof(int argc, char** argv) {
+  if (argc < 2 || argc > 3 || (argv[1][0] == '-' && argv[1][1] != 0)) {
+    std::cerr << "Usage: bdnnf dump-proof <proof> [out.txt]      (\"-\" or omitted out => stdout)\n\n"
+      "A proof as text, see spec-proof.md\n";
+    return EXIT_FAILURE;
+  }
+  try {
+    proof_to_text(argv[1], argc == 3 ? argv[2] : "-");
+  } catch (const Error& e) {
+    std::cerr << "bdnnf dump-proof: " << e.what() << "\n";
+    return EXIT_FAILURE;
+  }
+  return EXIT_SUCCESS;
+}
+
 int bdnnf_verify_cpog(int argc, char** argv) {
   Args a;
   if (!parse(argc, argv, false, a)) {

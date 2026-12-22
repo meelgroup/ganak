@@ -24,11 +24,11 @@ THE SOFTWARE.
 #pragma once
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "proof_write.hpp"
 #include "structures.hpp"
 
 namespace GanakInt {
@@ -92,15 +92,15 @@ public:
 private:
   const CounterConfiguration& conf;
   const ClauseAllocator& alloc;
-  FILE* f = nullptr;
+  ProofWriter out;
   bool reading = true;
   size_t next_input = 0;
-  int64_t last_id = 0;
   std::unordered_map<ClauseOfs, int64_t> long_id;
   std::unordered_map<uint64_t, int64_t> bin_id;
   std::vector<int64_t> unit_id;  // by var, 0: none
 
   std::vector<int64_t> hints;
+  std::vector<int> ext;
   std::vector<uint64_t> mark;  // by var
   uint64_t stamp = 0;
   struct Todo { uint32_t var; Antecedent ante; bool expanded; };
@@ -118,7 +118,6 @@ private:
   [[nodiscard]] int64_t unit_of(uint32_t var) const;
   template <class Fn> void for_each_lit(const Antecedent& ante, Fn&& fn) const;
   int64_t step(const std::vector<Lit>& cl, int node = 0);
-  void put(int64_t x);
 };
 
 }

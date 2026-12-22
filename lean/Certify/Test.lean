@@ -118,4 +118,24 @@ def proofIsRight : Parse (List Step) → Bool
 #guard !good (parseProof "3 1 0 1 0 7\n")
 #guard !good (parseProof "3 n 1 0 0\n")
 
+-- the same, with 2 clauses in the CNF, whose variables are 1 and 2
+def bin (bs : List UInt8) : Parse (List Step) := parseBinary ⟨magic.data ++ bs.toArray⟩
+def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 10, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2, 4, 2]
+def binProofIsRight : Parse (List Step) → Bool
+  | .ok [.define 3 0 0, .add 4 c [1, 2], .notRoot 5, .delete [1, 2], .add 6 [] [4, 5]] => c = [p 1, n 2]
+  | _ => false
+def shorter : Parse (List Step) → Bool
+  | .ok steps => steps.length < 5
+  | .error _ => true
+#guard isBinary ⟨magic.data ++ #[1]⟩ && !isBinary "3 1 0 1 0".toUTF8 && !isBinary ⟨#[]⟩
+#guard binProofIsRight (bin binProof)
+#guard (List.range (binProof.length - 1)).all fun k => shorter (bin (binProof.take (k + 1)))
+-- nodes 4 and 3 are the variables 5 and 4; there is no node 1
+def nodeLits : Parse (List Step) → Bool
+  | .ok [.add 1 c []] => c = [p 5, n 4]
+  | _ => false
+#guard nodeLits (bin [2, 0, 8, 33, 7, 0])
+#guard !good (bin [2, 0, 9, 0])
+#guard !good (bin [2, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1])
+
 end Certify.Test

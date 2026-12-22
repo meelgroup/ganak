@@ -275,6 +275,35 @@ See [BDNNF-TOOL.md](BDNNF-TOOL.md) for all options, and its [comparison with
 ddnnife](BDNNF-TOOL.md#comparison-with-ddnnife) for how the commands correspond
 to those of [ddnnife](https://github.com/practical-kc/ddnnife).
 
+### Certified counts: `certify`
+
+Ganak can prove that a circuit is equivalent to the CNF. A small checker, written and proven
+correct in [Lean 4](https://lean-lang.org), checks that proof and counts the circuit's models.
+Its answer does not depend on Ganak being right. So far for unweighted, unprojected CNFs, without
+Arjun.
+
+```shell
+(cd lean && lake build)                                       # builds the checker
+./ganak --arjun 0 --compile c.bdnnf --certify c.proof in.cnf
+./bdnnf dump c.bdnnf c.txt
+lean/.lake/build/bin/certify in.cnf c.txt c.proof             # s CERTIFIED, and the count
+```
+
+| Checker | Answer | Exit code |
+|---|---|---|
+| `certify CNF CIRCUIT PROOF` | `s CERTIFIED` and the exact count | 0 |
+| `certify CNF CIRCUIT` | `s CERTIFIED LOWER BOUND`: every model of the circuit is one of the CNF | 0 |
+| either | `s NOT CERTIFIED` and why | 1 |
+| either | a file cannot be read | 2 |
+
+| `bdnnf` command | What it does |
+|---|---|
+| `certify C --cnf F [--proof P]` | proves the same with a SAT solver and writes the proof; for UNSAT CNFs the only way, there `ganak --certify` writes none |
+| `verify-proof P --cnf F [--circuit C]` | quick check of each step, names the first wrong one; not proven correct |
+| `dump-proof P [OUT]` | the binary proof as text, see [spec-proof.md](spec-proof.md) |
+| `to-cpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [CPOG](https://github.com/rebryant/cpog) |
+| `verify-cpog G --cnf F` | quick check of each step of a CPOG file, prints its count |
+
 ## Probabilistic models: `ganak-model`
 
 `ganak-model` turns a readable probabilistic model into a weighted projected

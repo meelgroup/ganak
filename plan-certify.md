@@ -85,16 +85,8 @@ What to do at a failing hit:
 
 ## Format
 
-`.bdnnf` stays as it is. The proof is a second file with the same framing (varints,
-CRC, zstd), append-only. Clause IDs: the CNF's clauses first, then one per record.
-
-| Record | Content | Check |
-|---|---|---|
-| learnt clause | literals, hints | RUP |
-| node lemma | node, `S`, hints per arc | RUP per arc |
-| delete | clause IDs | none, only frees memory |
-
-The last lemma is the root's, with empty `S`. An UNSAT input ends in the empty clause.
+`.bdnnf` stays as it is. The proof is a second file, append-only: [spec-proof.md](spec-proof.md).
+The checker need not trust how it is read, a proof read wrongly can only be rejected.
 
 **Decided: our own format, as tight as BDNNF, plus an exporter to CPOG text.** So:
 - binary, one pass, append-only; clause and node IDs are implicit, never written
@@ -284,8 +276,12 @@ Off by default; normal counting must not get slower.
    Then a cluster run against d4 + `cpog-gen`: solved, sizes, times, failing hits.
    Measured on the CPOG paper's 15 unweighted CNFs that compile in 12 s: in 9 every step is
    needed, in the others 27-97% of the bytes are (`track1_047` 27%, `_051` 41%, `_079` 69%).
-   zstd alone makes the text 2.5-11x smaller. So first a compact binary format, which helps every
-   proof, then the backward pass, which helps those with many conflicts.
+   - `[done]` Binary format, `spec-proof.md`: 2.5-3.6x smaller than the text on these CNFs, and
+     the Lean checker reads it itself. `bdnnf dump-proof` converts to text, the checkers read
+     both. `--lrat` stays text. Fuzzed with bytes changed, tested with every byte changed or cut.
+   - `[todo]` Drop unused steps with a backward pass, which helps those with many conflicts.
+   - `[todo]` zstd frames: another 1.4-8.6x, but Lean has no zstd. Compress the file for storage.
+   - `[todo]` The checker streams the proof, and frees clauses that are no longer needed.
 6. `[todo]` **In-search counters.** `--frontierstates`, then `--groupedsweep`, then `--buddy`.
 7. `[todo]` **Whole-input counters.** `--composework` (brings DIFF), `--elimwork`, then
    `--finitework` without symmetry.

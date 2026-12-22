@@ -33,6 +33,7 @@ THE SOFTWARE.
 #include "clauseallocator.hpp"
 #include "counter_config.hpp"
 #include "lrat_log.hpp"
+#include "proof_read.hpp"
 
 using namespace GanakInt;
 
@@ -86,9 +87,12 @@ struct State {
 
   void expect(const char* what, const std::string& want) {
     log.reset();
-    std::ifstream f(fname);
+    const std::string text = std::string(fname) + ".txt";
+    proof_to_text(fname, text);  // --certify writes binary
+    std::ifstream f(text);
     std::stringstream ss;
     ss << f.rdbuf();
+    std::remove(text.c_str());
     if (ss.str() == want) return;
     failures++;
     std::cerr << "FAILED: " << what << "\n--- wrote\n" << ss.str() << "--- expected\n" << want;

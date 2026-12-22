@@ -1,7 +1,8 @@
 c c --certify: ganak writes the refutation itself. Checked by lean/ in count_fuzzer.
 c c RUN: %solver --arjun 0 --compile %t.bdnnf --certify %t.pf %s | %OutputCheck %s
-c c RUN: grep -q '^[0-9]* n [0-9]* 1 0$' %t.pf
-c c RUN: tail -1 %t.pf | grep -q '^[0-9]* 0 [0-9]* [0-9]* 0$'
+c c RUN: %bdnnf dump-proof %t.pf %t.txt
+c c RUN: grep -q '^[0-9]* n [0-9]* 1 0$' %t.txt
+c c RUN: tail -1 %t.txt | grep -q '^[0-9]* 0 [0-9]* [0-9]* 0$'
 c c RUN: not %solver --arjun 1 --compile %t.bdnnf --certify %t.pf %s
 p cnf 6 7
 1 2 3 0

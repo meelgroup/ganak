@@ -21,7 +21,7 @@ def orDie {α} (file : String) (r : Parse α) : IO α :=
 
 def usage : String := "Usage: certify <cnf> <circuit> [proof]
 
-The circuit is the output of `bdnnf dump`. With a proof, prints the exact model count of the
+The circuit is the output of `bdnnf dump`, the proof can be binary or text. With a proof, prints the exact model count of the
 CNF, without one a lower bound. An answer after \"s CERTIFIED\" is right by `check_sound`,
 `checkUnsat_sound` (exact) or `checkReverse_le` (lower bound)."
 
@@ -30,7 +30,10 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let d ← orDie circ (parseDump (← IO.FS.readFile circ))
   let steps ← match proof with
     | none => pure none
-    | some p => do pure (some (← orDie p (parseProof (← IO.FS.readFile p))))
+    | some p => do
+      let b ← IO.FS.readBinFile p
+      let steps ← if isBinary b then pure (parseBinary b) else parseProof <$> IO.FS.readFile p
+      pure (some (← orDie p steps))
   let some root := d.root | reject "the circuit has no root"
   if root = 0 then
     match steps with

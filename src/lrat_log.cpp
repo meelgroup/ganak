@@ -41,37 +41,32 @@ namespace {
 }
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
-    : conf(_conf), alloc(_alloc), last_id(_conf.lrat_num_input), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
-  f = std::fopen(conf.lrat_fname.c_str(), "wb");
-  if (!f) {
+    : conf(_conf), alloc(_alloc), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
+  // LRAT is a text format
+  if (!out.open(conf.lrat_fname, conf.lrat_nodes, conf.compile_nvars, conf.lrat_num_input)) {
     std::cerr << "ERROR: cannot write the LRAT proof to " << conf.lrat_fname << std::endl;
     std::exit(EXIT_FAILURE);
   }
 }
 
 LratLog::~LratLog() {
-  const bool bad = std::ferror(f) != 0;
-  if (std::fclose(f) != 0 || bad) {
+  out.close();
+  if (out.failed) {
     std::cerr << "ERROR: writing the LRAT proof failed" << std::endl;
     std::_Exit(EXIT_FAILURE);
   }
 }
 
-void LratLog::put(const int64_t x) { std::fprintf(f, "%" PRId64 " ", x); }
-
 int64_t LratLog::step(const std::vector<Lit>& cl, const int node) {
-  put(++last_id);
+  ext.clear();
   // as in lean/Certify/Forward.lean: node 2, the first one, is the var after the CNF's
-  if (node != 0) put((int64_t)conf.compile_nvars + node - 1);
+  if (node != 0) ext.push_back((int)conf.compile_nvars + node - 1);
   for (const Lit l : cl) {
     const auto& m = conf.compile_lit_map.at(l.var() - 1);
     const int v = m.empty() ? (int)l.var() : m[0];
-    put(l.sign() ? v : -v);
+    ext.push_back(l.sign() ? v : -v);
   }
-  put(0);
-  for (const int64_t h : hints) put(h);
-  std::fputs("0\n", f);
-  return last_id;
+  return out.add(ext, hints);
 }
 
 int64_t LratLog::input(const std::vector<Lit>& orig, const std::vector<Lit>& cl) {
@@ -94,7 +89,7 @@ void LratLog::del_long(const ClauseOfs off) {
   const auto it = long_id.find(off);
   if (it == long_id.end()) lrat_fail("deleted clause has no ID");
   // a closed left branch still needs the clauses it was derived from
-  if (!conf.lrat_nodes) std::fprintf(f, "%" PRId64 " d %" PRId64 " 0\n", last_id, it->second);
+  if (!conf.lrat_nodes) out.del({it->second});
   long_id.erase(it);
 }
 
@@ -196,8 +191,7 @@ LratLog::Branch LratLog::close_branch(const int lev, const Lit dec, const std::v
 }
 
 int64_t LratLog::define(const int node, const size_t arc) {
-  std::fprintf(f, "%" PRId64 " n %d %zu 0\n", ++last_id, node, arc);
-  return last_id;
+  return out.define(node, arc);
 }
 
 LratLog::Lemma LratLog::branch_lemma(const int node, const Branch& b, const std::vector<int64_t>& defs) {
@@ -225,7 +219,6 @@ LratLog::Lemma LratLog::join(const Lemma& a, const Lemma& b, const Lit dec) {
 
 void LratLog::root(const Lemma& l) {
   if (!l.lits.empty()) lrat_fail("the root's lemma has a condition");
-  std::fprintf(f, "%" PRId64 " r 0\n", ++last_id);
-  hints = {l.id, last_id};
+  hints = {l.id, out.not_root()};
   step({});
 }

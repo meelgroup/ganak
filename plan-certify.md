@@ -159,8 +159,8 @@ pass without it, and has to pass them again.
 ## The checker is in Lean 4
 
 One checker, in Lean 4, proven correct: if it accepts a CNF, a circuit and a proof, the
-circuit is equivalent to the CNF and the printed count is right. A fast C++ checker may
-come much later. `bdnnf certify` and `bdnnf verify-proof` stay as test tools only.
+circuit is equivalent to the CNF and the printed count is right. No C++
+checker is planned: if a check is slow, the Lean code or the proof gets better. `bdnnf certify` and `bdnnf verify-proof` stay as test tools only.
 
 - The rules and their soundness come first (the pieces compose), then the program that reads
   files, proven to accept only what the rules allow.
@@ -449,7 +449,7 @@ Off by default; normal counting must not get slower.
 
 - Own proof format, as tight as BDNNF; CPOG text only through an exporter.
 - A cache hit whose lemma does not apply is a cache miss, in the first version.
-- The checker is in Lean 4 only; a C++ one much later, if at all. CPOG is not forked.
+- The checker is in Lean 4 only, no C++ one as long as Lean is fast enough. CPOG is not forked.
 - Circuit first. A certified count without a circuit is fine, but later (step 9).
 - Direct counters, projection, counts without a circuit, and only then Arjun.
 - `--buddy` is left out: off by default.

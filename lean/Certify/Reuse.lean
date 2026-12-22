@@ -134,7 +134,7 @@ def RTree.run (leaf : α → List Nat → List Con → Option Nat) (E : Array Le
       | _, _ => none
     | none => none
   | .parts vs first second, V, R =>
-    let a := table vs
+    let a := table V vs
     let R1 := R.filter (·.within (member a))
     let R2 := R.filter fun c => !c.within (member a)
     if R2.all (·.within fun v => !member a v) then
@@ -536,11 +536,11 @@ theorem RTree.run_ok {leaf : α → List Nat → List Con → Option Nat} (hl : 
       split at h
       · rename_i a b ha hb
         cases h
-        have o1 : Over (V.filter (member (table vs))) (R.filter (·.within (member (table vs)))) := fun c hc f hf v hv =>
+        have o1 : Over (V.filter (member (table V vs))) (R.filter (·.within (member (table V vs)))) := fun c hc f hf v hv =>
           List.mem_filter.mpr ⟨ho c (List.mem_filter.mp hc).1 f hf v hv,
             Con.within_iff.mp (List.mem_filter.mp hc).2 f hf v hv⟩
-        have o2 : Over (V.filter fun v => !member (table vs) v)
-            (R.filter fun c => !c.within (member (table vs))) := fun c hc f hf v hv =>
+        have o2 : Over (V.filter fun v => !member (table V vs) v)
+            (R.filter fun c => !c.within (member (table V vs))) := fun c hc f hf v hv =>
           List.mem_filter.mpr ⟨ho c (List.mem_filter.mp hc).1 f hf v hv,
             Con.within_iff.mp (List.all_eq_true.mp hs c hc) f hf v hv⟩
         have h1 := RTree.run_ok hl hE ha (hf.filter _) o1
@@ -549,7 +549,7 @@ theorem RTree.run_ok {leaf : α → List Nat → List Con → Option Nat} (hl : 
           have a := (List.mem_filter.mp hv).2
           have b := (List.mem_filter.mp hw).2
           rw [a] at b; cases b)
-        rw [count_perm (perm_partition (member (table vs)) V), ← this.cnt σ]
+        rw [count_perm (perm_partition (member (table V vs)) V), ← this.cnt σ]
         congr 1
         funext τ
         apply Bool.eq_iff_iff.mpr
@@ -558,7 +558,7 @@ theorem RTree.run_ok {leaf : α → List Nat → List Con → Option Nat} (hl : 
         · intro h
           exact ⟨fun c hc => h c (List.mem_filter.mp hc).1, fun c hc => h c (List.mem_filter.mp hc).1⟩
         · rintro ⟨h1, h2⟩ c hc
-          cases e : c.within (member (table vs))
+          cases e : c.within (member (table V vs))
           · exact h2 c (List.mem_filter.mpr ⟨hc, by simp [e]⟩)
           · exact h1 c (List.mem_filter.mpr ⟨hc, e⟩)
       · cases h

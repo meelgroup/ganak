@@ -1,4 +1,6 @@
 import Certify
+import Certify.CountCheck
+import Certify.CountParse
 
 open Certify
 
@@ -20,10 +22,14 @@ def orDie {α} (file : String) (r : Parse α) : IO α :=
   | .error e => throw (IO.userError s!"{file}: {e}")
 
 def usage : String := "Usage: certify <cnf> <circuit> [proof]
+       certify --count <cnf> <counting proof>
 
 The circuit is the output of `bdnnf dump`, the proof can be binary or text. With a proof, prints the exact model count of the
 CNF, without one a lower bound; a `c p show` line in the CNF makes it the projected count. An answer after \"s CERTIFIED\" is right by `check_sound`,
-`checkUnsat_sound` (exact) or `checkReverse_le` (lower bound)."
+`checkUnsat_sound` (exact) or `checkReverse_le` (lower bound).
+
+With --count there is no circuit, and only the count is certified: \"s CERTIFIED COUNT\" is right by `checkCount_sound`.
+The CNF must not be projected."
 
 def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let inp ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
@@ -60,12 +66,27 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
         if (checkReverse n P F nodes.toList root).isSome then reject "the proof is wrong or incomplete"
         else reject "the circuit is malformed, or has a model that the CNF does not have"
 
+def runCount (cnf proof : String) : IO UInt32 := do
+  let inp ← orDie cnf (parseCnf (← IO.FS.readFile cnf))
+  let P := inProj inp.shown
+  if !(List.range inp.vars).all fun v => P (v + 1) then
+    return ← reject "the CNF is projected, which --count does not support"
+  let (p, t) ← orDie proof (parseCountProof (← IO.FS.readFile proof))
+  match checkCount inp.vars inp.cnf p t with
+  | some c =>
+    IO.println s!"s CERTIFIED COUNT\nc s exact arb int {c}"
+    return 0
+  | none =>
+    if (Rewrite.run inp.vars inp.cnf p).isSome then reject "the tree does not count the constraints"
+    else reject "the constraints do not follow from the CNF, or do not imply it"
+
 def guarded (x : IO UInt32) : IO UInt32 :=
   tryCatch x fun e => do
     IO.eprintln s!"{e}"
     return 2
 
 def main : List String → IO UInt32
+  | ["--count", cnf, proof] => guarded (runCount cnf proof)
   | [cnf, circ] => guarded (run cnf circ none)
   | [cnf, circ, proof] => guarded (run cnf circ (some proof))
   | _ => do

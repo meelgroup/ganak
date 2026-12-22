@@ -161,7 +161,6 @@ checker is planned: if a check is slow, the Lean code or the proof gets better. 
 
 - The rules and their soundness come first (the pieces compose), then the program that reads
   files, proven to accept only what the rules allow.
-- It first reads simple text; the compact binary format comes once the rules are settled.
 - Not a fork of CPOG's Lean checker (6200 lines, Lean 4.4 rc, tied to its text format), but
   its proofs on partitioned formulas and counting are worth reusing (MIT).
 
@@ -206,7 +205,7 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
 - `[done]` end to end, `tests/certify.py` on 28 small CNFs: `ctest -R certify_tools` (`bdnnf verify`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, the Lean
-  checker on the text and the binary circuit; skipped where it is not built)
+  checker on the circuit; skipped where it is not built)
 - `[done]` the Lean checker reads the circuit file itself, if written with `--uncompressed`
   (core Lean has no zstd), and `.gz` CNFs through `gzip`
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
@@ -234,7 +233,13 @@ From a review of the whole branch (2026-12-22):
 - `[done]` `bdnnf verify-proof` and `rup_check.hpp` are removed: Lean checks all of it, and now also says which step
   is wrong and why.
 - `[done]` `bdnnf trim-proof` is removed: no step of the pipeline used it, and it rarely paid.
-- `[done]` C++ reads and writes only binary proofs, `dump-proof` turns them into text.
+- `[done]` Circuits and proofs are only binary, in C++ and in Lean; `dump` and `dump-proof` print them as text. The tests
+  damage that text and turn it back with `tests/to_binary.py`.
+- `[done]` All `bdnnf` commands read the CNF with CryptoMiniSat's parser too. `count --cnf` had missed that a `.gz` was
+  cut short, and then gave a wrong count.
+- Not done: moving `LratLog` into the solver, as in CaDiCaL. CaDiCaL collects the hints during conflict analysis and
+  clause minimization. We also need them for the lemmas of circuit nodes, where there is no conflict, so the walk over the
+  implication graph would stay, and the hot code would get a second way to do the same.
 - `[done]` the CNF is read once, by CryptoMiniSat's parser: `CertifiedCNF` in `main.cpp` notes the clauses as they are in the file.
 - `[done]` Rule `e` of the count proofs is removed, it was `E` with one variable. The parity prover now puts all variables
   that do not depend on each other into one `E`. The Lean checker is 2.5x to 9x faster on three proofs, and five that took
@@ -301,8 +306,8 @@ Off by default; normal counting must not get slower.
    Measured on the CPOG paper's 15 unweighted CNFs that compile in 12 s: in 9 every step is
    needed, in the others 27-97% of the bytes are (`track1_047` 27%, `_051` 41%, `_079` 69%).
    - `[done]` Binary format, `spec-proof.md`: 2.5-3.6x smaller than the text on these CNFs, and
-     the Lean checker reads it itself. `bdnnf dump-proof` converts to text, the checkers read
-     both. Fuzzed with bytes changed, tested with every byte changed or cut.
+     the Lean checker reads it itself. `bdnnf dump-proof` prints it as text.
+     Fuzzed with bytes changed, tested with every byte changed or cut.
    - **Removed again** (2026-12-22): `bdnnf trim-proof` dropped unused steps in a backward pass: 6 of the 15 CNFs get
      smaller, `track1_047` 3.4x and checked in 0.08 s instead of 0.18 s, `_051` 2.5x. It holds
      the hints in memory. Tried: deleting each clause after its last use costs 12-19% of the

@@ -398,14 +398,25 @@ Off by default; normal counting must not get slower.
      interchangeable forms.
    - `[done]` **9b. Parity** (`circuit/affine_proof.cpp`), `ganak --certify` without `--compile`, tests,
      `scripts/fuzz_count_proof.py`. Of 2023+2024 track 1 (400), 14 proven; Lean accepts 12, 2 take over 100 s.
-   - `[wip]` **9c. Proof writers for the other counters**: general search with tables and reuse
-     (`--elimwork`, fallback), circuits, labels (`--finitework`, `--labelwork`), placements, relations and
-     control.
-   - `[wip]` **9d. Rules that are missing**: selector blocks (inclusion-exclusion over shared rows, 8
-     instances), evaluating a circuit on all inputs (`forward.cpp`), quadratic parity systems.
+   - `[wip]` **9c. Proof writers for the other counters**, tried in turn (`--prover NAME`: only one).
+     - `[done]` labels, with pigeonholes and equal forms (`finite_domain/proof.cpp`); circuits
+       (`circuit/circuit_proof.cpp`); circuits on all inputs (`circuit/forward_proof.cpp`); relations;
+       selector blocks (`blocks_proof.cpp`); a general search with tables and reuse, the fallback
+       (`count_proof/search.cpp`).
+     - `[wip]` placements (`placement_proof.cpp`).
+     - `[todo]` `--composework`: needs writers that return a lemma or a tree, not a whole proof.
+     - `[todo]` `--controlwork`, `--conditionwork`: the existing rules should do.
+   - `[wip]` **9d. Rules that are missing.**
+     - `[done]` selector blocks, a circuit on all inputs, pigeonholes, equal forms, propagation in one
+       pass, no solution with only some of the constraints.
+     - `[todo]` join two sweeps at a cut: 10 of the circuit counter's instances.
+     - `[todo]` quadratic parity systems.
+     - `[todo]` layers over (used cells, labels left) computed by the checker, for the placement counts
+       of 87M and 644M; slot permutations for the label deadlines that still fail.
+     - `[todo]` relations: the symmetric part times the renamings that are allowed.
    - `[todo]` **9e. Projected**: hidden variables.
-   - `[todo]` **9f. Checker speed**: an elimination goes over every constraint and normalizes it; touch only
-     those with the variable. Recursion depth on the stack.
+   - `[wip]` **9f. Checker speed**: a sweep goes over all open constraints for every variable; an
+     elimination over every constraint, normalizing it. Recursion depth on the stack.
    - Not covered so far: orbit joins in `--labelwork` that divide by the size of a symmetry group.
 10. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
     proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.

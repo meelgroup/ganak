@@ -177,13 +177,10 @@ jobs:
         cd project/lean
         ~/.elan/bin/lake build
 
-    # certify_cpog is skipped without it
-    - name: Build the checkers of CPOG and SCPOG
+    # certify_scpog is skipped without it
+    - name: Build SCPOG's checker
       if: contains(matrix.os, 'ubuntu')
       run: |
-        git clone -q https://github.com/rebryant/cpog
-        git -C cpog checkout -q 79f5618b6899da7ac1d1afdeb8e7d86c79444937
-        gcc -O2 -w -o project/build/cpog-check cpog/src/cpog-check.c cpog/src/q25.c
         git clone -q https://github.com/rebryant/scpog
         git -C scpog checkout -q 708dcc81db4fc64ffdd11a0c9156b319b9f0674f
         cd scpog/cpog/checker

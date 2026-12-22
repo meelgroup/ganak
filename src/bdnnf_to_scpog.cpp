@@ -20,10 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ***********************************************/
 
-// bdnnf to-cpog: a circuit and its proof as a CPOG file (Bryant, Nawrocki, Avigad, Heule,
-// "Certified Knowledge Compilation with Application to Verified Model Counting", SAT 2023),
-// for the checkers in https://github.com/rebryant/cpog. If the CNF is projected, as SCPOG (Bryant, Tan,
-// Heule, "Certifying Projected Knowledge Compilation", SAT 2025), for https://github.com/rebryant/scpog
+// bdnnf to-scpog: a circuit and its proof as an SCPOG file (Bryant, Tan, Heule, "Certifying Projected
+// Knowledge Compilation", SAT 2025), for the checkers in https://github.com/rebryant/scpog
 
 #include <algorithm>
 #include <climits>
@@ -44,14 +42,14 @@ namespace {
 using bdnnf::Error;
 using Ids = std::vector<int64_t>;
 
-// Clauses by ID, and unit propagation that keeps the hints CPOG's checkers want:
+// Clauses by ID, and unit propagation that keeps the hints SCPOG's checkers want:
 // each one unit, with a literal that is not true yet, up to the conflict.
 class Replay {
 public:
   std::vector<std::vector<int>> db{{}};  // from ID 1
 
   int64_t add(std::vector<int> cl) {
-    if (db.size() > (size_t)INT_MAX) throw Error("more than 2^31 clauses, too many for CPOG");
+    if (db.size() > (size_t)INT_MAX) throw Error("more than 2^31 clauses, too many for SCPOG");
     db.push_back(std::move(cl));
     return (int64_t)db.size() - 1;
   }
@@ -130,8 +128,8 @@ public:
       for (const auto x : xs) out << ' ' << x;
       out << " 0";
     };
-    // SCPOG's checker refuses projected-out literals only in nodes after this line
-    if (cnf.projected) out << "r " << root << "\n";
+    // SCPOG's C checker refuses projected-out literals only in nodes after this line
+    out << "r " << root << "\n";
     for (const auto& op : ops) {
       out << op.id << ' ' << op.kind << ' ' << op.var;
       if (op.kind == 's') {
@@ -140,7 +138,6 @@ public:
       } else list(op.kids);
       out << "\n";
     }
-    if (!cnf.projected) out << "r " << root << "\n";
     std::vector<int64_t> num(rp.db.size());
     int64_t last = 0;
     for (; last < first_derived; last++) num[(size_t)last] = last;
@@ -154,61 +151,6 @@ public:
       list(rp.db[(size_t)d.id]);
       hints(d.hints);
     }
-    if (cnf.projected) return;  // SCPOG's checker does the rest itself
-    // all but the root's
-    for (size_t i = derived.empty() ? 0 : derived.size() - 1; i-- > 0;) {
-      out << "d " << num[(size_t)derived[i].id];
-      hints(derived[i].hints);
-    }
-    for (size_t i = 0; i < cnf.clauses.size(); i++) {
-      out << "d " << i + 1;
-      hints(input_hints[i]);
-    }
-  }
-
-  // Why the circuit implies each clause of the CNF. After this, write() can be called.
-  void imply_inputs() {
-    std::vector<int> why(ops.size());  // 1 + a false child, or 0
-    std::vector<char> need(ops.size());
-    std::vector<char> in_cl(2 * (size_t)cnf.nvars + 2);
-    auto code = [](int l) { return 2 * (size_t)std::abs(l) + (l > 0); };
-    for (size_t c = 0; c < cnf.clauses.size(); c++) {
-      const auto& cl = cnf.clauses[c];
-      rp.start();
-      bool taut = false;
-      for (int l : cl) taut |= !rp.set(-l);
-      Ids hints;
-      if (!taut && r.root == 0) {
-        rp.use({derived.back().id});
-        rp.use(false_defs);
-      } else if (!taut) {
-        for (int l : cl) in_cl[code(l)] = 1;
-        auto is_false = [&](int k) {
-          return std::abs(k) <= (int)cnf.nvars ? in_cl[code(k)] != 0 : why[op_of(k)] != 0;
-        };
-        for (size_t i = 0; i < ops.size(); i++) {
-          const auto& k = ops[i].kids;
-          why[i] = 0;
-          if (ops[i].kind == 's') why[i] = is_false(k[0]) && is_false(k[1]);
-          else for (size_t j = 0; j < k.size() && !why[i]; j++) if (is_false(k[j])) why[i] = (int)j + 1;
-        }
-        std::fill(need.begin(), need.end(), 0);
-        if (is_false(root)) need[op_of(root)] = 1;
-        for (size_t i = ops.size(); i-- > 0;) {
-          if (!need[i]) continue;
-          for (size_t j = 0; j < ops[i].kids.size(); j++) {
-            const int k = ops[i].kids[j];
-            if ((ops[i].kind == 's' || (int)j + 1 == why[i]) && k > (int)cnf.nvars) need[op_of(k)] = 1;
-          }
-        }
-        for (size_t i = 0; i < ops.size(); i++)
-          if (need[i]) rp.use({ops[i].kind == 's' ? ops[i].id : ops[i].id + why[i]});
-        if (!derived.empty()) rp.use({derived.back().id});
-        for (int l : cl) in_cl[code(l)] = 0;
-      }
-      if (!taut && !rp.conflict) throw Error("the circuit does not imply clause " + std::to_string(c + 1));
-      input_hints.push_back(rp.kept);
-    }
   }
 
 private:
@@ -221,9 +163,7 @@ private:
   std::vector<Op> ops;
   std::vector<ProofLine> steps;  // those the end needs
   std::vector<Derived> derived;
-  std::vector<Ids> input_hints;
   int64_t first_derived = 0;
-  Ids false_defs;
 
   // By node of the circuit. ref: its var, 0 if it is always true
   std::vector<char> used;
@@ -286,11 +226,11 @@ private:
     return v;
   }
   int new_var() {
-    if (next_var == INT_MAX) throw Error("more than 2^31 vars, too many for CPOG");
+    if (next_var == INT_MAX) throw Error("more than 2^31 vars, too many for SCPOG");
     return ++next_var;
   }
 
-  // Free vars are left out: CPOG counts a var that a node does not have twice.
+  // Free vars are left out: SCPOG counts a var that a node does not have twice.
   // Projected-out literals go into a Skolem node, whose first clause is put in def.
   // False if there is nothing left, i.e. always true.
   bool items(const std::vector<int32_t>& lits, const std::vector<uint64_t>& kids, std::vector<int>& to, Ids& def) {
@@ -324,17 +264,8 @@ private:
       for (const auto& a : nd.arcs) used[a.child] = 1;
     });
     r.scan([&](uint64_t id, const bdnnf::Node& nd) { if (used[id]) node(id, nd); });
-    if (r.root == 0 && cnf.projected) {
+    if (r.root == 0) {
       root = 0;
-    } else if (r.root == 0) {
-      if (cnf.nvars == 0) throw Error("CPOG cannot say that a CNF without variables is UNSAT");
-      // CPOG has no constant false: the negation of "1 or not 1"
-      const int p = product({1});
-      const int64_t pd = ops.back().id;
-      const int s = sum(p, -1, {pd + 1});
-      const int64_t sd = ops.back().id;
-      root = product({-s});
-      false_defs = {ops.back().id + 1, sd + 1, sd + 2, pd};
     } else if (r.root == 1 || ref[r.root] == 0) {
       root = product({});
     } else root = ref[r.root];
@@ -450,7 +381,7 @@ private:
 };
 }  // namespace
 
-int bdnnf_to_cpog(int argc, char** argv) {
+int bdnnf_to_scpog(int argc, char** argv) {
   std::string path, cnf_path, proof, out_path;
   bool bad_args = false;
   for (int i = 1; i < argc; i++) {
@@ -463,9 +394,9 @@ int bdnnf_to_cpog(int argc, char** argv) {
     else bad_args = true;
   }
   if (bad_args || path.empty() || cnf_path.empty() || proof.empty()) {
-    std::cerr << "Usage: bdnnf to-cpog <in.bdnnf> --cnf F --proof P [out.cpog]      (\"-\" or omitted out => stdout)\n\n"
-      "The circuit and its proof P (ganak --certify) as a CPOG file, for the checkers in\n"
-      "https://github.com/rebryant/cpog. As SCPOG if projected, https://github.com/rebryant/scpog\n";
+    std::cerr << "Usage: bdnnf to-scpog <in.bdnnf> --cnf F --proof P [out.scpog]      (\"-\" or omitted out => stdout)\n\n"
+      "The circuit and its proof P (ganak --certify) as an SCPOG file,\n"
+      "for the checkers in https://github.com/rebryant/scpog\n";
     return EXIT_FAILURE;
   }
   try {
@@ -477,7 +408,6 @@ int bdnnf_to_cpog(int argc, char** argv) {
     if (!r.defs.empty()) throw Error("circuits with definitions are not supported");
     Exporter e(r, cnf);
     e.run(proof);
-    if (!cnf.projected) e.imply_inputs();
     std::ofstream fout;
     if (!out_path.empty() && out_path != "-") {
       fout.open(out_path);
@@ -488,7 +418,7 @@ int bdnnf_to_cpog(int argc, char** argv) {
     out.flush();
     if (!out.good()) throw Error("write error");
   } catch (const Error& e) {
-    std::cerr << "bdnnf to-cpog: " << e.what() << "\n";
+    std::cerr << "bdnnf to-scpog: " << e.what() << "\n";
     return EXIT_FAILURE;
   }
   return EXIT_SUCCESS;

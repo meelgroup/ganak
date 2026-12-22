@@ -36,7 +36,7 @@ int bdnnf_query(int argc, char** argv);
 int bdnnf_stream(int argc, char** argv);
 int bdnnf_dump(int argc, char** argv);
 int bdnnf_to_d4(int argc, char** argv);
-int bdnnf_to_cpog(int argc, char** argv);
+int bdnnf_to_scpog(int argc, char** argv);
 int bdnnf_dot(int argc, char** argv);
 int bdnnf_compact(int argc, char** argv);
 int bdnnf_stats(int argc, char** argv);
@@ -67,7 +67,7 @@ const Cmd cmds[] = {
   {"trim-proof", bdnnf_trim_proof, "drop the steps of a proof that are not needed"},
   {"dump-proof", bdnnf_dump_proof, "print a proof as text"},
   {"to-d4", bdnnf_to_d4, "convert to d4 .nnf"},
-  {"to-cpog", bdnnf_to_cpog, "convert a certified circuit and its proof to CPOG"},
+  {"to-scpog", bdnnf_to_scpog, "convert a certified circuit and its proof to SCPOG"},
   {"dot", bdnnf_dot, "render as Graphviz DOT"},
 };
 }  // namespace

@@ -325,7 +325,7 @@ the circuit much larger; off by default.
 | `verify-proof P --cnf F [--circuit C]` | quick check of each step, names the first wrong one; not proven correct |
 | `trim-proof P --cnf F OUT` | drops the steps that are not needed: smaller, and faster to check |
 | `dump-proof P [OUT]` | the binary proof as text, see [spec-proof.md](spec-proof.md) |
-| `to-cpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [CPOG](https://github.com/rebryant/cpog), or if projected of [SCPOG](https://github.com/rebryant/scpog) |
+| `to-scpog C --cnf F --proof P [OUT]` | circuit and proof for the checkers of [SCPOG](https://github.com/rebryant/scpog) |
 
 ## Probabilistic models: `ganak-model`
 

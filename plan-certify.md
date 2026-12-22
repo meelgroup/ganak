@@ -89,7 +89,7 @@ What to do at a failing hit:
 `.bdnnf` stays as it is. The proof is a second file, append-only: [spec-proof.md](spec-proof.md).
 The checker need not trust how it is read, a proof read wrongly can only be rejected.
 
-**Decided: our own format, as tight as BDNNF, plus an exporter to CPOG text.** So:
+**Decided: our own format, as tight as BDNNF, plus an exporter to SCPOG text.** So:
 - binary, one pass, append-only; clause and node IDs are implicit, never written
 - hints are relative varints, literals are gap-encoded as in BDNNF
 - nothing the checker can recompute is written: a node lemma refers to the circuit's node
@@ -208,7 +208,7 @@ generated from a fixed seed, no large CNFs in the repository.
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
 - `[done]` end to end, `tests/certify.py` on 25 small CNFs: `ctest -R certify_tools` (`bdnnf verify`,
-  `verify-proof`, `to-cpog`), `ctest -R certify_cpog` (CPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
+  `verify-proof`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
   not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
@@ -271,7 +271,7 @@ Off by default; normal counting must not get slower.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
 4. `[done]` **Outside judge and sanity checks.**
-   - `[done]` **CPOG export**, in our `bdnnf` tool like `to-d4`:
+   - `[done]` **CPOG export**, in our `bdnnf` tool like `to-d4`. Now replaced by SCPOG, see 8g:
      `bdnnf to-cpog C --cnf F --proof P [out.cpog]`, for the proof of
      `ganak --certify`. The refutation assumes that the root is false, CPOG cannot: each
      clause that depends on it gets the literal `root`, so the empty clause becomes the unit
@@ -388,11 +388,14 @@ Off by default; normal counting must not get slower.
 
      Plain `--compile` does not finish those 7 either, so the proof is not what is slow.
      `--compilestates 1000` changes nothing here.
-   - `[done]` **8g. Outside judge** (2026-12-22): `bdnnf to-cpog` writes SCPOG if the CNF is projected, and
-     `../scpog`'s C checker judges it, in `ctest -R certify_cpog`, in CI and in `fuzz.py --proof`.
+   - `[done]` **8g. Outside judge** (2026-12-22): `bdnnf to-scpog`, and `../scpog`'s C checker judges
+     it, in `ctest -R certify_scpog`, in CI and in `fuzz.py --proof`.
      - An AND keeps its literals on the projection, the others go into a Skolem node: true in the count
        and in `CNF ⇒ C'`, a product in `C ⇒ CNF`. So the same `C'` as ours, only written down.
-     - Their formally verified checker (`cake_scpog`) accepts our files, too (3 tried by hand).
+     - Their formally verified checker (`cake_scpog`) accepts our files, too (12 tried by hand), but not
+       a CNF with only tautologies.
+     - **Unprojected circuits, too** (decided): the export to CPOG and the use of its checker are
+       **removed again**. SCPOG has less to write: its checker finds itself why `C ⇒ CNF`, and UNSAT is simple.
      - Learnt clauses with projected-out variables are fine for both.
      - Our proof needs no change. An idea for our checker, step 5: for `C ⇒ CNF` theirs starts at each
        clause's literals and goes up to the root, so it visits only nodes that become false.
@@ -478,7 +481,7 @@ Off by default; normal counting must not get slower.
 
 ## Decisions
 
-- Own proof format, as tight as BDNNF; CPOG text only through an exporter.
+- Own proof format, as tight as BDNNF; SCPOG text only through an exporter.
 - A cache hit whose lemma does not apply is a cache miss, in the first version.
 - The checker is in Lean 4 only, no C++ one as long as Lean is fast enough. CPOG is not forked.
 - Circuit first. A certified count without a circuit is fine, but later (step 9).

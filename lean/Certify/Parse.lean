@@ -22,15 +22,41 @@ def lit (s : String) : Parse Lit := do
 
 def words (l : String) : List String := l.split Char.isWhitespace |>.filter (· ≠ "")
 
+structure Input where
+  vars : Nat
+  cnf : Cnf
+  /-- The variables of the `c p show` line, if there is one. -/
+  proj : Option (List Nat) := none
+deriving DecidableEq
+
+def Input.inProj (i : Input) : Nat → Bool :=
+  match i.proj with
+  | none => fun _ => true
+  | some vs =>
+    let a := vs.foldl (fun (a : Array Bool) v => a.setD v true) (mkArray (i.vars + 1) false)
+    fun v => a.getD v false
+
+def showLine (n : Nat) (ws : List String) : Parse (List Nat) := do
+  let vs ← ws.mapM nat
+  if vs.getLast? ≠ some 0 then .error "the 'c p show' line does not end in 0"
+  if vs.dropLast.any fun v => v = 0 || v > n then .error "bad variable in the 'c p show' line"
+  return vs.dropLast
+
 /-- DIMACS, strict: the header must be there and be right. -/
-def parseCnf (s : String) : Parse (Nat × Cnf) := do
+def parseCnf (s : String) : Parse Input := do
   let mut head : Option (Nat × Nat) := none
   let mut cls : Array Clause := #[]
   let mut cl : Array Lit := #[]
+  let mut shown : Option (List String) := none
   for l in s.splitOn "\n" do
     let ws := words l
     match ws with
     | [] => continue
+    | "c" :: "p" :: "show" :: vs =>
+      if shown.isSome then .error "two 'c p show' lines"
+      shown := some vs
+      continue
+    | "c" :: "ind" :: _ => .error "'c ind' is not supported, use 'c p show'"
     | w :: _ => if w.startsWith "c" then continue
     match head with
     | none =>
@@ -51,7 +77,10 @@ def parseCnf (s : String) : Parse (Nat × Cnf) := do
   | some (n, m) =>
     if cl.size ≠ 0 then .error "the last clause does not end in 0"
     if cls.size ≠ m then .error s!"{cls.size} clauses, but the header says {m}"
-    return (n, cls.toList)
+    let proj ← match shown with
+      | none => pure none
+      | some vs => some <$> showLine n vs
+    return { vars := n, cnf := cls.toList, proj }
 
 structure Dump where
   nodes : Array Node := #[]

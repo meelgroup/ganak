@@ -7,11 +7,14 @@ def inRange (n : Nat) (F : Cnf) : Bool := F.all fun c => c.all fun l => l.var �
 /-- The clauses get the numbers 1, 2, ... -/
 def inputs (F : Cnf) : Db := ofList (none :: F.map some)
 
-/-- `some c`: the circuit is equivalent to the CNF, whose model count is `c`. -/
-def check (n : Nat) (F : Cnf) (nodes : Array Node) (root : Nat) (proof : List Step) : Option Nat :=
-  match checkReverse n F nodes.data root with
+/-- `some c`: without its projected-out literals the circuit is the CNF with these variables
+quantified away, whose model count is `c`. -/
+def check (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (proof : List Step) : Option Nat :=
+  match checkReverse n P F nodes.data root with
   | none => none
-  | some c => if inRange n F && runSteps n nodes (some root) proof (inputs F) (Marks.empty (2 * (n + nodes.size) + 4)) then some c else none
+  | some c =>
+    if inRange n F && runSteps n (ofList (nodes.data.map (dropNode P))) (some root) proof (inputs F)
+      (Marks.empty (2 * (n + nodes.size) + 4)) then some c else none
 
 def checkUnsat (n : Nat) (F : Cnf) (proof : List Step) : Bool :=
   runSteps 0 #[] none proof (inputs F) (Marks.empty (2 * n + 2))
@@ -40,39 +43,35 @@ theorem ext_eval {n : Nat} {S : Sem} {σ : Assign} {F : Cnf} (hr : inRange n F =
   have hv : l.var ≤ n := by simpa using List.all_eq_true.mp (List.all_eq_true.mp hr c hc) l hl
   exact Clause.eval_of_mem hl (by simpa only [Lit.eval, ext, if_pos hv] using e)
 
-theorem check_forward {n F nodes root proof c} (h : check n F nodes root proof = some c)
-    (σ : Assign) (e : Cnf.eval F σ = true) : sem nodes.data root σ = true := by
+theorem check_forward {n P F nodes root proof c} (h : check n P F nodes root proof = some c)
+    (σ : Assign) (e : Cnf.eval F σ = true) : projSem P nodes.data root σ = true := by
   unfold check at h
   split at h
   · cases h
   · rename_i d hrev
     split at h
     · rename_i hp
-      simp only [Bool.and_eq_true] at hp
-      cases hroot : sem nodes.data root σ
+      simp only [Bool.and_eq_true, ofList_eq] at hp
+      cases hroot : projSem P nodes.data root σ
       · exfalso
-        refine runSteps_ok (S := sem nodes.data) (σ := σ) ?_ ?_ (inputs_ok (ext_eval hp.1 e)) hp.2
+        refine runSteps_ok (S := projSem P nodes.data) (σ := σ) ?_ ?_ (inputs_ok (ext_eval hp.1 e)) hp.2
         · intro i nd hi
-          unfold checkReverse at hrev
-          split at hrev
-          · cases hrev
-          · rename_i infos hinfos
-            have hlt := lt_of_get hi
-            have hl : nodes.data[i]? = some nd := by
-              rw [Array.getElem?_eq_getElem _ _ hlt] at hi
-              rw [List.getElem?_eq_getElem hlt, ← Array.getElem_eq_data_getElem]
-              exact hi
-            have := semFrom_node σ (S := fun _ _ => false) (infos := #[]) hinfos i nd hl
-            simpa [sem] using this
+          have hlt := lt_of_get hi
+          have hl : (nodes.data.map (dropNode P))[i]? = some nd := by
+            rw [Array.getElem?_eq_getElem _ _ hlt] at hi
+            rw [List.getElem?_eq_getElem hlt]
+            exact hi
+          have := semFrom_node σ (k := 0) (S := fun _ _ => false) (checkReverse_below hrev) i nd hl
+          simpa [projSem, sem] using this
         · intro r hr
           cases hr
           exact hroot
       · rfl
     · cases h
 
-/-- If the checker accepts, its number is the CNF's model count. -/
-theorem check_sound {n F nodes root proof c} (h : check n F nodes root proof = some c) :
-    modelCount n F = c := by
+/-- If the checker accepts, its number is the CNF's projected model count. -/
+theorem check_sound {n P F nodes root proof c} (h : check n P F nodes root proof = some c) :
+    projCount n P F = c := by
   have fwd := check_forward h
   unfold check at h
   split at h
@@ -82,19 +81,29 @@ theorem check_sound {n F nodes root proof c} (h : check n F nodes root proof = s
     · cases h; exact checkReverse_eq hrev fwd
     · cases h
 
-/-- ... and the circuit has exactly the CNF's models. -/
-theorem check_equiv {n F nodes root proof c} (h : check n F nodes root proof = some c) (σ : Assign) :
-    sem nodes.data root σ = Cnf.eval F σ := by
-  have fwd := check_forward h σ
+/-- ... and the circuit without its projected-out literals is what is counted. -/
+theorem check_equiv {n P F nodes root proof c} (h : check n P F nodes root proof = some c) (σ : Assign) :
+    projSem P nodes.data root σ = existsOver (((List.range n).map (· + 1)).filter (!P ·)) F.eval σ := by
+  have fwd := check_forward h
   unfold check at h
   split at h
   · cases h
   · rename_i d hrev
-    have rev := checkReverse_implies hrev σ
-    cases a : sem nodes.data root σ <;> cases b : Cnf.eval F σ <;> simp_all
+    exact (checkReverse_exists hrev fwd σ).symm
 
-theorem checkUnsat_sound {n : Nat} {F : Cnf} {proof : List Step} (h : checkUnsat n F proof = true) :
-    modelCount n F = 0 := by
+theorem filter_all (V : List Nat) : V.filter (fun _ => true) = V :=
+  List.filter_eq_self.mpr fun _ _ => rfl
+
+/-- Without a projection it is the plain model count. -/
+theorem projCount_all (n : Nat) (F : Cnf) : projCount n (fun _ => true) F = modelCount n F := by
+  have : ((List.range n).map (· + 1)).filter (fun _ => !true) = [] :=
+    List.eq_nil_iff_forall_not_mem.mpr fun x hx => by cases (List.mem_filter.mp hx).2
+  unfold projCount modelCount
+  simp only [filter_all, this]
+  rfl
+
+theorem checkUnsat_sound {n : Nat} {P : Nat → Bool} {F : Cnf} {proof : List Step}
+    (h : checkUnsat n F proof = true) : projCount n P F = 0 := by
   have hf : ∀ σ, Cnf.eval F σ = false := fun σ => by
     cases e : Cnf.eval F σ
     · rfl
@@ -109,11 +118,17 @@ theorem checkUnsat_sound {n : Nat} {F : Cnf} {proof : List Step} (h : checkUnsat
       · intro i nd hi; exact absurd (lt_of_get hi) (Nat.not_lt_zero i)
       · intro r hr; cases hr
       · rw [hx]; exact inputs_ok e
-  have : ∀ (V : List Nat) (σ : Assign), count V (Cnf.eval F) σ = 0 := by
-    intro V
+  have hx : ∀ W, existsOver W (Cnf.eval F) = fun _ => false := fun W => funext fun σ => by
+    cases e : existsOver W (Cnf.eval F) σ
+    · rfl
+    · obtain ⟨τ, _, ht⟩ := (existsOver_iff _ _).mp e
+      rw [hf τ] at ht; cases ht
+  have : ∀ (W V : List Nat) (σ : Assign), count V (existsOver W (Cnf.eval F)) σ = 0 := by
+    intro W V
+    rw [hx W]
     induction V with
-    | nil => intro σ; simp only [count, hf]; rfl
+    | nil => intro σ; rfl
     | cons v V ih => intro σ; simp only [count, ih]
-  exact this _ _
+  exact this _ _ _
 
 end Certify

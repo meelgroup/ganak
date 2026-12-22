@@ -345,15 +345,16 @@ Off by default; normal counting must not get slower.
    included, then `C'(x)` holds exactly if some `y` makes `C(x,y)` true. So the count is that of
    `C'`, given that `C ⇒ CNF` (checked as now), `CNF ⇒ C'` (the same kind of proof) and that the arcs
    of an OR are exclusive on projection variables.
-   - `[todo]` **8a. Lean, the rule.** Define the projected count (trusted, in `Basic.lean`), prove
+   - `[done]` **8a. Lean, the rule.** Define the projected count (trusted, in `Basic.lean`), prove
      the above. Comes first: if the idea is wrong, it shows here.
-   - `[todo]` **8b. Lean, the checker.** Read `c p show` from the CNF (trusted too), drop those literals in
+   - `[done]` **8b. Lean, the checker.** Read `c p show` from the CNF (trusted too), drop those literals in
      the count and in the definition clauses. Unprojected stays the special case.
    - `[todo]` **8c. Baseline with a SAT call.** `bdnnf certify`, `verify-proof` and `trim-proof` accept
      projected CNFs, so the checker can be tested before Ganak writes such proofs.
    - `[todo]` **8d. Ganak.** `--certify` on projected CNFs: lemmas for the witness leaves of the SAT
      oracle, learnt clauses from its search, branches it finds UNSAT. No branching on opt-indep
-     variables: those ORs are exclusive only modulo the CNF.
+     variables: those ORs are exclusive only modulo the CNF. A `c p optshow` line in the input is
+     ignored (without Arjun there is no other source of them): the count is defined by `c p show`.
    - `[todo]` **8e. Tests and fuzzing.** Small cases in `ctest`, `fuzz.py --proof` keeps the projection,
      damaged files and a wrong projection set are rejected.
    - `[todo]` **8f. Measure** on track 3, with `--compilestates` too.

@@ -25,7 +25,14 @@ def Item.eval (S : Sem) (σ : Assign) : Item → Bool
 def Arc.eval (S : Sem) (σ : Assign) (a : Arc) : Bool := a.all (Item.eval S σ)
 def Node.eval (S : Sem) (σ : Assign) (n : Node) : Bool := n.any (Arc.eval S σ)
 
-/-- The variables below a node, ascending, and its count. -/
+/-- Projected-out literals become free variables, so the count and the proof ignore them. -/
+def dropItem (P : Nat → Bool) : Item → Item
+  | .lit l => if P l.var then .lit l else .free l.var
+  | x => x
+def dropArc (P : Nat → Bool) (a : Arc) : Arc := a.map (dropItem P)
+def dropNode (P : Nat → Bool) (n : Node) : Node := n.map (dropArc P)
+
+/-- The variables below a node, ascending, and its count over those in `P`. -/
 abbrev Info := List Nat × Nat
 
 def merge : List Nat → List Nat → List Nat
@@ -60,17 +67,33 @@ def ascending : List Nat → Bool
   | x :: y :: l => x < y && ascending (y :: l)
   | _ => true
 
-def checkItem (infos : Array Info) : Item → Option Info
+/-- What is in the first list and not in the second, if they ascend. -/
+def minus (acc : List Nat) : List Nat → List Nat → List Nat
+  | [], _ => acc.reverse
+  | x :: v, [] => minus (x :: acc) v []
+  | x :: v, y :: w =>
+    if x < y then minus (x :: acc) v (y :: w)
+    else if x = y then minus acc v w
+    else minus acc (x :: v) w
+termination_by v w => v.length + w.length
+
+/-- The variables below an OR of arcs that agree on the projection variables below them. -/
+def joinVars (P : Nat → Bool) (v w : List Nat) : Option (List Nat) :=
+  if v = w then some v
+  else if v.filter P = w.filter P then some (merge v ((minus [] w v).filter (!P ·)))
+  else none
+
+def checkItem (P : Nat → Bool) (infos : Array Info) : Item → Option Info
   | .lit l => some ([l.var], 1)
-  | .free v => some ([v], 2)
+  | .free v => some ([v], if P v then 2 else 1)
   | .node i => infos[i]?
 
 /-- The variables of the items, one list each, and the product of their counts. -/
-def gather (infos : Array Info) : Arc → List (List Nat) → Nat → Option (List (List Nat) × Nat)
+def gather (P : Nat → Bool) (infos : Array Info) : Arc → List (List Nat) → Nat → Option (List (List Nat) × Nat)
   | [], vs, c => some (vs, c)
   | x :: a, vs, c =>
-    match checkItem infos x with
-    | some (v, d) => gather infos a (v :: vs) (d * c)
+    match checkItem P infos x with
+    | some (v, d) => gather P infos a (v :: vs) (d * c)
     | none => none
 
 def pairs : List (List Nat) → List (List Nat)
@@ -83,34 +106,36 @@ def mergeAll : Nat → List (List Nat) → List Nat
   | 0, vs => vs.join
   | k + 1, vs => mergeAll k (pairs vs)
 
-def checkArc (infos : Array Info) (a : Arc) : Option Info :=
-  match gather infos a [] 1 with
+def checkArc (P : Nat → Bool) (infos : Array Info) (a : Arc) : Option Info :=
+  match gather P infos a [] 1 with
   | none => none
   | some (vs, c) =>
     -- 64 rounds: more lists than fit in memory
     let v := mergeAll 64 vs
     if ascending v then some (v, c) else none
 
-/-- Two arcs that cannot both be true: a literal of one is negated in the other. -/
-def exclusive (a b : Arc) : Bool :=
+/-- Two arcs that cannot both be true: a projection literal of one is negated in the other. -/
+def exclusive (P : Nat → Bool) (a b : Arc) : Bool :=
   a.any fun
-    | .lit l => b.contains (.lit l.neg)
+    | .lit l => P l.var && b.contains (.lit l.neg)
     | _ => false
 
-def checkNode (infos : Array Info) : Node → Option Info
+def checkNode (P : Nat → Bool) (infos : Array Info) : Node → Option Info
   | [] => none
-  | [a] => checkArc infos a
+  | [a] => checkArc P infos a
   | a :: b :: n =>
-    match checkArc infos a, checkNode infos (b :: n) with
+    match checkArc P infos a, checkNode P infos (b :: n) with
     | some (v, c), some (w, d) =>
-      if v = w ∧ (b :: n).all (exclusive a) = true then some (v, c + d) else none
+      match joinVars P v w with
+      | some u => if (b :: n).all (exclusive P a) = true then some (u, c + d) else none
+      | none => none
     | _, _ => none
 
-def checkNodes : List Node → Array Info → Option (Array Info)
+def checkNodes (P : Nat → Bool) : List Node → Array Info → Option (Array Info)
   | [], infos => some infos
   | n :: ns, infos =>
-    match checkNode infos n with
-    | some p => checkNodes ns (infos.push p)
+    match checkNode P infos n with
+    | some p => checkNodes P ns (infos.push p)
     | none => none
 
 theorem merge_perm (v w : List Nat) : Perm (v ++ w) (merge v w) := by
@@ -218,14 +243,87 @@ theorem Distinct.disjoint {v w : List Nat} : Distinct (v ++ w) → ∀ x ∈ v, 
       | inr m => exact ih hl x m hw
 
 /-- The recorded variables and counts are right. -/
-def InfosOk (S : Sem) (infos : Array Info) : Prop :=
-  ∀ i p, infos[i]? = some p → Counts (S i) p.1 p.2
+theorem minus_mem {x : Nat} (acc v w : List Nat) (h : x ∈ acc ∨ x ∈ v) :
+    x ∈ w ∨ x ∈ minus acc v w := by
+  induction acc, v, w using minus.induct with
+  | case1 acc w =>
+    unfold minus
+    exact .inr (List.mem_reverse.mpr (h.resolve_right (List.not_mem_nil x)))
+  | case2 acc y v ih =>
+    unfold minus
+    refine ih ?_
+    cases h with
+    | inl h => exact .inl (List.mem_cons_of_mem _ h)
+    | inr h =>
+      cases List.mem_cons.mp h with
+      | inl e => exact .inl (e ▸ List.mem_cons_self _ _)
+      | inr h => exact .inr h
+  | case3 acc y v z w hlt ih =>
+    unfold minus
+    rw [if_pos hlt]
+    refine ih ?_
+    cases h with
+    | inl h => exact .inl (List.mem_cons_of_mem _ h)
+    | inr h =>
+      cases List.mem_cons.mp h with
+      | inl e => exact .inl (e ▸ List.mem_cons_self _ _)
+      | inr h => exact .inr h
+  | case4 acc v y w hlt ih =>
+    unfold minus
+    rw [if_neg hlt, if_pos rfl]
+    by_cases e : x = y
+    · exact .inl (e ▸ List.mem_cons_self _ _)
+    · have : x ∈ acc ∨ x ∈ v := h.imp_right fun h => (List.mem_cons.mp h).resolve_left e
+      exact (ih this).imp_left (List.mem_cons_of_mem _)
+  | case5 acc y v z w hlt hne ih =>
+    unfold minus
+    rw [if_neg hlt, if_neg hne]
+    exact (ih h).imp_left (List.mem_cons_of_mem _)
 
-theorem checkItem_ok {S infos} (h : InfosOk S infos) {x : Item} {p : Info}
-    (e : checkItem infos x = some p) : Counts (fun σ => x.eval S σ) p.1 p.2 := by
+theorem joinVars_ok {P : Nat → Bool} {v w u : List Nat} (h : joinVars P v w = some u) :
+    v.filter P = w.filter P ∧ Perm (v.filter P) (u.filter P) ∧ (∀ x ∈ v, x ∈ u) ∧ ∀ x ∈ w, x ∈ u := by
+  unfold joinVars at h
+  split at h
+  · rename_i e
+    cases h; subst e
+    exact ⟨rfl, Perm.refl _, fun _ h => h, fun _ h => h⟩
+  · split at h
+    · rename_i e
+      cases h
+      have p := merge_perm v ((minus [] w v).filter (!P ·))
+      have none : ((minus [] w v).filter (!P ·)).filter P = [] := by
+        apply List.eq_nil_iff_forall_not_mem.mpr
+        intro x hx
+        have h1 := (List.mem_filter.mp hx).2
+        have h2 := (List.mem_filter.mp (List.mem_filter.mp hx).1).2
+        rw [h1] at h2; cases h2
+      refine ⟨e, ?_, fun x hx => (p.mem x).mp (List.mem_append_of_mem_left _ hx), fun x hx => (p.mem x).mp ?_⟩
+      · have := p.filter P
+        rw [List.filter_append, none, List.append_nil] at this
+        exact this
+      · cases hp : P x
+        · cases minus_mem [] w v (.inr hx) with
+          | inl h => exact List.mem_append_of_mem_left _ h
+          | inr h => exact List.mem_append_of_mem_right _ (List.mem_filter.mpr ⟨h, by simp [hp]⟩)
+        · have : x ∈ w.filter P := List.mem_filter.mpr ⟨hx, hp⟩
+          rw [← e] at this
+          exact List.mem_append_of_mem_left _ (List.mem_filter.mp this).1
+    · cases h
+
+/-- `S` is what the nodes compute, `T` the same for the circuit without projected-out literals. -/
+def InfosOk (P : Nat → Bool) (S T : Sem) (infos : Array Info) : Prop :=
+  ∀ i p, infos[i]? = some p → Projects P (S i) (T i) p.1 p.2
+
+theorem checkItem_ok {P S T infos} (h : InfosOk P S T infos) {x : Item} {p : Info}
+    (e : checkItem P infos x = some p) :
+    Projects P (fun σ => x.eval S σ) (fun σ => (dropItem P x).eval T σ) p.1 p.2 := by
   cases x with
-  | lit l => cases e; exact Counts.lit l
-  | free v => cases e; exact Counts.free v
+  | lit l =>
+    cases e
+    have : (fun σ => (dropItem P (.lit l)).eval T σ) = fun σ => if P l.var then l.eval σ else true := by
+      funext σ; cases hp : P l.var <;> simp [dropItem, hp, Item.eval]
+    rw [this]; exact Projects.lit l
+  | free v => cases e; exact Projects.free v
   | node i => exact h i p e
 
 theorem Distinct.right {v w : List Nat} (h : Distinct (v ++ w)) : Distinct w := by
@@ -233,8 +331,8 @@ theorem Distinct.right {v w : List Nat} (h : Distinct (v ++ w)) : Distinct w := 
   | nil => exact h
   | cons x v ih => cases h with | cons _ hl => exact ih hl
 
-theorem gather_distinct {infos} : ∀ {a : Arc} {vs ws : List (List Nat)} {c d : Nat},
-    gather infos a vs c = some (ws, d) → Distinct ws.join → Distinct vs.join
+theorem gather_distinct {P infos} : ∀ {a : Arc} {vs ws : List (List Nat)} {c d : Nat},
+    gather P infos a vs c = some (ws, d) → Distinct ws.join → Distinct vs.join
   | [], _, _, _, _, e, h => by cases e; exact h
   | x :: a, vs, ws, c, d, e, h => by
     unfold gather at e
@@ -242,28 +340,35 @@ theorem gather_distinct {infos} : ∀ {a : Arc} {vs ws : List (List Nat)} {c d :
     · exact (gather_distinct e h).right
     · cases e
 
-theorem gather_ok {S infos} (h : InfosOk S infos) : ∀ {a : Arc} {vs ws : List (List Nat)} {c d : Nat}
-    {f : Assign → Bool}, Counts f vs.join c → gather infos a vs c = some (ws, d) → Distinct ws.join →
-      Counts (fun σ => f σ && Arc.eval S σ a) ws.join d
-  | [], _, _, _, _, f, hf, e, _ => by
+theorem gather_ok {P S T infos} (h : InfosOk P S T infos) : ∀ {a : Arc} {vs ws : List (List Nat)} {c d : Nat}
+    {f g : Assign → Bool}, Projects P f g vs.join c → gather P infos a vs c = some (ws, d) → Distinct ws.join →
+      Projects P (fun σ => f σ && Arc.eval S σ a) (fun σ => g σ && Arc.eval T σ (dropArc P a)) ws.join d
+  | [], _, _, _, _, f, g, hf, e, _ => by
     cases e
-    have : (fun σ => f σ && Arc.eval S σ []) = f := by funext σ; simp [Arc.eval]
-    rw [this]; exact hf
-  | x :: a, vs, ws, c, d, f, hf, e, hd => by
+    have h1 : (fun σ => f σ && Arc.eval S σ []) = f := by funext σ; simp [Arc.eval]
+    have h2 : (fun σ => g σ && Arc.eval T σ (dropArc P [])) = g := by funext σ; simp [Arc.eval, dropArc]
+    rw [h1, h2]; exact hf
+  | x :: a, vs, ws, c, d, f, g, hf, e, hd => by
     unfold gather at e
     split at e
     · rename_i v k hx
       have := gather_ok h ((checkItem_ok h hx).and hf (gather_distinct e hd).disjoint) e hd
-      have eq : (fun σ => f σ && Arc.eval S σ (x :: a)) =
+      have h1 : (fun σ => f σ && Arc.eval S σ (x :: a)) =
           fun σ => (x.eval S σ && f σ) && Arc.eval S σ a := by
         funext σ
         show (f σ && (x.eval S σ && Arc.eval S σ a)) = _
         cases f σ <;> cases x.eval S σ <;> rfl
-      rw [eq]; exact this
+      have h2 : (fun σ => g σ && Arc.eval T σ (dropArc P (x :: a))) =
+          fun σ => ((dropItem P x).eval T σ && g σ) && Arc.eval T σ (dropArc P a) := by
+        funext σ
+        show (g σ && ((dropItem P x).eval T σ && Arc.eval T σ (dropArc P a))) = _
+        cases g σ <;> cases (dropItem P x).eval T σ <;> rfl
+      rw [h1, h2]; exact this
     · cases e
 
-theorem checkArc_ok {S infos} (h : InfosOk S infos) {a : Arc} {p : Info}
-    (e : checkArc infos a = some p) : Counts (fun σ => Arc.eval S σ a) p.1 p.2 := by
+theorem checkArc_ok {P S T infos} (h : InfosOk P S T infos) {a : Arc} {p : Info}
+    (e : checkArc P infos a = some p) :
+    Projects P (fun σ => Arc.eval S σ a) (fun σ => Arc.eval T σ (dropArc P a)) p.1 p.2 := by
   unfold checkArc at e
   split at e
   · cases e
@@ -273,52 +378,66 @@ theorem checkArc_ok {S infos} (h : InfosOk S infos) {a : Arc} {p : Info}
     · rename_i hasc
       cases e
       have hp := mergeAll_perm 64 vs
-      have := gather_ok h Counts.true_ hg ((ascending_distinct hasc).perm hp)
+      have := gather_ok h Projects.true_ hg ((ascending_distinct hasc).perm hp)
       simp only [Bool.true_and] at this
       exact this.perm hp
     · cases e
 
-theorem exclusive_ok {S : Sem} {a b : Arc} (h : exclusive a b = true) (σ : Assign) :
-    (Arc.eval S σ a && Arc.eval S σ b) = false := by
+theorem exclusive_ok {P : Nat → Bool} {T : Sem} {a b : Arc} (h : exclusive P a b = true) (σ : Assign) :
+    (Arc.eval T σ (dropArc P a) && Arc.eval T σ (dropArc P b)) = false := by
   obtain ⟨x, hx, hb⟩ := List.any_eq_true.mp h
   cases x with
   | lit l =>
-    have hm : Item.lit l.neg ∈ b := by simpa using hb
-    cases ha : Arc.eval S σ a
+    simp only [Bool.and_eq_true] at hb
+    have hm : Item.lit l.neg ∈ b := by simpa using hb.2
+    have h1 : Item.lit l ∈ dropArc P a :=
+      List.mem_map.mpr ⟨_, hx, by simp [dropItem, hb.1]⟩
+    have h2 : Item.lit l.neg ∈ dropArc P b :=
+      List.mem_map.mpr ⟨_, hm, by
+        have : P l.neg.var = true := hb.1
+        simp [dropItem, this]⟩
+    cases ha : Arc.eval T σ (dropArc P a)
     · rfl
-    · cases hbe : Arc.eval S σ b
+    · cases hbe : Arc.eval T σ (dropArc P b)
       · rfl
-      · have h1 : l.eval σ = true := List.all_eq_true.mp ha _ hx
-        have h2 : l.neg.eval σ = true := List.all_eq_true.mp hbe _ hm
+      · have h1 : l.eval σ = true := List.all_eq_true.mp ha _ h1
+        have h2 : l.neg.eval σ = true := List.all_eq_true.mp hbe _ h2
         rw [Lit.eval_neg, h1] at h2
         cases h2
   | free v => cases hb
   | node i => cases hb
 
-theorem checkNode_ok {S infos} (h : InfosOk S infos) :
-    ∀ {n : Node} {p : Info}, checkNode infos n = some p → Counts (fun σ => Node.eval S σ n) p.1 p.2
+theorem checkNode_ok {P S T infos} (h : InfosOk P S T infos) :
+    ∀ {n : Node} {p : Info}, checkNode P infos n = some p →
+      Projects P (fun σ => Node.eval S σ n) (fun σ => Node.eval T σ (dropNode P n)) p.1 p.2
   | [], p, e => by cases e
   | [a], p, e => by
-    have : (fun σ => Node.eval S σ [a]) = fun σ => Arc.eval S σ a := by
+    have h1 : (fun σ => Node.eval S σ [a]) = fun σ => Arc.eval S σ a := by
       funext σ; simp [Node.eval]
-    rw [this]; exact checkArc_ok h e
+    have h2 : (fun σ => Node.eval T σ (dropNode P [a])) = fun σ => Arc.eval T σ (dropArc P a) := by
+      funext σ; simp [Node.eval, dropNode]
+    rw [h1, h2]; exact checkArc_ok h e
   | a :: b :: n, p, e => by
     unfold checkNode at e
     split at e
     · rename_i v c w d ha hn
       split at e
-      · rename_i hc
-        obtain ⟨hv, hx⟩ := hc
-        cases e; subst hv
-        refine (checkArc_ok h ha).or (checkNode_ok h hn) (fun σ => ?_)
-        cases hae : Arc.eval S σ a
-        · rfl
-        · cases hne : Node.eval S σ (b :: n)
-          · exact hne
-          · obtain ⟨d, hd, hde⟩ := List.any_eq_true.mp hne
-            have := exclusive_ok (S := S) (List.all_eq_true.mp hx d hd) σ
-            rw [hae, hde] at this
-            cases this
+      · rename_i u hu
+        split at e
+        · rename_i hx
+          cases e
+          obtain ⟨hv, hp, h1, h2⟩ := joinVars_ok hu
+          refine (checkArc_ok h ha).or (checkNode_ok h hn) (fun σ => ?_) hv hp h1 h2
+          cases hae : Arc.eval T σ (dropArc P a)
+          · rfl
+          · cases hne : Node.eval T σ (dropNode P (b :: n))
+            · exact hne
+            · obtain ⟨d', hd', hde⟩ := List.any_eq_true.mp hne
+              obtain ⟨d, hm, rfl⟩ := List.mem_map.mp hd'
+              have := exclusive_ok (T := T) (List.all_eq_true.mp hx d hm) σ
+              rw [hae, hde] at this
+              cases this
+        · cases e
       · cases e
     · cases e
 
@@ -332,26 +451,27 @@ def semFrom : List Node → Nat → Sem → Sem
 /-- What the circuit's nodes compute, given in an order with children first. -/
 def sem (ns : List Node) : Sem := semFrom ns 0 fun _ _ => false
 
-theorem checkNodes_ok : ∀ {ns : List Node} {S : Sem} {infos r : Array Info}, InfosOk S infos →
-    checkNodes ns infos = some r → InfosOk (semFrom ns infos.size S) r
-  | [], _, _, _, h, e => by cases e; exact h
-  | n :: ns, S, infos, r, h, e => by
+theorem checkNodes_ok {P} : ∀ {ns : List Node} {S T : Sem} {infos r : Array Info}, InfosOk P S T infos →
+    checkNodes P ns infos = some r →
+      InfosOk P (semFrom ns infos.size S) (semFrom (ns.map (dropNode P)) infos.size T) r
+  | [], _, _, _, _, h, e => by cases e; exact h
+  | n :: ns, S, T, infos, r, h, e => by
     unfold checkNodes at e
     split at e
     · rename_i p hp
-      have := checkNodes_ok (S := S.set infos.size fun σ => Node.eval S σ n) ?_ e
+      have := checkNodes_ok (S := S.set infos.size fun σ => Node.eval S σ n)
+        (T := T.set infos.size fun σ => Node.eval T σ (dropNode P n)) ?_ e
       · rw [Array.size_push] at this; exact this
       · intro i q hq
         rw [Array.get?_push] at hq
         by_cases hi : i = infos.size
         · rw [if_pos hi] at hq
           cases hq
-          have : S.set infos.size (fun σ => Node.eval S σ n) i = fun σ => Node.eval S σ n := by
-            simp [Sem.set, hi]
-          rw [this]; exact checkNode_ok h hp
+          simp only [Sem.set, if_pos hi]
+          exact checkNode_ok h hp
         · rw [if_neg hi] at hq
-          have : S.set infos.size (fun σ => Node.eval S σ n) i = S i := by simp [Sem.set, hi]
-          rw [this]; exact h i q hq
+          simp only [Sem.set, if_neg hi]
+          exact h i q hq
     · cases e
 
 end Certify

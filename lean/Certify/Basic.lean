@@ -33,4 +33,15 @@ def count : List Nat → (Assign → Bool) → Assign → Nat
 def modelCount (n : Nat) (F : Cnf) : Nat :=
   count ((List.range n).map (· + 1)) F.eval (fun _ => false)
 
+/-- Can the variables `vs` be set so that `f` is true? The others are as in `σ`. -/
+def existsOver : List Nat → (Assign → Bool) → Assign → Bool
+  | [], f, σ => f σ
+  | v :: vs, f, σ => existsOver vs f (upd σ v true) || existsOver vs f (upd σ v false)
+
+/-- The projected model count of a CNF over the variables 1..n: the number of ways to set those
+in `P` that can be extended to a model. -/
+def projCount (n : Nat) (P : Nat → Bool) (F : Cnf) : Nat :=
+  let vs := (List.range n).map (· + 1)
+  count (vs.filter P) (existsOver (vs.filter (!P ·)) F.eval) (fun _ => false)
+
 end Certify

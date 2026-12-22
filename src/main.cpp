@@ -132,6 +132,7 @@ ArjunNS::Arjun::ElimToFileConf etof_conf;
 ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
 int compile_check_thorough = 0;
+string certify_fname;
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
@@ -232,6 +233,7 @@ void add_ganak_options()
     add_arg("--compilecheck", conf.compile_check, "With --compile, check every node of the circuit as it is written (decomposable, deterministic, smooth if unprojected, and counting what was counted for its level), and abort at the first wrong one");
     add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
+    add_arg("--certify", certify_fname, "With --compile and --arjun 0, unprojected: write a proof that the circuit has all models of the CNF to this file, for the checker in lean/. Runs without a cache for now");
     add_arg("--lrat", conf.lrat_fname, "With --compile and --arjun 0, unprojected: write every clause the search learns to this file, as an LRAT proof (`bdnnf lrat` checks it)");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
@@ -491,8 +493,17 @@ void parse_supported_options(int argc, char** argv) {
       num_threads = 1;
       cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
+    if (!certify_fname.empty()) {
+      if (!conf.lrat_fname.empty()) {
+        cerr << "ERROR: give only one of --lrat and --certify" << endl;
+        exit(EXIT_FAILURE);
+      }
+      conf.lrat_fname = certify_fname;
+      conf.lrat_nodes = true;
+      conf.do_use_cache = 0;
+    }
     if (!conf.lrat_fname.empty() && (conf.compile_fname.empty() || do_arjun)) {
-      cerr << "ERROR: --lrat needs --compile and --arjun 0" << endl;
+      cerr << "ERROR: --lrat and --certify need --compile and --arjun 0" << endl;
       exit(EXIT_FAILURE);
     }
     if (bits_jobs < 0 || bits_jobs > 20) {
@@ -1279,7 +1290,7 @@ int main(int argc, char *argv[]) try {
 
   if (!conf.lrat_fname.empty()) {
     if (conf.compile_projected) {
-      cerr << "ERROR: --lrat does not support projected CNFs yet" << endl;
+      cerr << "ERROR: --lrat and --certify do not support projected CNFs yet" << endl;
       exit(EXIT_FAILURE);
     }
     set_lrat_input_ids(in_fname, cnf.get_clauses());
@@ -1341,6 +1352,8 @@ int main(int argc, char *argv[]) try {
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || !conf.compile_fname.empty())
     *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (conf.lrat_nodes && total->is_zero())
+    cout << "c o [certify] UNSAT: the proof is incomplete, `bdnnf certify --proof` writes one" << endl;
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
               cnf.get_projected(), start_time, &counter);
   mpfr_free_cache();

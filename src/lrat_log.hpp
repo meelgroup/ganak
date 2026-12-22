@@ -66,6 +66,29 @@ public:
   int64_t learnt(const std::vector<Lit>& cl, const Antecedent& conflict, Lit other,
                  const std::vector<VarData>& var_data);
 
+  // --- node lemmas (--certify): "node, or one of `lits`", all of them false when it is derived
+  struct Lemma {
+    int node = 0;
+    int64_t id = 0;
+    std::vector<Lit> lits;
+  };
+  // Why everything below a closed branch is true: hints that lead from the
+  // decision and the falsity of `lits`, set at lower levels, to all its children.
+  struct Branch {
+    std::vector<int64_t> hints;
+    std::vector<Lit> lits;
+    Lit dec;  // the branch's decision, true
+  };
+  // arc: the branch's literals; must be called while they are on the trail
+  Branch close_branch(int lev, Lit dec, const std::vector<Lit>& arc, const std::vector<Lemma>& kids,
+                      const std::vector<VarData>& var_data);
+  // The clause "node, or not its arc"
+  int64_t define(int node, size_t arc);
+  // hints of a branch, then the definitions of the nodes above it
+  Lemma branch_lemma(int node, const Branch& b, const std::vector<int64_t>& defs);
+  Lemma join(const Lemma& a, const Lemma& b, Lit dec);
+  void root(const Lemma& l);
+
 private:
   const CounterConfiguration& conf;
   const ClauseAllocator& alloc;
@@ -82,6 +105,10 @@ private:
   uint64_t stamp = 0;
   struct Todo { uint32_t var; Antecedent ante; bool expanded; };
   std::vector<Todo> todo;
+  // Hints for why the false literal l is false. Stops at marked vars; those of
+  // levels below lev go to *below, if given.
+  void explain(Lit l, const std::vector<VarData>& var_data, int lev, Lit dec, std::vector<Lit>* below);
+  void start_walk() { ++stamp; hints.clear(); todo.clear(); }
 
   static uint64_t bin_key(Lit a, Lit b) {
     if (b < a) std::swap(a, b);
@@ -90,7 +117,7 @@ private:
   [[nodiscard]] int64_t id_of(const Antecedent& ante, Lit other) const;
   [[nodiscard]] int64_t unit_of(uint32_t var) const;
   template <class Fn> void for_each_lit(const Antecedent& ante, Fn&& fn) const;
-  int64_t step(const std::vector<Lit>& cl);
+  int64_t step(const std::vector<Lit>& cl, int node = 0);
   void put(int64_t x);
 };
 

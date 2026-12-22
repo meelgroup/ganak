@@ -55,13 +55,23 @@ public:
     if (check) circuit->enable_check(counter.get_indep_support_end() > counter.nVars());
   }
 
-  void do_new_decision_level() override { circuit->on_new_level(counter.dec_level()); }
+  void do_new_decision_level() override {
+    circuit->on_new_level(counter.dec_level());
+    if (proving()) {
+      if ((int)lemmas.size() <= counter.dec_level()) {
+        lemmas.resize(counter.dec_level() + 1);
+        left_branch.resize(counter.dec_level() + 1);
+      }
+      for (auto& l : lemmas[counter.dec_level()]) l.clear();
+    }
+  }
 
   void do_save_left_lits() override {
     // d-DNNF: capture left-branch literals before the trail is undone.
     const int lev = counter.dec_level();
     circuit->ensure_level(lev);
     circuit->left_lits[lev] = cur_level_lits();
+    if (proving()) left_branch[lev] = close_branch(lev, 0);
   }
 
   void do_build_level_node() override {
@@ -113,7 +123,15 @@ public:
             std::string(b ? "right" : "left") + " arc of level " + std::to_string(lev));
       }
     }
+    // --compile backjumps on every conflict, so a branch that is left has models
+    release_assert(!proving() || arcs.size() == 2);
     compiled_node = circuit->mk_or(std::move(arcs));
+    if (proving()) {
+      auto& lr = *counter.lrat;
+      const auto l = lr.branch_lemma(compiled_node, left_branch[lev], defs_above(left, compiled_node, lev, 0));
+      const auto r = lr.branch_lemma(compiled_node, close_branch(lev, 1), defs_above(right, compiled_node, lev, 1));
+      compiled_lemma = lr.join(l, r, counter.top_dec_lit());
+    }
     if (circuit->checker()) {
       circuit->add_scope(compiled_node, circuit->free_nonproj[lev][0]);
       circuit->add_scope(compiled_node, circuit->free_nonproj[lev][1]);
@@ -133,6 +151,7 @@ public:
   void do_attach_to_parent() override {
     circuit->add_child(counter.dec_level() - 1,
         (counter.decisions.end() - 2)->is_right_branch(), compiled_node);
+    if (proving()) lemmas[counter.dec_level() - 1][(counter.decisions.end() - 2)->is_right_branch()].push_back(compiled_lemma);
   }
 
   // The lits are taken when the branch is split into components: that is the
@@ -153,6 +172,7 @@ public:
     circuit->ensure_level(lev);
     circuit->children[lev][counter.decisions.top().is_right_branch()].clear();
     circuit->free_nonproj[lev][counter.decisions.top().is_right_branch()].clear();
+    if (proving()) lemmas[lev][counter.decisions.top().is_right_branch()].clear();
   }
 
   void do_free_var(uint32_t v) override {
@@ -177,6 +197,7 @@ public:
   void do_cache_hit(int node) override {
     // A cached component must have its sub-DAG recorded (set_comp_node in
     // backtrack); a missing node would silently undercount, so fail loudly.
+    release_assert(!proving() && "--certify runs without a cache");
     release_assert(node >= 0); // d-DNNF cache hit with no recorded compile node
     circuit->add_child(counter.dec_level(), counter.decisions.top().is_right_branch(), node);
   }
@@ -210,6 +231,15 @@ public:
     if (circuit->checker() && inner != circuit->false_node)
       circuit->check_covers(inner, lits, circuit->free_nonproj[0][b], comp_vars(), "root");
     circuit->root = circuit->wrap_lits(inner, lits);
+    // the checker needs no proof for a circuit that is just true
+    if (proving() && circuit->root != circuit->true_node) {
+      auto& lr = *counter.lrat;
+      std::vector<int64_t> defs;
+      if (is_new_and(0, b)) defs.push_back(lr.define(inner, 0));
+      if (circuit->root != inner) defs.push_back(lr.define(circuit->root, 0));
+      const auto br = lr.close_branch(0, Lit(), to_lits(lits), lemmas[0][b], counter.var_data);
+      lr.root(lr.branch_lemma(circuit->root, br, defs));
+    }
   }
 
   void do_finalize_and_write(bool unsat) override {
@@ -225,6 +255,34 @@ public:
   }
 
 private:
+  // --certify
+  std::vector<std::array<std::vector<LratLog::Lemma>, 2>> lemmas = std::vector<std::array<std::vector<LratLog::Lemma>, 2>>(1);  // of the children, by level and branch
+  std::vector<LratLog::Branch> left_branch = std::vector<LratLog::Branch>(1);
+  LratLog::Lemma compiled_lemma;
+  [[nodiscard]] bool proving() const { return counter.lrat && counter.conf.lrat_nodes; }
+
+  static std::vector<Lit> to_lits(const std::vector<int>& ls) {
+    std::vector<Lit> r;
+    for (int l : ls) r.emplace_back((uint32_t)std::abs(l), l > 0);
+    return r;
+  }
+  LratLog::Branch close_branch(const int lev, const bool b) {
+    const auto lits = to_lits(circuit->has_split[lev][b] ? circuit->split_lits[lev][b]
+                              : b ? cur_level_lits() : circuit->left_lits[lev]);
+    return counter.lrat->close_branch(lev, counter.top_dec_lit(), lits, lemmas[lev][b], counter.var_data);
+  }
+  // Did mk_and() on the branch's children make a node?
+  [[nodiscard]] bool is_new_and(const int lev, const bool b) const {
+    const auto& ch = circuit->children[lev][b];
+    return ch.size() > 1 || (ch.size() == 1 && ch[0] < 0);
+  }
+  std::vector<int64_t> defs_above(const int kid, const int node, const int lev, const bool b) {
+    std::vector<int64_t> r;
+    if (is_new_and(lev, b)) r.push_back(counter.lrat->define(kid, 0));
+    r.push_back(counter.lrat->define(node, b));
+    return r;
+  }
+
   // Current top decision level's trail lits, of the vars of its component only.
   // A learnt clause can imply a var y of another component C2 here, but then the
   // assignment so far, being C2's vars disjoint from ours, makes either this

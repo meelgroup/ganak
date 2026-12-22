@@ -1,0 +1,14 @@
+c c --certify: ganak writes the refutation itself. Checked by lean/ in count_fuzzer.
+c c RUN: %solver --arjun 0 --compile %t.bdnnf --certify %t.pf %s | %OutputCheck %s
+c c RUN: grep -q '^[0-9]* n [0-9]* 1 0$' %t.pf
+c c RUN: tail -1 %t.pf | grep -q '^[0-9]* 0 [0-9]* [0-9]* 0$'
+c c RUN: not %solver --arjun 1 --compile %t.bdnnf --certify %t.pf %s
+p cnf 6 7
+1 2 3 0
+-1 -2 0
+-2 4 0
+3 -4 5 0
+-3 5 6 0
+2 -5 6 0
+-5 -6 0
+c c CHECK: ^c s exact arb int 9$

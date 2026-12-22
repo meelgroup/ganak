@@ -59,8 +59,10 @@ LratLog::~LratLog() {
 
 void LratLog::put(const int64_t x) { std::fprintf(f, "%" PRId64 " ", x); }
 
-int64_t LratLog::step(const std::vector<Lit>& cl) {
+int64_t LratLog::step(const std::vector<Lit>& cl, const int node) {
   put(++last_id);
+  // as in lean/Certify/Forward.lean: node 2, the first one, is the var after the CNF's
+  if (node != 0) put((int64_t)conf.compile_nvars + node - 1);
   for (const Lit l : cl) {
     const auto& m = conf.compile_lit_map.at(l.var() - 1);
     const int v = m.empty() ? (int)l.var() : m[0];
@@ -91,7 +93,8 @@ int64_t LratLog::input(const std::vector<Lit>& orig, const std::vector<Lit>& cl)
 void LratLog::del_long(const ClauseOfs off) {
   const auto it = long_id.find(off);
   if (it == long_id.end()) lrat_fail("deleted clause has no ID");
-  std::fprintf(f, "%" PRId64 " d %" PRId64 " 0\n", last_id, it->second);
+  // a closed left branch still needs the clauses it was derived from
+  if (!conf.lrat_nodes) std::fprintf(f, "%" PRId64 " d %" PRId64 " 0\n", last_id, it->second);
   long_id.erase(it);
 }
 
@@ -135,27 +138,27 @@ void LratLog::unit_propagated(const Lit l, const Antecedent& ante) {
   unit_id[l.var()] = step({l});
 }
 
-// Post-order walk from the conflict down to the literals of cl: every reason
-// comes after the reasons of its literals, so each hint is unit in turn.
-int64_t LratLog::learnt(const std::vector<Lit>& cl, const Antecedent& conflict, const Lit other,
-                        const std::vector<VarData>& var_data) {
-  ++stamp;
-  hints.clear();
-  for (const Lit l : cl) mark[l.var()] = stamp;
-  auto visit = [&](Lit l) {
-    const uint32_t v = l.var();
-    if (mark[v] == stamp) return;
-    if (var_data[v].decision_level == 0) {
+// Post-order walk over the implication graph: every reason comes after the
+// reasons of its literals, so each hint is unit in turn.
+void LratLog::explain(const Lit l, const std::vector<VarData>& var_data, const int lev, const Lit dec,
+                      std::vector<Lit>* below) {
+  auto visit = [&](Lit q) {
+    const uint32_t v = q.var();
+    if (mark[v] == stamp || v == dec.var()) return;
+    const auto& vd = var_data[v];
+    if (vd.decision_level == 0) {
       mark[v] = stamp;
       hints.push_back(unit_of(v));
-      return;
+    } else if (below && vd.decision_level < lev) {
+      mark[v] = stamp;
+      below->push_back(q);
+    } else {
+      if (vd.decision_level == INVALID_DL || vd.ante.isNull())
+        lrat_fail("no reason for var " + std::to_string(v) + " of level " + std::to_string(vd.decision_level));
+      todo.push_back({v, vd.ante, false});
     }
-    if (var_data[v].ante.isNull()) lrat_fail("the learnt clause lacks decision var " + std::to_string(v));
-    todo.push_back({v, var_data[v].ante, false});
   };
-  todo.clear();
-  for_each_lit(conflict, visit);
-  if (conflict.isALit()) visit(other);
+  visit(l);
   while (!todo.empty()) {
     const Todo t = todo.back();
     if (t.expanded) {
@@ -166,8 +169,63 @@ int64_t LratLog::learnt(const std::vector<Lit>& cl, const Antecedent& conflict, 
     if (mark[t.var] == stamp) { todo.pop_back(); continue; }
     mark[t.var] = stamp;
     todo.back().expanded = true;
-    for_each_lit(t.ante, visit);
+    for_each_lit(t.ante, [&](Lit q) { if (q.var() != t.var) visit(q); });
   }
+}
+
+int64_t LratLog::learnt(const std::vector<Lit>& cl, const Antecedent& conflict, const Lit other,
+                        const std::vector<VarData>& var_data) {
+  start_walk();
+  for (const Lit l : cl) mark[l.var()] = stamp;
+  for_each_lit(conflict, [&](Lit l) { explain(l, var_data, 0, Lit(), nullptr); });
+  if (conflict.isALit()) explain(other, var_data, 0, Lit(), nullptr);
   hints.push_back(id_of(conflict, other));
   return step(cl);
+}
+
+LratLog::Branch LratLog::close_branch(const int lev, const Lit dec, const std::vector<Lit>& arc,
+                                      const std::vector<Lemma>& kids, const std::vector<VarData>& var_data) {
+  Branch b;
+  b.dec = dec;
+  start_walk();
+  for (const Lit l : arc) explain(l.neg(), var_data, lev, dec, &b.lits);
+  for (const auto& k : kids) for (const Lit l : k.lits) explain(l, var_data, lev, dec, &b.lits);
+  for (const auto& k : kids) hints.push_back(k.id);
+  b.hints = hints;
+  return b;
+}
+
+int64_t LratLog::define(const int node, const size_t arc) {
+  std::fprintf(f, "%" PRId64 " n %d %zu 0\n", ++last_id, node, arc);
+  return last_id;
+}
+
+LratLog::Lemma LratLog::branch_lemma(const int node, const Branch& b, const std::vector<int64_t>& defs) {
+  hints = b.hints;
+  hints.insert(hints.end(), defs.begin(), defs.end());
+  Lemma r{node, 0, b.lits};
+  if (b.dec.var() != 0) r.lits.push_back(b.dec.neg());
+  r.id = step(r.lits, node);
+  return r;
+}
+
+LratLog::Lemma LratLog::join(const Lemma& a, const Lemma& b, const Lit dec) {
+  ++stamp;
+  mark[dec.var()] = stamp;
+  Lemma r{a.node, 0, {}};
+  for (const Lemma* m : {&a, &b}) for (const Lit l : m->lits) {
+    if (mark[l.var()] == stamp) continue;
+    mark[l.var()] = stamp;
+    r.lits.push_back(l);
+  }
+  hints = {a.id, b.id};
+  r.id = step(r.lits, r.node);
+  return r;
+}
+
+void LratLog::root(const Lemma& l) {
+  if (!l.lits.empty()) lrat_fail("the root's lemma has a condition");
+  std::fprintf(f, "%" PRId64 " r 0\n", ++last_id);
+  hints = {l.id, last_id};
+  step({});
 }

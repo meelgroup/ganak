@@ -188,7 +188,7 @@ weights, compiles with the options the test drew, and requires that
   never gets a higher one
 - `[done]` the Lean checker proves the exact count, and never another one when the proof, the
   circuit or the CNF is damaged
-- `[todo]` node lemmas (step 3): the same, with a hint, literal, arc or lemma damaged
+- `[done]` the same with the proof Ganak writes itself (`--certify`)
 - `[todo]` weights and projection are kept once they can be proven (step 8)
 
 ## Steps
@@ -218,8 +218,14 @@ Off by default; normal counting must not get slower.
      and node lemmas (step 3) are steps of the same kind, so the checker stays as it is.
    - Trusted: Lean itself, the definition of `modelCount` (`Basic.lean`), and the reader of
      the CNF (`Parse.lean`).
-3. `[wip]` **Node lemmas.** `--compile C --certify P`, failing hits become misses, UNSAT inputs
-   end in the empty clause. **No SAT call left.**
+3. `[wip]` **Node lemmas.** `--compile C --certify P --arjun 0`: Ganak writes the forward proof
+   itself, the Lean checker accepts it. **No SAT call left.**
+   - `[done]` without a cache: one lemma per branch, one that resolves them, then the root's
+     (`LratLog::close_branch`, `branch_lemma`, `join`). Clauses are never deleted from the
+     proof, a closed left branch still needs its reasons.
+   - `[wip]` with the cache: failing hits become misses.
+   - `[todo]` UNSAT inputs: CryptoMiniSat decides them before the search, so the proof stays
+     empty and `bdnnf certify --proof` has to write it.
    *Done when* checker and step 1 agree on all fuzz runs, and mutated proofs (dropped
    hint, literal, arc, clause) are rejected.
 4. `[todo]` **Outside judge.** `bdnnf to-cpog`; fuzz with `cpog-check`, and the Lean checker on
@@ -260,7 +266,7 @@ Off by default; normal counting must not get slower.
 - `[todo]` Speed of the Lean checker: 250k steps take over 25 s (C++: 6 s). True literals are a
   list, clauses are checked against the circuit one by one, files are read whole.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
-- `[todo]` An LRAT proof for UNSAT inputs; now CryptoMiniSat finds them UNSAT (step 3).
+- `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.
 - `[todo]` SCPOG's code: does it accept learnt clauses with quantified variables? (step 8)

@@ -53,7 +53,7 @@ THE SOFTWARE.
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
-#include "line_file.hpp"
+#include "cnf_strict.hpp"
 #include "root_count.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
@@ -735,38 +735,25 @@ void set_compile_map(const ArjunNS::SimplifiedCNF& cnf, const bool with_arjun) {
 }
 
 // Proof checkers number the clauses by their place in the file, but the parser
-// drops tautologies: find the place of every clause it kept. With `raw`, also
-// gives the clauses as they are in the file.
-void set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& cls, vector<vector<int>>* raw = nullptr) {
-  auto fail = [&](const string& m) {
-    cerr << "ERROR: --certify: " << fname << ": " << m << endl;
-    exit(EXIT_FAILURE);
-  };
-  LineFile f(fname);
-  if (!f.good()) fail("needs the CNF as a file");
-  vector<CMSat::Lit> cl;
-  string line, tok;
-  while (f.next(line)) {
-    std::istringstream ss(line);
-    if (!(ss >> tok) || tok[0] == 'c' || tok[0] == 'p') continue;
-    do {
-      const int l = std::atoi(tok.c_str());
-      if (l != 0) { cl.emplace_back((uint32_t)std::abs(l) - 1, l < 0); continue; }
+// drops tautologies: find the place of every clause it kept. Returns all in the file.
+vector<vector<int>> set_lrat_input_ids(const string& fname, const vector<vector<CMSat::Lit>>& cls) {
+  try {
+    auto file = read_cnf(fname).clauses;
+    for (const auto& c : file) {
       conf.lrat_num_input++;
-      if (raw) {
-        raw->emplace_back();
-        for (const auto& x : cl) raw->back().push_back(x.sign() ? -(int)(x.var() + 1) : (int)(x.var() + 1));
-      }
-      if (ArjunNS::SimplifiedCNF::normalize_clause(cl)) {
-        const size_t at = conf.lrat_input_ids.size();
-        if (at >= cls.size() || cls[at] != cl) fail("clause " + std::to_string(conf.lrat_num_input) + " was parsed differently");
-        conf.lrat_input_ids.push_back(conf.lrat_num_input);
-      }
-      cl.clear();
-    } while (ss >> tok);
+      vector<CMSat::Lit> cl;
+      for (const int l : c) cl.emplace_back((uint32_t)std::abs(l) - 1, l < 0);
+      if (!ArjunNS::SimplifiedCNF::normalize_clause(cl)) continue;
+      const size_t at = conf.lrat_input_ids.size();
+      if (at >= cls.size() || cls[at] != cl) throw bdnnf::Error("clause " + std::to_string(conf.lrat_num_input) + " was parsed differently");
+      conf.lrat_input_ids.push_back(conf.lrat_num_input);
+    }
+    if (conf.lrat_input_ids.size() != cls.size()) throw bdnnf::Error("not all clauses found");
+    return file;
+  } catch (const bdnnf::Error& e) {
+    cerr << "ERROR: --certify: " << e.what() << endl;
+    exit(EXIT_FAILURE);
   }
-  if (f.broken()) fail("damaged gzip file");
-  if (conf.lrat_input_ids.size() != cls.size()) fail("not all clauses found");
 }
 
 // --certify without --compile. The proof is written only when it is complete.
@@ -778,8 +765,7 @@ mpz_class write_count_proof(const ArjunNS::SimplifiedCNF& cnf, const string& in_
   if (mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one()) fail("only for unweighted counting, --mode 0");
   if (cnf.get_projected() || cnf.get_sampl_vars().size() < cnf.nVars()) fail("the CNF is projected");
   if (in_fname == "-") fail("needs the CNF as a file");
-  GanakInt::circuit::Formula f{cnf.nVars(), {}};
-  set_lrat_input_ids(in_fname, cnf.get_clauses(), &f.clauses);
+  const GanakInt::circuit::Formula f{cnf.nVars(), set_lrat_input_ids(in_fname, cnf.get_clauses())};
   direct.temp_file = certify_fname + ".sat.tmp";
   const auto proof = root::prove(f, direct, conf);
   if (!proof) fail("no direct counter can prove the count of this CNF, use --compile");

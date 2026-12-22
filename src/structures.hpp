@@ -196,12 +196,22 @@ public:
   uint32_t sz;
   uint32_t total_used = 0;
   uint32_t pos = 2; // cached watch-replacement search position (Gent 2013)
+private:
+  // of --certify, 48 bits. No int64_t: clauses are only aligned to 4 bytes
+  uint32_t proof_id_low = 0;
+  uint16_t proof_id_high = 0;
+public:
   uint8_t lbd = 0;
   uint8_t used:1 = 1;
   uint8_t red:1 = 0;
   uint8_t freed:1 = 0;
   uint8_t reloced:1 = 0;
   uint8_t vivified:1 = 0;
+  [[nodiscard]] int64_t proof_id() const { return (int64_t)proof_id_high << 32 | proof_id_low; }
+  void set_proof_id(int64_t id) {
+    proof_id_low = (uint32_t)id;
+    proof_id_high = (uint16_t)(id >> 32);
+  }
   auto size() const { return sz; }
   void resize(const uint32_t sz2) {sz = sz2;}
   void update_lbd(uint32_t _lbd) {
@@ -221,6 +231,8 @@ public:
   const Lit* end() const { return begin()+sz; }
   const Lit& operator[](uint32_t at) const { return *(data()+at); }
 };
+
+static_assert(sizeof(Clause) == 20);
 
 inline std::ostream& operator<<(std::ostream& os, const Clause& cl) {
   for(const auto& l: cl) os << l << " ";

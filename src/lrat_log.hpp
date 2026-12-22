@@ -52,17 +52,11 @@ public:
   void inputs_done() { reading = false; }
   [[nodiscard]] bool reading_inputs() const { return reading; }
 
-  void set_long(ClauseOfs off, int64_t id) { long_id[off] = id; }
   void set_bin(Lit a, Lit b, int64_t id) { bin_id[bin_key(a, b)] = id; }
   void set_unit(Lit l, int64_t id) { unit_id[l.var()] = id; }
-  void del_long(ClauseOfs off);
 
   [[nodiscard]] int64_t unit_of(uint32_t var) const;
-
-  // Clause offsets change when the allocator compacts
   [[nodiscard]] std::vector<int64_t> ids_of(const std::vector<ClauseOfs>& offs) const;
-  void renumber(const std::vector<ClauseOfs>& offs, const std::vector<int64_t>& ids);
-  void clear_long() { long_id.clear(); }
 
   void unit_propagated(Lit l, const Antecedent& ante);
   // conflict: the falsified clause; if binary, other is its second literal
@@ -107,8 +101,7 @@ private:
   bool reading = true;
   size_t next_input = 0;
   bool refuted = false;  // the inputs alone gave the empty clause
-  std::unordered_map<ClauseOfs, int64_t> long_id;
-  std::unordered_map<uint64_t, int64_t> bin_id;
+  std::unordered_map<uint64_t, int64_t> bin_id;  // a long clause has its own, Clause::proof_id()
   std::vector<int64_t> unit_id;  // by var, 0: none
 
   std::vector<int64_t> hints;

@@ -60,7 +60,7 @@ struct State {
     alloc = std::make_unique<ClauseAllocator>(conf);
     log = std::make_unique<LratLog>(conf, *alloc, 4);
     c1 = new_123();
-    log->set_long(c1, log->input({lit(1), lit(2), lit(3)}, {lit(1), lit(2), lit(3)}));
+    alloc->ptr(c1)->set_proof_id(log->input({lit(1), lit(2), lit(3)}, {lit(1), lit(2), lit(3)}));
     log->set_bin(lit(-2), lit(4), log->input({lit(-2), lit(4)}, {lit(-2), lit(4)}));
     log->set_bin(lit(-2), lit(-4), log->input({lit(-2), lit(-4)}, {lit(-2), lit(-4)}));
   }
@@ -124,20 +124,13 @@ int main() {
     s.expect("units propagated at level 0, once each", "4 2 0 2 3 1 0\n5 4 0 4 2 0\n");
   }
   {
-    // the clause moves in memory
     State s;
-    const auto ids = s.log->ids_of({s.c1});
-    s.log->clear_long();
-    s.c1 = s.new_123();
-    s.log->renumber({s.c1}, ids);
-    s.conflict_state();
-    s.learn();
-    s.expect("IDs survive compaction", "4 1 3 0 1 2 3 0\n");
-  }
-  {
-    State s;
-    s.log->del_long(s.c1);
-    s.expect("a deleted clause stays in the proof", "");
+    const int64_t id = (1LL << 47) + 5;
+    s.alloc->ptr(s.c1)->set_proof_id(id);
+    if (s.log->ids_of({s.c1})[0] != id) {
+      failures++;
+      std::cerr << "FAILED: an ID of 48 bits\n";
+    }
   }
   {
     // node 2: "1 free 4 ; -1 3", under decision 1 at level 2, with 2 false at level 1

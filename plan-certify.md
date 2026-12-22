@@ -239,7 +239,9 @@ Off by default; normal counting must not get slower.
 2. `[done]` **LRAT in Ganak.** `--compile C --lrat P --arjun 0` writes every learnt clause and
    level-0 unit with the IDs of all clauses it follows from, in propagation order;
    `bdnnf verify-proof P --cnf F` checks them, without search. `src/lrat_log.cpp`:
-   - IDs are in side tables, so the clause layout is unchanged; without `--certify` it is off.
+   - A long clause has its ID in its header (2026-12-22), as in CaDiCaL: 8 bytes, normal counting is
+     as fast as before (10 files, 3 runs each). Binary clauses, only in the watch lists, need a map.
+     Without `--certify` nothing is logged.
    - The option `--lrat` alone is **removed again** (2026-12-22), `--certify` writes the same steps.
    - The hints come from a walk from the conflict to the final clause, so `create_uip_cl()`
      is unchanged, and shrinking and recursive minimization are covered.

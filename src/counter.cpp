@@ -3178,16 +3178,7 @@ void Counter::reduce_db_if_needed() {
   if (stats.learnt_cls_added > last_reducedb_cls_added+conf.reduce_db_everyN) {
     reduce_db();
     if (stats.cls_deleted_since_compaction > conf.consolidate_every_n) {
-      vector<int64_t> irred_ids, red_ids;
-      if (lrat) { irred_ids = lrat->ids_of(long_irred_cls); red_ids = lrat->ids_of(long_red_cls); }
-      if (alloc->consolidate(this)) {
-        stats.cls_deleted_since_compaction = 0;
-        if (lrat) {
-          lrat->clear_long();
-          lrat->renumber(long_irred_cls, irred_ids);
-          lrat->renumber(long_red_cls, red_ids);
-        }
-      }
+      if (alloc->consolidate(this)) stats.cls_deleted_since_compaction = 0;
     }
     last_reducedb_confl = stats.conflicts;
     last_reducedb_cls_added = stats.learnt_cls_added;
@@ -6517,7 +6508,6 @@ void Counter::delete_cl(const ClauseOfs off){
   Clause& cl = *alloc->ptr(off);
   watches[cl[0]].del_c(off);
   watches[cl[1]].del_c(off);
-  if (lrat) lrat->del_long(off);
   alloc->clause_free(off);
 }
 
@@ -6590,10 +6580,10 @@ bool Counter::filter_lits(const vector<Lit>& lits_orig, vector<Lit>& lits) const
   return false;
 }
 
-void Counter::lrat_set_id(const vector<Lit>& cl, const Clause* long_cl, const int64_t id) {
+void Counter::lrat_set_id(const vector<Lit>& cl, Clause* long_cl, const int64_t id) {
   if (cl.size() == 1) lrat->set_unit(cl[0], id);
   else if (cl.size() == 2) lrat->set_bin(cl[0], cl[1], id);
-  else lrat->set_long(alloc->get_offset(long_cl), id);
+  else long_cl->set_proof_id(id);
 }
 
 bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
@@ -6614,7 +6604,7 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 
   const int64_t lrat_id = log_input ? lrat->input(lits_orig, lits) : 0;
   if (!ok) return ok;
-  Clause const* cl = add_cl(lits, false);
+  Clause* cl = add_cl(lits, false);
   if (log_input && ok) lrat_set_id(lits, cl, lrat_id);
   if (cl) {
     auto off = alloc->get_offset(cl);

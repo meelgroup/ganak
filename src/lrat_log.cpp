@@ -105,12 +105,6 @@ void LratLog::refutation(SatProof& proof) {
   });
 }
 
-void LratLog::del_long(const ClauseOfs off) {
-  const auto it = long_id.find(off);
-  if (it == long_id.end()) lrat_fail("deleted clause has no ID");
-  long_id.erase(it);
-}
-
 std::vector<int64_t> LratLog::ids_of(const std::vector<ClauseOfs>& offs) const {
   std::vector<int64_t> ids;
   ids.reserve(offs.size());
@@ -118,15 +112,11 @@ std::vector<int64_t> LratLog::ids_of(const std::vector<ClauseOfs>& offs) const {
   return ids;
 }
 
-void LratLog::renumber(const std::vector<ClauseOfs>& offs, const std::vector<int64_t>& ids) {
-  for (size_t i = 0; i < offs.size(); i++) long_id[offs[i]] = ids[i];
-}
-
 int64_t LratLog::id_of(const Antecedent& ante, const Lit other) const {
   if (ante.isAClause()) {
-    const auto it = long_id.find(ante.as_cl());
-    if (it != long_id.end()) return it->second;
-    lrat_fail("clause has no ID");
+    const int64_t id = alloc.ptr(ante.as_cl())->proof_id();
+    if (id == 0) lrat_fail("clause has no ID");
+    return id;
   }
   const auto it = bin_id.find(bin_key(ante.as_lit(), other));
   if (it == bin_id.end()) lrat_fail("binary clause has no ID");

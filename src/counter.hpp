@@ -203,7 +203,7 @@ private:
   friend class DDNNFCompiler;
   std::unique_ptr<Compiler> compiler;
   std::unique_ptr<LratLog> lrat;  // null without --certify
-  void lrat_set_id(const vector<Lit>& cl, const Clause* long_cl, int64_t id);
+  void lrat_set_id(const vector<Lit>& cl, Clause* long_cl, int64_t id);
 
   FG fg;
   bool is_weighted; // fg->weighted() is virtual, and set_lit() asks it on every assignment

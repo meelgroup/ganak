@@ -227,15 +227,14 @@ void dominoes() {
           "partial count or wrong budget debit");
 }
 
-// A signed permutation matrix with 4,950 conditional constraints.
-// For a bijection f modulo 11 require f(i+j) = f(i)+f(j) whenever i
-// and j are distinct and nonzero. Taking j=1 and i=2,...,10 forces
-// f(2),...,f(10),f(0) into an arithmetic progression with nonzero
-// step f(1). The missing value f(2)-f(1) must equal f(1). Thus f(i)
-// is i*f(1), and every nonzero multiplier works.
-void conditional_permutations() {
-    constexpr int n = 11;
-    auto x = [](int i, int a) {
+// For a bijection f modulo n require f(i+j) = f(i)+f(j) whenever i
+// and j are distinct and nonzero. Taking j=1 and i=2,...,n-1 forces
+// f(2),...,f(n-1),f(0) into an arithmetic progression of step f(1).
+// Its n-1 distinct terms imply a step coprime to n. The missing value
+// f(2)-f(1) must equal f(1), so f(i) = i*f(1). All units work.
+// Put the passive row for f(0) first to exercise the tie breaker.
+void conditional_permutations(int n) {
+    auto x = [n](int i, int a) {
         int v = 1 + (i % n) * n + a % n;
         return v % 3 ? v : -v;
     };
@@ -254,9 +253,11 @@ void conditional_permutations() {
             for (int a = 0; a < n; ++a)
                 for (int b = 0; b < n; ++b)
                     if (a != b) cs.push_back({-x(i, a), -x(j, b), x(i + j, a + b)});
-    fd::Budget budget(10'000'000);
+    unsigned units = 0;
+    for (int a = 1; a < n; ++a) units += std::gcd(a, n) == 1;
+    fd::Budget budget(50'000'000);
     std::string info;
-    check(fd::count_choices(n * n, cs, budget, info) == n - 1, "dense conditional choices miscounted");
+    check(fd::count_choices(n * n, cs, budget, info) == units, "dense conditional choices miscounted");
 }
 
 void subtotals() {
@@ -283,7 +284,8 @@ int main() try {
     coloring();
     choices();
     dominoes();
-    conditional_permutations();
+    conditional_permutations(11);
+    conditional_permutations(25);
     subtotals();
     // Two three-label groups, with 91 additional Boolean variables.
     const fd::Clauses two_rows = {{1, 2, 3}, {4, 5, 6}, {-1, -2}, {-1, -3},   {-2, -3},

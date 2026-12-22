@@ -268,8 +268,11 @@ finite-domain limits. After 32,768 memo entries the search stops inserting
 new ones. With more than 4,096 wide side clauses it skips memoization
 entirely to bound the key size. Dense systems of conditional implications
 can still propagate quickly, as in the signed permutation test for
-addition modulo 11. Failure to certify coverage or finish within budget
-gives no partial answer.
+addition modulo 11 and 25. The search chooses a row with the fewest
+remaining options. To break ties it prefers rows whose options falsify
+more literal occurrences, scored once on the input. This favors decisions
+that trigger implications early. Failure to certify coverage or finish
+within budget gives no partial answer.
 
 The `finite_domain_counts` suite checks random signed overlaps against
 Boolean enumeration. Its longer example tiles 300 cells with two colors

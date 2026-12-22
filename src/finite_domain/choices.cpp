@@ -16,7 +16,12 @@ unsigned slot(int x) { return 2 * (var_of(x) - 1) + (x < 0); }
 // orientation or partition is needed, even for opposite signs in two rows.
 struct Choices {
     Budget &budget;
-    std::vector<const Clause *> rows, side;
+    struct Row {
+        const Clause *clause;
+        size_t impact = 0;
+    };
+    std::vector<Row> rows;
+    std::vector<const Clause *> side;
     std::vector<std::vector<const Clause *>> falsified;
     std::vector<int> value, trail;
     using Key = std::vector<Word>;
@@ -55,14 +60,15 @@ struct Choices {
 
     mpz_class solve() {
         const Clause *best = nullptr;
-        size_t width = value.size();
-        for (auto c : rows) {
+        size_t width = value.size(), impact = 0;
+        for (auto [c, score] : rows) {
             budget.charge(1 + c->size());
             size_t live = 0;
             for (int x : *c) live += !value[var_of(x)];
-            if (live && live < width) {
+            if (live && (live < width || (live == width && score > impact))) {
                 best = c;
                 width = live;
+                impact = score;
             }
         }
         // Every used variable occurs in a choice. At propagation fixpoint
@@ -151,7 +157,7 @@ Result count_choices(unsigned n, const Clauses &cs, Budget &budget, std::string 
         if (c.size() == 1 && !search.assign(c[0])) return mpz_class(0);
         if (c.size() < 3) continue;
         if (exact(c)) {
-            search.rows.push_back(&c);
+            search.rows.push_back({&c});
             for (int x : c) covered[var_of(x)] = true;
         } else {
             search.side.push_back(&c);
@@ -164,6 +170,13 @@ Result count_choices(unsigned n, const Clauses &cs, Budget &budget, std::string 
                 return {};
             ++free;
         }
+    // Break minimum-width ties in favor of likely propagation. Count
+    // occurrences falsified by choosing each member of a row. In particular
+    // a frequent antecedent scores above a passive consequent.
+    for (auto &row : search.rows) {
+        budget.charge(1 + row.clause->size());
+        for (int x : *row.clause) row.impact += search.falsified[slot(x)].size();
+    }
     mpz_class answer = search.propagate(0) ? search.solve() : mpz_class(0);
     detail = "choices rows=" + std::to_string(search.rows.size()) + " side=" +
              std::to_string(search.side.size()) + " hits=" + std::to_string(search.hits);

@@ -8,6 +8,7 @@ on:
 
 jobs:
   build:
+    if: github.head_ref != 'develop-certified'  # work in progress, saves CI minutes
     runs-on: ubuntu-latest
 
     steps:

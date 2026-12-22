@@ -209,7 +209,8 @@ generated from a fixed seed, no large CNFs in the repository.
   `bdnnf certify`, `verify-proof`, `to-cpog`, `verify-cpog`), `ctest -R certify_cpog` (CPOG's checker) and `ctest -R certify_lean` (`--certify`, `bdnnf dump`, the Lean
   checker; skipped where it is not built)
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
-  not run yet, CI only starts on pull requests and `master`
+  not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
+  `if: github.head_ref != ...` lines in `.github/workflows/` before merging
 
 ## Steps
 

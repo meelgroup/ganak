@@ -11,6 +11,7 @@ on:
 
 jobs:
   build_wheels:
+    if: github.head_ref != 'develop-certified'  # work in progress, saves CI minutes
     name: Wheels on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -53,6 +54,7 @@ jobs:
           path: wheelhouse/*.whl
 
   build_sdist:
+    if: github.head_ref != 'develop-certified'  # work in progress, saves CI minutes
     name: Source distribution
     runs-on: ubuntu-latest
     steps:

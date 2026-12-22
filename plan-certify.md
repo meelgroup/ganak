@@ -435,6 +435,11 @@ Off by default; normal counting must not get slower.
      - The general search (the fallback) is **removed again** (2026-12-22). Only it proved 5 of the files,
        in 3-40 s: 2024_010, 013, 052, 055, 183. `--compile --certify` proves each in under 3 s,
        and 2023_014 in 11 s. Open: 2024_053, over 40 s with the search and over 55 s with `--compile`.
+       On 737 other files (MC2022, 2025, 2026 track 1, every 8th of `kuldeeps-list-1896`) it proved 127 in 6 s each. All
+       are still proven: 122 in 9 s, by a direct prover or `--compile`, 5 in 18-39 s by `--compile`.
+     - Which provers are needed, on these 737 and 2023+2024 (400): all. `inputs` proves 59, three of them (2026_168,
+       173, 174) in 0.1 s when nothing else does in 70 s. `relations` is needed for 2023_156. Judge a
+       prover on all years, on 2023+2024 alone `inputs` looked useless.
        Placements (`placement_proof.cpp`); 2023_104 and 149: 393 MB, 3 min to write, 5 min to check.
      - Of 2023+2024 track 1 (400 files) the direct counters count 113 in 8 s; 75 files were certified
        with 45 s to write and 40 s to check, and 12 more since: 5 by `control`, 6 by `domains` and `labels`, and

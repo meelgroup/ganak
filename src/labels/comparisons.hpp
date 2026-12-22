@@ -376,7 +376,12 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, Budget &w
     if (!p.read(rows)) return {};
     Symmetries sym{p, {}, {}};
     sym.discover();
-    if (sym.signs.empty() && n > 20) return {};
+    // Two-pair classes merely restate a single complementary clause pair.
+    // Without compression or a reflection, prefer the existing backends
+    // (in particular, bit-encoded finite-domain tables).
+    if (sym.signs.empty() && (n > 20 || std::none_of(p.groups.begin(), p.groups.end(),
+                                                     [](const auto &g) { return g.size() > 2; })))
+        return {};
     auto run = [&]<unsigned W>() {
         Search<W> search(p, sym);
         search.visit({}, 0);

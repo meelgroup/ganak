@@ -125,5 +125,7 @@ This runs after the other label methods on ordinary unweighted inputs,
 including after a proved signed-alias substitution. It accepts up to 512
 variables and one million clauses, including up to four unit or binary
 clauses per declared variable in aggregate. It tries at most 160 candidate
-reflections and up to 15 adjacent swaps. Missing a symmetry affects cost
-only. A failed certificate or exhausted label budget discards the attempt.
+reflections and up to 15 adjacent swaps. Without a verified reflection
+it proceeds only for up to 20 variables with a class of three or more
+pairs. This leaves uncompressed bit encodings to finite-domain tables.
+A failed certificate or exhausted label budget discards the attempt.

@@ -372,9 +372,35 @@ Off by default; normal counting must not get slower.
      Plain `--compile` does not finish those 7 either, so the proof is not what is slow.
      `--compilestates 1000` changes nothing here.
    - No outside judge here: CPOG's C checker knows no projection, `to-cpog` keeps refusing it.
-9. `[todo]` **Count without a circuit.** A certified number is acceptable where no small
-   circuit exists: AFFINE for `--circuitwork`, then a symmetry rule for `--placementcnt`,
-   `--labelwork`, `--relationwork`. The output must say that only the count is certified.
+9. `[wip]` **Count without a circuit**, for the direct counters. One *counting proof* format for all of
+   them: a tree of rules, each rewrites the problem and says how its count follows from those of its
+   children. Lean proves each rule once, so a new rule does not touch the old ones. The output has to say
+   that only the count is certified.
+
+   A problem is a set of variables and a set of constraints. General rules:
+
+   | Rule | Count |
+   |---|---|
+   | replace constraints by equivalent ones | same |
+   | remove a variable that the others determine | same |
+   | split on a condition; split by cases that a clause proof shows to be complete | sum |
+   | independent parts; free variables | product; times 2 each |
+   | subtract: without a constraint, minus where it fails | difference |
+   | reuse a subproblem already counted | its count |
+   | sum a variable out of tables | same, tables with numbers |
+   | hide a projected-out variable | same, "some value" in place of the sum |
+   | symmetry | one case, times their number |
+
+   - `[wip]` **9a. Parity** (`affine.cpp`). A constraint is a disjunction of parity forms: a clause has
+     one variable per form, an equation is a single form. Rules: recover an equation from its complete
+     family of clauses, drop a clause that an equation implies, eliminate by an equation, split on a form,
+     independent parts, subtract. First Lean, then Ganak writes the proof, then tests and fuzzing.
+   - `[todo]` **9b. Gates and tables**: `--circuitwork` on circuits, `--elimwork`, `--groupedsweep`.
+   - `[todo]` **9c. Subtraction and case lists**: `--composework`, `--controlwork`, `--conditionwork`.
+   - `[todo]` **9d. Symmetry**: `--finitework`, `--placementcnt`, `--labelwork`, `--relationwork`.
+   - `[todo]` **9e. Projected**: hidden variables.
+   - May not fit, decided when we get there: brute force over many inputs (`forward.cpp`), ordered words,
+     label histograms, matchings.
 10. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
     proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
 11. `[todo]` **Blocked clauses (BCE)**, last: good to have, less important than 9 and 10. The search

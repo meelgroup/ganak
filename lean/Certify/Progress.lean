@@ -1,14 +1,12 @@
 import Certify.Check
 import Certify.CountCheck
+import Certify.WhyNot
 
 /-! The checks in pieces, to show how far they are. The theorems say that the pieces give the same answer. -/
 
 namespace Certify
 
 abbrev Rest := List Step × Db × Marks
-
-def showClause (c : Clause) : String :=
-  "[" ++ " ".intercalate (c.map fun l => (if l.pos then "" else "-") ++ toString l.var) ++ "]"
 
 /-- Why `rup` fails, for hints with their numbers. -/
 def whyNot (m : Marks) : List (Nat × Clause) → String
@@ -17,7 +15,7 @@ def whyNot (m : Marks) : List (Nat × Clause) → String
     match c.filter (fun l => !m.has l.neg.code) with
     | [] => "conflict"
     | u :: us => if us.all (· == u) then whyNot (m.set u.code) cs
-      else s!"hint {i}, {showClause c}, is not a unit: {showClause (u :: us)} is left"
+      else s!"hint {i}, {showLits c}, is not a unit: {showLits (u :: us)} is left"
 
 def noHint (db : Db) (hints : List Nat) : String :=
   match hints.find? fun i => match db[i]? with | some (some _) => false | _ => true with
@@ -36,7 +34,7 @@ def someSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : Nat → List 
     | some cs =>
       match rup (assume m.clear c) cs with
       | (false, m) =>
-        .inl (some s!"step {id}: {showClause c} does not follow from its hints: {whyNot (assume m.clear c) (hints.zip cs)}")
+        .inl (some s!"step {id}: {showLits c} does not follow from its hints: {whyNot (assume m.clear c) (hints.zip cs)}")
       | (true, m) => if c.isEmpty then .inl none else match insert db id c with
           | none => .inl (some (badId id))
           | some db => someSteps n nodes root k ss db m
@@ -151,7 +149,7 @@ def countIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (p : CountProof) : IO {
 def checkIO (left : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat)
     (proof : List Step) : IO { r : Except String Nat // r.toOption = check n P F nodes root proof } := do
   match h : checkReverse n P F nodes.data root with
-  | none => return ⟨.error "the circuit is malformed, or has a model that the CNF does not have", by rw [check, h]; rfl⟩
+  | none => return ⟨.error (whyNotReverse n P F nodes root), by rw [check, h]; rfl⟩
   | some c =>
     match hF : inRange n F with
     | false => return ⟨.error "the CNF has a variable that is out of range", by rw [check, h, hF]; rfl⟩

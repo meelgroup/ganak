@@ -202,6 +202,8 @@ generated from a fixed seed, no large CNFs in the repository.
   exclusive), `descend` and its fallback, `runSteps`; `#guard`s in `lean/Certify/Test.lean`, run
   by `lake build`
 - `[done]` Lean, the first wrong step and why, for each kind of damage: `check_messages` in `tests/certify.py`
+- `[done]` what the Lean checker and `bdnnf` print, above all for wrong files and arguments: `lit`,
+  `tests/cnf-files/ddnnf/{certify,bdnnf}_messages.cnf`
 - `[done]` Lean, whole program: exit codes and output for exact, lower bound, UNSAT, "true"
   circuit, rejected; 100,000 nodes, clauses and steps in a 256 KB stack
 - `[done]` end to end, `tests/certify.py` on 28 small CNFs: `ctest -R certify_tools` (`bdnnf verify`), `ctest -R certify_scpog` (SCPOG's checker) and `ctest -R certify_lean` (`--certify`, the Lean

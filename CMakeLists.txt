@@ -730,8 +730,6 @@ if(ENABLE_TESTING)
     if(ZLIB_FOUND)
       target_link_libraries(cnf-strict-test PRIVATE ${ZLIB_LIBRARY})
     endif()
-    add_test(NAME bdnnf_cli COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bdnnf_cli.py
-      $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin>)
     foreach(mode tools lean count scpog)
       add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}

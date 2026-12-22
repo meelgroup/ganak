@@ -1,0 +1,83 @@
+c c What the Lean checker prints, above all for wrong files.
+c c REQUIRES: certify
+c c RUN: %solver --arjun 0 --compile %t.c --uncompressed --certify %t.p %s
+c c RUN: %bdnnf dump %t.c %t.txt
+c c RUN: gzip -c %s > %t.gz
+c c RUN: printf 'p cnf 2 2\n1 0\n-1 0\n' > %t.un
+c c RUN: %solver --arjun 0 --certify %t.cp %t.un
+c c RUN: printf 'p cnf 5 2\n1 2 0\n-2 0\n' > %t.more
+c c RUN: printf 'p cnf 4 0\n' > %t.small
+c c RUN: printf 'p cnf 6 0\n' > %t.big
+c c RUN: printf 'p cnf 5 1\n1 x 0\n' > %t.bad
+c c RUN: printf '\377\376' > %t.junk
+c c RUN: printf '2 and units 1 free 1 2 3 4 5\nroot 2\n' > %t.shared
+c c RUN: printf '2 or 1 -> T ; 2 -> T\nroot 2\n' > %t.both
+c c RUN: printf '2 and 3\nroot 2\n' > %t.later
+c c RUN: %certify %s %t.c %t.p > %t.log 2>&1
+c c CHECK: ^c o \[certify\] checked 3 clauses, 6 nodes, 9 arcs$
+c c CHECK: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 15$
+c c RUN: %certify --verb 0 %t.gz %t.txt %t.p >> %t.log 2>&1
+c c CHECK-NEXT: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 15$
+c c RUN: %certify --verb 0 %s %t.c >> %t.log 2>&1
+c c CHECK-NEXT: ^s CERTIFIED LOWER BOUND$
+c c CHECK-NEXT: ^c s lower bound 15$
+c c RUN: %certify --count --verb 0 %t.un %t.cp >> %t.log 2>&1
+c c CHECK-NEXT: ^s CERTIFIED COUNT$
+c c CHECK-NEXT: ^c s exact arb int 0$
+c c RUN: not %certify %t.more %t.c %t.p >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c CHECK-NEXT: ^c the circuit has a model that violates clause 2 of the CNF, \[-2\]$
+c c RUN: not %certify %t.more %t.c >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c CHECK-NEXT: ^c the circuit has a model that violates clause 2 of the CNF, \[-2\]$
+c c RUN: not %certify %t.small %t.c >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c CHECK-NEXT: ^c the circuit has variable 5, the CNF only 4$
+c c RUN: not %certify %t.big %t.c >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c CHECK-NEXT: ^c the circuit does not have variable 6$
+c c RUN: not %certify %s %t.shared >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c CHECK-NEXT: ^c node 2 of the circuit is wrong: two parts of an AND share a variable$
+c c RUN: not %certify %s %t.both >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c CHECK-NEXT: ^c node 2 of the circuit is wrong: two arcs of an OR do not exclude each other$
+c c RUN: not %certify %s %t.later >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c CHECK-NEXT: ^c node 2 of the circuit is wrong: its child 3 does not come before it$
+c c RUN: not %certify %t.no %t.c %t.p >> %t.log 2>&1
+c c CHECK: \.no: no such file or directory
+c c RUN: not %certify %s %t.no >> %t.log 2>&1
+c c CHECK: \.no: no such file or directory
+c c RUN: not %certify %t.bad %t.c >> %t.log 2>&1
+c c CHECK: \.bad: not a number: x$
+c c RUN: not %certify %s %t.p %t.c >> %t.log 2>&1
+c c CHECK: \.p is a proof for a circuit, not a circuit$
+c c RUN: not %certify %s %t.c %t.c >> %t.log 2>&1
+c c CHECK: \.c is a circuit, not a proof for a circuit$
+c c RUN: not %certify %t.c %t.c %t.p >> %t.log 2>&1
+c c CHECK: \.c is a circuit, not a CNF$
+c c RUN: not %certify %s %t.junk >> %t.log 2>&1
+c c CHECK: \.junk: not a text file, and not a binary file of ganak$
+c c RUN: not %certify --count %s %t.p >> %t.log 2>&1
+c c CHECK: \.p is a proof for a circuit, not a proof for --count$
+c c RUN: not %certify %t.un %t.c %t.cp >> %t.log 2>&1
+c c CHECK: \.cp is a proof for --count, not a proof for a circuit$
+c c RUN: not %certify --count %s %t.cp >> %t.log 2>&1
+c c CHECK: ^s NOT CERTIFIED$
+c c RUN: not %certify --bogus %s %t.c >> %t.log 2>&1
+c c CHECK: ^unknown option --bogus$
+c c CHECK-NEXT: ^Usage: certify
+c c RUN: not %certify %s >> %t.log 2>&1
+c c CHECK: ^wrong number of files$
+c c RUN: not %certify --verb x %s %t.c >> %t.log 2>&1
+c c CHECK: ^--verb needs a number, not 'x'$
+c c RUN: %certify -h >> %t.log 2>&1
+c c CHECK: ^Usage: certify
+c c RUN: %OutputCheck %s < %t.log
+p cnf 5 3
+1 2 0
+-1 3 0
+4 -5 2 0

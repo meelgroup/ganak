@@ -562,13 +562,26 @@ class Prover {
     std::vector<int> parent;
     std::vector<unsigned> occurrences;
     static constexpr unsigned max_depth = 200;
-    const std::vector<unsigned> guards; // by variable, or empty
+    std::vector<unsigned> guards; // by variable, or empty
+
+    // Parts counted before, by their rows with the variables numbered from 1 in the same order.
+    // The first pass only finds out which ones recur. The second writes those as lemmas.
+    struct Known {
+        mpz_class count;
+        bool again = false;
+        int lemma = -1;
+    };
+    static constexpr size_t max_known = size_t(1) << 30;
+    std::map<std::vector<int>, Known> known;
+    size_t known_bytes = 0;
+    int lemma_count = 0;
+    bool second = false;
     const unsigned max_nodes;
     static constexpr size_t max_row_visits = 200000000;
     size_t row_visits = 0;
 
     void check() const {
-        if (out.size() > max_text) throw Limit{};
+        if (out.size() + lemmas.size() > max_text) throw Limit{};
     }
 
     // Line `E` with these definitions; the rows are normalized. No variables: just normalizes.
@@ -765,7 +778,18 @@ class Prover {
     }
 
     mpz_class product(std::span<Problem> parts, size_t free, unsigned depth) {
-        if (parts.size() == 1) return part(std::move(parts[0]), depth) << free;
+        if (parts.size() == 1) {
+            // Lemmas further down must not find the free variables here: they are the other part.
+            const bool apart = second && free;
+            if (apart) {
+                out += "p ";
+                for (int v : parts[0].vars) word(out, uint64_t(v));
+                out += "0\n";
+            }
+            mpz_class r = part(std::move(parts[0]), depth);
+            if (apart) out += "t\n";
+            return r << free;
+        }
         const auto first = parts.first(parts.size() / 2);
         out += "p ";
         for (const auto &p : first)
@@ -775,8 +799,80 @@ class Prover {
         return r * product(parts.subspan(first.size()), free, depth);
     }
 
+    Problem renamed(const Problem &p) {
+        std::map<int, int> to;
+        for (int v : p.vars) to.emplace(v, int(to.size()) + 1);
+        Problem q;
+        for (const auto &[_, i] : to) q.vars.push_back(i);
+        for (Disjunction d : p.rows) {
+            for (Form &f : d) {
+                budget.charge(1 + f.vars.size());
+                for (int &v : f.vars) v = to.at(v);
+            }
+            std::sort(d.begin(), d.end());
+            q.rows.push_back(std::move(d));
+        }
+        std::sort(q.rows.begin(), q.rows.end());
+        q.rows.erase(std::unique(q.rows.begin(), q.rows.end()), q.rows.end());
+        return q;
+    }
+
     // One connected part. Variables in no row are not in p.vars.
     mpz_class part(Problem p, unsigned depth) {
+        if (!depth) return count_part(std::move(p), depth);
+        Problem q = renamed(p);
+        std::vector<int> key{int(q.vars.size())};
+        for (const auto &d : q.rows) {
+            for (const Form &f : d) {
+                key.push_back(f.constant ? -int(f.vars.size()) : int(f.vars.size()));
+                key.insert(key.end(), f.vars.begin(), f.vars.end());
+            }
+            key.push_back(0);
+        }
+        auto at = known.find(key);
+        if (!second) {
+            if (at != known.end()) {
+                at->second.again = true;
+                ++hits;
+                return at->second.count;
+            }
+            mpz_class r = count_part(std::move(p), depth);
+            known_bytes += 200 + key.size() * sizeof(int);
+            if (known_bytes < max_known) known.emplace(std::move(key), Known{r});
+            return r;
+        }
+        if (at == known.end() || !at->second.again) return count_part(std::move(p), depth);
+        Known &k = at->second;
+        if (k.lemma < 0) {
+            std::vector<unsigned> own;
+            if (!guards.empty()) {
+                own.push_back(0);
+                for (int v : p.vars) own.push_back(guards[v]);
+            }
+            std::string tree = "l ";
+            word(tree, q.vars.size());
+            word(tree, q.rows.size());
+            for (const auto &d : q.rows) {
+                word(tree, d.size());
+                for (const Form &f : d) write(tree, f);
+            }
+            tree.back() = '\n';
+            std::swap(out, tree);
+            std::swap(guards, own);
+            k.count = count_part(std::move(q), depth);
+            std::swap(guards, own);
+            std::swap(out, tree);
+            lemmas += tree;
+            k.lemma = lemma_count++;
+        }
+        out += "c ";
+        word(out, uint64_t(k.lemma));
+        for (int v : p.vars) word(out, uint64_t(v));
+        out += "0\n";
+        return k.count;
+    }
+
+    mpz_class count_part(Problem p, unsigned depth) {
         std::vector<size_t> wide;
         for (size_t i = 0; i < p.rows.size(); ++i)
             if (p.rows[i].size() > 1) wide.push_back(i);
@@ -869,12 +965,22 @@ class Prover {
 
 public:
     unsigned sweeps = 0;
-    size_t widest = 0, unused = 0, nodes = 0;
+    size_t widest = 0, unused = 0, nodes = 0, hits = 0;
+    std::string lemmas;
     uint64_t states = 0;
 
     Prover(unsigned n, Budget &b, std::string &o, std::vector<unsigned> g)
         : budget(b), out(o), parent(n + 1), occurrences(n + 1), guards(std::move(g)),
           max_nodes(guards.empty() ? 2000 : 50000) {}
+
+    mpz_class run(const Problem &p) {
+        mpz_class r = visit(p, 0);
+        if (!hits) return r;
+        second = true;
+        out.clear();
+        nodes = row_visits = sweeps = states = unused = 0;
+        return visit(p, 0);
+    }
 
     mpz_class visit(Problem p, unsigned depth) {
         if (++nodes > max_nodes || depth > max_depth) throw Limit{};
@@ -915,7 +1021,10 @@ std::optional<CountProof> prove(const Formula &formula, Budget &budget, std::str
     CountProof proof;
     proof.text = "count 1\n";
     size_t equations = 0;
-    Prover prover(formula.n, budget, proof.text, std::move(guards));
+    constexpr uint64_t max_work = 2000000000;
+    const uint64_t work = guards.empty() ? max_work : 5 * max_work;
+    std::string tree;
+    Prover prover(formula.n, budget, tree, std::move(guards));
     std::string end;
     try {
         budget.charge(formula.n + 1);
@@ -923,15 +1032,15 @@ std::optional<CountProof> prove(const Formula &formula, Budget &budget, std::str
         p.rows = rewrite(formula, budget, proof.text, equations);
         p.vars.resize(formula.n);
         std::iota(p.vars.begin(), p.vars.end(), 1);
-        constexpr uint64_t max_work = 2000000000;
-        proof.count = budget.limited(max_work, [&](Budget &) { return prover.visit(std::move(p), 0); });
+        proof.count = budget.limited(work, [&](Budget &) { return prover.run(p); });
+        proof.text += prover.lemmas + tree;
     } catch (const Limit &) {
         end = ", too large";
     } catch (const OutOfBudget &) {
         end = ", work limit";
     }
     detail = "equations " + std::to_string(equations) + " unused " + std::to_string(prover.unused) + " " + prover.shape +
-             ", nodes " + std::to_string(prover.nodes) + " sweeps " + std::to_string(prover.sweeps) + " widest " +
+             ", nodes " + std::to_string(prover.nodes) + " hits " + std::to_string(prover.hits) + " sweeps " + std::to_string(prover.sweeps) + " widest " +
              std::to_string(prover.widest) + " states " + std::to_string(prover.states) + end;
     if (!end.empty()) return {};
     return proof;

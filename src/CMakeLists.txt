@@ -133,6 +133,9 @@ add_library(ganak-direct STATIC
     coverage/count.cpp
     circuit/affine.cpp
     circuit/affine_proof.cpp
+    circuit/gate_proof.cpp
+    count_proof/problem.cpp
+    elimination/proof.cpp
     circuit/and_tables.cpp
     circuit/forward.cpp
     circuit/image.cpp

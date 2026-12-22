@@ -391,16 +391,22 @@ Off by default; normal counting must not get slower.
    | hide a projected-out variable | same, "some value" in place of the sum |
    | symmetry | one case, times their number |
 
-   - `[wip]` **9a. Parity** (`affine.cpp`). A constraint is a disjunction of parity forms: a clause has
-     one variable per form, an equation is a single form. Rules: recover an equation from its complete
-     family of clauses, drop a clause that an equation implies, eliminate by an equation, split on a form,
-     independent parts, subtract. First Lean, then Ganak writes the proof, then tests and fuzzing.
-   - `[todo]` **9b. Gates and tables**: `--circuitwork` on circuits, `--elimwork`, `--groupedsweep`.
-   - `[todo]` **9c. Subtraction and case lists**: `--composework`, `--controlwork`, `--conditionwork`.
-   - `[todo]` **9d. Symmetry**: `--finitework`, `--placementcnt`, `--labelwork`, `--relationwork`.
+   - `[done]` **9a. One checker for all rules** (`lean/Certify/Tree.lean`, `spec-count-proof.md`,
+     `certify --count`). `checkCount_sound`: an accepted proof has the CNF's model count. Rules: recover
+     equations, eliminate one or many variables, split, cases closed by a clause proof, subtract, parts,
+     reuse with renaming, tables, sweeps over states, remove or replace definitions, symmetric cases,
+     interchangeable forms.
+   - `[done]` **9b. Parity** (`circuit/affine_proof.cpp`), `ganak --certify` without `--compile`, tests,
+     `scripts/fuzz_count_proof.py`. Of 2023+2024 track 1 (400), 14 proven; Lean accepts 12, 2 take over 100 s.
+   - `[wip]` **9c. Proof writers for the other counters**: general search with tables and reuse
+     (`--elimwork`, fallback), circuits, labels (`--finitework`, `--labelwork`), placements, relations and
+     control.
+   - `[wip]` **9d. Rules that are missing**: selector blocks (inclusion-exclusion over shared rows, 8
+     instances), evaluating a circuit on all inputs (`forward.cpp`), quadratic parity systems.
    - `[todo]` **9e. Projected**: hidden variables.
-   - May not fit, decided when we get there: brute force over many inputs (`forward.cpp`), ordered words,
-     label histograms, matchings.
+   - `[todo]` **9f. Checker speed**: an elimination goes over every constraint and normalizes it; touch only
+     those with the variable. Recursion depth on the stack.
+   - Not covered so far: orbit joins in `--labelwork` that divide by the size of a symmetry group.
 10. `[todo]` **Arjun, as a separate proof.** It certifies input CNF → Arjun's CNF; Ganak's
     proof (with projection, step 8) certifies Arjun's CNF → circuit. The checker chains them.
 11. `[todo]` **Blocked clauses (BCE)**, last: good to have, less important than 9 and 10. The search

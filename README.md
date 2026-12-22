@@ -299,6 +299,15 @@ trust a decompressor: `certify <(zcat in.cnf.gz) c.txt c.proof`.
 | either | `s NOT CERTIFIED` and why | 1 |
 | either | a file cannot be read | 2 |
 
+Where there is no small circuit, a direct counter may still prove its count: the same, without a circuit.
+The checker then certifies only the count. If no counter can do it, `ganak` stops with an error. So far
+for parity equations and few other clauses, unprojected. Format: [spec-count-proof.md](spec-count-proof.md).
+
+```shell
+./ganak --arjun 0 --certify c.proof in.cnf
+lean/.lake/build/bin/certify --count in.cnf c.proof           # s CERTIFIED COUNT, and the count
+```
+
 `--compilestates N` lets `--compile` build small components (at most 62 variables) from a table
 of at most `N` states per variable, also with `--certify`. It can make compiling much faster and
 the circuit much larger; off by default.

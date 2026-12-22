@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of certified counting. Usage: certify.py tools|lean|cpog GANAK BDNNF LEAN_CHECKER CPOG_CHECK"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|count|cpog GANAK BDNNF LEAN_CHECKER CPOG_CHECK"""
 
 import gzip
 import os
@@ -237,6 +237,40 @@ def check_lean(name, n, cls, want, projected=False):
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
+def check_count(name, n, cls, want):
+    """A count without a circuit: ganak's proof convinces the Lean checker, for another CNF it does not."""
+    if os.path.exists("p"):
+        os.remove("p")
+    rc, out, err = run(GANAK, "--arjun", "0", "--certify", "p", "f.cnf")
+    if rc != 0:
+        if os.path.exists("p") or "ERROR: --certify" not in err:
+            die(f"{name}: ganak --certify, exit {rc}:\n{out[-500:]}{err[-500:]}")
+        return {"declined": 1}
+    if count(out) != want:
+        die(f"{name}: ganak --certify counts {count(out)} instead of {want}")
+
+    def proven():
+        rc, out, err = run(LEAN, "--count", "f.cnf", "p")
+        if rc not in (0, 1) or (rc == 0) != ("s CERTIFIED COUNT\n" in out):
+            die(f"{name}: certify --count, exit {rc}:\n{out}{err}")
+        return count(out) if rc == 0 else None
+
+    if (got := proven()) != want:
+        die(f"{name}: the Lean checker proves {got} instead of {want}")
+    rejected = 0
+    for i in range(0, len(cls), 1 + len(cls) // 4):
+        changed = cls[:i] + [[-l for l in cls[i]]] + cls[i + 1:]
+        write_cnf("f.cnf", n, changed)
+        got = proven()
+        rejected += got is None
+        if got is not None and got != count(run(GANAK, "--arjun", "0", "f.cnf")[1]):
+            die(f"{name}: with clause {i + 1} changed the Lean checker proves {got}")
+    write_cnf("f.cnf", n, cls, list(range(1, n)))
+    if n and proven() is not None:
+        die(f"{name}: certify --count accepts a projected CNF")
+    return {"counted": 1, "rejected": rejected}
+
+
 def check_projection(n, cls):
     """With a longer or shorter show line, the same circuit and proof never give a wrong count."""
     with open("f.cnf") as f:
@@ -381,17 +415,17 @@ def check_long_lists():
 
 
 def main():
-    if MODE == "lean" and not os.path.exists(LEAN):
+    if MODE in ("lean", "count") and not os.path.exists(LEAN):
         print("SKIPPED: no Lean checker, build it with: cd lean && lake build")
         sys.exit(SKIP)
     if MODE == "cpog" and not os.path.exists(CPOG):
         print("SKIPPED: no cpog-check, configure with -DCPOG_DIR=<checkout of github.com/rebryant/cpog>")
         sys.exit(SKIP)
-    check = {"tools": check_tools, "lean": check_lean, "cpog": check_cpog}[MODE]
+    check = {"tools": check_tools, "lean": check_lean, "cpog": check_cpog, "count": check_count}[MODE]
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        cases = [(*c, None) for c in CASES] + (PROJECTED if MODE != "cpog" else [])
+        cases = [(*c, None) for c in CASES] + (PROJECTED if MODE in ("tools", "lean") else [])
         for name, n, cls, want, proj in cases:
             write_cnf("f.cnf", n, cls, proj)
             if want is None:
@@ -410,7 +444,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "cpog": ["judged"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["steps", "dropped"], "lean": ["hits", "swept", "wrong projection"], "cpog": ["judged"], "count": ["counted", "rejected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

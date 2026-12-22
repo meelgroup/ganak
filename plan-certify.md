@@ -403,9 +403,11 @@ Off by default; normal counting must not get slower.
        (`circuit/circuit_proof.cpp`); circuits on all inputs (`circuit/forward_proof.cpp`); relations;
        selector blocks (`blocks_proof.cpp`); a general search with tables and reuse, the fallback
        (`count_proof/search.cpp`).
-     - `[wip]` placements (`placement_proof.cpp`).
-     - `[todo]` `--composework`: needs writers that return a lemma or a tree, not a whole proof.
-     - `[todo]` `--controlwork`, `--conditionwork`: the existing rules should do.
+       Placements (`placement_proof.cpp`); 2023_104 and 149: 393 MB, 3 min to write, 5 min to check.
+     - Of 2023+2024 track 1 (400 files) the direct counters count 113 in 8 s; 75 files are certified
+       with 45 s to write and 40 s to check. Checks take under 5 s, except 2 (`parity`, `circuit`).
+     - `[todo]` `--composework` (2 files left): needs writers that return a lemma or a tree, not a whole proof.
+     - `[wip]` `--controlwork`, `--conditionwork` (12 files): the existing rules should do.
    - `[wip]` **9d. Rules that are missing.**
      - `[done]` selector blocks, a circuit on all inputs, pigeonholes, equal forms, propagation in one
        pass, no solution with only some of the constraints.

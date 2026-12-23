@@ -313,6 +313,8 @@ Off by default; normal counting must not get slower.
      the hints in memory. Tried: deleting each clause after its last use costs 12-19% of the
      size where nothing is dropped, and saves nothing before the checker streams the proof.
    - `[todo]` zstd frames: another 1.4-8.6x, but Lean has no zstd. Compress the file for storage.
+   - The checker stays on a single core (decided).
+   - `[wip]` Smaller proofs: `track1_081` has 43 MB, 1.9 MB with zstd.
    - Where the checker's time goes, `track1_092` (1.7M nodes, 4.7M steps, 76 s, 9 GB): the
      circuit implies the clauses 51 s, proof 22 s, structure 5 s, reading the circuit 4 s. The
      proof has all its hints, nothing is searched. Good enough for now (decided): no

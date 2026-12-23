@@ -151,6 +151,10 @@ using RowIds = std::vector<uint32_t>;
 // A literal can own a clause if every other variable is smaller. To choose
 // that literal as a definition we require it to own *all* its occurrences.
 // The other polarity may still occur anywhere. Shown variables never own.
+// If both polarities qualify, either choice is sound, but one side holds the
+// definition and the other its use, typically one binary clause linking an
+// output to a target. Take the side with more literals as the definition.
+// The order of the clauses must not decide: the wrong side hides the link.
 class Definitions {
     std::vector<int8_t> sign;
     RowIds start, indices;
@@ -159,7 +163,8 @@ class Definitions {
     // the highest variable: the definition would otherwise refer to itself.
     std::vector<Lit> select(const Rows &rows, const RowIds &show, circuit::Budget &budget) {
         struct Signs {
-            uint8_t seen = 0, excluded = 0, first = 0;
+            uint8_t seen = 0, excluded = 0;
+            int64_t balance = 0; // literals in rows headed by v minus those headed by !v
         };
         std::vector<Signs> info(sign.size());
         for (auto v : show)
@@ -176,8 +181,6 @@ class Definitions {
             for (auto l : row) {
                 auto &s = info[l.var()];
                 const uint8_t bit = 1u << l.sign();
-                if (!s.seen)
-                    s.first = bit;
                 s.seen |= bit;
                 if (l.var() != top.var())
                     s.excluded |= bit;
@@ -186,13 +189,14 @@ class Definitions {
                 else
                     found = true;
             }
+            info[top.var()].balance += top.sign() ? -int64_t(row.size()) : int64_t(row.size());
             heads.push_back(top);
         }
         for (uint32_t v = 0; v < sign.size(); ++v) {
             const auto s = info[v];
             auto eligible = s.seen & ~s.excluded;
             if (eligible == 3)
-                eligible = s.first;
+                eligible = s.balance >= 0 ? 1 : 2;
             if (eligible)
                 sign[v] = (eligible == 2);
         }

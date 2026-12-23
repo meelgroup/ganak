@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "project_canonical.hpp"
 #include "project_hamming.hpp"
 #include "project_threshold.hpp"
 #include "grouped_sweep.hpp"
@@ -22,10 +23,15 @@ using Result = std::optional<mpz_class>;
 
 enum class Route { Threshold, Hamming, Search };
 
+// The routes share one canonical copy of the clauses, built on first use.
 std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit, Route route,
+                                std::optional<project_enum::CanonicalFormula> &canonical,
                                 const CounterConfiguration &conf) try {
     const auto &show = f.get_sampl_vars();
     if (show.size() > project_enum::max_show || f.get_weights().size() > show.size())
+        return {};
+    // Do not copy a formula that the route would refuse.
+    if (route != Route::Search && !project_enum::eligible_network(f))
         return {};
     std::vector<project_enum::Price> prices;
     for (const auto &[v, w] : f.get_weights()) {
@@ -43,17 +49,25 @@ std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit
     project_enum::threshold::Stats cut;
     std::optional<project_enum::Result> result;
     const char *method = "[project]";
+    // Every route pays for the copy, so its result does not depend on
+    // which other routes are enabled.
+    const uint64_t copying = project_enum::CanonicalFormula::cost(f);
+    if (copying > work.remaining())
+        return {};
+    work.charge(copying);
+    if (!canonical)
+        canonical.emplace(f);
     switch (route) {
     case Route::Threshold:
         method = "[threshold]";
-        result = project_enum::threshold::count(f, prices, work, cut);
+        result = project_enum::threshold::count(*canonical, prices, work, cut);
         break;
     case Route::Hamming:
         method = "[hamming]";
-        result = project_enum::count_hamming(f, prices, work, stats);
+        result = project_enum::count_hamming(*canonical, prices, work, stats);
         break;
     case Route::Search:
-        result = project_enum::Search(f.get_clauses(), show, prices, work).count(f.nVars());
+        result = project_enum::Search(canonical->get_clauses(), show, prices, work).count(f.nVars());
         break;
     }
     if (!result) {
@@ -253,16 +267,17 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
     if (projected && mode <= 1) {
+        std::optional<project_enum::CanonicalFormula> canonical;
         if (options.hamming_work) {
-            if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, conf))
+            if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, canonical, conf))
                 return z;
         }
         if (options.threshold_work) {
-            if (auto z = enumerate(f, mode, options.threshold_work, Route::Threshold, conf))
+            if (auto z = enumerate(f, mode, options.threshold_work, Route::Threshold, canonical, conf))
                 return z;
         }
         if (options.project_work) {
-            if (auto z = enumerate(f, mode, options.project_work, Route::Search, conf))
+            if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
                 return z;
         }
     }

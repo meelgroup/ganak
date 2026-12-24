@@ -601,7 +601,7 @@ class Prover {
             for (size_t i = 0; i < m; ++i) front.push_back({i < t ? s.lits[i] : -s.lits[i]});
             q.rows.insert(q.rows.begin(), front.begin(), front.end());
             count += times * solve(std::move(q), others, rank, out);
-            times = times * (m - t) / (t + 1);
+            times = times * (unsigned long)(m - t) / (unsigned long)(t + 1);
         }
         return count;
     }
@@ -658,7 +658,7 @@ class Prover {
         write(o, covered, pairs, out);
         Problem first = p;
         first.rows.insert(first.rows.begin(), Clause{o.cases[0].lit});
-        mpz_class count = solve(std::move(first), {}, rank, out) * o.cases.size();
+        mpz_class count = solve(std::move(first), {}, rank, out) * (unsigned long)o.cases.size();
         if (covered) return count;
         Problem rest = p;
         Clauses front;

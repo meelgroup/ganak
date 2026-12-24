@@ -234,7 +234,7 @@ void add_ganak_options()
         .flag()
         .help("With --compile, write the circuit without zstd compression, so that the checker in lean/ can read it");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
-    add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, relations");
+    add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
     add_arg("--certify", certify_fname, "With --arjun 0: write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF. Without: of the count, if a direct counter can prove it, otherwise it is an error");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 

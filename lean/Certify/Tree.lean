@@ -11,7 +11,7 @@ import Certify.Symmetry
 import Certify.Weaken
 import Certify.Define
 import Certify.Sweep
-import Certify.Bulk
+import Certify.Join
 import Certify.Blocks
 import Certify.Domains
 import Certify.Color
@@ -84,6 +84,8 @@ inductive Tree where
   | blocks (b : Blocks)
   /-- Tries all values of some variables, many at a time. -/
   | bulk (b : Bulk)
+  /-- The same with decision diagrams. -/
+  | join (j : Join)
   /-- Forms of which exactly one is true, by constraint `i`, and that symmetries take to each other. -/
   | orbit (o : Orbit) (i : Nat) (t : Tree)
   /-- At most one is true; `rest` counts that none is. -/
@@ -138,6 +140,7 @@ def Tree.run (E : Array Lemma) :
   | .color c, _, V, R => c.run V R
   | .blocks b, _, V, R => b.run V R
   | .bulk b, _, V, R => b.run V R
+  | .join j, _, V, R => j.run V R
   | .orbit o i t, _, V, R => o.run i V R (t.run E 0 V)
   | .orbitRest o t rest, _, V, R => o.runRest V R (t.run E 0 V) (rest.run E 0 V)
   | .binom o subs, _, V, R => o.run V R fun k => subs.run E k V
@@ -309,6 +312,7 @@ theorem Tree.run_ok {E : Array Lemma} (hE : EnvOk E) : ∀ {t : Tree} {nth : Nat
   | .color c, _, V, R, k, h, hf, ho, σ => Color.sound c V R k h hf ho σ
   | .blocks b, _, V, R, k, h, hf, ho, σ => Blocks.sound b V R k h hf ho σ
   | .bulk b, _, V, R, k, h, hf, ho, σ => Bulk.sound b V R k h hf ho σ
+  | .join j, _, V, R, k, h, hf, ho, σ => j.sound V R k h hf ho σ
   | .orbit o i t, _, V, R, k, h, hf, ho, σ =>
     Orbit.run_ok h (fun _ _ e o' => Tree.run_ok hE e hf o') hf ho σ
   | .orbitRest o t rest, _, V, R, k, h, hf, ho, σ =>

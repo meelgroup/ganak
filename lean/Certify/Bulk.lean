@@ -211,8 +211,8 @@ namespace Bulk
 
 def limit : Nat := 26
 
-/-- Constraints that no step names are tested at the end. -/
-def run (b : Bulk) (V : List Nat) (R : List Con) : Option Nat :=
+/-- Constraints that no step names are tested at the end. `counter` gets the number of variables, the inputs and the rest. -/
+def runWith (counter : Nat → List Nat → List Op → Option Nat) (b : Bulk) (V : List Nat) (R : List Con) : Option Nat :=
   let size := V.foldl max 0 + 1
   match compile (ofList R) b.steps with
   | none => none
@@ -221,10 +221,12 @@ def run (b : Bulk) (V : List Nat) (R : List Con) : Option Nat :=
     let all := b.inner.map .input ++ ops
     let outs := all.bind Op.outs
     let isVar := mark V (mkArray size false)
-    if b.inner.length ≤ limit ∧ ordered all (mkArray size false) = true ∧ outs.length = V.length ∧
-        outs.all (isVar.getD · false) then
-      some (countAll size b.inner ops)
+    if ordered all (mkArray size false) = true ∧ outs.length = V.length ∧ outs.all (isVar.getD · false) then
+      counter size b.inner ops
     else none
+
+def run : Bulk → List Nat → List Con → Option Nat :=
+  runWith fun size inner ops => if inner.length ≤ limit then some (countAll size inner ops) else none
 
 /-! ### Counting the cases -/
 
@@ -1002,18 +1004,20 @@ theorem steps_ok {R : List Con} {inner : List Nat} {ss : List Step} {ops : List 
         exact b (fun op m => e op (List.mem_append_right _ (List.mem_append_left _ m))) s hs i hu c
           (by rw [ofList_get]; exact hi)
 
-theorem sound (b : Bulk) : Sound b.run := by
+theorem runWith_ok {counter : Nat → List Nat → List Op → Option Nat} (hc : ∀ {size inner ops c},
+    ordered (inner.map .input ++ ops) (mkArray size false) = true → counter size inner ops = some c → ∀ σ,
+      c = count ((inner.map Op.input ++ ops).bind Op.outs) (fun τ => (inner.map Op.input ++ ops).all (·.holds τ)) σ)
+    (b : Bulk) : Sound (b.runWith counter) := by
   intro V R k h hf _ σ
-  unfold run at h
+  unfold runWith at h
   simp only at h
   split at h
   · cases h
   · rename_i ops hops
     split at h
-    · rename_i hc
-      obtain ⟨_, ho, hl, hv⟩ := hc
-      cases h
-      rw [countAll_ok ho σ]
+    · rename_i ha
+      obtain ⟨ho, hl, hv⟩ := ha
+      rw [hc ho h σ]
       have p := perm_of_subset (ordered_ok ho).1.fresh hf (fun v m => by
         cases mark_mem (List.all_eq_true.mp hv v m) with
         | inl h => rw [none_marked] at h; cases h
@@ -1021,6 +1025,11 @@ theorem sound (b : Bulk) : Sound b.run := by
       rw [count_perm p]
       exact congrArg (fun f => count V f σ) (funext fun τ => steps_ok hops τ)
     · cases h
+
+theorem sound (b : Bulk) : Sound b.run := runWith_ok (fun ho h σ => by
+  split at h
+  · cases h; exact countAll_ok ho σ
+  · cases h) b
 
 private def L (v : Nat) : Form := ⟨[v], false⟩
 private def N (v : Nat) : Form := ⟨[v], true⟩

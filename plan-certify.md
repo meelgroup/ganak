@@ -221,7 +221,7 @@ full set was not run again at the end). Next, easiest first:
    (cut off at 60 s; a run with 235 s was stopped before it ended). If too slow, speed up `Color.lean`: the
    profile is flat, over the table, the renaming and the numbers for the states.
 2. `[todo]` `2024_021`, `2024_096`: give each independent part to the proof writer that suits it (9c, `--composework`).
-3. `[todo]` The rule that joins two sweeps at a cut, for about 10 circuit files (9d).
+3. `[done]` The rule that joins two sweeps at a cut, for circuit files (9d).
 4. `[todo]` Hardest, maybe skip: `--coveragework` (`2024_102`, `106`, `111`), quadratic parity systems.
 5. `[todo]` The simplifications below, those that are wanted.
 6. `[todo]` Before merging PR 173: CI on again, see the end of "Unit tests".
@@ -484,7 +484,10 @@ Off by default; normal counting must not get slower.
    - `[wip]` **9d. Rules that are missing.**
      - `[done]` selector blocks, a circuit on all inputs, pigeonholes, equal forms, propagation in one
        pass, no solution with only some of the constraints.
-     - `[todo]` join two sweeps at a cut: 10 of the circuit counter's instances.
+     - `[done]` join two sweeps at a cut (`--prover join`, `lean/Certify/Join.lean`, line `J`): a decision diagram for each
+       group of tests, multiplied where they share no more inputs. The proof has only the order of the inputs, the checker
+       builds the diagrams (`Bdd.lean`). It certifies 12 files of 2023+2024 track 1 that no other circuit prover does
+       in 20 s, each in 1-5 s to write and to check: 2023_068, 121, 141, 142, 146, 150, 188, 2024_017, 022, 024, 025, 026.
      - `[todo]` quadratic parity systems.
      - `[todo]` layers over (used cells, labels left) computed by the checker, for the placement counts
        of 87M and 644M; slot permutations for the label deadlines that still fail.
@@ -514,8 +517,10 @@ Off by default; normal counting must not get slower.
     - `[done]` **10c. Tests and fuzzing**: `ctest -R certify_count`, `scripts/fuzz_count_proof.py --proj PERC`.
     - `[done]` **10d. Measure.** Of 2023+2024 track 3 (400), the direct counter counts 27 in 10 s. With 45 s to write and 45 s
       to check, Lean accepts 10. The slowest check is `2024_147`, 35 s.
-    - `[todo]` 12 of the others: the projection is gone in under 1 s, but no prover counts the circuits that are left, with
-      up to 34k definitions. The direct counter joins one BDD per part at their shared inputs: "join two sweeps", step 9d.
+    - `[done]` 11 circuits (`2024_127`, 130, 137, 139, 145, 146, 157, 160, 162, 164, 166), up to 34k definitions: prover
+      `join`. 0.2-40 s to write, under 5 MB, 0.2-20 s to check, but `2024_139` 67 s, `137` 87 s, `145` 202 s.
+    - `[todo]` `2024_171`: 251 inputs, 15 groups and a bound on how many of all inputs are true, so nothing can be
+      multiplied. Needs a rule that counts each group's own inputs by how many are true.
     - `[done]` 5 parity systems (`2023_161`, 165, 167, 194, 196), with 1 or 2 solutions: prover `solutions` lists up to 16
       solutions, blocks each, and refutes the rest with CryptoMiniSat's XOR steps (`lean/Certify/Solution.lean`,
       `Equation.lean`). 3-24 s to write, 25-170 MB, 1-7 s to check. The projection need not be removed for this.

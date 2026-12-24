@@ -477,6 +477,8 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         {"control", circuit::prove_control, options.limits.control ? options.condition_work : 0},
         {"parity", circuit::prove_affine, options.limits.circuit},
         {"inputs", circuit::prove_forward, options.limits.circuit},
+        {"join", [&](const circuit::Formula &f, circuit::Budget &b, std::string &d) { return circuit::prove_join(f, visible, b, d); },
+         options.limits.circuit},
         {"relations", relations::prove_relations, options.limits.relations},
         {"solutions", solutions(16), 10'000'000'000, true},
     };

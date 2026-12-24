@@ -7,6 +7,8 @@ Start reading at Check.lean (circuit and proof) and CountCheck.lean (count proof
 import Certify.Batch
 import Certify.Blocks
 import Certify.Bulk
+import Certify.Bdd
+import Certify.Join
 import Certify.Cases
 import Certify.Check
 import Certify.Circuit

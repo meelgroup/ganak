@@ -89,7 +89,39 @@ def equations(rng):
     return n, rows
 
 
+def joined(rng):
+    """Circuits that share some of their inputs, each with a constraint; a third also have one that needs all inputs."""
+    shared, rows = list(range(1, rng.randint(1, 5) + 1)), []
+    nv = len(shared)
+
+    def gate(a, b, c):
+        nonlocal nv
+        nv += 1
+        table = rng.randrange(1, 255)
+        rows.extend([nv if table >> i & 1 else -nv, *(-v if i >> j & 1 else v for j, v in enumerate((a, b, c)))] for i in range(8))
+        return nv
+
+    inputs = list(shared)
+    for _ in range(rng.randint(2, 5)):
+        own = list(range(nv + 1, nv + rng.randint(0, 5) + 1))
+        nv += len(own)
+        inputs += own
+        nodes = rng.sample(shared, rng.randint(1, len(shared))) + own
+        for _ in range(rng.randint(1, 6)):
+            if len(nodes) > 2:
+                nodes.append(gate(*rng.sample(nodes, 3)))
+        rows += [[v * rng.choice([1, -1]) for v in rng.sample(nodes, min(len(nodes), 3))] for _ in range(rng.randint(0, 2))]
+        rows.append([nodes[-1]])
+    if rng.random() < 0.33 and len(inputs) > 2:
+        carry = inputs[0]
+        for a, b in zip(inputs[1::2], inputs[2::2]):
+            carry = gate(carry, a, b)
+        rows.append([carry, *inputs[-1:]])
+    return nv, rows
+
+
 FAMILIES = {
+    "joined": scrambled(joined),
     "equations": equations,
     "binary": binary_colorings,
     "colorings": colorings,
@@ -105,7 +137,7 @@ FAMILIES = {
 }
 
 
-PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "solutions"]
+PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "join", "relations", "solutions"]
 
 
 def projection(rng, nv):

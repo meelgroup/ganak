@@ -66,7 +66,7 @@ struct CounterConfiguration {
   int rst_min_tw = 20; // no restarts below this TD width
   int bj_defer = 1; // backjump: keep the target level's finished comps, drop them if it turns out UNSAT
   uint64_t first_restart = 20000U;
-  uint64_t maximum_cache_size_MB = 2500;
+  double maximum_cache_size_MB = 2500;
   int restart_type = 7; // conflicts, luby
   int do_readjust_for_restart = 1;
   int max_num_rst = -1;

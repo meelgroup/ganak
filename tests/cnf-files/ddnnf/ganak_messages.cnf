@@ -7,6 +7,10 @@ c c RUN: not %solver --mode x %s >> %t.log 2>&1
 c c CHECK: ^ERROR: --mode: not an integer: x$
 c c RUN: not %solver --mode 99 %s 2>> %t.log
 c c CHECK: ^ERROR: Unknown mode 99, see --help$
+c c RUN: not %solver --maxcache -1 %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --maxcache must be between 0 and 1e9 MB$
+c c RUN: not %solver --maxcache inf %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --maxcache must be between 0 and 1e9 MB$
 c c RUN: not %solver --uncompressed %s >> %t.log 2>&1
 c c CHECK: ^ERROR: --uncompressed needs --compile$
 c c RUN: not %solver --prover sat %s >> %t.log 2>&1

@@ -347,7 +347,7 @@ void add_ganak_options()
 
     // Cache options
     add_arg("--cache", conf.do_use_cache, "Use (i.e. store and retrieve) cache");
-    add_arg("--maxcache", conf.maximum_cache_size_MB, "Max cache size in MB");
+    add_arg("--maxcache", conf.maximum_cache_size_MB, "Max cache size in MB, can be a fraction");
     add_arg("--cachetime", conf.cache_time_update, "2 = set to mid-point");
     add_arg("--lru", conf.lru_eviction, "Cache eviction: 1 = LRU (evict oldest), 0 = reverse-LRU/default (evict newest)");
 
@@ -515,6 +515,10 @@ void parse_supported_options(int argc, char** argv) {
       exit(EXIT_FAILURE);
     }
     // dropped: 1 (only when the TD did not run; 2 does that and more), 3 (in place of the TD)
+    if (!(conf.maximum_cache_size_MB >= 0 && conf.maximum_cache_size_MB <= 1e9)) {
+      cerr << "ERROR: --maxcache must be between 0 and 1e9 MB" << endl;
+      exit(EXIT_FAILURE);
+    }
     if (conf.do_hyper != 0 && conf.do_hyper != 2 && conf.do_hyper != 4) {
       cerr << "ERROR: --hc must be 0, 2 or 4" << endl;
       exit(EXIT_FAILURE);

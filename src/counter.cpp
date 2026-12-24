@@ -6321,7 +6321,7 @@ void Counter::init_and_preproc() {
   seen.clear();
   seen.resize(2*(nVars()+2), 0);
   shrink_seen.assign(nVars()+2, 0);
-  stats.max_cache_size_bytes = conf.maximum_cache_size_MB*1024*1024;
+  stats.max_cache_size_bytes = (uint64_t)(conf.maximum_cache_size_MB*1024*1024);
   collect_bce_stats();
   bce = nullptr;
   comp_manager = std::make_unique<CompManager>(conf, stats, values, this);

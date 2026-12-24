@@ -337,21 +337,21 @@ theorem gather_true {I : Assign → Prop} {db : Good I} {ids : List Nat} {G : Cn
   gather_ok (db.2 σ s) (fun c hc => absurd hc (List.not_mem_nil c)) h
 
 /-- Is each clause of `F` there, or one with fewer literals? Number 0 is for a tautology. If not, which. -/
-def covers (db : Db) : Nat → Marks → Cnf → List Nat → Option String
+def covers (name : Nat → String) (db : Db) : Nat → Marks → Cnf → List Nat → Option String
   | _, _, [], [] => none
-  | k, _, [], _ => some s!"the input has only {k - 1} clauses, there are more numbers"
-  | k, _, _ :: _, [] => some s!"there are only {k - 1} numbers, the input has more clauses"
+  | k, _, [], _ => some s!"there are only {k - 1} clauses to show, but more numbers"
+  | k, _, _ :: _, [] => some s!"there are only {k - 1} numbers, there is none for {name k}"
   | k, m, c :: F, id :: ids =>
-    if id = 0 then if tautology c then covers db (k + 1) m F ids else some s!"clause {k} of the input is not a tautology"
+    if id = 0 then if tautology c then covers name db (k + 1) m F ids else some s!"{name k} is not a tautology"
     else match db[id]? with
       | some (some d) =>
         match rup (assume m.clear c) [d] with
-        | (true, m) => covers db (k + 1) m F ids
-        | (false, _) => some s!"clause {k} of the input: clause {id} has a literal that is not in it"
-      | _ => some s!"clause {k} of the input: there is no clause {id}"
+        | (true, m) => covers name db (k + 1) m F ids
+        | (false, _) => some s!"{name k}: clause {id} has a literal that is not in it"
+      | _ => some s!"{name k}: there is no clause {id}"
 
-theorem covers_ok {db : Db} {τ : Assign} (h : DbOk τ db) : ∀ {F : Cnf} {ids : List Nat} {k : Nat} {m : Marks},
-    covers db k m F ids = none → F.eval τ = true
+theorem covers_ok {name : Nat → String} {db : Db} {τ : Assign} (h : DbOk τ db) : ∀ {F : Cnf} {ids : List Nat} {k : Nat} {m : Marks},
+    covers name db k m F ids = none → F.eval τ = true
   | [], _, _, _, _ => rfl
   | _ :: _, [], _, _, e => by unfold covers at e; cases e
   | c :: F, id :: ids, k, m, e => by
@@ -382,10 +382,10 @@ def Good.ofOutput (G : Cnf) (ds : List Def) : Good (fun τ => G.eval τ = true �
       obtain ⟨d, hd, hc⟩ := List.mem_bind.mp hc
       exact Def.clauses_ok (h d hd) c hc)⟩
 
-theorem preprocessed {n P F G ds top ids ids' k m}
+theorem preprocessed {name n P F G ds top ids ids' k m}
     {db : Good (fun σ => F.eval σ = true)} {db' : Good (fun τ => G.eval τ = true ∧ ∀ d ∈ ds, d.holds τ)}
     (hF : inRange n F = true) (hG : inRange n G = true) (fwd : gather db.1 ids #[] = some G)
-    (defs : checkOutput n P G ds = .ok top) (bwd : covers db'.1 k m F ids' = none) : Preprocessed n P F G ds where
+    (defs : checkOutput n P G ds = .ok top) (bwd : covers name db'.1 k m F ids' = none) : Preprocessed n P F G ds where
   fwd := fun _ h => gather_true fwd h
   bwd := fun τ g d => covers_ok (db'.2 τ ⟨g, d⟩) bwd
   defs := checkOutput_ok hG defs

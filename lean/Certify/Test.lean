@@ -246,6 +246,47 @@ def backwards : String := "8 1 -3 0 1 4 0\n9 2 -3 0 2 4 0\n10 -1 -2 3 0 3 5 0\n"
 /-- info: "input implies output: line 2: step 6: [1] does not follow from its hints: hint 4, [3 4], is not a unit: [3 4] is left" -/
 #guard_msgs in #eval arjun arjunCnf "arjun 1\n6 1 0 4 0\no 1 6\ni 0\n"
 
+/-! Changes of the projection: 3 is the AND of 1 and 2, 4 and 5 are equal and free -/
+
+def indepCnf : String := "p cnf 5 5\n-1 -2 3 0\n1 -3 0\n2 -3 0\n4 -5 0\n-4 5 0\nc p show 1 2 3 4 0\n"
+def indep (proof : String) : IO String := do
+  let .ok inp := parseCnf indepCnf | return "bad cnf"
+  match ← Arjun.certifiedIO (fun _ _ => pure ()) inp.vars (inProj inp.shown) inp.cnf proof.toUTF8 with
+  | .ok r => return s!"2^{r.free}, {r.main.out.length} clauses, on {((List.range inp.vars).filter fun v => r.after.now (v + 1)).map (· + 1)}"
+  | .error e => return e
+/-- 3 is dropped. The copy of 3 is 9, that of 4 is 10 -/
+def dropAnd (ids : String) : String := s!"arjun 1\nq 3 1 2 4\n11 -3 9 0 2 3 6 0\n12 3 -9 0 7 8 1 0\ne {ids}\n"
+def dropFree (line : String) : String := s!"{line}\ne 2 5 4\n"
+def sameOut : String := "o 5 1 2 3 4 5\ni 5 1 2 3 4 5\n"
+def addAnd : String := "q 3 1 2 3\n11 -3 9 0 2 3 6 0\n12 3 -9 0 7 8 1 0\ne 2 11 12\n"
+
+/-- info: "2^0, 5 clauses, on [1, 2, 4]" -/
+#guard_msgs in #eval indep (dropAnd "2 11 12" ++ sameOut)
+/-- info: "2^1, 5 clauses, on [1, 2]" -/
+#guard_msgs in #eval indep (dropAnd "2 11 12" ++ dropFree "f 4 5 0" ++ sameOut)
+/-- info: "2^1, 5 clauses, on [1, 2, 3]" -/
+#guard_msgs in #eval indep (dropAnd "2 11 12" ++ dropFree "f 4 5 0" ++ sameOut ++ addAnd)
+/-- info: "change of the projection: line 5: there are only 1 numbers, there is none for that variable 3 is determined by the others" -/
+#guard_msgs in #eval indep (dropAnd "1 11" ++ sameOut)
+/-- info: "change of the projection: line 5: that variable 3 is determined by the others: clause 12 has a literal that is not in it" -/
+#guard_msgs in #eval indep (dropAnd "2 12 11" ++ sameOut)
+/-- info: "change of the projection: line 3: there are only 0 numbers, there is none for that variable 3 is determined by the others" -/
+#guard_msgs in #eval indep ("arjun 1\nq 2 1 2\ne 0\n" ++ sameOut)
+/-- info: "change of the projection: line 2: variable 5 is new, but 2 is gone: one line can only add or only drop" -/
+#guard_msgs in #eval indep ("arjun 1\nq 2 1 5\ne 0\n" ++ sameOut)
+/-- info: "change of the projection: line 2: there is no variable 6" -/
+#guard_msgs in #eval indep ("arjun 1\nq 2 1 6\ne 0\n" ++ sameOut)
+/-- info: "free variables: before line 3: variable 4 is in the projection, but not the first on its line" -/
+#guard_msgs in #eval indep ("arjun 1\n" ++ dropFree "f 5 4 0" ++ sameOut)
+/-- info: "free variables: line 3: variable 5 is there twice" -/
+#guard_msgs in #eval indep ("arjun 1\nf 4 5 0\nf 5 0\ne 0\n" ++ sameOut)
+/-- info: "free variables: line 3: flipped clause 1: clause 5 has a literal that is not in it" -/
+#guard_msgs in #eval indep ("arjun 1\nf 4 0\ne 2 5 4\n" ++ sameOut)
+/-- info: "free variables: line 3: flipped clause 1: clause 2 has a literal that is not in it" -/
+#guard_msgs in #eval indep ("arjun 1\nf 1 0\ne 2 2 1\n" ++ sameOut)
+/-- info: "line 4: there is something after the end of the proof" -/
+#guard_msgs in #eval indep ("arjun 1\n" ++ sameOut ++ "o 0\n")
+
 end Certify.Test
 
 /-- info: 'Certify.checkCount_sound' depends on axioms: [propext, Quot.sound] -/
@@ -262,3 +303,7 @@ end Certify.Test
 #guard_msgs in #print axioms Certify.Arjun.compiled
 /-- info: 'Certify.Arjun.compiledIO' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.Arjun.compiledIO
+/-- info: 'Certify.Arjun.Certified.count' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.Certified.count
+/-- info: 'Certify.Arjun.certifiedIO' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.certifiedIO

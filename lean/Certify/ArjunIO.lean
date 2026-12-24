@@ -5,12 +5,14 @@ Reads a proof of `arjun --certify` while checking it with Arjun.lean, shows how 
 The reader need not be trusted: `arjunIO` only gives an output that `Preprocessed` was proved for.
 -/
 import Certify.Arjun
+import Certify.Indep
 import Certify.CountParse
 import Certify.Progress
 
 namespace Certify
 namespace Arjun
 open CountParse
+open Hide (vars)
 
 structure Stats where
   steps : Nat := 0
@@ -108,14 +110,12 @@ where
 
 def fail {α} (part m : String) : Except String α := .error s!"{part}: {m}"
 
-/-- `tell` gets the part of the check and how many bytes of the proof are done. -/
-def arjunIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (b : ByteArray) :
-    IO (Except String { r : Result // Preprocessed n P F r.out r.defs }) := do
+/-- From the clauses of the input to those of the output, both ways, and where the proof goes on. `tell` gets the part of
+the check and how many bytes of the proof are done. -/
+def mainIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (b : ByteArray) (i : Nat) :
+    IO (Except String (Nat × { r : Result // Preprocessed n P F r.out r.defs })) := do
   let fwd := "input implies output"
   let bwd := "output and definitions imply input"
-  let i ← match readHeader b with
-    | .error e => return .error e
-    | .ok i => pure i
   match hF : inRange n F with
   | false => return .error "the CNF has a variable that is out of range"
   | true =>
@@ -152,13 +152,184 @@ def arjunIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F 
     | .ok r => pure r
   let t3 ← IO.monoMsNow
   tell "clauses of the input" j
-  match hc : covers db.1 1 m F ids' with
+  match hc : covers (s!"clause {·} of the input") db.1 1 m F ids' with
   | some e => return fail bwd s!"line {lineOf b i}: {e}"
   | none =>
-  if skipSpace b j < b.size then return .error s!"line {lineOf b (skipSpace b j)}: there is something after the end of the proof"
   let t4 ← IO.monoMsNow
   let r : Result := { out := G, defs := ds, fwd := { s1 with ms := t1 - t0 }, bwd := { s2 with ms := t3 - t2 }, defsMs := t2 - t1, coverMs := t4 - t3 }
-  return .ok ⟨r, preprocessed hF hr hG hd hc⟩
+  return .ok (j, ⟨r, preprocessed hF hr hG hd hc⟩)
+
+def atEnd (b : ByteArray) (i : Nat) : Except String Unit :=
+  if skipSpace b i < b.size then .error s!"line {lineOf b (skipSpace b i)}: there is something after the end of the proof" else .ok ()
+
+/-- A proof without changes of the projection, as needed with a circuit. -/
+def arjunIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (b : ByteArray) :
+    IO (Except String { r : Result // Preprocessed n P F r.out r.defs }) := do
+  match readHeader b with
+  | .error e => return .error e
+  | .ok i =>
+  match ← mainIO tell n P F b i with
+  | .error e => return .error e
+  | .ok (j, r) =>
+  match atEnd b j with
+  | .error e => return .error e
+  | .ok () => return .ok r
+
+/-! ### Changes of the projection -/
+
+/-- What was done to the projection of a CNF, the last one first, and with what factor. -/
+structure Change where
+  what : String
+  stats : Stats
+  coverMs : Nat
+
+structure Changes (n : Nat) (P : Nat → Bool) (F : Cnf) where
+  now : Nat → Bool
+  free : Nat
+  log : List Change
+  ok : projCount n P F = 2 ^ free * projCount n now F
+
+def Changes.none {n P F} : Changes n P F := ⟨P, 0, [], (Nat.one_mul _).symm⟩
+
+theorem again {a b c k l : Nat} (h : a = 2 ^ k * b) (h' : b = 2 ^ l * c) : a = 2 ^ (k + l) * c := by
+  rw [h, h', Nat.pow_add, Nat.mul_assoc]
+
+/-- The LRAT lines of a section, and the numbers of the `e` line after them. -/
+def sectionIO {I : Assign → Prop} (tell : Nat → IO Unit) (b : ByteArray) (size i : Nat) (db : Good I) :
+    IO (Except String (Loop I × List Nat × Nat)) := do
+  match ← deriveIO tell b size i db (Marks.empty size) {} with
+  | .error e => return .error e
+  | .ok r => match readIds b r.i 'e' "what was to be shown" with
+    | .error e => return .error e
+    | .ok (ids, j) => return .ok (r, ids, j)
+
+/-- A `q` line: the new projection. -/
+def changeIO (tell : String → Nat → IO Unit) {n P F} (hF : inRange n F = true) (b : ByteArray) (i : Nat) (c : Changes n P F) :
+    IO (Except String (Nat × Changes n P F)) := do
+  let part := "change of the projection"
+  let at_ := s!"line {lineOf b i}"
+  let (k, i) ← match readNat b i with
+    | .error e => return fail part e
+    | .ok r => pure r
+  let (vs, i) ← match readNats b i k with
+    | .error e => return fail part e
+    | .ok r => pure r
+  if let some v := vs.find? fun v => v = 0 || v > n then return fail part s!"{at_}: there is no variable {v}"
+  let new := inSet (ofVars n vs)
+  let go (small big : Nat → Bool) (s : Sub n small big) :
+      IO (Except String (Nat × Stats × Nat × Nat × PLift (projCount n big F = projCount n small F))) := do
+    let t0 ← IO.monoMsNow
+    let gone := missing n small big
+    let db : Good (fun ρ => (twice n small F).eval ρ = true) := .ofCnf (twice n small F)
+    match ← sectionIO (tell part) b (4 * n + 4) i db with
+    | .error e => return fail part e
+    | .ok (r, ids, j) =>
+    let t1 ← IO.monoMsNow
+    let gones := ofList gone
+    let name := fun k => s!"that variable {gones.getD ((k - 1) / 2) 0} is determined by the others"
+    match hc : covers name r.db.1 1 r.m ((missing n small big).bind (equal n)) ids with
+    | some e => return fail part s!"line {lineOf b r.i}: {e}"
+    | none =>
+    let t2 ← IO.monoMsNow
+    return .ok (gone.length, { r.s with ms := t1 - t0 }, t2 - t1, j, ⟨change_ok hF s hc⟩)
+  match h : outside n new c.now with
+  | none =>
+    match ← go new c.now (outside_none h) with
+    | .error e => return .error e
+    | .ok (k, s, ms, j, ⟨e⟩) =>
+      return .ok (j, ⟨new, c.free, ⟨s!"projection: {k} determined variables dropped, {vs.length} left", s, ms⟩ :: c.log, by rw [← e]; exact c.ok⟩)
+  | some v =>
+    match h' : outside n c.now new with
+    | none =>
+      match ← go c.now new (outside_none h') with
+      | .error e => return .error e
+      | .ok (k, s, ms, j, ⟨e⟩) =>
+        return .ok (j, ⟨new, c.free, ⟨s!"projection: {k} determined variables added, {vs.length} now", s, ms⟩ :: c.log, by rw [e]; exact c.ok⟩)
+    | some w => return fail part s!"{at_}: variable {v} is new, but {w} is gone: one line can only add or only drop"
+
+/-- The classes of the `f` lines: of each variable, and the first variable of each. -/
+partial def readClasses (n : Nat) (b : ByteArray) (i : Nat) (cls : Array Nat) (reps : Array Nat) : Parse (Array Nat × Array Nat × Nat) := do
+  let i := skipSpace b i
+  if !(i < b.size && b.get! i = 'f'.toUInt8) then return (cls, reps, i)
+  let (vs, j) ← readList b (i + 1)
+  let x :: _ := vs | .error s!"line {lineOf b i}: a variable expected"
+  let mut cls := cls
+  for v in vs do
+    if v > n then .error s!"line {lineOf b i}: there is no variable {v}"
+    if cls.getD v 0 ≠ 0 then .error s!"line {lineOf b i}: variable {v} is there twice"
+    cls := cls.setD v reps.size
+  readClasses n b j cls (reps.push x)
+
+/-- The `f` lines: variables that are free. -/
+def freeIO (tell : String → Nat → IO Unit) {n P F} (b : ByteArray) (i : Nat) (c : Changes n P F) :
+    IO (Except String (Nat × Changes n P F)) := do
+  let part := "free variables"
+  let t0 ← IO.monoMsNow
+  let (a, reps, i) ← match readClasses n b i (mkArray (n + 1) 0) #[0] with
+    | .error e => return fail part e
+    | .ok r => pure r
+  match hw : wrongClass n c.now (classOf n a) (firstOf reps) with
+  | some v => return fail part s!"before line {lineOf b i}: variable {v} is in the projection, but not the first on its line"
+  | none =>
+  match ← sectionIO (tell part) b (2 * n + 2) i (Good.ofCnf F) with
+  | .error e => return fail part e
+  | .ok (r, ids, j) =>
+  let t1 ← IO.monoMsNow
+  match hc : covers (s!"flipped clause {·}") r.db.1 1 r.m (flipped (classOf n a) F) ids with
+  | some e => return fail part s!"line {lineOf b r.i}: {e}"
+  | none =>
+  let t2 ← IO.monoMsNow
+  let k := ((vars n).filter fun v => c.now v && classOf n a v != 0).length
+  return .ok (j, ⟨notFree c.now (classOf n a), c.free + k,
+    ⟨s!"projection: {k} free variables dropped", { r.s with ms := t1 - t0 }, t2 - t1⟩ :: c.log, again c.ok (free_ok hw hc)⟩)
+
+partial def changesIO (tell : String → Nat → IO Unit) {n P F} (hF : inRange n F = true) (b : ByteArray) (i : Nat) (c : Changes n P F) :
+    IO (Except String (Nat × Changes n P F)) := do
+  let i := skipSpace b i
+  let next := if i < b.size then b.get! i else 0
+  let r ← if next = 'q'.toUInt8 then changeIO tell hF b (i + 1) c
+    else if next = 'f'.toUInt8 then freeIO tell b i c
+    else return .ok (i, c)
+  match r with
+  | .error e => return .error e
+  | .ok (j, c) => changesIO tell hF b j c
+
+/-- A whole proof: `count` is what it shows, `main` that the definitions are right for the projection that Puura had. -/
+structure Certified (n : Nat) (P : Nat → Bool) (F : Cnf) where
+  before : Changes n P F
+  main : Result
+  after : Changes n before.now main.out
+  pre : Preprocessed n before.now F main.out main.defs
+
+def Certified.free {n P F} (c : Certified n P F) : Nat := c.before.free + c.after.free
+
+theorem Certified.count {n P F} (c : Certified n P F) :
+    projCount n P F = 2 ^ c.free * projCount n c.after.now c.main.out :=
+  again c.before.ok (by rw [c.pre.projCount_eq]; exact c.after.ok)
+
+def certifiedIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (b : ByteArray) :
+    IO (Except String (Certified n P F)) := do
+  match readHeader b with
+  | .error e => return .error e
+  | .ok i =>
+  match hF : inRange n F with
+  | false => return .error "the CNF has a variable that is out of range"
+  | true =>
+  match ← changesIO tell hF b i .none with
+  | .error e => return .error e
+  | .ok (i, before) =>
+  match ← mainIO tell n before.now F b i with
+  | .error e => return .error e
+  | .ok (i, ⟨main, pre⟩) =>
+  match hG : inRange n main.out with
+  | false => return .error "the output has a variable that is not in the input"
+  | true =>
+  match ← changesIO tell hG b i .none with
+  | .error e => return .error e
+  | .ok (i, after) =>
+  match atEnd b i with
+  | .error e => return .error e
+  | .ok () => return .ok { before, main, after, pre }
 
 end Arjun
 end Certify

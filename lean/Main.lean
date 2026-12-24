@@ -2,7 +2,7 @@
 
 /-
 The program `certify`: reads the files, runs the checker and prints the result, the progress and the errors.
-The theorems are about the functions that it calls, `Arjun.compiledIO`, `Arjun.compiledUnsatIO`, `Arjun.arjunIO`,
+The theorems are about the functions that it calls, `Arjun.compiledIO`, `Arjun.compiledUnsatIO`, `Arjun.arjunIO`, `Arjun.certifiedIO`,
 `checkReverseIO` and `countIO`.
 -/
 import Certify
@@ -148,13 +148,22 @@ def say (m : String) : IO Unit := do
   (← IO.getStdout).flush
 
 /-- Prints what `state` has at 2, 4, .. 64 s, then every minute. -/
-partial def ticker (start : Nat) (state : IO.Ref String) (next : Nat) : IO Unit := do
-  IO.sleep 100
+partial def ticker (start : Nat) (state : IO.Ref String) (stop : IO.Ref Bool) (next : Nat) : IO Unit := do
+  IO.sleep 10
+  if ← stop.get then return
   let ms := (← IO.monoMsNow) - start
-  if ms < 1000 * next then ticker start state next
+  if ms < 1000 * next then ticker start state stop next
   else
     say s!"{← state.get} T: {secs ms}"
-    ticker start state (if next < 64 then 2 * next else next + 60)
+    ticker start state stop (if next < 64 then 2 * next else next + 60)
+
+/-- Runs `x` with a ticker, which has to be over before `main` is: it may not run while Lean shuts down. -/
+def withTicker (start : Nat) (state : IO.Ref String) (x : IO UInt32) : IO UInt32 := do
+  let stop ← IO.mkRef false
+  let t ← IO.asTask (prio := .dedicated) (ticker start state stop 2)
+  try x finally
+    stop.set true
+    let _ ← IO.wait t
 
 def timed {α} (x : IO α) : IO (α × Nat) := do
   let t ← IO.monoMsNow
@@ -194,14 +203,21 @@ def reportArjun (inp : Input) (r : Arjun.Result) : IO Unit := do
 def runArjun (cnf proof : String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
-  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
+  withTicker start state do
   let inp ← readCnf cnf
   let b ← readBytes proof "a proof of arjun"
   let readMs := (← IO.monoMsNow) - start
   let tell := fun part k => state.set (progress s!"{part}, bytes" k b.size)
-  match ← timed (Arjun.arjunIO tell inp.vars (inProj inp.shown) inp.cnf b) with
-  | (.ok ⟨r, _⟩, ms) =>
-    reportArjun inp r
+  let changes {n P F} (c : Arjun.Changes n P F) : IO Unit := do
+    for x in c.log.reverse do
+      arjunStats x.what x.stats
+      say s!"  what was to be shown: T: {secs x.coverMs}"
+  match ← timed (Arjun.certifiedIO tell inp.vars (inProj inp.shown) inp.cnf b) with
+  | (.ok r, ms) =>
+    changes r.before
+    reportArjun inp r.main
+    changes r.after
+    say s!"count of the input = 2^{r.free} * count of the output on {((List.range inp.vars).filter fun v => r.after.now (v + 1)).length} variables"
     say s!"time: reading {secs readMs}, checking {secs ms}"
     IO.println "s CERTIFIED PREPROCESSING"
     return 0
@@ -210,7 +226,7 @@ def runArjun (cnf proof : String) : IO UInt32 := do
 def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
-  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
+  withTicker start state do
   let inp ← readCnf cnf
   let n := inp.vars
   let P := inProj inp.shown
@@ -273,7 +289,7 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
 def runCount (cnf proof : String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
-  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
+  withTicker start state do
   let inp ← readCnf cnf
   let P := inProj inp.shown
   let p ← text proof (← readBytes proof "a proof for --count") parseCountProof

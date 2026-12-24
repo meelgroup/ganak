@@ -141,15 +141,15 @@ theorem impliesAll_ok {P n F ns infos root} (hi : checkNodes P ns #[] = some inf
       · cases h
     · exact tautology_ok ht σ
 
-/-- `tell` gets the number of clauses that are left. -/
-def impliesAllIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Stored) (root : Nat) :
+def impliesAllIO (tell : String → Nat → Nat → IO Unit) (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Stored) (root : Nat) :
     IO { r : Bool // r = impliesAll n F ns infos root } := do
   let Fa : Array Clause := ofList F
   let xs := (List.range F.length).filter fun x => !(match Fa[x]? with | some c => tautology c | none => false)
   let k := ns.length
   let w : Work := ⟨.empty F.length, .empty (2 * n + 2), .empty k, mkArray (n + 1) 0⟩
   let nodes := ofList ns
-  let ⟨r, e⟩ ← batchesIO tell (fun xs => if h : root < (mkArray k ([] : List Nat)).size
+  let total := xs.length
+  let ⟨r, e⟩ ← batchesIO (fun left => tell "circuit against the CNF, clauses" (total - left) total) (fun xs => if h : root < (mkArray k ([] : List Nat)).size
     then descend Fa infos nodes k ((mkArray k []).set ⟨root, h⟩ xs) w else false) (batchSize xs.length k) xs.length xs
   return ⟨r || F.all (implies ns root), by rw [e]; rfl⟩
 
@@ -164,11 +164,13 @@ def checkReverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root :
       if v.filter P = ((List.range n).map (· + 1)).filter P ∧ v.all (fun x => 0 < x && x ≤ n) = true ∧
         impliesAll n F ns infos root = true then some c else none
 
-def checkReverseIO (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) :
+/-- `tell`: see `checkNodesIO`. -/
+def checkReverseIO (tell : String → Nat → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) :
     IO { r : Option Nat // r = checkReverse n P F ns root } := do
-  match h : checkNodes P ns #[] with
-  | none => return ⟨none, by unfold checkReverse; rw [h]⟩
-  | some infos =>
+  let ⟨infos, h⟩ ← checkNodesIO tell ns.length P (ns.length / 4096 + 1) ns #[]
+  match infos, h.symm with
+  | none, h => return ⟨none, by unfold checkReverse; rw [h]⟩
+  | some infos, h =>
     match hr : infos[root]?.map Stored.info with
     | none => return ⟨none, by unfold checkReverse; rw [h]; dsimp only; rw [hr]⟩
     | some (v, c) =>

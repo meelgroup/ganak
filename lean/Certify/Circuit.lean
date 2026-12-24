@@ -133,6 +133,13 @@ def gather (P : Nat → Bool) (infos : Array Stored) : Arc → List (List Nat) �
     | some (v, d) => gather P infos a (v :: vs) (d * c)
     | none => none
 
+/-- Joins the single variables that follow each other, `gather` has them in descending order. Without this,
+most of the time would go into merging lists of one variable. -/
+def runs : List Nat → List (List Nat) → List (List Nat)
+  | r, [] => [r]
+  | r, [x] :: vs => if r.head?.all (x < ·) then runs (x :: r) vs else r :: runs [x] vs
+  | r, v :: vs => r :: runs v vs
+
 def pairs : List (List Nat) → List (List Nat)
   | v :: w :: vs => merge v w :: pairs vs
   | vs => vs
@@ -148,7 +155,7 @@ def checkArc (P : Nat → Bool) (infos : Array Stored) (a : Arc) : Option Info :
   | none => none
   | some (vs, c) =>
     -- 64 rounds: more lists than fit in memory
-    let v := mergeAll 64 vs
+    let v := mergeAll 64 (runs [] vs)
     if ascending v then some (v, c) else none
 
 /-- Two arcs that cannot both be true: a projection literal of one is negated in the other. -/
@@ -368,6 +375,30 @@ theorem Distinct.right {v w : List Nat} (h : Distinct (v ++ w)) : Distinct w := 
   | nil => exact h
   | cons x v ih => cases h with | cons _ hl => exact ih hl
 
+theorem runs_perm (r : List Nat) (vs : List (List Nat)) : Perm (r ++ vs.join) (runs r vs).join := by
+  induction r, vs using runs.induct with
+  | case1 r => unfold runs; exact Perm.refl _
+  | case2 r x vs h ih =>
+    unfold runs; rw [if_pos h]
+    refine .trans ?_ ih
+    show Perm (r ++ x :: vs.join) (x :: (r ++ vs.join))
+    clear ih h
+    induction r with
+    | nil => exact Perm.refl _
+    | cons y r ih => exact .trans (.cons y ih) (.swap x y _)
+  | case3 r x vs h ih =>
+    unfold runs; rw [if_neg h]
+    exact Perm.append_left r ih
+  | case4 r v vs h ih =>
+    have e : runs r (v :: vs) = r :: runs v vs := by
+      cases v with
+      | nil => rfl
+      | cons x l => cases l with
+        | nil => exact absurd rfl (h x)
+        | cons _ _ => rfl
+    rw [e]
+    exact Perm.append_left r ih
+
 theorem gather_distinct {P infos} : ∀ {a : Arc} {vs ws : List (List Nat)} {c d : Nat},
     gather P infos a vs c = some (ws, d) → Distinct ws.join → Distinct vs.join
   | [], _, _, _, _, e, h => by cases e; exact h
@@ -414,7 +445,7 @@ theorem checkArc_ok {P S T infos} (h : InfosOk P S T infos) {a : Arc} {p : Info}
     split at e
     · rename_i hasc
       cases e
-      have hp := mergeAll_perm 64 vs
+      have hp := (runs_perm [] vs).trans (mergeAll_perm 64 _)
       have := gather_ok h Projects.true_ hg ((ascending_distinct hasc).perm hp)
       simp only [Bool.true_and] at this
       exact this.perm hp
@@ -510,5 +541,30 @@ theorem checkNodes_ok {P} : ∀ {ns : List Node} {S T : Sem} {infos r : Array St
           simp only [Sem.set, if_neg hi]
           exact h i q hq
     · cases e
+
+theorem checkNodes_append (P : Nat → Bool) (ms : List Node) : ∀ (ns : List Node) (infos : Array Stored),
+    checkNodes P (ns ++ ms) infos = (checkNodes P ns infos).bind (checkNodes P ms)
+  | [], _ => rfl
+  | n :: ns, infos => by
+    rw [List.cons_append]
+    unfold checkNodes
+    cases checkNode P infos n with
+    | none => rfl
+    | some p => exact checkNodes_append P ms ns _
+
+/-- `tell`: what is being done, how many are done, how many there are. `k`: at most that many pieces, then the rest. -/
+def checkNodesIO (tell : String → Nat → Nat → IO Unit) (total : Nat) (P : Nat → Bool) :
+    (k : Nat) → (ns : List Node) → (infos : Array Stored) → IO { r : Option (Array Stored) // r = checkNodes P ns infos }
+  | 0, ns, infos => return ⟨checkNodes P ns infos, rfl⟩
+  | k + 1, ns, infos => do
+    tell "structure of the circuit, nodes" infos.size total
+    match h : checkNodes P (ns.take 4096) infos with
+    | none => return ⟨none, by rw [← List.take_append_drop 4096 ns, checkNodes_append, h]; rfl⟩
+    | some infos' =>
+      let ⟨r, e⟩ ← checkNodesIO tell total P k (ns.drop 4096) infos'
+      return ⟨r, by
+        have := checkNodes_append P (ns.drop 4096) (ns.take 4096) infos
+        rw [List.take_append_drop, h] at this
+        rw [e]; exact this.symm⟩
 
 end Certify

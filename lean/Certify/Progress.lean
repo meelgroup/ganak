@@ -173,8 +173,8 @@ def countIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (p : CountProof) : IO {
     IO.lazyPure fun _ => ⟨E.bind fun E => p.tree.run E 0 (upTo n) R, by
       rw [checkCount, h, e]; show _ = runProof _ _ _ _; unfold runProof; cases addLemmas p.lemmas #[] <;> rfl⟩
 
-/-- The number of models of the CNF, projected to `P`, or what is wrong. `tell`: see `impliesAllIO`. -/
-def checkIO {At : Type} (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source At) :
+/-- The number of models of the CNF, projected to `P`, or what is wrong. `tell`: see `checkNodesIO`. -/
+def checkIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source At) :
     IO { r : Except String Nat // ∀ c, r = .ok c → projCount n P F = c } := do
   let ⟨reverse, h⟩ ← checkReverseIO tell n P F nodes.data root
   match reverse, h with

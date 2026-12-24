@@ -180,9 +180,7 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
     | none => pure none
     | some p => some <$> readProof p state.set
   let readMs := (← IO.monoMsNow) - start
-  state.set "circuit against the CNF"
-  let clauses := F.length
-  let tell := fun left => state.set (progress "circuit against the CNF, clauses" (clauses - left) clauses)
+  let tell := fun what k total => state.set (progress what k total)
   let report := fun (ms : Nat) => do
     say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
     if let some (p, _) := proof then stepStats p ms

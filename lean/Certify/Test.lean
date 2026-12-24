@@ -130,6 +130,7 @@ def packs (l : List Nat) : Bool := (pack l).each (fun a x => x :: a) [] = l && f
 #guard (pack [3, 3, 2]).list = [3, 3, 2] -- not ascending, kept as it is
 
 /-! ### nothing projected out, batches -/
+#guard runs [] [[5], [3], [1], [4, 6], [2], [7]] = [[1, 3, 5], [2, 4, 6], [7]]
 #guard dropNodes all two.data = two.data && dropNodes (only [1]) nodes.data = nodes.data.map (dropNode (only [1]))
 #guard batches (fun b => b.length ≤ 2 && !b.contains 9) 2 5 [1, 2, 3, 4, 5]
 #guard !batches (fun b => !b.contains 9) 2 5 [1, 2, 3, 4, 9]

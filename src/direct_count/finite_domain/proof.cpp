@@ -249,6 +249,16 @@ class Prover {
         return moved;
     }
 
+    // Equal CNFs do not imply it: without such a symmetry, the names say nothing about the literals singled out.
+    static bool takes(const IDs &from, const IDs &to, const IDs &lits, const IDs &images) {
+        for (size_t i = 0; i < lits.size(); ++i) {
+            const auto at = std::find_if(from.begin(), from.end(), [&](int l) { return var_of(l) == var_of(lits[i]); });
+            const int image = to[size_t(at - from.begin())];
+            if ((*at == lits[i] ? image : -image) != images[i]) return false;
+        }
+        return true;
+    }
+
     static void write_sym(const std::vector<std::pair<int, int>> &sym, std::string &out) {
         word(out, sym.size());
         for (const auto &[v, l] : sym) {
@@ -350,7 +360,7 @@ class Prover {
             for (size_t i = 0; i + 1 < all.size(); ++i) {
                 IDs order = all, to;
                 std::swap(order[i], order[i + 1]);
-                if (named(order, to) == form)
+                if (named(order, to) == form && takes(from, to, all, order))
                     now.syms.push_back(moves(from, to));
                 else {
                     if (now.lits.size() > std::max<size_t>(1, best.lits.size())) best = now;

@@ -55,6 +55,7 @@ THE SOFTWARE.
 #include "file_read_helper.h"
 #include "root_count.hpp"
 #include "weight_scale.hpp"
+#include "mgauss.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
 
@@ -964,6 +965,28 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
     mpfr_clear(e);
 }
 
+static bool complex_weights_are_integers(const ArjunNS::SimplifiedCNF& f) {
+  for (const auto& entry : f.get_weights())
+    for (const CMSat::Field* w : {entry.second.pos.get(), entry.second.neg.get()}) {
+      const auto* c = dynamic_cast<const ArjunNS::FComplex*>(w);
+      if (!c || c->real.get_den() != 1 || c->imag.get_den() != 1) return false;
+    }
+  return true;
+}
+
+// setup_ganak() for a counter over FGauss: converts the FComplex weights
+struct GaussWeights {
+  Ganak& counter;
+  void new_vars(const uint32_t n) { counter.new_vars(n); }
+  void set_indep_support(const std::set<uint32_t>& s) { counter.set_indep_support(s); }
+  void set_optional_indep_support(const std::set<uint32_t>& s) { counter.set_optional_indep_support(s); }
+  void set_lit_weight(const GanakInt::Lit l, const FF& w) {
+    counter.set_lit_weight(l, std::make_unique<FGauss>(static_cast<const ArjunNS::FComplex&>(*w)));
+  }
+  auto add_irred_cl(const std::vector<GanakInt::Lit>& cl) { return counter.add_irred_cl(cl); }
+  auto add_red_cl(const std::vector<GanakInt::Lit>& cl) { return counter.add_red_cl(cl); }
+};
+
 // A zero total may be due to cancellation or a zero price. For the
 // general solver, retain a bounded copy before preprocessing changes the
 // support. This check affects only the SAT status, never the count.
@@ -1236,14 +1259,9 @@ int main(int argc, char *argv[]) try {
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
   }
 
-  // Compilation and debug exports require every original variable identity
-  // and the original weights.
-  FF unscale;
+  // Compilation and debug exports require every original variable identity.
   if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
-    if ((mode == 1 || mode == 2) && do_weight_scale) unscale = scale_weights_to_integers(cnf);
-    if (unscale) verb_print(1, "[weight-scale] weights scaled to coprime integers");
     if (auto result = root::count(cnf, mode, direct, conf)) {
-      if (unscale) *result->total *= *unscale;
       print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
                   cnf.get_projected(), start_time);
       mpfr_free_cache();
@@ -1301,12 +1319,29 @@ int main(int argc, char *argv[]) try {
       if (compile_check_thorough) run_compile_check_thorough(compile_orig_cls, fp, pdef);
     }
   }
-  Ganak counter(conf, fg);
-  setup_ganak(cnf, counter);
+  // Only the counter gets scaled weights: in Arjun, a variable set to a
+  // literal of weight 1 would multiply a long factor into the multiplier.
+  // A compiled circuit and the debug export keep the weights of the input.
+  FF unscale;
+  const bool scale = (mode == 1 || mode == 2) && do_weight_scale
+    && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+  if (scale) unscale = scale_weights_to_integers(cnf);
+  if (unscale) verb_print(1, "[weight-scale] weights scaled to coprime integers");
+  // Integer complex weights are counted over FGauss, the CNF stays over FComplex
+  const bool gauss = mode == 2 && scale && complex_weights_are_integers(cnf);
+  std::unique_ptr<CMSat::FieldGen> count_fg = gauss ? std::make_unique<FGenGauss>() : fg->dup();
+  Ganak counter(conf, count_fg);
+  if (gauss) {
+    GaussWeights to_gauss{counter};
+    setup_ganak(cnf, to_gauss);
+  } else setup_ganak(cnf, counter);
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
-  if (!total->is_zero() || !conf.compile_fname.empty())
-    *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (!total->is_zero() || !conf.compile_fname.empty()) {
+    FF cnt = counter.count(bits_jobs, num_threads, debug_threads);
+    if (gauss) cnt = std::make_unique<ArjunNS::FComplex>(static_cast<const FGauss&>(*cnt).to_complex());
+    *total *= *cnt;
+  }
   if (unscale) *total *= *unscale;
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
               cnf.get_projected(), start_time, &counter);

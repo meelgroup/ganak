@@ -27,6 +27,11 @@ def Packed.list : Packed → List Nat
   | bytes b => unpackFrom b b.size 0 1 0 []
   | plain l => l
 
+/-- About how long the list is. -/
+def Packed.size : Packed → Nat
+  | bytes b => b.size
+  | plain l => l.length
+
 /-- The same as a fold over `Packed.list`, in the other order and without making the list. -/
 @[specialize] def eachFrom {α} (f : α → Nat → α) (b : ByteArray) : (fuel i unit x : Nat) → Option Nat → α → α
   | 0, _, _, _, _, a => a

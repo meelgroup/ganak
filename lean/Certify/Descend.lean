@@ -148,25 +148,35 @@ structure Work where
   clauses : Marks
   lits : Marks
   kids : Marks
-  /-- For a variable, 1 + the last seen child that has it. Only a hint. -/
+  /-- For a variable, 1 + the last seen child that has it, except for `largest`. Only a hint. -/
   owner : Array Nat
 
 def setOwner (j : Nat) (vs : Packed) (o : Array Nat) : Array Nat :=
   vs.each (fun o v => if h : v < o.size then o.set ⟨v, h⟩ (j + 1) else o) o
 
-def markArc (infos : Array Stored) : Arc → Work → Work
-  | [], w => w
-  | .lit l :: a, ⟨c, l', k, o⟩ => markArc infos a ⟨c, l'.set l.code, k, o⟩
-  | .free _ :: a, w => markArc infos a w
-  | .node j :: a, ⟨c, l', k, o⟩ =>
-    markArc infos a ⟨c, l', k.set j, match infos[j]? with | some p => setOwner j p.vars o | none => o⟩
+/-- The child with the most variables. Only a hint: what no other child has must be there, so nobody
+has to go through its variables. -/
+def largest (infos : Array Stored) : Arc → (best : Option Nat) → (size : Nat) → Option Nat
+  | [], best, _ => best
+  | .node j :: a, best, size =>
+    let s := match infos[j]? with | some p => p.vars.size | none => 0
+    if best.isNone || s > size then largest infos a (some j) s else largest infos a best size
+  | _ :: a, best, size => largest infos a best size
 
-def pick (w : Work) : Clause → Option Nat
-  | [] => none
+def markArc (infos : Array Stored) (main : Option Nat) : Arc → Work → Work
+  | [], w => w
+  | .lit l :: a, ⟨c, l', k, o⟩ => markArc infos main a ⟨c, l'.set l.code, k, o⟩
+  | .free _ :: a, w => markArc infos main a w
+  | .node j :: a, ⟨c, l', k, o⟩ =>
+    markArc infos main a ⟨c, l', k.set j,
+      if main == some j then o else match infos[j]? with | some p => setOwner j p.vars o | none => o⟩
+
+def pick (w : Work) (main : Option Nat) : Clause → Option Nat
+  | [] => main
   | l :: c =>
     match w.owner[l.var]? with
-    | some (j + 1) => if w.kids.has j then some j else pick w c
-    | _ => pick w c
+    | some (j + 1) => if w.kids.has j then some j else pick w main c
+    | _ => pick w main c
 
 /-- `c.any fun l => m.has l.code`, faster. -/
 def anyIn (m : Marks) : Clause → Bool
@@ -183,26 +193,27 @@ theorem anyIn_ok {m : Marks} : ∀ {c : Clause}, anyIn m c = true → ∃ l ∈ 
       obtain ⟨k, hk, e⟩ := anyIn_ok h
       exact ⟨k, List.mem_cons_of_mem _ hk, e⟩
 
-def route (F : Array Clause) (i : Nat) (w : Work) : List Nat → Todo → Option Todo
+def route (F : Array Clause) (i : Nat) (w : Work) (main : Option Nat) : List Nat → Todo → Option Todo
   | [], t => some t
   | x :: xs, t =>
     match F[x]? with
     | none => none
     | some c =>
-      if anyIn w.lits c then route F i w xs t
-      else match pick w c with
+      if anyIn w.lits c then route F i w main xs t
+      else match pick w main c with
         | none => none
         | some j =>
           if h : j < t.size then
-            if w.kids.has j && decide (j < i) then route F i w xs (t.set ⟨j, h⟩ (x :: t[j])) else none
+            if w.kids.has j && decide (j < i) then route F i w main xs (t.set ⟨j, h⟩ (x :: t[j])) else none
           else none
 
 def routeArcs (F : Array Clause) (infos : Array Stored) (i : Nat) (xs : List Nat) :
     Node → Work → Todo → Option (Todo × Work)
   | [], w, t => some (t, w)
   | a :: n, ⟨c, l, k, o⟩, t =>
-    let w := markArc infos a ⟨c, l.clear, k.clear, o⟩
-    match route F i w xs t with
+    let main := largest infos a none 0
+    let w := markArc infos main a ⟨c, l.clear, k.clear, o⟩
+    match route F i w main xs t with
     | none => none
     | some t => routeArcs F infos i xs n w t
 
@@ -262,8 +273,8 @@ theorem InTodo.set {t : Todo} {i j x : Nat} {l : List Nat} (hi : i < t.size) (h 
 def WorkOk (a : Arc) (w : Work) : Prop :=
   (∀ l : Lit, w.lits.has l.code = true → .lit l ∈ a) ∧ ∀ j, w.kids.has j = true → .node j ∈ a
 
-theorem markArc_ok {infos} {b : Arc} : ∀ {a : Arc} {w : Work}, WorkOk b w → (∀ x ∈ a, x ∈ b) →
-    WorkOk b (markArc infos a w)
+theorem markArc_ok {infos main} {b : Arc} : ∀ {a : Arc} {w : Work}, WorkOk b w → (∀ x ∈ a, x ∈ b) →
+    WorkOk b (markArc infos main a w)
   | [], _, h, _ => h
   | .lit l :: a, ⟨_, _, _, _⟩, h, hs => by
     unfold markArc
@@ -294,8 +305,8 @@ theorem Handled.mono {F i t t' a x} (h : Handled F i t a x) (g : Grows t t') : H
   | inl h => exact .inl h
   | inr h => obtain ⟨j, hj, hn, ht⟩ := h; exact .inr ⟨j, hj, hn, g j x ht⟩
 
-theorem route_ok {F i a} {w : Work} (hw : WorkOk a w) : ∀ {xs : List Nat} {t t' : Todo},
-    route F i w xs t = some t' → Grows t t' ∧ ∀ x ∈ xs, Handled F i t' a x
+theorem route_ok {F i a main} {w : Work} (hw : WorkOk a w) : ∀ {xs : List Nat} {t t' : Todo},
+    route F i w main xs t = some t' → Grows t t' ∧ ∀ x ∈ xs, Handled F i t' a x
   | [], _, _, e => by cases e; exact ⟨fun _ _ h => h, fun _ h => by cases h⟩
   | x :: xs, t, t', e => by
     unfold route at e
@@ -347,7 +358,7 @@ theorem routeArcs_ok {F infos i xs} : ∀ {n : Node} {w w' : Work} {t t' : Todo}
     split at e
     · cases e
     · rename_i t1 h1
-      have hw : WorkOk a (markArc infos a ⟨c, l.clear, k.clear, o⟩) :=
+      have hw : WorkOk a (markArc infos (largest infos a none 0) a ⟨c, l.clear, k.clear, o⟩) :=
         markArc_ok ⟨fun m hm => absurd hm (by rw [Marks.has_clear]; exact Bool.false_ne_true),
           fun m hm => absurd hm (by rw [Marks.has_clear]; exact Bool.false_ne_true)⟩ fun _ h => h
       obtain ⟨g1, r1⟩ := route_ok hw h1

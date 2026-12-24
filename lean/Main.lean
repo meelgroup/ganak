@@ -87,7 +87,13 @@ partial def nextSteps (file : String) (p : Proof) (more : More) (b : ByteArray) 
 /-- Reads the proof for the first time. The second result reads it again, a few steps at a time. -/
 def readProof (file : String) (tell : String → IO Unit) : IO (Proof × IO (Source Pos)) := do
   let (size, reopen) ← reopenable file
-  let more ← reopen
+  let file1 ← reopen
+  let seen ← IO.mkRef 0
+  let more : More := fun k => do
+    let b ← file1 k
+    seen.modify (· + b.size)
+    tell (progress "reading the proof, bytes" (← seen.get) size)
+    return b
   let b0 ← more 65536
   checkKind file "a proof for a circuit" b0
   let p ← orDie file (openProof b0 size)
@@ -175,6 +181,7 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
   let inp ← readCnf cnf
   let (n, F, shown) := (inp.vars, inp.cnf, inp.shown)
   let P := inProj shown
+  state.set "reading the circuit"
   let (nodes, root) ← orDie circ (parseCircuit (← readBytes circ "a circuit"))
   let proof ← match proof with
     | none => pure none

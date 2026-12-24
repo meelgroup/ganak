@@ -72,9 +72,10 @@ def two : Array Node :=
 #guard pass [[p 1, p 2], [p 3, p 4]] two 2 4
 #guard !pass [[p 1, p 2], [n 3, p 4]] two 2 4
 #guard checkReverse 4 all [[p 1, p 2], [p 3, p 4]] two.data 2 = some 9
--- only the second child implies it: the pass picks the first, the fallback finds it
-#guard !pass [[p 1, p 3, p 4]] two 2 4
-#guard checkReverse 4 all [[p 1, p 3, p 4]] two.data 2 = some 9
+-- only one child implies it, and the pass takes the one that is not `largest`. Else the fallback finds it
+#guard pass [[p 1, p 3, p 4]] two 2 4
+#guard !pass [[p 1, p 2, p 3]] two 2 4
+#guard checkReverse 4 all [[p 1, p 2, p 3]] two.data 2 = some 9
 
 /-! ### the whole check. Clause 1 is the input, node 0 is variable 3. -/
 def proof : List Step :=

@@ -334,8 +334,19 @@ Off by default; normal counting must not get slower.
        bytes (`Packed.lean`), each literal is one shared object, the circuit is only copied if something is
        projected out, and the clauses go down the circuit in batches, at most 16: every batch looks at all
        nodes again. With thousands of batches `2023_133` did not finish in 900 s.
-     - Larger ones, Ganak without Arjun: `2023_133` 134 s, proof 648 MB, check 176 s and 4.6 GB.
-       Refused cache entries there: 240k, next to 1.18M hits.
+     - **Good larger CNFs to work on the checker**, from track 1 (`mc`, unweighted, not projected) of the Model Counting
+       Competitions 2023 and 2024. Ganak with `--arjun 0 --maxcache 2000`, 10 at a time; the check 3 at a time (2026-12-24):
+
+       | File, in `~/media/counting/` | Ganak | Circuit | Proof | Check | Peak memory of the check |
+       |---|---|---|---|---|---|
+       | `mccomp2023/mc2023-track1-mc/mc2023_track1_119.cnf.gz` | 107 s, 834 MB | 193 MB, 228k nodes | 836 MB, 188M hints | over 180 s, stopped (547 s before the speedups) | 5.7 GB |
+       | `mccomp2023/mc2023-track1-mc/mc2023_track1_133.cnf.gz` | 134 s, 659 MB | 172 MB, 686k nodes | 648 MB, 174M hints | 169 s (over 900 s before) | 4.6 GB |
+       | `mccomp2024/track1-mc/mc2024_track1_174.cnf.gz` | 102 s, 1590 MB | 126 MB, 13.5M nodes | 315 MB, 70M hints | 119 s (260 s before) | 4.9 GB |
+
+       `119` has many variables below each node, `133` many clauses and 240k refused cache entries (1.18M hits), `174` only
+       64 variables but many nodes. Always give a run a limit of 3 minutes.
+     - The checker is fast enough for now (decided). Next would be: hints, 1.3M per second, much of it for making and
+       freeing small objects; the variables of a node as an array and not as a list; what takes the 5 GB is not measured.
 6. `[done]` **In-search counters.** `--frontierstates` and `--groupedsweep`; `--buddy` is left
    out (decided), it is off by default.
    - `[done]` `--compilestates N`: `--compile`, also with `--certify`, builds small components

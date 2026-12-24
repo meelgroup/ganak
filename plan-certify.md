@@ -314,8 +314,13 @@ Off by default; normal counting must not get slower.
      size where nothing is dropped, and saves nothing before the checker streams the proof.
    - `[todo]` zstd frames: another 1.4-8.6x, but Lean has no zstd. Compress the file for storage.
    - The checker stays on a single core (decided).
-   - `[wip]` Smaller proofs: `track1_081` 43 MB to 24 MB, `track1_054` 3.8 MB to 2.0 MB. A decision node has two lemmas
+   - `[done]` Smaller proofs: `track1_081` 43 MB to 24 MB, `track1_054` 3.8 MB to 2.0 MB. A decision node has two lemmas
      instead of three (the right branch's one is also the node's), and literals are sorted and stored as gaps.
+     - Hints cannot shrink much: 5.5M in `track1_081`, whose circuit has 5.4M literals on its arcs, and each needs its reason.
+     - Tried and dropped: leaving out the literals of a lemma that follow from its others by one clause. In `track1_081`
+       literals 9.7M to 4.7M, but hints 5.5M to 8.6M, 23.5 to 27.6 MB, the check as fast as before.
+     - `[todo]` maybe: one step per decision node with two lists of hints, one per branch. Saves the left branch's literals,
+       20-25% of the file, but needs a new rule in Lean and is no LRAT any more, which `to-scpog` would have to undo.
    - Where the checker's time goes, `track1_092` (1.7M nodes, 4.7M steps, 76 s, 9 GB): the
      circuit implies the clauses 51 s, proof 22 s, structure 5 s, reading the circuit 4 s. The
      proof has all its hints, nothing is searched. Good enough for now (decided): no

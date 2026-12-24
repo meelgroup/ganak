@@ -63,9 +63,10 @@ The entry caps are 32,768 variables, 120,000 clauses and 500,000 literals.
 Further limits include 18 live neighbors, eight million cells in a plan
 and a 96 MiB estimate for live table data. Gate recovery and conditioning
 are restricted to 8,192 variables and 50,000 remaining clauses. Recursive
-conditioning permits 24 decisions per path and 4,096 branch points overall.
-All subproblems share the original work budget. A decline leaves the original
-CNF and weight map available for the general solver.
+conditioning permits 24 decisions per path, 4,096 branch points overall and
+12 million work units, since most inputs that reach it are declined.
+All subproblems share this allowance and the original work budget. A decline
+leaves the original CNF and weight map available for the general solver.
 
 `tests/priced.cpp` uses independent full-assignment enumeration and exact
 rational arithmetic for small random inputs. It also checks wide clauses,

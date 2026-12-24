@@ -455,6 +455,9 @@ public:
 // total work, including any failed attempts.
 constexpr unsigned max_pins = 4;
 constexpr uint64_t circuit_work = 8'000'000;
+// Most inputs that reach the recursive search are declined by it, and a
+// unit of its propagation takes far longer than a unit of table work.
+constexpr uint64_t conditioning_work = 12'000'000;
 
 // A chain of existential gate definitions can put all the primary inputs
 // into a single bucket. Recover exact definitions in topological order.
@@ -682,10 +685,12 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         }
         if (sparse(weights, budget))
             return weights.finish(condition(f.clauses, visible, weights, budget, detail));
-        Conditioning search{budget};
-        auto result = search.solve(std::move(f.clauses), visible, weights, 0);
-        detail = "priced conditioning branches=" + std::to_string(search.branches);
-        return weights.finish(result);
+        return budget.limited(conditioning_work, [&](Budget &trial) {
+            Conditioning search{trial};
+            auto result = search.solve(std::move(f.clauses), visible, weights, 0);
+            detail = "priced conditioning branches=" + std::to_string(search.branches);
+            return weights.finish(result);
+        });
     } catch (const Unsupported &) {
         detail = "priced unsupported";
     } catch (const circuit::OutOfBudget &) {

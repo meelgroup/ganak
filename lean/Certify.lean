@@ -19,6 +19,7 @@ import Certify.Color
 import Certify.Descend
 import Certify.Domains
 import Certify.Forward
+import Certify.Hide
 import Certify.Marks
 import Certify.Parity
 import Certify.Parse

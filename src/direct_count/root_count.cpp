@@ -12,6 +12,7 @@
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
 #include "labels/decode.hpp"
+#include "count_proof/hide.hpp"
 #include "count_proof/problem.hpp"
 #include "proof/sat_proof.hpp"
 #ifdef GANAK_CONTROL_CADICAL
@@ -361,17 +362,40 @@ static std::optional<circuit::CountProof> prove_unsat(const circuit::Formula &fo
     return circuit::CountProof{0, count_proof::keep_all(formula.clauses.size()) + "z " + n + '\n' + steps};
 }
 
-std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const Options &options,
+// CNFs with the same count, the input itself if it is not projected.
+static std::vector<count_proof::Unprojected> without_projection(const circuit::Formula &formula, const circuit::Projection *visible,
+                                                                const Options &options, const CounterConfiguration &conf) {
+    std::vector<count_proof::Unprojected> r;
+    if (!visible) {
+        r.push_back({formula, ""});
+        return r;
+    }
+    for (const bool define_first : {true, false}) {
+        circuit::Budget budget(options.limits.circuit);
+        std::string detail = "work limit";
+        std::optional<count_proof::Unprojected> plain;
+        try {
+            plain = count_proof::remove_projection(formula, *visible, define_first, budget, detail);
+        } catch (const circuit::OutOfBudget &) {
+        }
+        verb_print(1, "[certify] projection " << (plain ? "removed, " : "not removed, ") << detail << " | work " << budget.used());
+        if (plain && (r.empty() || r[0].steps != plain->steps)) r.push_back(std::move(*plain));
+    }
+    return r;
+}
+
+std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const circuit::Projection *visible, const Options &options,
                                          const CounterConfiguration &conf) {
     if (formula.n && !circuit::within_limits(formula.n, formula.clauses)) {
         verb_print(1, "[certify] the CNF is too large for the direct counters");
         return {};
     }
+    const auto forms = without_projection(formula, visible, options, conf);
     struct Prover {
         const char *name;
         std::function<std::optional<circuit::CountProof>(const circuit::Formula &, circuit::Budget &, std::string &)> run;
         uint64_t limit; // 0: not to be used, as the counter itself
-        bool hopeless = false;
+        std::vector<char> hopeless = {}; // by form
     };
     auto sat = [&](const circuit::Formula &f, circuit::Budget &budget, std::string &detail) {
         return prove_unsat(f, budget, detail, options.temp_file);
@@ -388,6 +412,8 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         {"inputs", circuit::prove_forward, options.limits.circuit},
         {"relations", relations::prove_relations, options.limits.relations},
     };
+    // CNFs that were projected mostly are circuits, on which `labels` only wastes its large allowance.
+    if (visible) std::rotate(provers.begin() + 3, provers.begin() + 4, provers.end());
     if (!options.prover.empty()) {
         std::erase_if(provers, [&](const Prover &p) { return p.name != options.prover; });
         if (provers.empty()) {
@@ -395,24 +421,28 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
             std::exit(EXIT_FAILURE);
         }
     }
+    for (Prover &p : provers) p.hopeless.resize(forms.size());
     // Each in turn with a small allowance first: which one is fast is not known before.
     for (const uint64_t allowance : {uint64_t(10'000'000), uint64_t(200'000'000), uint64_t(3'000'000'000),
                                      uint64_t(10'000'000'000)}) {
         for (Prover &p : provers) {
-            if (p.hopeless || !p.limit) continue;
-            circuit::Budget budget(std::min(allowance, p.limit));
-            std::string detail;
-            std::optional<circuit::CountProof> proof;
-            try {
-                proof = p.run(formula, budget, detail);
-            } catch (const circuit::OutOfBudget &) {
+            for (size_t i = 0; i < forms.size(); ++i) {
+                if (p.hopeless[i] || !p.limit) continue;
+                circuit::Budget budget(std::min(allowance, p.limit));
+                std::string detail;
+                std::optional<circuit::CountProof> proof;
+                try {
+                    proof = p.run(forms[i].formula, budget, detail);
+                } catch (const circuit::OutOfBudget &) {
+                }
+                verb_print(1, "[certify] " << p.name << (proof ? ": counted, " : ": declined, ") << detail << " | work " << budget.used());
+                if (proof) {
+                    check_count(*proof, forms[i].formula, options);
+                    proof->text.insert(proof->text.find('\n') + 1, forms[i].steps);
+                    return proof;
+                }
+                p.hopeless[i] = budget.remaining() || allowance >= p.limit;
             }
-            verb_print(1, "[certify] " << p.name << (proof ? ": counted, " : ": declined, ") << detail << " | work " << budget.used());
-            if (proof) {
-                check_count(*proof, formula, options);
-                return proof;
-            }
-            p.hopeless = budget.remaining() || allowance >= p.limit;
         }
     }
     return {};

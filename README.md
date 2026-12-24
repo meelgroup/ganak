@@ -290,7 +290,7 @@ This prints `s CERTIFIED` and the count, the projected one if the CNF has a `c p
 Weights and Arjun are not supported yet.
 
 Without `--compile`, only the count is proven, with no circuit. This works only for some kinds of
-CNFs, for example parity equations. For all others, Ganak stops with an error:
+CNFs, for example parity equations, projected or not. For all others, Ganak stops with an error:
 
 ```bash
 ./ganak --arjun 0 --certify count.proof input.cnf.gz

@@ -56,6 +56,8 @@ CASES = [
 ] + [(f"generated {s}", *generated(s), None) for s in range(1, 5)]
 
 COUNTED = [("selector blocks", 10, clauses("1 2,3 4,5 6,7 8,2 -9,3 -9,5 -10,7 -10,9 10"), None),
+           # a symmetry that swaps two literals of a clause, but moves a third one, too
+           ("not interchangeable", 18, clauses("6 16 4 -2 13 -10 8 -1,-3 -15,-2 9,18 -12,-17 -14 18 4 -1 11,6 -1 3,-10 12,-18 7 -5"), 49512),
            ("wide gates", 8, clauses("1 2 3 4,5 6 7 8,-6 -5,-7 -5,-7 -6,-8 -5,-8 -6,-8 -7"), None),
            ("placement", 27, clauses("-25 -12,5 1 4,-20 -26,15 27 11,-7 -23,13 19 18,26 15 17,2 22 25,16 8 7,11 24 7,-17 -10,2 8 6,4 9 18,10 4 6,-18 -4,-17 -3,-22 -23,-16 -12,23 7 22,21 16 14,19 5 24,-2 -6,-27 -11,-19 -24,14 24 9,-16 -25,13 25 26,-5 -24,-15 -27,-1 -14,27 23 5,1 14 13,21 26 20,15 22 19,-22,-21 -26,-7 -22,11 21 3,12 23 6,-20 -21,3 8 9,20 10 27,-3 -10,-13 -14,-1 -13,-8 -2,-15 -11,12 16 25,-4 -9,1 20 12,-9 -18,17 10 3,-6 -8,-19 -5,2 18 17"), None)]
 
@@ -205,15 +207,15 @@ def check_lean(name, n, cls, want, projected=False):
 PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations"]
 
 
-def check_count(name, n, cls, want):
+def check_count(name, n, cls, want, proj=None):
     total = {}
     for prover in PROVERS:
-        for k, v in check_prover(f"{name}, {prover}", prover, n, cls, want).items():
+        for k, v in check_prover(f"{name}, {prover}", prover, n, cls, want, proj).items():
             total[k] = total.get(k, 0) + v
     return total
 
 
-def check_prover(name, prover, n, cls, want):
+def check_prover(name, prover, n, cls, want, proj):
     """A count without a circuit: ganak's proof convinces the Lean checker, for another CNF it does not."""
     if os.path.exists("p"):
         os.remove("p")
@@ -236,16 +238,20 @@ def check_prover(name, prover, n, cls, want):
     rejected = 0
     for i in range(0, len(cls), 1 + len(cls) // 2):
         changed = cls[:i] + [[-l for l in cls[i]]] + cls[i + 1:]
-        write_cnf("f.cnf", n, changed)
+        write_cnf("f.cnf", n, changed, proj)
         got = proven()
         rejected += got is None
         if got is not None and got != count(run(GANAK, "--arjun", "0", "f.cnf")[1]):
             die(f"{name}: with clause {i + 1} changed the Lean checker proves {got}")
-    write_cnf("f.cnf", n, cls, list(range(1, n)))
-    if n and proven() is not None:
-        die(f"{name}: certify --count accepts a projected CNF")
-    write_cnf("f.cnf", n, cls)
-    return {prover: 1, "rejected": rejected}
+    shown = list(range(1, n + 1)) if proj is None else proj
+    for v in {1, n} if n else ():
+        other = sorted({*shown} ^ {v})
+        write_cnf("f.cnf", n, cls, other)
+        got = proven()
+        if got is not None and got != count(run(GANAK, "--arjun", "0", "f.cnf")[1]):
+            die(f"{name}: with projection {other} the Lean checker proves {got}")
+    write_cnf("f.cnf", n, cls, proj)
+    return {prover: 1, "rejected": rejected, **({} if proj is None else {"projected": 1})}
 
 
 def check_projection(n, cls):
@@ -397,12 +403,12 @@ def main():
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + (PROJECTED if MODE != "count" else [])
+        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + PROJECTED
         for name, n, cls, want, proj in cases:
             write_cnf("f.cnf", n, cls, proj)
             if want is None:
                 want = count(run(GANAK, "--arjun", "0", "--cache", "0", "f.cnf")[1])
-            args = () if proj is None else (True,)
+            args = () if proj is None else (proj,) if MODE == "count" else (True,)
             for k, v in check(name, n, cls, want, *args).items():
                 total[k] = total.get(k, 0) + v
             if MODE == "lean" and proj is not None and want:
@@ -417,7 +423,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "count": [*PROVERS, "rejected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

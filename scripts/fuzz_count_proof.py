@@ -93,9 +93,17 @@ FAMILIES = {
 PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations"]
 
 
-def write_cnf(path, nv, rows):
+def projection(rng, nv):
+    """The shown variables: none, few or most of them."""
+    share = rng.choice([0, 0.2, 0.5, 0.8, 0.95])
+    return [v for v in range(1, nv + 1) if rng.random() < share]
+
+
+def write_cnf(path, nv, rows, shown=None):
     with path.open("w") as f:
         print("p cnf", nv, len(rows), file=f)
+        if shown is not None:
+            print("c p show", *shown, 0, file=f)
         for row in rows:
             print(*row, 0, file=f)
 
@@ -154,6 +162,7 @@ def main():
     ap.add_argument("--seed", type=int, default=random.randrange(1 << 30))
     ap.add_argument("--family", choices=FAMILIES)
     ap.add_argument("--prover", choices=PROVERS + ["all"])
+    ap.add_argument("--proj", type=int, default=50, help="percent of the CNFs that are projected")
     ap.add_argument("--ganak", default="build/ganak")
     ap.add_argument("--checker", default="lean/.lake/build/bin/certify")
     ap.add_argument("-j", type=int, default=12)
@@ -185,9 +194,10 @@ def main():
         family = args.family or rng.choice(list(FAMILIES))
         nv, rows = FAMILIES[family](rng)
         prover = args.prover or rng.choice(PROVERS + ["all"])
+        shown = projection(rng, nv) if rng.randrange(100) < args.proj else None
         base = out_dir / f"{family}-{seed}"
         cnf, proof, bad, other = (base.with_suffix(s) for s in (".cnf", ".proof", ".bad", ".other.cnf"))
-        write_cnf(cnf, nv, rows)
+        write_cnf(cnf, nv, rows, shown)
         res = "?"
         try:
             proof.unlink(missing_ok=True)
@@ -221,31 +231,40 @@ def main():
                     else:
                         j = rng.randrange(len(changed[i]))
                         changed[i][j] = -changed[i][j]
-                    write_cnf(other, nv, changed)
+                    write_cnf(other, nv, changed, shown)
                     got = check(other, proof)
                     if got is not None and got != plain(other):
                         raise Fail(f"with a changed CNF the proof proves {got}")
                     tally["changed CNF " + ("rejected" if got is None else "still right")] += 1
+                if nv:
+                    v = rng.randint(1, nv)
+                    now = sorted({*(range(1, nv + 1) if shown is None else shown)} ^ {v})
+                    write_cnf(other, nv, rows, now)
+                    got = check(other, proof)
+                    if got is not None and got != plain(other):
+                        raise Fail(f"with another projection the proof proves {got}")
+                    tally["changed projection " + ("rejected" if got is None else "still right")] += 1
         except Timeout:
             res = res + ", timeout"
         except Fail as e:
             print(f"FAIL {family} seed {seed} prover {prover}: {e}\n  {cnf}", flush=True)
-            return family, prover, "FAILED"
+            return family, prover, "FAILED", shown is not None
         for f in (cnf, proof, bad, other):
             f.unlink(missing_ok=True)
-        return family, prover, res
+        return family, prover, res, shown is not None
 
     with ThreadPoolExecutor(args.j) as pool:
         results = collections.Counter(pool.map(one, range(args.seed, args.seed + args.num)))
-    for column in (0, 1):
+    for column in (0, 1, 3):
         table = collections.Counter()
         for key, k in results.items():
-            table[key[column], key[2]] += k
+            name = key[column] if column < 3 else "projected" if key[3] else "all shown"
+            table[name, key[2]] += k
         for (what, res), k in sorted(table.items()):
             print(f"{what:12} {res:20} {k}")
     for what, k in sorted(tally.items()):
         print(f"{what:31} {k}")
-    failed = sum(k for (_, _, res), k in results.items() if res == "FAILED")
+    failed = sum(k for (_, _, res, _), k in results.items() if res == "FAILED")
     print(f"{args.num} runs, {failed} failures (base seed {args.seed})")
     raise SystemExit(int(failed > 0))
 

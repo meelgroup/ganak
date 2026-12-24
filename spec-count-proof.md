@@ -7,8 +7,20 @@ Text, tokens separated by white space. A *form* is `FLIP v1 v2 .. 0`: true if an
 variables is true, the other way round if FLIP is 1. A *constraint* is `N` and then N forms: at least
 one of them is true. So a literal v is `0 v 0`, -v is `1 v 0`, and a parity equation is one form.
 
-`count 1` comes first, then the constraints that replace the CNF. Constraints are numbered from 1: the clauses in
-the order of the file, then each `a`.
+`count 1` comes first. If the CNF is projected, then come steps that turn it into a CNF over the same variables whose
+plain model count is the projected one. Clauses are numbered from 1, in the order of the file, then the new ones.
+Variables that are not in `c p show` are hidden until a `V` shows them.
+
+| Line | Meaning |
+|---|---|
+| `R I J X` | new clause: I without X, then the literals of J that are not in it, without -X |
+| `B LITERALS 0 HINTS 0` | new clause. Its first literal p is on a hidden variable. With every clause that has -p, the last one first, it clashes on another variable, or the next number in HINTS is a clause with only literals of the two, none on p's variable |
+| `X I P HINTS 0` | delete clause I, which has the literal P, for the same reason |
+| `V X HELP 0` | show X. Of the clauses with X, and those in HELP, take those whose other variables are shown, without X: they have no solution, which the checker finds by unit propagation and splitting. So X has at most one value |
+
+At the end no variable is hidden. The clauses that are left, in this order, are the CNF for all that follows.
+
+Then the constraints that replace the CNF. Constraints are numbered from 1: the clauses, then each `a`.
 
 | Line | Meaning |
 |---|---|

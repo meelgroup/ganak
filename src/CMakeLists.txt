@@ -139,6 +139,7 @@ add_library(ganak-direct STATIC
     direct_count/circuit/circuit_proof.cpp
     direct_count/circuit/forward_proof.cpp
     direct_count/circuit/gate_proof.cpp
+    direct_count/count_proof/hide.cpp
     direct_count/count_proof/problem.cpp
     direct_count/elimination/proof.cpp
     direct_count/finite_domain/domains_proof.cpp

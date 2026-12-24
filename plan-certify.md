@@ -501,8 +501,23 @@ Off by default; normal counting must not get slower.
    - `[wip]` **9e. Checker speed**: a sweep goes over all open constraints for every variable; an
      elimination over every constraint, normalizing it. Recursion depth on the stack.
    - Not covered so far: orbit joins in `--labelwork` that divide by the size of a symmetry group.
-10. `[todo]` **Projected model counting**, for the counts without a circuit (step 9): hidden variables.
+10. `[wip]` **Projected model counting**, for the counts without a circuit (step 9): hidden variables.
     With a circuit it is done (step 8).
+    - `[done]` **10a. Lean, the rule** (`lean/Certify/Hide.lean`). Not a rule of the tree but steps before it: they turn
+      the CNF into one over the same variables whose plain count is the projected one, so all rules and provers of step 9
+      work as they are. A hidden variable is shown once clauses over shown ones allow it one value at most. Before that,
+      clauses can be resolved, and added or deleted if they are redundant on a hidden literal (RAT).
+      `checkProjCount_sound`: an accepted proof has the projected count.
+    - `[done]` **10b. Ganak** (`count_proof/hide.cpp`). Variables that are determined are shown, those that are not needed
+      dropped, the others get a definition ("only true if a clause needs it") or are resolved away. Two forms, definitions
+      first or resolution first; every prover tries both.
+    - `[done]` **10c. Tests and fuzzing**: `ctest -R certify_count`, `scripts/fuzz_count_proof.py --proj PERC`.
+    - `[done]` **10d. Measure.** Of 2023+2024 track 3 (400), the direct counter counts 27 in 10 s. With 45 s to write and 45 s
+      to check, Lean accepts 10. The slowest check is `2024_147`, 35 s.
+    - `[todo]` 12 of the others: the projection is gone in under 1 s, but no prover counts the circuits that are left, with
+      up to 34k definitions. The direct counter joins one BDD per part at their shared inputs: "join two sweeps", step 9d.
+    - `[todo]` 5 parity systems (`2023_161`, 165, 167, 194, 196): resolving XORs away grows too much. Needs hidden variables
+      in parity equations, eliminated as in rule `E`.
 11. `[todo]` **Blocked clauses (BCE)**, last: good to have, less important than 9 and 10. The search
     drops a clause K when flipping one projected-out literal l of K repairs any model. Off with
     `--compile`, since the circuit's witness can then violate K. Idea, not proven: `CNF ⇒ C'` does

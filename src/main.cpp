@@ -768,10 +768,12 @@ mpz_class write_count_proof(const ArjunNS::SimplifiedCNF& cnf, vector<vector<int
     cerr << "ERROR: --certify without --compile: " << m << endl;
     exit(EXIT_FAILURE);
   };
-  if (cnf.get_projected() || cnf.get_sampl_vars().size() < cnf.nVars()) fail("the CNF is projected");
   const GanakInt::circuit::Formula f{cnf.nVars(), std::move(in_file)};
   direct.temp_file = certify_fname + ".sat.tmp";
-  const auto proof = root::prove(f, direct, conf);
+  GanakInt::circuit::Projection visible(f.n + 1);
+  for (const auto& v : cnf.get_sampl_vars()) visible[v + 1] = 1;
+  const bool projected = cnf.get_sampl_vars().size() < f.n;
+  const auto proof = root::prove(f, projected ? &visible : nullptr, direct, conf);
   if (!proof) fail("no direct counter can prove the count of this CNF, use --compile");
   std::ofstream out(certify_fname, std::ios::binary);
   out << proof->text;
@@ -1327,7 +1329,7 @@ int main(int argc, char *argv[]) try {
 
   if (certify_count) {
     const ArjunNS::FMpz total(write_count_proof(cnf, std::move(in_file)));
-    print_count(total.dup(), total.is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", false, start_time);
+    print_count(total.dup(), total.is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", cnf.get_projected(), start_time);
     mpfr_free_cache();
     return 0;
   }

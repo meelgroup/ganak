@@ -227,23 +227,26 @@ def runCount (cnf proof : String) : IO UInt32 := do
   let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
   let inp ← readCnf cnf
   let P := inProj inp.shown
-  if !(List.range inp.vars).all fun v => P (v + 1) then
-    return ← reject "the CNF is projected, which --count does not support"
   let p ← text proof (← readBytes proof "a proof for --count") parseCountProof
   let readMs := (← IO.monoMsNow) - start
   let total := p.lemmas.length
+  let hides := p.hide.length
   let tell := fun k => state.set (if k = total then s!"lemmas {k}/{total}, main tree" else s!"lemmas {k}/{total}")
   tell 0
-  match ← timed (countIO tell inp.vars inp.cnf p) with
+  match ← timed (countIO tell inp.vars P inp.cnf p) with
   | (⟨some c, _⟩, ms) =>
     let kinds := countKinds (p.tree :: p.lemmas.map (·.proof)) []
     say s!"checked {inp.cnf.length} clauses, {p.rewrite.adds.length} derived constraints, {rate total "lemmas" ms}, {rate (kinds.foldl (· + ·.2) 0) "rules" ms}"
+    if hides > 0 then say s!"projection removed in {hides} steps"
     say s!"rules: {", ".intercalate (kinds.map fun (k, c) => s!"{k} {c}")}"
     say s!"time: reading {secs readMs}, checking {secs ms}"
     IO.println s!"s CERTIFIED COUNT\nc s exact arb int {c}"
     return 0
   | (⟨none, _⟩, _) =>
-    if (Rewrite.run inp.vars inp.cnf p.rewrite).isSome then reject "the tree does not count the constraints"
+    match unproject inp.vars P inp.cnf p.hide with
+    | none => reject "the steps to remove the projection are wrong, or a hidden variable is left"
+    | some F =>
+    if (Rewrite.run inp.vars F p.rewrite).isSome then reject "the tree does not count the constraints"
     else reject "the constraints do not follow from the CNF, or do not imply it"
 
 def wrongArgs (m : String) : IO UInt32 := do

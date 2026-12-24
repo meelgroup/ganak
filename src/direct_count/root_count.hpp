@@ -43,7 +43,8 @@ std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options
                             const CounterConfiguration &conf);
 
 // Counts the clauses exactly as given and proves the count. A decline is reported at verbosity 1.
-std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const Options &options,
+// `visible`: null if all variables are.
+std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const circuit::Projection *visible, const Options &options,
                                          const CounterConfiguration &conf);
 
 } // namespace GanakInt::root

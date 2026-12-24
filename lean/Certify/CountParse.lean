@@ -93,6 +93,49 @@ def readHeader (b : ByteArray) : Parse Nat := do
   if v ≠ 1 then unexpected b (i + 5) "version 1"
   return j
 
+def readLit : Reader Lit := fun b i =>
+  let i := skipSpace b i
+  let minus := i < b.size && b.get! i = '-'.toUInt8
+  match readPos b (if minus then i + 1 else i) with
+  | .ok (v, j) => .ok (⟨v, !minus⟩, j)
+  | .error _ => unexpected b i "a literal"
+
+partial def readClause (b : ByteArray) (i : Nat) (acc : Array Lit := #[]) : Parse (Clause × Nat) :=
+  match readNat b i with
+  | .ok (0, i) => .ok (acc.toList, i)
+  | _ => match readLit b i with
+    | .error e => .error e
+    | .ok (l, i) => readClause b i (acc.push l)
+
+/-- A step that removes the projection, none at the first other line. -/
+def readHide : Reader (Option Hide.Step) := fun b i => do
+  let (c, j) ← readLetter b i
+  if c = 'R'.toUInt8 then
+    let (k, j) ← readPos b j
+    let (l, j) ← readPos b j
+    let (x, j) ← readPos b j
+    return (some (.resolve k l x), j)
+  else if c = 'B'.toUInt8 then
+    let (c, j) ← readClause b j
+    let (hints, j) ← readList b j
+    return (some (.add c hints), j)
+  else if c = 'X'.toUInt8 then
+    let (k, j) ← readPos b j
+    let (p, j) ← readLit b j
+    let (hints, j) ← readList b j
+    return (some (.delete k p hints), j)
+  else if c = 'V'.toUInt8 then
+    let (x, j) ← readPos b j
+    let (help, j) ← readList b j
+    return (some (.reveal x help), j)
+  else return (none, i)
+
+partial def readHides (b : ByteArray) (i : Nat) (acc : Array Hide.Step := #[]) : Parse (List Hide.Step × Nat) :=
+  match readHide b i with
+  | .error e => .error e
+  | .ok (none, i) => .ok (acc.toList, i)
+  | .ok (some s, i) => readHides b i (acc.push s)
+
 inductive Line where
   | add (a : Add)
   | keep (ids : List Nat)
@@ -419,18 +462,19 @@ open CountParse in
 def parseCountProof (s : String) : Parse CountProof := do
   let b := s.toUTF8
   let i ← readHeader b
+  let (hide, i) ← readHides b i
   let (rewrite, i) ← readLines b i #[] none #[]
   let (lemmas, i) ← readLemmas b i
   let (tree, i) ← readTree b i
   if skipSpace b i < b.size then unexpected b i "the end"
-  return { rewrite, lemmas, tree }
+  return { hide, rewrite, lemmas, tree }
 
 namespace CountParse
-deriving instance DecidableEq for Add, Rewrite, RupStep, Elim, Sweep, Domains, Color, Blocks, Bulk, Rule, Case, Orbit, Binom, Tree, Stated
+deriving instance DecidableEq for Hide.Step, Add, Rewrite, RupStep, Elim, Sweep, Domains, Color, Blocks, Bulk, Rule, Case, Orbit, Binom, Tree, Stated
 
-private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) : Bool :=
+private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) (hs : List Hide.Step := []) : Bool :=
   match parseCountProof s with
-  | .ok q => p = q.rewrite && ls = q.lemmas && t = q.tree
+  | .ok q => hs = q.hide && p = q.rewrite && ls = q.lemmas && t = q.tree
   | .error _ => false
 
 private def bad (s msg : String) : Bool :=
@@ -448,6 +492,11 @@ private def bad (s msg : String) : Bool :=
   ⟨[], [], []⟩ (.elims [(5, 0), (7, 3)] (.split ⟨[2], true⟩ (.use 0 [⟨3, true⟩, ⟨4, false⟩])
     (.refute [⟨[⟨1, true⟩, ⟨2, false⟩], [0, 3]⟩, ⟨[], [4]⟩])))
   [⟨2, [[⟨[1, 2], false⟩]], .tables ⟨3, [1, 2]⟩⟩, ⟨0, [], .done⟩]
+
+#guard ok "count 1 R 1 2 3 B -3 1 0 4 0 X 1 -3 2 0 V 3 0 k 0 t" ⟨[], [], []⟩ .done []
+  [.resolve 1 2 3, .add [⟨3, false⟩, ⟨1, true⟩] [4], .delete 1 ⟨3, false⟩ [2], .reveal 3 []]
+#guard bad "count 1\nB 1 x 0 0\nk 0\nt" "line 2: a literal expected, not x"
+#guard bad "count 1\nk 0\nV 3 0\nt" "line 3: a rule of the tree expected, not V"
 
 #guard bad "" "line 1: 'count 1' expected, not the end"
 #guard bad "k 0\nt" "line 1: 'count 1' expected, not k"

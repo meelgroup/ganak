@@ -41,7 +41,7 @@ cd ../count_fuzzer
 ./fuzz.py --threads K            # pass --threads K to ganak
 ./fuzz.py -t T                   # per-instance timeout (default 4s)
 ./fuzz.py --valgrind P           # P% of runs under valgrind (default 1)
-./fuzz.py --proof                # only check proofs (else 20% of tests: --proofperc)
+./fuzz.py --proof                # only check proofs (else 20% of tests: --proofperc; with --compile and without)
 ./fuzz.py                        # non-stop, everything
 ```
 

@@ -4,7 +4,7 @@
 // that are used again with renamed variables. Shared by the provers.
 
 #include "problem.hpp"
-#include "../circuit/disjoint_sets.hpp"
+#include "parts.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -39,6 +39,22 @@ void literal_form(std::string &out, int lit) {
     out += lit < 0 ? "1 " : "0 ";
     word(out, var_of(lit));
     out += "0 ";
+}
+
+void write_row(std::string &out, const Clause &c) {
+    word(out, c.size());
+    for (int l : c)
+        literal_form(out, l);
+}
+
+void rename_row(Clause &c, const std::map<int, int> &to) {
+    for (int &l : c)
+        l = l < 0 ? -to.at(-l) : to.at(l);
+}
+
+void append_key(std::vector<int> &key, const Clause &c) {
+    key.insert(key.end(), c.begin(), c.end());
+    key.push_back(0);
 }
 
 bool propagate(Problem &p, std::string &out, Budget &budget) {
@@ -134,96 +150,20 @@ std::pair<Problem, Problem> split(const Problem &p, int lit, std::string &out) {
 }
 
 std::vector<Problem> components(const Problem &p, unsigned &free, Budget &budget) {
-    auto &parent = scratch(p);
-    std::vector<int> used;
-    const Reset reset{parent, used};
-    auto root = [&](int v) { return circuit::find_root(parent, v); };
-    for (const Clause &c : p.rows) {
-        budget.charge(c.size());
-        for (int l : c) {
-            for (int v : {var_of(l), var_of(c[0])})
-                if (!parent[v]) {
-                    parent[v] = v;
-                    used.push_back(v);
-                }
-            const int a = root(var_of(l)), b = root(var_of(c[0]));
-            parent[std::max(a, b)] = std::min(a, b);
-        }
-    }
-    free = unsigned(p.vars.size() - used.size());
-    std::map<int, Problem> parts;
-    for (int v : p.vars)
-        if (size_t(v) < parent.size() && parent[v])
-            parts[root(v)].vars.push_back(v);
-    for (const Clause &c : p.rows)
-        parts.at(root(var_of(c.at(0)))).rows.push_back(c);
-    std::vector<Problem> r;
-    for (auto &[v, part] : parts)
-        r.push_back(std::move(part));
-    return r;
+    thread_local Splitter splitter;
+    auto parts = parts_of(p, splitter.split(p.rows.size(), [&](size_t i, const auto &f) {
+        budget.charge(p.rows[i].size());
+        for (int l : p.rows[i])
+            f(var_of(l));
+    }));
+    std::sort(parts.begin(), parts.end(), [](const Problem &a, const Problem &b) { return a.vars[0] < b.vars[0]; });
+    free = unsigned(p.vars.size());
+    for (const Problem &part : parts)
+        free -= unsigned(part.vars.size());
+    return parts;
 }
 
-void part(const Problem &component, std::string &out) {
-    out += "p ";
-    for (int v : component.vars)
-        word(out, v);
-    out += "0\n";
-}
-
-Problem Lemmas::canonical(const Problem &p, const std::vector<int> &order) {
-    std::map<int, int> to;
-    for (int v : order)
-        to.emplace(v, int(to.size()) + 1);
-    Problem r;
-    r.vars.resize(order.size());
-    std::iota(r.vars.begin(), r.vars.end(), 1);
-    for (Clause c : p.rows) {
-        for (int &l : c)
-            l = l < 0 ? -to.at(-l) : to.at(l);
-        std::sort(c.begin(), c.end());
-        c.erase(std::unique(c.begin(), c.end()), c.end());
-        r.rows.push_back(std::move(c));
-    }
-    std::sort(r.rows.begin(), r.rows.end());
-    r.rows.erase(std::unique(r.rows.begin(), r.rows.end()), r.rows.end());
-    return r;
-}
-
-std::vector<int> Lemmas::key(const Problem &p) {
-    std::vector<int> k{int(p.vars.size())};
-    for (const Clause &c : p.rows) {
-        k.insert(k.end(), c.begin(), c.end());
-        k.push_back(0);
-    }
-    return k;
-}
-
-const Lemmas::Entry *Lemmas::find(const Problem &p) const {
-    const auto it = entries.find(key(p));
-    return it == entries.end() ? nullptr : &it->second;
-}
-
-const Lemmas::Entry &Lemmas::add(const Problem &p, const mpz_class &count, const std::string &tree) {
-    lines += "l ";
-    word(lines, p.vars.size());
-    word(lines, p.rows.size());
-    for (const Clause &c : p.rows) {
-        word(lines, c.size());
-        for (int l : c)
-            literal_form(lines, l);
-    }
-    lines.back() = '\n';
-    lines += tree;
-    return entries.emplace(key(p), Entry{entries.size(), count}).first->second;
-}
-
-void Lemmas::use(const Entry &e, const std::vector<int> &images, std::string &out) {
-    out += "c ";
-    word(out, e.index);
-    for (int l : images)
-        out += std::to_string(l) + ' ';
-    out += "0\n";
-}
+void part(const Problem &component, std::string &out) { write_part(out, std::span(&component, 1)); }
 
 std::string keep_all(size_t clauses) {
     std::string r = "count 1\nk ";

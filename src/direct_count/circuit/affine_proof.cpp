@@ -4,8 +4,9 @@
 // (rule `E`) and case splits. Follows the checker's rules exactly: proof lines name constraints by their position.
 
 #include "affine_proof.hpp"
+#include "../count_proof/parts.hpp"
 #include "affine_forms.hpp"
-#include "disjoint_sets.hpp"
+#include "form_proof.hpp"
 #include "truth_table.hpp"
 
 #include <algorithm>
@@ -21,7 +22,6 @@
 namespace GanakInt::circuit {
 namespace {
 
-struct Limit {};
 constexpr size_t max_text = size_t(1) << 30;
 
 class Writer {
@@ -38,27 +38,25 @@ public:
         budget.charge(2);
         text += std::to_string(x);
         text += ' ';
-        if (text.size() > max_text) throw Limit{};
+        if (text.size() > max_text) throw TooLarge{};
     }
     void list(const std::vector<int> &xs) {
         for (int x : xs) number(uint64_t(x));
         number(0);
     }
     void form(const Form &f) {
-        number(f.constant);
-        list(f.vars);
+        budget.charge(2 * (f.vars.size() + 2));
+        write(text, f);
+        if (text.size() > max_text) throw TooLarge{};
+    }
+    template <class Part> void parts(std::span<Part> some) {
+        for (const auto &p : some) budget.charge(2 * p.vars.size());
+        budget.charge(2);
+        count_proof::write_part(text, some);
+        if (text.size() > max_text) throw TooLarge{};
     }
     void end() { text.back() = '\n'; }
 };
-
-// A form is true iff the parity of its variables differs from `constant`.
-Form literal(int l) { return {{var_of(l)}, l < 0}; }
-Disjunction disjunction(const Clause &cl) {
-    Disjunction d;
-    d.reserve(cl.size());
-    for (int l : cl) d.push_back(literal(l));
-    return d;
-}
 
 // Replaces the clauses by parity equations and clauses.
 class Rewriter {
@@ -449,7 +447,7 @@ class Prover {
     // Stack discipline: every visit removes what it added.
     std::deque<Disjunction> pool;
     std::vector<unsigned> occurrences;
-    std::vector<int> parent, number;
+    count_proof::Splitter splitter;
     std::vector<std::pair<int, uint32_t>> batch; // of the line `E`: variable and row
     std::vector<uint64_t> in_batch; // by variable: the last batch with it in an equation
     uint64_t batches = 0;
@@ -472,7 +470,7 @@ class Prover {
             for (int v : f.vars) e.vars |= uint64_t(1) << (v % 64);
         const size_t s = size(d);
         budget.charge(s);
-        if ((live += s) > max_live) throw Limit{};
+        if ((live += s) > max_live) throw TooLarge{};
         pool.push_back(std::move(d));
         return e;
     }
@@ -613,66 +611,34 @@ class Prover {
         }
     }
 
-    int root(int v) { return find_root(parent, v); }
-
     struct Part {
         Constraints R;
         std::vector<int> vars;
     };
     std::vector<Part> split_parts(const Constraints &R) {
-        std::vector<int> all;
-        for (const Entry &e : R) {
-            const int first = pool[e.at].front().vars.front();
-            for (const Form &f : pool[e.at]) {
-                budget.charge(2 * f.vars.size());
-                for (int v : f.vars) {
-                    if (!parent[v]) {
-                        parent[v] = v;
-                        all.push_back(v);
-                    }
-                    parent[root(v)] = root(first);
-                }
+        auto groups = splitter.split(R.size(), [&](size_t i, const auto &f) {
+            for (const Form &form : pool[R[i].at]) {
+                budget.charge(2 * form.vars.size());
+                for (int v : form.vars) f(v);
             }
-        }
-        std::vector<Part> parts;
-        for (const Entry &e : R) {
-            int &id = number[root(pool[e.at].front().vars.front())];
-            if (!id) {
-                parts.emplace_back();
-                id = int(parts.size());
-            }
-            parts[id - 1].R.push_back(e);
-        }
-        std::sort(all.begin(), all.end());
-        for (int v : all) parts[number[root(v)] - 1].vars.push_back(v);
-        for (int v : all) number[v] = 0;
-        for (int v : all) parent[v] = 0;
+        });
+        std::vector<Part> parts(groups.vars.size());
+        for (size_t k = 0; k < parts.size(); ++k) parts[k].vars = std::move(groups.vars[k]);
+        for (size_t i = 0; i < R.size(); ++i) parts[groups.of[i]].R.push_back(R[i]);
         return parts;
     }
 
-    // Halves, so that the checker goes over every constraint only a few times.
-    // Variables without constraints go to the last part.
     mpz_class product(std::span<Part> parts, unsigned free, unsigned depth) {
-        if (parts.size() == 1) {
-            const auto dimensions = unsigned(parts[0].vars.size()) + free;
-            return visit(std::move(parts[0].R), dimensions, depth + 1);
-        }
-        const auto first = parts.first(parts.size() / 2);
-        out.word("p");
-        for (const auto &p : first)
-            for (int v : p.vars) out.number(uint64_t(v));
-        out.number(0);
-        out.end();
-        mpz_class r = product(first, 0, depth);
-        r *= product(parts.subspan(first.size()), free, depth);
-        return r;
+        return count_proof::product(parts, [&](std::span<Part> some) { out.parts(some); }, [&](Part &p, bool last) {
+            return visit(std::move(p.R), unsigned(p.vars.size()) + (last ? free : 0), depth + 1);
+        });
     }
 
     mpz_class visit(Constraints R, unsigned dimensions, unsigned depth) {
-        if (depth > max_depth || ++nodes > max_nodes) throw Limit{};
+        if (depth > max_depth || ++nodes > max_nodes) throw TooLarge{};
         const size_t base = pool.size();
         const size_t entries = R.size();
-        if ((live += entries) > max_live) throw Limit{};
+        if ((live += entries) > max_live) throw TooLarge{};
         mpz_class r = visit(R, dimensions, depth, base);
         forget(base);
         live -= entries;
@@ -743,7 +709,7 @@ class Prover {
 public:
     uint64_t nodes = 0;
     Prover(unsigned n, Budget &b, Writer &w)
-        : occurrences(n + 1), parent(n + 1), number(n + 1), in_batch(n + 1), budget(b), out(w) {}
+        : occurrences(n + 1), in_batch(n + 1), budget(b), out(w) {}
 
     mpz_class run(std::vector<Disjunction> cons, unsigned n) {
         Constraints R;
@@ -779,7 +745,7 @@ std::optional<CountProof> prove_affine(const Formula &formula, Budget &budget, s
         mpz_class count = prover.run(std::move(constraints), formula.n);
         detail += " nodes " + std::to_string(prover.nodes);
         return CountProof{std::move(count), std::move(out.text)};
-    } catch (const Limit &) {
+    } catch (const TooLarge &) {
         detail += ", too large";
     } catch (const OutOfBudget &) {
         detail += ", work limit";

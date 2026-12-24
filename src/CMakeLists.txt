@@ -189,7 +189,7 @@ set_target_properties(buddy-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_B
 if(ZSTD_FOUND)
   # Plain library paths, not an imported target: keeps the exported static
   # ganak target usable without a matching find_dependency.
-  foreach(t ganak bdnnf-bin bdnnf-compact-fuzz bdnnf-query-fuzz)
+  foreach(t ganak ganak-bin bdnnf-bin bdnnf-compact-fuzz bdnnf-query-fuzz)
     target_include_directories(${t} PRIVATE ${ZSTD_INCLUDE_DIRS})
     target_link_libraries(${t} PRIVATE ${ZSTD_LIBRARY})
   endforeach()

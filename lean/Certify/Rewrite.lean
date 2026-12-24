@@ -4,7 +4,7 @@
 The first part of a count proof (lines `a`, `k`, `d`): replaces the clauses of the CNF by other
 constraints, for example parity equations, and checks that they are equivalent.
 -/
-import Certify.Con
+import Certify.Constraint
 import Certify.Marks
 
 namespace Certify

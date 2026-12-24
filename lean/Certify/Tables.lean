@@ -4,7 +4,7 @@
 Rule `b` of count proofs: sums the variables out of tables of numbers, one after the other.
 The proof only has the order of the variables, all tables are computed here.
 -/
-import Certify.Con
+import Certify.Constraint
 import Certify.Marks
 
 namespace Certify

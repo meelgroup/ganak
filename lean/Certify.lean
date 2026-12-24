@@ -10,7 +10,7 @@ import Certify.Bulk
 import Certify.Cases
 import Certify.Check
 import Certify.Circuit
-import Certify.Con
+import Certify.Constraint
 import Certify.Count
 import Certify.CountCheck
 import Certify.CountParse

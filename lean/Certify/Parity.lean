@@ -4,7 +4,7 @@
 Parity forms: the xor of two, elimination of a variable from constraints,
 and what that does to the count.
 -/
-import Certify.Con
+import Certify.Constraint
 
 namespace Certify
 

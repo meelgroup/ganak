@@ -5,7 +5,7 @@ Reads count proofs, the text format of spec-count-proof.md.
 Nothing has to be trusted here: a proof that is read wrongly can only be rejected.
 -/
 import Certify.CountCheck
-import Certify.Con
+import Certify.Constraint
 import Certify.Parse
 
 namespace Certify

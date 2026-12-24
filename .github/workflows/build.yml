@@ -106,28 +106,14 @@ jobs:
       if: contains(matrix.os, 'ubuntu')
       run: sudo apt-get update && sudo apt-get install -yq help2man libgmp-dev libmpfr-dev
 
-    - name: Install flint
-      if: "!contains(matrix.os, 'windows')"
-      run: |
-        wget https://github.com/flintlib/flint/releases/download/v3.2.0-rc1/flint-3.2.0-rc1.tar.gz
-        tar xzf flint-3.2.0-rc1.tar.gz
-        cd flint-3.2.0-rc1
-        if [ "$RUNNER_OS" = macOS ]; then
-          ./configure --enable-static --enable-shared --with-gmp=$(brew --prefix gmp) --with-mpfr=$(brew --prefix mpfr)
-        elif [ "$(uname -m)" = x86_64 ]; then
-          # A generic host: otherwise configure tunes for the runner's CPU (-march=znver4), and the binary crashes elsewhere
-          ./configure --enable-static --enable-shared --build=x86_64-pc-linux-gnu --host=x86_64-pc-linux-gnu
-        else
-          ./configure --enable-static --enable-shared
-        fi
-        make -j8
-        sudo make install
-        cd ..
-
     - uses: actions/checkout@v4
       with:
         path: project
         submodules: 'true'
+
+    - name: Install flint
+      if: "!contains(matrix.os, 'windows')"
+      uses: ./project/.github/actions/flint
 
     - uses: actions/checkout@v4
       if: matrix.shared_libs == 'ON'
@@ -152,7 +138,7 @@ jobs:
         -DCMAKE_C_COMPILER_LAUNCHER=$COMPILER_LAUNCHER \
         -DCMAKE_CXX_COMPILER_LAUNCHER=$COMPILER_LAUNCHER \
         -S ..
-        cmake --build . --config ${{matrix.build_type}} -v
+        cmake --build . --config ${{matrix.build_type}} -j$(getconf _NPROCESSORS_ONLN) -v
 
     - name: Build project (Windows)
       if: contains(matrix.os, 'windows')

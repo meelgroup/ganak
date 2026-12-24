@@ -172,7 +172,15 @@ jobs:
     - name: Build the Lean checker
       if: contains(matrix.os, 'ubuntu')
       run: |
-        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+        # not elan-init.sh: it installs the latest elan, whatever its own version is
+        case $(uname -m) in
+          x86_64) sum=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 ;;
+          aarch64) sum=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695 ;;
+        esac
+        curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.5.0/elan-$(uname -m)-unknown-linux-gnu.tar.gz
+        echo "$sum  elan.tar.gz" | sha256sum -c
+        tar xzf elan.tar.gz
+        ./elan-init -y --default-toolchain none
         cd project/lean
         ~/.elan/bin/lake build
 

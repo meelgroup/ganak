@@ -6613,6 +6613,7 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 }
 
 bool Counter::add_red_cl(const vector<Lit>& lits_orig, int lbd) {
+  if (lrat) return ok; // there is no proof of them
   vector<Lit> lits;
   if (filter_lits(lits_orig, lits)) return ok;
   assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {

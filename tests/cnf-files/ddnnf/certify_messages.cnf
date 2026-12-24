@@ -22,6 +22,11 @@ c c CHECK-NEXT: ^c s lower bound 15$
 c c RUN: %certify --count --verb 0 %t.un %t.cp >> %t.log 2>&1
 c c CHECK-NEXT: ^s CERTIFIED COUNT$
 c c CHECK-NEXT: ^c s exact arb int 0$
+c c RUN: printf 'p cnf 4 5\nc red 1 -3 0\n1 3 2 0\n1 4 -3 0\n-1 -3 0\n-2 3 0\n-4 1 0\n' > %t.red
+c c RUN: %solver --arjun 0 --compile %t.rc --uncompressed --certify %t.rp %t.red
+c c RUN: %certify --verb 0 %t.red %t.rc %t.rp >> %t.log 2>&1
+c c CHECK-NEXT: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 2$
 c c RUN: not %certify %t.more %t.c %t.p >> %t.log 2>&1
 c c CHECK: ^s NOT CERTIFIED$
 c c CHECK-NEXT: ^c the circuit has a model that violates clause 2 of the CNF, \[-2\]$

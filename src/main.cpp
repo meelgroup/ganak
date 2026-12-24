@@ -764,7 +764,6 @@ mpz_class write_count_proof(const ArjunNS::SimplifiedCNF& cnf, vector<vector<int
     cerr << "ERROR: --certify without --compile: " << m << endl;
     exit(EXIT_FAILURE);
   };
-  if (mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one()) fail("only for unweighted counting, --mode 0");
   if (cnf.get_projected() || cnf.get_sampl_vars().size() < cnf.nVars()) fail("the CNF is projected");
   const GanakInt::circuit::Formula f{cnf.nVars(), std::move(in_file)};
   direct.temp_file = certify_fname + ".sat.tmp";
@@ -1314,6 +1313,12 @@ int main(int argc, char *argv[]) try {
   if (!conf.compile_fname.empty() && cnf.get_sampl_vars().size() < cnf.nVars()) {
     conf.compile_projected = true;
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
+  }
+
+  // The checker counts the models of the clauses, whatever the weights are
+  if (!certify_fname.empty() && (mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one())) {
+    cerr << "ERROR: --certify is only for unweighted counting, --mode 0" << endl;
+    exit(EXIT_FAILURE);
   }
 
   if (certify_count) {

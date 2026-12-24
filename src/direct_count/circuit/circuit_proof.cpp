@@ -920,7 +920,7 @@ class Prover {
             const uint64_t peak = uint64_t(1) << bits;
             const uint64_t work = std::min<uint64_t>(64 * peak + p.vars.size() * (peak >> 2), 1u << 26);
             for (Plan &plan : plans) {
-                Sweep sweep(p, budget, {peak, work}, plan.heuristic, plan.gates_first, plan.order);
+                Sweep sweep(p, budget, {size_t(peak), size_t(work)}, plan.heuristic, plan.gates_first, plan.order);
                 const auto count = sweep.run();
                 if (count) {
                     out += "y ";

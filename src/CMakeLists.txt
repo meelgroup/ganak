@@ -142,6 +142,9 @@ add_library(ganak-direct STATIC
     direct_count/count_proof/problem.cpp
     direct_count/elimination/proof.cpp
     direct_count/finite_domain/domains_proof.cpp
+    direct_count/finite_domain/arrange.cpp
+    direct_count/finite_domain/naming.cpp
+    direct_count/finite_domain/pigeonholes.cpp
     direct_count/finite_domain/proof.cpp
     direct_count/relations/proof.cpp
     direct_count/circuit/and_tables.cpp

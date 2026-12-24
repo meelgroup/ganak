@@ -107,6 +107,15 @@ partial def readClause (b : ByteArray) (i : Nat) (acc : Array Lit := #[]) : Pars
     | .error e => .error e
     | .ok (l, i) => readClause b i (acc.push l)
 
+partial def readSolutions (b : ByteArray) (i : Nat) (acc : Array (List Nat) := #[]) : Parse (List (List Nat) × Nat) :=
+  match readLetter b i with
+  | .error e => .error e
+  | .ok (c, j) =>
+    if c = 'M'.toUInt8 then match readList b j with
+      | .error e => .error e
+      | .ok (vars, j) => readSolutions b j (acc.push vars)
+    else .ok (acc.toList, i)
+
 /-- A step that removes the projection, none at the first other line. -/
 def readHide : Reader (Option Hide.Step) := fun b i => do
   let (c, j) ← readLetter b i
@@ -207,10 +216,13 @@ partial def readNats (b : ByteArray) (i n : Nat) (acc : Array Nat := #[]) : Pars
 
 /-- Hint 0 is a constraint, so the number of hints comes first. -/
 def readStep : Reader RupStep := fun b i => do
-  let (clause, i) ← readLits b i
+  let j := skipSpace b i
+  let kind := if j < b.size then b.get! j else 0
+  let (make, i) := if kind = 'x'.toUInt8 then (RupStep.equation, j + 1) else if kind = 's'.toUInt8 then (.sum, j + 1) else (.clause, i)
+  let (c, i) ← readLits b i
   let (k, i) ← readNat b i
   let (hints, i) ← readNats b i k
-  return ({ clause, hints }, i)
+  return (make c hints, i)
 
 partial def readSteps (b : ByteArray) (i n : Nat) (acc : Array RupStep := #[]) : Parse (List RupStep × Nat) :=
   if n = 0 then .ok (acc.toList, i)
@@ -462,19 +474,21 @@ open CountParse in
 def parseCountProof (s : String) : Parse CountProof := do
   let b := s.toUTF8
   let i ← readHeader b
+  let (solutions, i) ← readSolutions b i
   let (hide, i) ← readHides b i
   let (rewrite, i) ← readLines b i #[] none #[]
   let (lemmas, i) ← readLemmas b i
   let (tree, i) ← readTree b i
   if skipSpace b i < b.size then unexpected b i "the end"
-  return { hide, rewrite, lemmas, tree }
+  return { solutions, hide, rewrite, lemmas, tree }
 
 namespace CountParse
 deriving instance DecidableEq for Hide.Step, Add, Rewrite, RupStep, Elim, Sweep, Domains, Color, Blocks, Bulk, Rule, Case, Orbit, Binom, Tree, Stated
 
-private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) (hs : List Hide.Step := []) : Bool :=
+private def ok (s : String) (p : Rewrite) (t : Tree) (ls : List Stated := []) (hs : List Hide.Step := [])
+    (ms : List (List Nat) := []) : Bool :=
   match parseCountProof s with
-  | .ok q => hs = q.hide && p = q.rewrite && ls = q.lemmas && t = q.tree
+  | .ok q => ms = q.solutions && hs = q.hide && p = q.rewrite && ls = q.lemmas && t = q.tree
   | .error _ => false
 
 private def bad (s msg : String) : Bool :=
@@ -490,11 +504,13 @@ private def bad (s msg : String) : Bool :=
 
 #guard ok "count 1 k 0 l 2 1 1 0 1 2 0 b 3 1 2 0 l 0 0 t E 5 0 7 3 0 s 1 2 0 c 0 3 -4 0 z 2 1 -2 0 2 0 3 0 1 4"
   ⟨[], [], []⟩ (.elims [(5, 0), (7, 3)] (.split ⟨[2], true⟩ (.use 0 [⟨3, true⟩, ⟨4, false⟩])
-    (.refute [⟨[⟨1, true⟩, ⟨2, false⟩], [0, 3]⟩, ⟨[], [4]⟩])))
+    (.refute [.clause [⟨1, true⟩, ⟨2, false⟩] [0, 3], .clause [] [4]])))
   [⟨2, [[⟨[1, 2], false⟩]], .tables ⟨3, [1, 2]⟩⟩, ⟨0, [], .done⟩]
 
 #guard ok "count 1 R 1 2 3 B -3 1 0 4 0 X 1 -3 2 0 V 3 0 k 0 t" ⟨[], [], []⟩ .done []
   [.resolve 1 2 3, .add [⟨3, false⟩, ⟨1, true⟩] [4], .delete 1 ⟨3, false⟩ [2], .reveal 3 []]
+#guard ok "count 1 M 0 M 2 3 0 V 3 0 k 0 z 3 x 1 -2 0 1 0 s 1 0 2 0 1 0 0" ⟨[], [], []⟩ (.refute [.equation [⟨1, true⟩, ⟨2, false⟩] [0],
+  .sum [⟨1, true⟩] [0, 1], .clause [] []]) [] [.reveal 3 []] [[], [2, 3]]
 #guard bad "count 1\nB 1 x 0 0\nk 0\nt" "line 2: a literal expected, not x"
 #guard bad "count 1\nk 0\nV 3 0\nt" "line 3: a rule of the tree expected, not V"
 

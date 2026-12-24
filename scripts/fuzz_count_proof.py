@@ -5,6 +5,7 @@
 # Usage: scripts/fuzz_count_proof.py [--num N] [--seed S] [--family F] [-j 12]
 """Every accepted proof must have the count of a plain run, also when the proof or the CNF was changed."""
 import argparse
+import itertools
 import collections
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -75,7 +76,21 @@ def binary_colorings(rng):
     return n * bits, rows
 
 
+def equations(rng):
+    """Parity equations with few solutions, enough of them for CryptoMiniSat to use its matrix, and some clauses."""
+    n = rng.randint(60, 90)
+    rows = []
+    for _ in range(int(n * 0.7)):
+        vs, odd = rng.sample(range(1, n + 1), rng.choice([3, 3, 4])), rng.random() < 0.5
+        rows += [c for signs in itertools.product([1, -1], repeat=len(vs))
+                 if (sum(s < 0 for s in signs) % 2 == 0) == odd and (c := [s * v for s, v in zip(signs, vs)])]
+    rows += [[v * rng.choice([1, -1]) for v in rng.sample(range(1, n + 1), 3)] for _ in range(int(n * 1.7))]
+    rng.shuffle(rows)
+    return n, rows
+
+
 FAMILIES = {
+    "equations": equations,
     "binary": binary_colorings,
     "colorings": colorings,
     "parity": scrambled(fuzz_circuit.gen_parity),
@@ -90,7 +105,7 @@ FAMILIES = {
 }
 
 
-PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations"]
+PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "solutions"]
 
 
 def projection(rng, nv):

@@ -443,7 +443,7 @@ private def par : Stated := ⟨3, [[⟨[1, 2, 3], false⟩], [L 1, L 2]], .elims
 
 private def neq : List Con := [[L 1, L 2], [N 1, N 2]]
 private def one : Tree := .elims [(1, 0)] (.elims [(2, 0)] .done)
-private def rest : List RupStep := [⟨[p 1], [0, 2]⟩, ⟨[], [4, 1, 3]⟩]
+private def rest : List RupStep := [.clause [p 1] [0, 2], .clause [] [4, 1, 3]]
 #guard run [] (.split ⟨[1], false⟩ one one) [1, 2] neq = some 2
 #guard run [] (.refute rest) [1, 2] ([[L 1, N 2], [N 1, L 2]] ++ neq) = some 0
 #guard run [] (.refute rest) [1, 2] neq = none

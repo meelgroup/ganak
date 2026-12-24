@@ -317,8 +317,10 @@ static void check_count(const circuit::CountProof &proof, const circuit::Formula
 }
 
 // Rule `z`: CryptoMiniSat finds that there is no solution. The budget is in thousandths of a conflict.
-static std::optional<circuit::CountProof> prove_unsat(const circuit::Formula &formula, circuit::Budget &budget,
-                                                      std::string &detail, const std::string &temp_file) {
+// Otherwise the solution, if it found one, is in `model`.
+static std::optional<circuit::CountProof> prove_unsat(const circuit::Formula &formula, circuit::Budget &budget, std::string &detail,
+                                                      const std::string &temp_file, std::vector<CMSat::lbool> &model) {
+    model.clear();
     std::vector<int64_t> number; // in the proof, of each clause given to the solver
     std::vector<std::vector<CMSat::Lit>> rows;
     for (size_t i = 0; i < formula.clauses.size(); ++i) {
@@ -334,42 +336,104 @@ static std::optional<circuit::CountProof> prove_unsat(const circuit::Formula &fo
     }
     SatProof log;
     CMSat::SATSolver solver;
-    log.start(solver, temp_file, rows.size());
+    log.start(solver, temp_file, rows.size(), true);
     solver.new_vars(formula.n);
     for (const auto &row : rows)
         if (!solver.add_clause(row)) break;
     solver.set_max_confl(budget.remaining() / 1000);
-    const auto answer = solver.solve();
+    // finds the XORs, which solve() does only after many conflicts
+    auto answer = solver.simplify();
+    if (answer == CMSat::l_Undef) answer = solver.solve();
+    detail = "work limit";
+    if (answer == CMSat::l_Undef) budget.charge(budget.remaining() + 1);
+    budget.charge(std::min(budget.remaining(), 1000 * solver.get_sum_conflicts()));
     if (answer == CMSat::l_True) {
         detail = "there is a solution";
+        model = solver.get_model();
         return {};
     }
-    if (answer == CMSat::l_Undef) budget.charge(budget.remaining() + 1);
 
-    std::unordered_map<int64_t, int64_t> step;
-    std::string steps;
-    int64_t next = int64_t(formula.clauses.size());
-    log.read([&](int64_t id, const std::vector<int> &row, const SatProof::Ids &hints) {
-        for (int l : row) steps += std::to_string(l) + ' ';
-        steps += "0 " + std::to_string(hints.size());
+    using Kind = SatProof::Kind;
+    struct Step {
+        Kind kind;
+        std::vector<int> row;
+        std::vector<int64_t> hints; // clauses of the formula, then the steps, by position; for sums only steps
+        int64_t number = -1;        // of those that the last step needs
+    };
+    std::vector<Step> steps;
+    std::unordered_map<int64_t, int64_t> clause, equation;
+    const auto inputs = int64_t(formula.clauses.size());
+    log.read([&](int64_t id, const std::vector<int> &row, const SatProof::Ids &hints, Kind kind) {
+        Step s{kind, row, {}};
         for (int64_t h : hints)
-            steps += ' ' + std::to_string(h <= int64_t(rows.size()) ? number.at(size_t(h) - 1) : step.at(h));
-        steps += '\n';
-        step[id] = next++;
+            s.hints.push_back(kind == Kind::sum            ? equation.at(h)
+                              : h <= int64_t(rows.size()) ? number.at(size_t(h) - 1)
+                                                          : inputs + clause.at(h));
+        (kind == Kind::equation ? equation : clause)[id] = int64_t(steps.size());
+        steps.push_back(std::move(s));
     });
-    const auto n = std::to_string(size_t(next) - formula.clauses.size());
+    steps.back().number = 0;
+    for (size_t i = steps.size(); i--;)
+        if (steps[i].number == 0) {
+            for (int64_t h : steps[i].hints)
+                if (const int64_t k = steps[i].kind == Kind::sum ? h : h - inputs; k >= 0) steps[size_t(k)].number = 0;
+        }
+
+    std::string out;
+    int64_t clauses = inputs, equations = 0, used = 0;
+    for (Step &s : steps) {
+        if (s.number) continue;
+        ++used;
+        s.number = s.kind == Kind::equation ? equations++ : clauses++;
+        out += s.kind == Kind::equation ? "x " : s.kind == Kind::sum ? "s " : "";
+        for (int l : s.row) out += std::to_string(l) + ' ';
+        out += "0 ";
+        count_proof::word(out, s.hints.size());
+        for (int64_t h : s.hints)
+            count_proof::word(out, s.kind == Kind::sum ? steps[size_t(h)].number : h < inputs ? h : steps[size_t(h - inputs)].number);
+        out += '\n';
+    }
+    const auto n = std::to_string(used);
     detail = "no solution, " + n + " steps";
-    return circuit::CountProof{0, count_proof::keep_all(formula.clauses.size()) + "z " + n + '\n' + steps};
+    return circuit::CountProof{0, count_proof::keep_all(formula.clauses.size()) + "z " + n + '\n' + out};
 }
 
-// CNFs with the same count, the input itself if it is not projected.
+// At most `limit` solutions, each on a line `M`, and the proof that there is no other.
+static std::optional<circuit::CountProof> prove_solutions(circuit::Formula formula, const circuit::Projection *visible, unsigned limit,
+                                                          circuit::Budget &budget, std::string &detail, const std::string &temp_file) {
+    std::string lines;
+    std::vector<CMSat::lbool> model;
+    for (unsigned found = 0;; ++found) {
+        auto proof = prove_unsat(formula, budget, detail, temp_file, model);
+        if (proof) {
+            proof->count = found;
+            proof->text.insert(proof->text.find('\n') + 1, lines);
+            if (found) detail = std::to_string(found) + " solutions, then " + detail;
+            return proof;
+        }
+        if (model.empty() && formula.n) return {};
+        if (found == limit) {
+            if (limit) detail = "more than " + std::to_string(limit) + " solutions";
+            return {};
+        }
+        circuit::Clause block;
+        lines += "M ";
+        for (int v = 1; v <= int(formula.n); ++v) {
+            const bool value = model[size_t(v) - 1] == CMSat::l_True;
+            if (value) count_proof::word(lines, v);
+            if (!visible || (*visible)[size_t(v)]) block.push_back(value ? -v : v);
+        }
+        lines += "0\n";
+        formula.clauses.push_back(std::move(block));
+    }
+}
+
+// The input, and if it is projected, CNFs with the same count that are not.
 static std::vector<count_proof::Unprojected> without_projection(const circuit::Formula &formula, const circuit::Projection *visible,
                                                                 const Options &options, const CounterConfiguration &conf) {
     std::vector<count_proof::Unprojected> r;
-    if (!visible) {
-        r.push_back({formula, ""});
-        return r;
-    }
+    r.push_back({formula, ""});
+    if (!visible) return r;
     for (const bool define_first : {true, false}) {
         circuit::Budget budget(options.limits.circuit);
         std::string detail = "work limit";
@@ -379,7 +443,7 @@ static std::vector<count_proof::Unprojected> without_projection(const circuit::F
         } catch (const circuit::OutOfBudget &) {
         }
         verb_print(1, "[certify] projection " << (plain ? "removed, " : "not removed, ") << detail << " | work " << budget.used());
-        if (plain && (r.empty() || r[0].steps != plain->steps)) r.push_back(std::move(*plain));
+        if (plain && r.back().steps != plain->steps) r.push_back(std::move(*plain));
     }
     return r;
 }
@@ -395,13 +459,16 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         const char *name;
         std::function<std::optional<circuit::CountProof>(const circuit::Formula &, circuit::Budget &, std::string &)> run;
         uint64_t limit; // 0: not to be used, as the counter itself
+        bool projected = false; // takes the input as it is
         std::vector<char> hopeless = {}; // by form
     };
-    auto sat = [&](const circuit::Formula &f, circuit::Budget &budget, std::string &detail) {
-        return prove_unsat(f, budget, detail, options.temp_file);
+    auto solutions = [&](unsigned limit) {
+        return [&, limit](const circuit::Formula &f, circuit::Budget &budget, std::string &detail) {
+            return prove_solutions(f, visible, limit, budget, detail, options.temp_file);
+        };
     };
     std::vector<Prover> provers = {
-        {"sat", sat, 10'000'000'000},
+        {"sat", solutions(0), 10'000'000'000, true},
         {"blocks", selector::prove_blocks, options.limits.circuit},
         {"domains", finite_domain::prove_domains, options.limits.finite},
         {"labels", finite_domain::prove_labels, std::max(options.limits.finite, options.limits.labels)},
@@ -411,6 +478,7 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
         {"parity", circuit::prove_affine, options.limits.circuit},
         {"inputs", circuit::prove_forward, options.limits.circuit},
         {"relations", relations::prove_relations, options.limits.relations},
+        {"solutions", solutions(16), 10'000'000'000, true},
     };
     // CNFs that were projected mostly are circuits, on which `labels` only wastes its large allowance.
     if (visible) std::rotate(provers.begin() + 3, provers.begin() + 4, provers.end());
@@ -426,8 +494,8 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
     for (const uint64_t allowance : {uint64_t(10'000'000), uint64_t(200'000'000), uint64_t(3'000'000'000),
                                      uint64_t(10'000'000'000)}) {
         for (Prover &p : provers) {
-            for (size_t i = 0; i < forms.size(); ++i) {
-                if (p.hopeless[i] || !p.limit) continue;
+            for (size_t i = 0; i < (p.projected ? 1 : forms.size()); ++i) {
+                if (p.hopeless[i] || !p.limit || (visible && p.projected != (i == 0))) continue;
                 circuit::Budget budget(std::min(allowance, p.limit));
                 std::string detail;
                 std::optional<circuit::CountProof> proof;
@@ -437,7 +505,7 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
                 }
                 verb_print(1, "[certify] " << p.name << (proof ? ": counted, " : ": declined, ") << detail << " | work " << budget.used());
                 if (proof) {
-                    check_count(*proof, forms[i].formula, options);
+                    if (!visible || !p.projected) check_count(*proof, forms[i].formula, options);
                     proof->text.insert(proof->text.find('\n') + 1, forms[i].steps);
                     return proof;
                 }

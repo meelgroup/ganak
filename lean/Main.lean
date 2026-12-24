@@ -237,16 +237,20 @@ def runCount (cnf proof : String) : IO UInt32 := do
   | (⟨some c, _⟩, ms) =>
     let kinds := countKinds (p.tree :: p.lemmas.map (·.proof)) []
     say s!"checked {inp.cnf.length} clauses, {p.rewrite.adds.length} derived constraints, {rate total "lemmas" ms}, {rate (kinds.foldl (· + ·.2) 0) "rules" ms}"
+    if !p.solutions.isEmpty then say s!"{p.solutions.length} solutions counted on their own"
     if hides > 0 then say s!"projection removed in {hides} steps"
     say s!"rules: {", ".intercalate (kinds.map fun (k, c) => s!"{k} {c}")}"
     say s!"time: reading {secs readMs}, checking {secs ms}"
     IO.println s!"s CERTIFIED COUNT\nc s exact arb int {c}"
     return 0
   | (⟨none, _⟩, _) =>
-    match unproject inp.vars P inp.cnf p.hide with
-    | none => reject "the steps to remove the projection are wrong, or a hidden variable is left"
+    match Solution.takeAll inp.vars P p.solutions inp.cnf with
+    | none => reject "a solution is wrong, or it is there twice"
     | some F =>
-    if (Rewrite.run inp.vars F p.rewrite).isSome then reject "the tree does not count the constraints"
+    let u := unproject inp.vars P F p.hide
+    let F := u.getD F
+    if u.isNone && (p.tree matches .refute _) = false then reject "the steps to remove the projection are wrong, or a hidden variable is left"
+    else if (Rewrite.run inp.vars F p.rewrite).isSome then reject "the tree does not count the constraints"
     else reject "the constraints do not follow from the CNF, or do not imply it"
 
 def wrongArgs (m : String) : IO UInt32 := do

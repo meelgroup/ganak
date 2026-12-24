@@ -516,8 +516,9 @@ Off by default; normal counting must not get slower.
       to check, Lean accepts 10. The slowest check is `2024_147`, 35 s.
     - `[todo]` 12 of the others: the projection is gone in under 1 s, but no prover counts the circuits that are left, with
       up to 34k definitions. The direct counter joins one BDD per part at their shared inputs: "join two sweeps", step 9d.
-    - `[todo]` 5 parity systems (`2023_161`, 165, 167, 194, 196): resolving XORs away grows too much. Needs hidden variables
-      in parity equations, eliminated as in rule `E`.
+    - `[done]` 5 parity systems (`2023_161`, 165, 167, 194, 196), with 1 or 2 solutions: prover `solutions` lists up to 16
+      solutions, blocks each, and refutes the rest with CryptoMiniSat's XOR steps (`lean/Certify/Solution.lean`,
+      `Equation.lean`). 3-24 s to write, 25-170 MB, 1-7 s to check. The projection need not be removed for this.
 11. `[todo]` **Blocked clauses (BCE)**, last: good to have, less important than 9 and 10. The search
     drops a clause K when flipping one projected-out literal l of K repairs any model. Off with
     `--compile`, since the circuit's witness can then violate K. Idea, not proven: `CNF ⇒ C'` does

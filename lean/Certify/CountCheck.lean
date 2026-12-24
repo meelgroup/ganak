@@ -2,15 +2,17 @@
 
 /-
 The whole check of a count proof, which needs no circuit: `ganak --certify` without `--compile`.
-First it removes the projection, if there is one.
+First it takes out single solutions, then it removes the projection, if there is one.
 The main theorem `checkProjCount_sound`: if `checkProjCount` gives a number, it is the projected count of the CNF.
 -/
 import Certify.Tree
-import Certify.Hide
+import Certify.Solution
 
 namespace Certify
 
 structure CountProof where
+  /-- The variables that are true, for each solution that is counted on its own. -/
+  solutions : List (List Nat) := []
   hide : List Hide.Step := []
   rewrite : Rewrite
   lemmas : List Stated
@@ -36,10 +38,17 @@ theorem checkCount_sound {n : Nat} {F : Cnf} {p : CountProof} {k : Nat}
 def unproject (n : Nat) (P : Nat → Bool) (F : Cnf) (steps : List Hide.Step) : Option Cnf :=
   if steps.isEmpty && (Hide.vars n).all P then some F else Hide.run n P F steps
 
-def checkProjCount (n : Nat) (P : Nat → Bool) (F : Cnf) (p : CountProof) : Option Nat :=
-  match unproject n P F p.hide with
-  | some F => checkCount n F p
+/-- With a projection that is not removed the rest can only show that nothing is left. -/
+def addSolutions (plain : Bool) (solutions : Nat) : Option Nat → Option Nat
+  | some k => if plain || k == 0 then some (k + solutions) else none
   | none => none
+
+def checkProjCount (n : Nat) (P : Nat → Bool) (F : Cnf) (p : CountProof) : Option Nat :=
+  match Solution.takeAll n P p.solutions F with
+  | none => none
+  | some F =>
+    let u := unproject n P F p.hide
+    addSolutions u.isSome p.solutions.length (checkCount n (u.getD F) p)
 
 theorem unproject_ok {n : Nat} {P : Nat → Bool} {F F' : Cnf} {steps : List Hide.Step}
     (h : unproject n P F steps = some F') : projCount n P F = modelCount n F' := by
@@ -58,8 +67,24 @@ theorem checkProjCount_sound {n : Nat} {P : Nat → Bool} {F : Cnf} {p : CountPr
     (h : checkProjCount n P F p = some k) : projCount n P F = k := by
   unfold checkProjCount at h
   split at h
-  · rename_i F' hF
-    rw [unproject_ok hF]; exact checkCount_sound h
   · cases h
+  · rename_i G hG
+    rw [Solution.takeAll_ok hG]
+    simp only [addSolutions] at h
+    split at h
+    · rename_i j hj
+      split at h
+      · rename_i hz
+        cases h
+        congr 1
+        cases hu : unproject n P G p.hide with
+        | some G' => rw [hu] at hj; rw [unproject_ok hu]; exact checkCount_sound hj
+        | none =>
+          rw [hu] at hj hz
+          have hz : j = 0 := by simpa using hz
+          subst hz
+          exact Solution.projCount_zero (checkCount_sound hj)
+      · cases h
+    · cases h
 
 end Certify

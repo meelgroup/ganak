@@ -7,7 +7,11 @@ Text, tokens separated by white space. A *form* is `FLIP v1 v2 .. 0`: true if an
 variables is true, the other way round if FLIP is 1. A *constraint* is `N` and then N forms: at least
 one of them is true. So a literal v is `0 v 0`, -v is `1 v 0`, and a parity equation is one form.
 
-`count 1` comes first. If the CNF is projected, then come steps that turn it into a CNF over the same variables whose
+`count 1` comes first. Then come solutions, `M X1 X2 .. 0`: these variables are true, the others false. Each counts 1, and adds
+a clause at the end of the CNF: a shown variable (ascending) has another value. If the rest then proves that the CNF has no
+solution left, the projection need not be removed.
+
+If the CNF is projected, then come steps that turn it into a CNF over the same variables whose
 plain model count is the projected one. Clauses are numbered from 1, in the order of the file, then the new ones.
 Variables that are not in `c p show` are hidden until a `V` shows them.
 
@@ -43,7 +47,7 @@ Then the tree, each rule before its subtrees. Variables V (at first 1..n), const
 | `U` | all units, until there is none left: while a constraint is a single form with one variable, put its value in everywhere, normalize, remove the variable. The order stays. If a constraint becomes false, V stays and the new R is just the constraint with no form | 1 |
 | `m I` | without constraint I, minus: without I, and in front of it, in order, [flipped f] for each form f of I | 2 |
 | `p VARS 0` | the constraints that have only VARS, over these; times the others, over the other variables | 2 |
-| `z N STEPS` | no solution: N steps `LITERALS 0 K HINTS` (K hints), each a clause that follows by unit propagation from the constraints or steps in HINTS, in order; the last one is empty. Constraints with an equation of several variables cannot be used. Steps are numbered on from R | |
+| `z N STEPS` | no solution: N steps `LITERALS 0 K HINTS` (K hints), each a clause that follows by unit propagation from the constraints or steps in HINTS, in order; the last one is empty. Constraints with an equation of several variables cannot be used. Steps are numbered on from R. Two other kinds of steps are about equations, which are numbered on their own, from 0: `x LITERALS 0 K HINTS`, an odd number of the literals is true, by a truth table over the clauses in HINTS (at most 16 variables), and `s LITERALS 0 K EQUATIONS`, a clause: the sum of the equations says that an odd number of its literals is true | |
 | `c J LITERALS 0` | lemma J, whose variable i becomes the i-th literal, gives exactly V and R (the order does not matter) | |
 | `b K X1 X2 .. 0` | sum the variables out of tables in this order; the other variables have no constraint. A new table has at most 20 variables. If K >= 3, first, for each constraint of R in order: while it has more than K forms, replace its first K-1 by one new variable, true exactly if one of them is, in front of the rest. New variables are numbered on from the largest in V | |
 | `y X1 X2 .. 0` | set the variables in this order, all partial assignments at once, and merge those that leave the same: the same satisfied constraints among those with set and unset variables, and the same parities in their equations. The other variables have no constraint | |

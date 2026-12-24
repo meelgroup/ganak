@@ -78,7 +78,7 @@ void LratLog::refutation(SatProof& proof) {
     if (it == num.end()) lrat_fail("CryptoMiniSat's proof uses the unknown clause " + std::to_string(id));
     return it->second;
   };
-  proof.read([&](int64_t id, const std::vector<int>& lits, const SatProof::Ids& why) {
+  proof.read([&](int64_t id, const std::vector<int>& lits, const SatProof::Ids& why, SatProof::Kind) {
     std::vector<Lit> cl;
     for (const int l : lits) cl.emplace_back((uint32_t)std::abs(l), l > 0);
     hints.clear();

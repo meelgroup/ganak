@@ -20,6 +20,8 @@ import Certify.Descend
 import Certify.Domains
 import Certify.Forward
 import Certify.Hide
+import Certify.Equation
+import Certify.Solution
 import Certify.Marks
 import Certify.Parity
 import Certify.Parse

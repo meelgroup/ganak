@@ -23,17 +23,21 @@ public:
   SatProof& operator=(const SatProof&) = delete;
   ~SatProof();
 
-  // Before the solver gets its first variable. num_clauses: how many it will be given
-  void start(CMSat::SATSolver& solver, const std::string& temp_file, size_t num_clauses);
+  // Before the solver gets its first variable. num_clauses: how many it will be given. Without xors, all steps are Kind::clause
+  void start(CMSat::SATSolver& solver, const std::string& temp_file, size_t num_clauses, bool xors = false);
 
   using Ids = std::vector<int64_t>;
-  using Add = std::function<void(int64_t id, const std::vector<int>& cl, const Ids& hints)>;
+  // An equation says that an odd number of its literals is true. It follows from clauses; a sum is a clause that follows
+  // from the sum of the equations in its hints. Equations have their own IDs.
+  enum class Kind { clause, sum, equation };
+  using Add = std::function<void(int64_t id, const std::vector<int>& cl, const Ids& hints, Kind kind)>;
   // The steps up to the empty clause. The given clauses have the IDs 1.. in their order.
   void read(const Add& add);
 
 private:
   std::string name;
   std::FILE* f = nullptr;
+  bool with_xors = false;
 };
 
 }

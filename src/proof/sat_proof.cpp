@@ -7,10 +7,12 @@
 
 #include <cryptominisat5/cryptominisat.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
+#include <unordered_map>
 
 using namespace GanakInt;
 
@@ -27,7 +29,7 @@ SatProof::~SatProof() {
   std::remove(name.c_str());
 }
 
-void SatProof::start(CMSat::SATSolver& solver, const std::string& temp_file, const size_t num_clauses) {
+void SatProof::start(CMSat::SATSolver& solver, const std::string& temp_file, const size_t num_clauses, const bool xors) {
   // "x": never an existing file, it could be the user's
   for (int i = 0; !f && (i == 0 || errno == EEXIST); i++) {
     name = temp_file + (i == 0 ? "" : std::to_string(i));
@@ -39,7 +41,8 @@ void SatProof::start(CMSat::SATSolver& solver, const std::string& temp_file, con
     std::exit(EXIT_FAILURE);
   }
   std::remove(name.c_str());  // now, so that a killed run leaves nothing; Windows does it at the end
-  solver.set_find_xors(false);  // else the proof has XOR steps
+  with_xors = xors;
+  solver.set_find_xors(xors);
   solver.set_xlrup(f);
   solver.reserve_input_clause_ids((uint32_t)num_clauses);
 }
@@ -56,6 +59,7 @@ void SatProof::read(const Add& add) {
     }
     return !line.empty();
   };
+  std::unordered_map<int64_t, Ids> sums;  // by ID, the equations from clauses that it is the sum of
   while (next_line()) {
     std::istringstream in(line);
     auto list = [&](auto& to) {
@@ -65,16 +69,47 @@ void SatProof::read(const Add& add) {
         if (x == 0) return;
       }
     };
-    // each unit is also written as an XOR, which nothing uses: a clause from an XOR starts with "i" and fails below
-    if (line[0] == 'c' || line.compare(0, 4, "i x ") == 0 || line.compare(0, 2, "x ") == 0) continue;
+    if (line[0] == 'c') continue;
+    std::string kind;
+    while (std::isalpha((in >> std::ws).peek())) { kind += (char)in.get(); }
+    // each unit is also written as an XOR, which nothing uses without XORs: a clause from one fails below
+    if (!with_xors && (kind == "ix" || kind[0] == 'x')) continue;
     int64_t id;
     Ids ids;
+    if (kind == "xd") {
+      list(ids);
+      for (const int64_t i : ids) sums.erase(i);
+      continue;
+    }
     if (!(in >> id)) fail("has the unexpected line " + line);
     if ((in >> std::ws).peek() == 'd') continue;
     std::vector<int> cl;
     list(cl);
     list(ids);
-    add(id, cl, ids);
+    if (kind == "ix") {
+      sums[id] = {id};
+      add(id, cl, ids, Kind::equation);
+      continue;
+    }
+    if (kind == "x" || kind == "icx") {
+      Ids all;
+      for (const int64_t i : ids) {
+        const auto it = sums.find(i);
+        if (it == sums.end()) fail("uses the unknown equation " + std::to_string(i));
+        all.insert(all.end(), it->second.begin(), it->second.end());
+      }
+      std::sort(all.begin(), all.end());
+      Ids odd;
+      for (const int64_t i : all)
+        if (!odd.empty() && odd.back() == i) odd.pop_back();
+        else odd.push_back(i);
+      if (kind == "x") {
+        sums[id] = std::move(odd);
+        continue;
+      }
+      add(id, cl, odd, Kind::sum);
+    } else if (kind.empty()) add(id, cl, ids, Kind::clause);
+    else fail("has the unexpected line " + line);
     if (cl.empty()) return;
   }
   fail("does not reach the empty clause");

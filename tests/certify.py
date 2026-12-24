@@ -69,6 +69,9 @@ PROJECTED = [
     ("nothing shown, unsat", 2, clauses("1 2,1 -2,-1 2,-1 -2"), 0, []),
     ("a shown variable is implied", 4, clauses("3 4,3 -4,-3 1 2"), 3, [1, 2, 3]),
     ("no witness for some", 4, clauses("1 3 4,1 3 -4,1 -3 4,1 -3 -4,2 3"), 2, [1, 2]),
+    # 1 xor 2 xor 3, 3 xor 4 xor 5, 1 xor 2 xor 4 xor 5: contradiction only by a sum; 6 is free
+    ("equations", 6, clauses("1 2 3,1 -2 -3,-1 2 -3,-1 -2 3,3 4 5,3 -4 -5,-3 4 -5,-3 -4 5,1 2 4 5,1 2 -4 -5,1 -2 4 -5,1 -2 -4 5,"
+                             "-1 2 4 -5,-1 2 -4 5,-1 -2 4 5,-1 -2 -4 -5"), 0, [1, 4]),
     ("components share nothing shown", 6, clauses("1 5,-5 2,3 6,-6 4"), 9, [1, 2, 3, 4]),
 ] + [(f"projected {s}", n, cls, None, [v for v in range(1, n + 1) if (v * 7 + s) % 5 < 3])
      for s in range(21, 25) for n, cls in [generated(s)]]
@@ -204,7 +207,7 @@ def check_lean(name, n, cls, want, projected=False):
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
-PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations"]
+PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "relations", "solutions"]
 
 
 def check_count(name, n, cls, want, proj=None):

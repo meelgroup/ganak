@@ -165,17 +165,22 @@ def lemmasIO (tell : Nat → IO Unit) : (ss : List Stated) → (E : Array Lemma)
     | none => return ⟨none, by rw [addLemmas, h]⟩
 
 /-- `tell` gets the number of lemmas done. -/
-def countIO (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (p : CountProof) :
-    IO { r : Option Nat // r = checkProjCount n P F p } := do
-  match h' : unproject n P F p.hide with
-  | none => return ⟨none, by rw [checkProjCount, h']⟩
-  | some F =>
+def checkCountIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (p : CountProof) : IO { r : Option Nat // r = checkCount n F p } := do
   match h : Rewrite.run n F p.rewrite with
-  | none => return ⟨none, by rw [checkProjCount, h']; simp only [checkCount, h]⟩
+  | none => return ⟨none, by simp only [checkCount, h]⟩
   | some R =>
     let ⟨E, e⟩ ← lemmasIO tell p.lemmas #[]
     IO.lazyPure fun _ => ⟨E.bind fun E => p.tree.run E 0 (upTo n) R, by
-      rw [checkProjCount, h']; simp only [checkCount, h]; rw [e]; show _ = runProof _ _ _ _; unfold runProof; cases addLemmas p.lemmas #[] <;> rfl⟩
+      simp only [checkCount, h]; rw [e]; show _ = runProof _ _ _ _; unfold runProof; cases addLemmas p.lemmas #[] <;> rfl⟩
+
+def countIO (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (p : CountProof) :
+    IO { r : Option Nat // r = checkProjCount n P F p } := do
+  match h : Solution.takeAll n P p.solutions F with
+  | none => return ⟨none, by simp only [checkProjCount, h]⟩
+  | some F =>
+    let u := unproject n P F p.hide
+    let ⟨r, e⟩ ← checkCountIO tell n (u.getD F) p
+    return ⟨addSolutions u.isSome p.solutions.length r, by simp only [checkProjCount, h, e]⟩
 
 /-- The number of models of the CNF, projected to `P`, or what is wrong. `tell`: see `checkNodesIO`. -/
 def checkIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source At) :

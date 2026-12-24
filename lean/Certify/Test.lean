@@ -4,6 +4,7 @@
 Unit tests of the checker: small CNFs, circuits and proofs, right and wrong ones.
 They run during `lake build`, which fails if one of them does.
 -/
+import Certify.ArjunIO
 import Certify.CountCheck
 import Certify.Check
 import Certify.Parse
@@ -213,6 +214,37 @@ def nodeLits : Parse (List Step) → Bool
 #guard !good (bin [2, 0, 9, 0])
 #guard !good (bin [2, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1])
 
+/-! ### Proofs of arjun: 1 2 are the inputs of the AND gate 3, which 4 negates -/
+
+def arjunCnf : String := "p cnf 4 5\n-1 -2 3 0\n1 -3 0\n2 -3 0\n3 4 0\n1 -1 4 0\nc p show 1 2 0\n"
+def arjun (cnf proof : String) : IO String := do
+  let .ok inp := parseCnf cnf | return "bad cnf"
+  match ← Arjun.arjunIO (fun _ _ => pure ()) inp.vars (inProj inp.shown) inp.cnf proof.toUTF8 with
+  | .ok ⟨r, _⟩ => return s!"{r.out.length} clauses, {r.defs.length} definitions"
+  | .error e => return e
+def arjunProof (defs last : String) : String := s!"arjun 1\no 0\n{defs}{last}"
+def andDefs : String := "n 1 2 0\nd 3 5 0\nd 4 -3 0\n"
+def backwards : String := "8 1 -3 0 1 4 0\n9 2 -3 0 2 4 0\n10 -1 -2 3 0 3 5 0\n"
+
+/-- info: "0 clauses, 3 definitions" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof andDefs (backwards ++ "i 5 10 8 9 7 0\n"))
+/-- info: "output and definitions imply input: line 8: step 10: [-1 -2 3] does not follow from its hints: no conflict after the last hint" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof andDefs "8 1 -3 0 1 4 0\n9 2 -3 0 2 4 0\n10 -1 -2 3 0 3 0\ni 5 10 8 9 7 0\n")
+/-- info: "output and definitions imply input: line 6: a step or 'i', the clauses of the input, expected, not the end" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof andDefs "")
+/-- info: "output and definitions imply input: line 9: clause 4 of the input: clause 6 has a literal that is not in it" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof andDefs (backwards ++ "i 5 10 8 9 6 0\n"))
+/-- info: "output and definitions imply input: line 9: clause 1 of the input is not a tautology" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof andDefs (backwards ++ "i 5 0 8 9 7 0\n"))
+/-- info: "definitions: after line 2: definition 2: variable 2 is in the projection" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof "n 1 2 0\nd 2 5 0\n" "i 0\n")
+/-- info: "definitions: after line 2: definition 3: variable 3 is in the output, or was used or defined before" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof "n 1 2 0\nd 4 3 0\nd 3 5 0\n" "i 0\n")
+/-- info: "definitions: after line 2: definition 1: variable 3 is defined by 3, which is itself or not there" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof "d 3 -3 0\n" "i 0\n")
+/-- info: "input implies output: line 2: step 6: [1] does not follow from its hints: hint 4, [3 4], is not a unit: [3 4] is left" -/
+#guard_msgs in #eval arjun arjunCnf "arjun 1\n6 1 0 4 0\no 1 6\ni 0\n"
+
 end Certify.Test
 
 /-- info: 'Certify.checkCount_sound' depends on axioms: [propext, Quot.sound] -/
@@ -221,3 +253,7 @@ end Certify.Test
 #guard_msgs in #print axioms Certify.checkProjCount_sound
 /-- info: 'Certify.check_sound' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.check_sound
+/-- info: 'Certify.Arjun.preprocessed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.preprocessed
+/-- info: 'Certify.Arjun.Preprocessed.projCount_eq' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.Preprocessed.projCount_eq

@@ -8,6 +8,7 @@ import Certify
 import Certify.CountCheck
 import Certify.CountParse
 import Certify.Progress
+import Certify.ArjunIO
 
 open Certify
 
@@ -33,6 +34,7 @@ def kind (b : ByteArray) : Option String :=
   let starts := fun (m : ByteArray) => (b.extract 0 m.size).data == m.data
   if isCircuit b then some "a circuit"
   else if isProof b then some "a proof for a circuit"
+  else if Arjun.isProofFile b then some "a proof of arjun"
   else if starts "count ".toUTF8 then some "a proof for --count"
   else if starts "p cnf".toUTF8 || starts "c ".toUTF8 then some "a CNF"
   else none
@@ -167,9 +169,10 @@ def stepStats (p : Proof) (ms : Nat) : IO Unit :=
 def usage : String := "Usage: certify [--verb 0] <cnf> <circuit> <proof>    proves the exact count
        certify [--verb 0] <cnf> <circuit>            only a lower bound
        certify [--verb 0] --count <cnf> <proof>      a proof without a circuit
+       certify [--verb 0] --arjun <cnf> <proof>      arjun kept the projected models
 
 The files are from 'ganak --compile <circuit> --uncompressed --certify <proof>',
-for --count from 'ganak --certify <proof>'. The CNF can be gzipped.
+for --count from 'ganak --certify <proof>', for --arjun from 'arjun --certify <proof>'. The CNF can be gzipped.
 With a 'c p show' line in the CNF, the count is the projected one.
 --verb 0: print only the answer and errors.
 Exit code: 0 certified, 1 not certified, 2 a file or an argument is wrong."
@@ -253,32 +256,57 @@ def runCount (cnf proof : String) : IO UInt32 := do
     else if (Rewrite.run inp.vars F p.rewrite).isSome then reject "the tree does not count the constraints"
     else reject "the constraints do not follow from the CNF, or do not imply it"
 
+def arjunStats (what : String) (s : Arjun.Stats) : IO Unit :=
+  say s!"{what}: {rate s.steps "steps" s.ms}, {rate s.hints "hints" s.ms}, {s.lits} literals, T: {secs s.ms}"
+
+def runArjun (cnf proof : String) : IO UInt32 := do
+  let start ← IO.monoMsNow
+  let state ← IO.mkRef "reading"
+  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
+  let inp ← readCnf cnf
+  let b ← readBytes proof "a proof of arjun"
+  let readMs := (← IO.monoMsNow) - start
+  let tell := fun part k => state.set (progress s!"{part}, bytes" k b.size)
+  match ← timed (Arjun.arjunIO tell inp.vars (inProj inp.shown) inp.cnf b) with
+  | (.ok ⟨r, _⟩, ms) =>
+    say s!"input: {inp.vars} variables, {inp.cnf.length} clauses; output: {r.out.length} clauses, {r.defs.length} definitions"
+    arjunStats "input implies output" r.fwd
+    say s!"definitions: T: {secs r.defsMs}"
+    arjunStats "output and definitions imply input" r.bwd
+    say s!"clauses of the input: T: {secs r.coverMs}"
+    say s!"time: reading {secs readMs}, checking {secs ms}"
+    IO.println "s CERTIFIED PREPROCESSING"
+    return 0
+  | (.error e, _) => reject e
+
 def wrongArgs (m : String) : IO UInt32 := do
   IO.eprintln s!"{m}\n{usage}"
   return 2
 
-partial def start (count : Bool) (files : List String) : List String → IO UInt32
+partial def start (mode : String) (files : List String) : List String → IO UInt32
   | "-h" :: _ | "--help" :: _ => do
     IO.println usage
     return 0
-  | "--count" :: as => start true files as
+  | "--count" :: as => start "count" files as
+  | "--arjun" :: as => start "arjun" files as
   | "--verb" :: as =>
     match as with
     | v :: as => match v.toNat? with
       | some v => do
         verb.set v
-        start count files as
+        start mode files as
       | none => wrongArgs s!"--verb needs a number, not '{v}'"
     | [] => wrongArgs "--verb needs a number"
-  | a :: as => if a.startsWith "-" then wrongArgs s!"unknown option {a}" else start count (files ++ [a]) as
+  | a :: as => if a.startsWith "-" then wrongArgs s!"unknown option {a}" else start mode (files ++ [a]) as
   | [] =>
-    match count, files with
-    | true, [cnf, proof] => runCount cnf proof
-    | false, [cnf, circ] => run cnf circ none
-    | false, [cnf, circ, proof] => run cnf circ (some proof)
+    match mode, files with
+    | "count", [cnf, proof] => runCount cnf proof
+    | "arjun", [cnf, proof] => runArjun cnf proof
+    | "", [cnf, circ] => run cnf circ none
+    | "", [cnf, circ, proof] => run cnf circ (some proof)
     | _, _ => wrongArgs "wrong number of files"
 
 def main (args : List String) : IO UInt32 :=
-  tryCatch (start false [] args) fun e => do
+  tryCatch (start "" [] args) fun e => do
     IO.eprintln s!"{e}"
     return 2

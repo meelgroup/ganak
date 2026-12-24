@@ -82,9 +82,11 @@ def proof(lines, nvars, nclauses):
         else:
             end = t.index("0", 1)
             out.append(varint(4 * (end - 1)))
-            for x in map(int, t[1:end]):
+            before = 0
+            for x in sorted(map(int, t[1:end]), key=abs):
                 v = abs(x)
-                out.append(varint((4 * v if v <= nvars else 4 * diff(v - nvars + 1) + 1) + 2 * (x < 0)))
+                out.append(varint((4 * (v - before) if v <= nvars else 4 * diff(v - nvars + 1) + 1) + 2 * (x < 0)))
+                before = v
             out.append(id_list(last, t[end + 1:-1]))
         ids[int(t[0])] = last
     return b"".join(out)

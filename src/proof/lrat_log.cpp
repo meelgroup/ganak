@@ -193,16 +193,18 @@ LratLog::Lemma LratLog::branch_lemma(const int node, const Branch& b, const std:
   return r;
 }
 
-LratLog::Lemma LratLog::join(const Lemma& a, const Lemma& b, const Lit dec) {
+LratLog::Lemma LratLog::join(const Lemma& left, const Branch& b, const std::vector<int64_t>& defs) {
   ++stamp;
-  mark[dec.var()] = stamp;
-  Lemma r{a.node, 0, {}};
-  for (const Lemma* m : {&a, &b}) for (const Lit l : m->lits) {
+  mark[b.dec.var()] = stamp;
+  Lemma r{left.node, 0, {}};
+  for (const auto* lits : {&left.lits, &b.lits}) for (const Lit l : *lits) {
     if (mark[l.var()] == stamp) continue;
     mark[l.var()] = stamp;
     r.lits.push_back(l);
   }
-  hints = {a.id, b.id};
+  hints = {left.id};
+  hints.insert(hints.end(), b.hints.begin(), b.hints.end());
+  hints.insert(hints.end(), defs.begin(), defs.end());
   r.id = step(r.lits, r.node);
   return r;
 }

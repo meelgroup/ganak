@@ -65,7 +65,8 @@ public:
   int64_t define(int node, size_t arc);
   // hints of a branch, then the definitions of the nodes above it
   Lemma branch_lemma(int node, const Branch& b, const std::vector<int64_t>& defs);
-  Lemma join(const Lemma& a, const Lemma& b, Lit dec);
+  // left: of the other branch. It gives the decision of b, then the hints of b apply
+  Lemma join(const Lemma& left, const Branch& b, const std::vector<int64_t>& defs);
   void root(const Lemma& l);
   // UNSAT: on the clauses in the order of the inputs
   void refutation(SatProof& proof);

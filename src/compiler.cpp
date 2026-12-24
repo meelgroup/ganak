@@ -132,8 +132,7 @@ public:
     if (proving()) {
       auto& lr = *counter.lrat;
       const auto l = lr.branch_lemma(compiled_node, left_branch[lev], defs_above(left, compiled_node, lev, 0));
-      const auto r = lr.branch_lemma(compiled_node, close_branch(lev, 1), defs_above(right, compiled_node, lev, 1));
-      compiled_lemma = lr.join(l, r, counter.top_dec_lit());
+      compiled_lemma = lr.join(l, close_branch(lev, 1), defs_above(right, compiled_node, lev, 1));
     }
     if (circuit->checker()) {
       circuit->add_scope(compiled_node, circuit->free_nonproj[lev][0]);

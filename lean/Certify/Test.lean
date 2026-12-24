@@ -179,7 +179,7 @@ def steps (b : ByteArray) : Parse (List Step) := do
   if a.i < b.size then .error tooEarly
   return ss.toList
 def bin (bs : List UInt8) : Parse (List Step) := steps ⟨magic.data ++ bs.toArray⟩
-def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 10, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2, 4, 2]
+def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 6, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2, 4, 2]
 def binProofIsRight : Parse (List Step) → Bool
   | .ok [.define 3 0 0, .add 4 c [1, 2], .notRoot 5, .delete [1, 2], .add 6 [] [4, 5]] => c = [p 1, n 2]
   | _ => false

@@ -149,13 +149,16 @@ def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step
   | 0 =>
     let mut i := start
     let mut node := a.node
+    let mut before := 0
     let mut c : Array Lit := #[]
     for _ in [0:rest] do
       let (l, j) ← number b i
       i := j
-      let mut v := l / 4
-      if l % 2 = 1 then
-        node ← nextNode node v
+      let mut v := before + l / 4
+      if l % 2 = 0 then
+        before := v
+      else
+        node ← nextNode node (l / 4)
         v := n + node - 1
       c := c.push (shared lits codeLit (2 * v + l / 2 % 2))
     let (hints, j) ← idList b id i

@@ -56,10 +56,12 @@ public:
     }
     if (p.kind != ProofLine::add && rest != 0) bad("unknown step");
     if (p.kind == ProofLine::not_root) return true;
+    int64_t before = 0;
     if (p.kind == ProofLine::add) for (uint64_t i = 0; i < rest; i++) {
-      const uint64_t l = varint();
-      const int64_t v = l & 1 ? next_node(l >> 2) + nvars - 1 : (int64_t)(l >> 2);
+      const uint64_t l = varint(1ULL << 34);
+      const int64_t v = l & 1 ? next_node(l >> 2) + nvars - 1 : before + (int64_t)(l >> 2);
       if (v <= 0 || v > std::numeric_limits<int>::max()) bad("literal out of range");
+      if (!(l & 1)) before = v;
       p.lits.push_back(l & 2 ? (int)-v : (int)v);
     }
     const int64_t now = last + (p.kind == ProofLine::del);

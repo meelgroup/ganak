@@ -28,6 +28,7 @@ as in BDNNF: 7 bits per byte, low bits first, the high bit set if more bytes fol
 - The ID of a step is not stored, it is one more than the last.
 - NODE is the difference to the node mentioned last (at first 0), zigzag: d >= 0 is 2d, d < 0 is
   -2d - 1. Nodes in LITS count as mentioned.
-- LITS: variable v is `4v`, a node is `4 * NODE + 1`. Plus 2 if negated.
+- LITS: sorted, the CNF's variables first. A variable is 4 times its difference to the variable before it
+  in this step (at first 0), a node is `4 * NODE + 1`. Plus 2 if negated.
 - IDs: how many, then for each a clause c of the CNF as `2c + 1`, any other as
   `2 * (ID of this step - c)`; in a deletion, of the next step.

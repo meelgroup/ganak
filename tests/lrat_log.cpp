@@ -119,8 +119,7 @@ int main() {
     s.set(3, 2, Antecedent(s.c1));
     const auto right = s.log->close_branch(2, lit(-1), {lit(-1), lit(3)}, {}, s.vars);
     const auto a = s.log->branch_lemma(2, left, {s.log->define(2, 0)});
-    const auto b = s.log->branch_lemma(2, right, {s.log->define(2, 1)});
-    const auto j = s.log->join(a, b, lit(1));
+    const auto j = s.log->join(a, right, {s.log->define(2, 1)});
     if (!left.lits.empty() || right.lits != std::vector<Lit>{lit(2)} || j.lits != right.lits || j.node != 2) {
       failures++;
       std::cerr << "FAILED: literals of the node lemma\n";
@@ -130,12 +129,11 @@ int main() {
     s.log->branch_lemma(3, up, {s.log->define(3, 0)});
     s.expect("node lemmas",
         "4 n 2 0 0\n"
-        "5 5 -1 0 4 0\n"
+        "5 -1 5 0 4 0\n"
         "6 n 2 1 0\n"
-        "7 5 2 1 0 1 6 0\n"
-        "8 5 2 0 5 7 0\n"
-        "9 n 3 0 0\n"
-        "10 6 2 0 8 9 0\n");
+        "7 2 5 0 5 1 6 0\n"
+        "8 n 3 0 0\n"
+        "9 2 6 0 7 8 0\n");
   }
   {
     State s;

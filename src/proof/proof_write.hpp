@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -44,14 +46,18 @@ public:
   }
 
   // Node i, from 2, is the var nvars + i - 1
-  int64_t add(const std::vector<int>& cl, const std::vector<int64_t>& hints) {
+  int64_t add(std::vector<int> cl, const std::vector<int64_t>& hints) {
     last++;
     put((uint64_t)cl.size() << 2);
+    std::sort(cl.begin(), cl.end(), [](int a, int b) { return std::abs(a) < std::abs(b); });
+    int64_t before = 0;
     for (int l : cl) {
       const uint64_t neg = l < 0 ? 2 : 0;
       const int64_t v = std::abs((int64_t)l);
-      if (v <= (int64_t)nvars) put((uint64_t)v << 2 | neg);
-      else put(node_diff(v - (int64_t)nvars + 1) << 2 | neg | 1);
+      if (v <= (int64_t)nvars) {
+        put((uint64_t)(v - before) << 2 | neg);
+        before = v;
+      } else put(node_diff(v - (int64_t)nvars + 1) << 2 | neg | 1);
     }
     put_ids(hints, last);
     flush();

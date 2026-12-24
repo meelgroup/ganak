@@ -56,7 +56,7 @@ void CompAnalyzer::initialize(
   if (!conf.certify_fname.empty()) cls_by_id = long_irred_cls;
 
   const bool keep_literals = conf.frontier_states > 0 || conf.grouped_sweep || conf.do_buddy
-    || !conf.compile_fname.empty();
+    || conf.compile_states > 0;
   const bool bce_enabled = conf.do_bce && conf.compile_fname.empty();
   // Only a variable outside both support sets can block a clause.
   // With no such variables BCE would build all its tables then discard them.

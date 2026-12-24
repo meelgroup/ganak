@@ -7,6 +7,7 @@
 
 #include <cryptominisat5/cryptominisat.h>
 
+#include <cerrno>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -27,8 +28,12 @@ SatProof::~SatProof() {
 }
 
 void SatProof::start(CMSat::SATSolver& solver, const std::string& temp_file, const size_t num_clauses) {
-  name = temp_file;
-  f = std::fopen(name.c_str(), "w+b");
+  // "x": never an existing file, it could be the user's
+  for (int i = 0; !f && (i == 0 || errno == EEXIST); i++) {
+    name = temp_file + (i == 0 ? "" : std::to_string(i));
+    errno = 0;
+    f = std::fopen(name.c_str(), "w+bx");
+  }
   if (!f) {
     std::cerr << "ERROR: --certify cannot create " << name << std::endl;
     std::exit(EXIT_FAILURE);

@@ -52,7 +52,7 @@ int bdnnf_dump(int argc, char** argv) {
   try {
     bdnnf::Reader r;
     r.open(argv[1]);
-    bdnnf::OutFile file(argc == 3 ? argv[2] : "-", argv[1]);
+    bdnnf::OutFile file(argc == 3 ? argv[2] : "-", {argv[1]});
     std::ostream& out = file.stream();
     out << "bdnnf " << bdnnf::VERSION << " nvars " << r.nvars << "\n";
     for (const auto& [k, v] : r.header_kv) out << "meta " << k << " " << v << "\n";
@@ -100,7 +100,7 @@ int bdnnf_dump(int argc, char** argv) {
 int bdnnf_dump_proof(int argc, char** argv) {
   bdnnf::files_only(argc, argv, 2);
   if (argc < 2) throw bdnnf::UsageError("no proof given");
-  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", argv[1]);
+  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", {argv[1]});
   const uint64_t steps = proof_to_text(argv[1], file.stream());
   file.finish(std::to_string(steps) + " steps");
   return EXIT_SUCCESS;

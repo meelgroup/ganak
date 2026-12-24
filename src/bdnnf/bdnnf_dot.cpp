@@ -82,7 +82,7 @@ int bdnnf_dot(int argc, char** argv) {
     std::reverse(order.begin(), order.end());
   }
 
-  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", argv[1]);
+  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", {argv[1]});
   std::ostream& out = file.stream();
 
   auto is_true = [&](int id) {

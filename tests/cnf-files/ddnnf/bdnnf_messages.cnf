@@ -117,6 +117,14 @@ c c RUN: %bdnnf to-scpog %t.c %t.out --cnf %s --proof %t.p >> %t.log 2>&1
 c c CHECK: ^c o wrote .*\.out: 
 c c RUN: not %bdnnf to-scpog %t.c %t.c --cnf %s --proof %t.p >> %t.log 2>&1
 c c CHECK: ^bdnnf to-scpog: .*input and output must differ$
+c c RUN: cp %s %t.cnf
+c c RUN: not %bdnnf to-scpog %t.c %t.cnf --cnf %t.cnf --proof %t.p >> %t.log 2>&1
+c c CHECK: ^bdnnf to-scpog: .*input and output must differ$
+c c RUN: cmp %s %t.cnf
+c c RUN: cp %t.p %t.p2
+c c RUN: not %bdnnf to-scpog %t.c %t.p2 --cnf %s --proof %t.p2 >> %t.log 2>&1
+c c CHECK: ^bdnnf to-scpog: .*input and output must differ$
+c c RUN: cmp %t.p %t.p2
 c c RUN: not %bdnnf to-scpog %t.no %t.out --cnf %s --proof %t.p >> %t.log 2>&1
 c c CHECK: ^bdnnf to-scpog: .*\.no: cannot open the file$
 c c RUN: not %bdnnf to-scpog --bogus >> %t.log 2>&1

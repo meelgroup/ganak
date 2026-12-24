@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -87,9 +88,10 @@ inline void say_written(const std::string& path, const std::string& what) {
 // A text output: stdout for "-".
 class OutFile {
 public:
-  OutFile(const std::string& _path, const std::string& input) : path(_path) {
+  OutFile(const std::string& _path, std::initializer_list<std::string> inputs) : path(_path) {
     if (path == "-") return;
-    if (path == input || same_file(path, input)) throw Error("input and output must differ");
+    for (const auto& in : inputs)
+      if (path == in || same_file(path, in)) throw Error("input and output must differ");
     f.open(path);
     if (!f.good()) throw Error("cannot write " + path);
   }

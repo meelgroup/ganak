@@ -385,7 +385,7 @@ int bdnnf_to_scpog(int argc, char** argv) {
   if (!r.defs.empty()) throw Error("circuits with definitions are not supported");
   Exporter e(r, cnf);
   e.run(proof);
-  bdnnf::OutFile file(out_path.empty() ? "-" : out_path, path);
+  bdnnf::OutFile file(out_path.empty() ? "-" : out_path, {path, cnf_path, proof});
   e.write(file.stream());
   file.finish("the circuit and its proof");
   return EXIT_SUCCESS;

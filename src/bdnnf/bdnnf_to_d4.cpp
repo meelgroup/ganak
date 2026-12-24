@@ -42,7 +42,7 @@ int bdnnf_to_d4(int argc, char** argv) {
   if (!ddnnf_io::load(argv[1], c, err)) throw bdnnf::Error(err);
   if (!c.defs.empty())
     throw bdnnf::Error(std::string(argv[1]) + " defines vars by AIGs (a definitions frame), which the d4 format cannot hold");
-  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", argv[1]);
+  bdnnf::OutFile file(argc == 3 ? argv[2] : "-", {argv[1]});
   ddnnf_io::write_d4(file.stream(), c);
   file.finish("a circuit over " + std::to_string(c.nvars) + " vars");
   return EXIT_SUCCESS;

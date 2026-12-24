@@ -57,7 +57,7 @@ struct CounterConfiguration {
   int64_t lrat_num_input = 0;
   // d-DNNF: check every node as it is written, abort at the first wrong one.
   int compile_check = 0;
-  int compile_states = 0;  // --frontierstates of --compile
+  int compile_states = 0;  // --compilestates
   bool compile_uncompressed = false;
   uint64_t compile_frame = 128 * 1024;  // bytes of node records per BDNNF frame
 

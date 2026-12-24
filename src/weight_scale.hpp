@@ -43,21 +43,22 @@ inline mpz_class product(const std::vector<mpz_class>& f, size_t from, size_t to
   return product(f, from, mid) * product(f, mid, to);
 }
 
-// Scales the weights of `cnf` (rational or complex rational), as it is handed
-// to the counter, in place and
-// returns the factor that the count of the scaled CNF must be multiplied by.
+// Scales the rational or complex rational weights of `cnf`, as it is handed to
+// the counter, in place. Returns the factor that the count of the scaled CNF
+// must be multiplied by, or nullptr if no weight changed.
 inline std::unique_ptr<CMSat::Field> scale_weights_to_integers(ArjunNS::SimplifiedCNF& cnf) {
   using ArjunNS::FComplex;
   using ArjunNS::FMpq;
   std::vector<mpz_class> nums, dens;
   bool complex = false;
-  // get_weights() is read-only, the new values go in through set_lit_weight()
-  // Only variables the counter takes a weight of in every model, as in setup_ganak()
+  // Only variables the counter takes a weight of in every model, as in
+  // setup_ganak(). Leaving a variable unscaled is always valid.
   const auto& counted = cnf.get_opt_sampl_vars_set() ? cnf.get_opt_sampl_vars() : cnf.get_sampl_vars();
   const std::set<uint32_t> counted_set(counted.begin(), counted.end());
   std::vector<uint32_t> vars;
   for (const auto& [var, w] : cnf.get_weights())
     if (counted_set.count(var)) vars.push_back(var);
+  // get_weights() is read-only, the new values go in through set_lit_weight()
   for (const uint32_t var : vars) {
     const auto& w = cnf.get_weights().at(var);
     std::vector<mpq_class> parts;

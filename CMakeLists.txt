@@ -703,6 +703,8 @@ if(ENABLE_TESTING)
   add_direct_test(priced-test priced)
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
+  add_test(NAME weight_scale_cli COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_weight_scale.py $<TARGET_FILE:ganak-bin>)
 
   if(BUILD_PYTHON_EXTENSION)
     find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)

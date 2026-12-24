@@ -54,6 +54,7 @@ THE SOFTWARE.
 #include <treedecomp/treedecomp_version.hpp>
 #include "file_read_helper.h"
 #include "root_count.hpp"
+#include "weight_scale.hpp"
 
 static constexpr uint32_t max_digit_precision = 1e6;
 
@@ -121,6 +122,7 @@ void myflag(const char* name, T& var, const char* hhelp) {
 CounterConfiguration conf;
 int arjun_verb = 1;
 int do_arjun = 1;
+int do_weight_scale = 1;
 int arjun_gates = 1;
 int arjun_extend_max_confl = 30000;
 int do_pre_backbone = 0;
@@ -236,6 +238,7 @@ void add_ganak_options()
 
     // Arjun options
     add_arg("--arjun", do_arjun, "Use arjun");
+    add_arg("--weightscale", do_weight_scale, "Exact rational/complex weights: scale the two weights of each variable to coprime integers, divide the count once at the end");
     add_arg("--arjunverb", arjun_verb, "Arjun verb");
     add_arg("--arjungates", arjun_gates, "Use arjun's gate detection");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Extend indep via Arjun's extend system");
@@ -1233,9 +1236,14 @@ int main(int argc, char *argv[]) try {
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
   }
 
-  // Compilation and debug exports require every original variable identity.
+  // Compilation and debug exports require every original variable identity
+  // and the original weights.
+  FF unscale;
   if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+    if ((mode == 1 || mode == 2) && do_weight_scale) unscale = scale_weights_to_integers(cnf);
+    if (unscale) verb_print(1, "[weight-scale] weights scaled to coprime integers");
     if (auto result = root::count(cnf, mode, direct, conf)) {
+      if (unscale) *result->total *= *unscale;
       print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
                   cnf.get_projected(), start_time);
       mpfr_free_cache();
@@ -1299,6 +1307,7 @@ int main(int argc, char *argv[]) try {
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || !conf.compile_fname.empty())
     *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (unscale) *total *= *unscale;
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
               cnf.get_projected(), start_time, &counter);
   mpfr_free_cache();

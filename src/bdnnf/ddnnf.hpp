@@ -22,6 +22,7 @@ THE SOFTWARE.
 
 #pragma once
 
+#include "proof/merged_arc.hpp"
 #include "common.hpp"
 #include "bdnnf.hpp"
 #include "ddnnf_check.hpp"
@@ -35,6 +36,7 @@ THE SOFTWARE.
 #include <cstdlib>
 #include <string>
 #include <iostream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace GanakInt {
@@ -86,6 +88,10 @@ public:
   int root = -1;
   uint32_t nvars;
 
+  std::unordered_map<uint64_t, MergedArc> merged;  // --certify: by node and arc
+  std::vector<char> counted;  // --certify with Arjun: by input var, is it on the projection? Else empty
+  static uint64_t arc_key(int node, size_t arc) { return ((uint64_t)node << 1) | arc; }
+
   // AND of children: drop TRUE; any FALSE -> FALSE; empty -> TRUE;
   // single real child -> that child.
   int mk_and(const std::vector<int>& comps) {
@@ -121,6 +127,12 @@ public:
       }
       id = check_id(w.end_or());
     });
+    if (!counted.empty()) {
+      size_t at = 0;
+      for (const auto& a : arcs) if (a.child != false_node) {
+        note_merged(id, at++, a.lits, a.child == true_node ? no_lits : std::vector<int>{a.child}, {});
+      }
+    }
     if (chk) chk->on_or((uint64_t)id, written);
     return id;
   }
@@ -217,15 +229,22 @@ public:
     if (id > true_node) chk->add_scope((uint64_t)id, mapped_vars(free_vs));
   }
 
+  // The node with the input vars outside the simplified CNF, if there are any
+  bool finish_root() {
+    if (root <= false_node || (root_units.empty() && root_free.empty())) return false;
+    std::vector<int> root_children;
+    if (root != true_node) root_children.push_back(root);
+    guard([&] { root = check_id(w.add_and(root_children, root_units, root_free)); });
+    if (chk) chk->on_and((uint64_t)root, root_children, root_units, root_free);
+    root_units.clear();
+    root_free.clear();
+    return true;
+  }
+
   void finish() {
-    int r = (root < 0) ? false_node : root;
     // Input vars outside the simplified CNF: constants and unconstrained ones.
-    if (r != false_node && (!root_units.empty() || !root_free.empty())) {
-      std::vector<int> root_children;
-      if (r != true_node) root_children.push_back(r);
-      guard([&] { r = check_id(w.add_and(root_children, root_units, root_free)); });
-      if (chk) chk->on_and((uint64_t)r, root_children, root_units, root_free);
-    }
+    finish_root();
+    const int r = (root < 0) ? false_node : root;
     // Decision ORs split on x / -x. Arcs carry only their own component's lits of
     // their own level, and --compile does no chronological backtracking, so no
     // lit is recorded twice: decomposable (checked by --compilecheck and the fuzzers).
@@ -280,6 +299,25 @@ private:
     return r;
   }
 
+  void note_merged(const int id, const size_t arc, const std::vector<int>& lits, const std::vector<int>& kids_,
+                   std::vector<std::pair<int, std::vector<int>>> free_ors) {
+    if (counted.empty()) return;
+    MergedArc m;
+    for (const int l : lits) {
+      int first = 0;
+      for (const int o : lit_map[std::abs(l) - 1]) {
+        if (!counted[std::abs(o)]) continue;
+        const int e = l > 0 ? o : -o;
+        if (first == 0) m.firsts.push_back(first = e);
+        else m.equiv.emplace_back(first, e);
+      }
+    }
+    if (m.equiv.empty() && free_ors.empty()) return;
+    m.kids = kids_;
+    m.free_ors = std::move(free_ors);
+    merged.emplace(arc_key(id, arc), std::move(m));
+  }
+
   int emit_and(const std::vector<int>& k0, const std::vector<int>& units,
                const std::vector<int>& fr) {
     int id = -1;
@@ -288,6 +326,7 @@ private:
     // all of them true and all of them false, not several free vars.
     std::vector<int> k = k0;
     std::vector<int> mf;
+    std::vector<std::pair<int, std::vector<int>>> free_ors;
     for (int v : fr) {
       if (lit_map.empty() || lit_map[v - 1].size() == 1) {
         mf.push_back(lit_map.empty() ? v : std::abs(lit_map[v - 1][0]));
@@ -304,8 +343,13 @@ private:
       });
       if (chk) chk->on_or((uint64_t)oid, arcs);
       k.push_back(oid);
+      if (!counted.empty()) {
+        std::erase_if(arcs[0].lits, [&](int l) { return !counted[std::abs(l)]; });
+        free_ors.emplace_back(oid, arcs[0].lits);
+      }
     }
     guard([&] { id = check_id(w.add_and(k, mu, mf)); });
+    note_merged(id, 0, units, k0, std::move(free_ors));
     if (chk) chk->on_and((uint64_t)id, k, mu, mf);
     return id;
   }

@@ -28,9 +28,9 @@ def Def.clauses : Def → List Clause
 structure Preprocessed (n : Nat) (P : Nat → Bool) (F G : Cnf) (ds : List Def) : Prop where
   fwd : ∀ σ, F.eval σ = true → G.eval σ = true
   bwd : ∀ τ, G.eval τ = true → (∀ d ∈ ds, d.holds τ) → F.eval τ = true
-  /-- The definitions can be made true by changing only variables outside of `P`. -/
+  /-- The definitions can be made true by changing only the variables that they define, which are outside of `P`. -/
   defs : ∀ σ, G.eval σ = true → ∃ τ, G.eval τ = true ∧ (∀ d ∈ ds, d.holds τ) ∧
-    ∀ v, v ≤ n → (P v = true ∨ v = 0) → τ v = σ v
+    ∀ v, v ≤ n → (P v = true ∨ v = 0 ∨ ∀ l, Def.var v l ∉ ds) → τ v = σ v
   range : inRange n F = true
 
 theorem lit_congr {σ τ : Assign} {l : Lit} (h : τ l.var = σ l.var) : l.eval τ = l.eval σ := by
@@ -69,7 +69,7 @@ theorem Preprocessed.exists_eq {n P F G ds} (h : Preprocessed n P F G ds) :
         cases hp : P v
         · right
           cases v with
-          | zero => rfl
+          | zero => left; rfl
           | succ w =>
             refine absurd (List.mem_filter.mpr ⟨List.mem_map.mpr ⟨w, mem_range hn, rfl⟩, ?_⟩) hv
             rw [hp]; rfl
@@ -214,7 +214,7 @@ theorem upd_ne (σ : Assign) {v w : Nat} (b : Bool) (h : w ≠ v) : upd σ v b w
 
 theorem checkDefs_ok {n : Nat} {P : Nat → Bool} : ∀ {ds : List Def} {k : Nat} {a : Array Bool} {top top' : Nat}, n ≤ top →
     checkDefs n P k a top ds = .ok top' → ∀ σ : Assign,
-      ∃ τ, (∀ d ∈ ds, d.holds τ) ∧ ∀ v, v ≤ top → avail n P a v = false → τ v = σ v
+      ∃ τ, (∀ d ∈ ds, d.holds τ) ∧ ∀ v, v ≤ top → (avail n P a v = false ∨ ∀ l, Def.var v l ∉ ds) → τ v = σ v
   | [], _, _, _, _, _, _, σ => ⟨σ, ⟨fun d m => absurd m (List.not_mem_nil d), fun _ _ _ => rfl⟩⟩
   | .node v ls :: ds, k, a, top, top', hn, h, σ => by
     unfold checkDefs at h
@@ -223,21 +223,22 @@ theorem checkDefs_ok {n : Nat} {P : Nat → Bool} : ∀ {ds : List Def} {k : Nat
       split at h
       · rename_i hls
         obtain ⟨τ, hd, ha⟩ := checkDefs_ok (by omega) h (upd σ v (ls.all (·.eval σ)))
-        have old : ∀ u, u ≤ top → avail n P (closeAll a ls) u = false → τ u = σ u := fun u hu hc => by
+        have old : ∀ u, u ≤ top → (avail n P (closeAll a ls) u = false ∨ ∀ l, Def.var u l ∉ ds) → τ u = σ u := fun u hu hc => by
           rw [ha u (by omega) hc, upd_ne _ _ (by omega)]
-        refine ⟨τ, fun d m => ?_, fun u hu hc => old u hu (avail_mono (fun x => (isOpen_closeAll x).1) hc)⟩
+        refine ⟨τ, fun d m => ?_, fun u hu hc => old u hu (hc.imp (avail_mono fun x => (isOpen_closeAll x).1)
+          fun h l m => h l (List.mem_cons_of_mem _ m))⟩
         cases List.mem_cons.mp m with
         | inr m => exact hd d m
         | inl e =>
           subst e
           show τ v = ls.all (·.eval τ)
-          rw [ha v (Nat.le_refl _) (by
+          rw [ha v (Nat.le_refl _) (.inl <| by
             cases e : avail n P (closeAll a ls) v
             · rfl
             · simp only [avail, Bool.and_eq_true, decide_eq_true_eq] at e; omega), upd_eq]
           refine (all_congr fun l hl => lit_congr ?_).symm
           exact old _ (by simpa using List.all_eq_true.mp hls l hl)
-            (avail_closed fun x => (isOpen_closeAll x).2 l hl rfl)
+            (.inl (avail_closed fun x => (isOpen_closeAll x).2 l hl rfl))
       · cases h
     · cases h
   | .var v l :: ds, k, a, top, top', hn, h, σ => by
@@ -255,11 +256,15 @@ theorem checkDefs_ok {n : Nat} {P : Nat → Bool} : ∀ {ds : List Def} {k : Nat
           | inl e =>
             subst e
             show τ v = l.eval τ
-            rw [ha v hvt (avail_closed fun x => (isOpen_close (isOpen_close x).1).2 rfl), upd_eq]
+            rw [ha v hvt (.inl (avail_closed fun x => (isOpen_close (isOpen_close x).1).2 rfl)), upd_eq]
             refine (lit_congr ?_).symm
-            rw [ha l.var hl.1 (avail_closed fun x => (isOpen_close x).2 rfl), upd_ne _ _ hl.2]
-        · have hne : u ≠ v := fun e => by rw [e, hv] at hc; cases hc
-          rw [ha u hu (avail_mono (fun x => (isOpen_close (isOpen_close x).1).1) hc), upd_ne _ _ hne]
+            rw [ha l.var hl.1 (.inl (avail_closed fun x => (isOpen_close x).2 rfl)), upd_ne _ _ hl.2]
+        · have hne : u ≠ v := fun e => by
+            cases hc with
+            | inl hc => rw [e, hv] at hc; cases hc
+            | inr hc => exact hc l (e ▸ List.mem_cons_self _ _)
+          rw [ha u hu (hc.imp (avail_mono fun x => (isOpen_close (isOpen_close x).1).1)
+            fun h l m => h l (List.mem_cons_of_mem _ m)), upd_ne _ _ hne]
       · cases h
     · cases h
 
@@ -269,14 +274,15 @@ def checkOutput (n : Nat) (P : Nat → Bool) (G : Cnf) (ds : List Def) : Except 
 
 theorem checkOutput_ok {n P G ds top} (hr : inRange n G = true) (h : checkOutput n P G ds = .ok top) (σ : Assign)
     (e : G.eval σ = true) : ∃ τ, G.eval τ = true ∧ (∀ d ∈ ds, d.holds τ) ∧
-      ∀ v, v ≤ n → (P v = true ∨ v = 0) → τ v = σ v := by
+      ∀ v, v ≤ n → (P v = true ∨ v = 0 ∨ ∀ l, Def.var v l ∉ ds) → τ v = σ v := by
   obtain ⟨τ, hd, ha⟩ := checkDefs_ok (Nat.le_refl n) h σ
   refine ⟨τ, cnf_congr (fun c hc l hl => ?_) e, hd, fun v hv hp => ha v hv ?_⟩
-  · exact ha _ (inRange_iff hr c hc l hl) (avail_closed fun x => (isOpen_closeCnf x).2 c hc l hl rfl)
+  · exact ha _ (inRange_iff hr c hc l hl) (.inl <| avail_closed fun x => (isOpen_closeCnf x).2 c hc l hl rfl)
   · unfold avail
-    cases hp with
-    | inl hp => simp [hp]
-    | inr hp => simp [hp]
+    rcases hp with hp | hp | hp
+    · left; simp [hp]
+    · left; simp [hp]
+    · exact .inr hp
 
 /-! ### The derived clauses -/
 

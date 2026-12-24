@@ -4,6 +4,7 @@
 Unit tests of the checker: small CNFs, circuits and proofs, right and wrong ones.
 They run during `lake build`, which fails if one of them does.
 -/
+import Certify.ArjunCircuit
 import Certify.ArjunIO
 import Certify.CountCheck
 import Certify.Check
@@ -159,12 +160,12 @@ def cnfIs (r : Input) : Parse Input → Bool | .ok q => q = r | .error _ => fals
 #guard !good (parseCnf "p cnf 1 0\nc p show 1 0\nc p show 1 0\n")
 #guard !good (parseCnf "p cnf 1 0\nc ind 1 0\n")
 
-def circuitFile (nodes : List UInt8) : Parse (Array Node × Nat) :=
+def circuitFile (nodes : List UInt8) : Parse (Array Node × Nat × Nat) :=
   let block := fun (kind count : UInt8) (data : List UInt8) =>
     [kind, 0, 0, 0, count, 0, 0, 0, data.length.toUInt8, 0, 0, 0] ++ List.replicate 8 0 ++ data ++ List.replicate 4 0
   parseCircuit ⟨circuitMagic.data ++ ([2, 0, 0, 0, 0, 0, 0, 0] ++ block 1 2 nodes ++ block 2 0 [2, 0, 0, 3]).toArray⟩
-def circuitIs (nodes : List Node) (root : Nat) : Parse (Array Node × Nat) → Bool
-  | .ok (ns, r) => r = root ∧ ns.data = nodes
+def circuitIs (nodes : List Node) (root : Nat) : Parse (Array Node × Nat × Nat) → Bool
+  | .ok (ns, r, _) => r = root ∧ ns.data = nodes
   | .error _ => false
 -- 2 or 1 -> T ; -1 2 -> T, 3 and 2 units -4 free 3
 #guard circuitIs [[[.lit (p 1)], [.lit (n 1), .lit (p 2)]], [[.node 0, .lit (n 4), .free 3]]] 3
@@ -257,3 +258,7 @@ end Certify.Test
 #guard_msgs in #print axioms Certify.Arjun.preprocessed
 /-- info: 'Certify.Arjun.Preprocessed.projCount_eq' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.Arjun.Preprocessed.projCount_eq
+/-- info: 'Certify.Arjun.compiled' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.compiled
+/-- info: 'Certify.Arjun.compiledIO' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.compiledIO

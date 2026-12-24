@@ -25,6 +25,7 @@ THE SOFTWARE.
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace GanakInt {
@@ -55,6 +56,10 @@ struct CounterConfiguration {
   std::string certify_fname;
   std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file
   int64_t lrat_num_input = 0;
+  // With Arjun the clauses are those of its output, and an internal var can stand for several projected ones: for each
+  // literal of those but the first in compile_lit_map the ID of the clause that gives it from the first one's.
+  std::unordered_map<int, int64_t> lrat_equiv_ids;
+  std::unordered_map<int, int64_t> lrat_unit_ids;  // of the projected ones of compile_root_units
   // d-DNNF: check every node as it is written, abort at the first wrong one.
   int compile_check = 0;
   int compile_states = 0;  // --compilestates

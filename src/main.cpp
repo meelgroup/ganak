@@ -235,7 +235,7 @@ void add_ganak_options()
         .help("With --compile, write the circuit without zstd compression, so that the checker in lean/ can read it");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
-    add_arg("--certify", certify_fname, "With --arjun 0: write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF. Without: of the count, if a direct counter can prove it, otherwise it is an error");
+    add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -496,8 +496,8 @@ void parse_supported_options(int argc, char** argv) {
       num_threads = 1;
       if (conf.verb) cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
-    if (!certify_fname.empty() && do_arjun) {
-      cerr << "ERROR: --certify needs --arjun 0" << endl;
+    if (!certify_fname.empty() && do_arjun && conf.compile_fname.empty()) {
+      cerr << "ERROR: --certify without --compile needs --arjun 0" << endl;
       exit(EXIT_FAILURE);
     }
     if (conf.compile_uncompressed && conf.compile_fname.empty()) {
@@ -660,13 +660,65 @@ void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
     auto sc = simp_conf;
     sc.keep_empty_sampl = true;
     cnf = arjun.standalone_get_simplified_cnf(cnf, sc);
-    if (etof_conf.do_autarky) arjun.standalone_autarky(cnf);
-    if (etof_conf.do_extend_indep && cnf.get_opt_sampl_vars().size() != cnf.nVars())
+    if (etof_conf.do_autarky && conf.certify_fname.empty()) arjun.standalone_autarky(cnf);
+    if (etof_conf.do_extend_indep && conf.certify_fname.empty() && cnf.get_opt_sampl_vars().size() != cnf.nVars())
       arjun.standalone_extend_sampl_set(cnf, iconf);
   }
   cnf.renumber_sampling_vars_for_ganak();
   disconnected_allowed = true;
   verb_print(1, "[compile] Arjun T: " << (cpu_time() - my_time));
+}
+
+// Proof that Arjun kept the projected models. The clauses of its output are then the CNF for the proof of the circuit.
+ArjunNS::Arjun::Certified certify_arjun(const ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file) {
+  ArjunNS::Arjun arjun;
+  arjun.set_verb(arjun_verb);
+  vector<vector<CMSat::Lit>> input;
+  for (const auto& cl : in_file) {
+    input.emplace_back();
+    for (const int l : cl) input.back().emplace_back((uint32_t)std::abs(l) - 1, l < 0);
+  }
+  ArjunNS::Arjun::Certified r;
+  std::string err;
+  const string fname = conf.certify_fname + ".arjun";
+  if (!arjun.standalone_certify(cnf, input, false, fname, err, &r)) {
+    cerr << "ERROR: --certify: Arjun's output cannot be proved: " << err << endl;
+    exit(EXIT_FAILURE);
+  }
+  verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
+  const size_t before = r.cls.size() - cnf.get_clauses().size();
+  conf.lrat_num_input = (int64_t)r.cls.size();
+  conf.lrat_input_ids.clear();
+  for (size_t i = before; i < r.cls.size(); i++) conf.lrat_input_ids.push_back((int64_t)i + 1);
+  for (size_t i = 0; i < before; i++) {
+    const auto& cl = r.cls[i];
+    if (cl.size() == 1) conf.lrat_unit_ids[cl[0]] = (int64_t)i + 1;
+    else conf.lrat_equiv_ids[cl.at(1)] = (int64_t)i + 1;  // {-first, other}, then {first, -other}
+  }
+  return r;
+}
+
+// As set_compile_map(), with the classes and definitions of the proof
+void set_compile_map(const ArjunNS::Arjun::Certified& c, const uint32_t onv) {
+  conf.compile_nvars = onv;
+  conf.compile_lit_map = c.classes;
+  vector<char> seen(onv + 1, 0);
+  for (const auto& ls : c.classes) for (const int l : ls) seen[std::abs(l)] = 1;
+  auto ref_of = [&](const int l) {
+    const uint32_t v = std::abs(l);
+    return 2 * (uint64_t)(v <= onv ? v : v == onv + 1 ? 0 : v - 1) + (l < 0);
+  };
+  for (const auto& [a, b] : c.def_nodes) conf.compile_def_nodes.emplace_back(ref_of(a), ref_of(b));
+  for (const auto& [v, l] : c.defs) {
+    conf.compile_defs.emplace_back((uint32_t)v, ref_of(l));
+    seen[v] = 1;
+  }
+  for (const auto& [l, _] : conf.lrat_unit_ids) {
+    conf.compile_root_units.push_back(l);
+    seen[std::abs(l)] = 1;
+  }
+  std::sort(conf.compile_root_units.begin(), conf.compile_root_units.end());
+  for (uint32_t v = 1; v <= onv; v++) if (!seen[v]) conf.compile_root_free.push_back((int)v);
 }
 
 // The circuit is given over the input's vars: map each internal var to the
@@ -1286,6 +1338,7 @@ int main(int argc, char *argv[]) try {
   if (certify_fname.empty()) read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   else {
     CertifiedCNF read(fg);
+    if (compile_arjun) read.set_need_aig();
     read_in_a_file(in_fname, &read, etof_conf.all_indep, fg);
     cnf = read;
     in_file = std::move(read.in_file);
@@ -1374,7 +1427,8 @@ int main(int argc, char *argv[]) try {
   // Run Ganak
   conf.disconnected_allowed = disconnected_allowed;
   if (!conf.compile_fname.empty()) {
-    set_compile_map(cnf, compile_arjun);
+    if (compile_arjun && !certify_fname.empty()) set_compile_map(certify_arjun(cnf, in_file), cnf.get_orig_num_vars());
+    else set_compile_map(cnf, compile_arjun);
     conf.compile_meta = {
       {"input", in_fname},
       {"command", command_line},

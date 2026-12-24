@@ -39,10 +39,12 @@ LratLog::~LratLog() {
   if (!written.empty()) std::cout << "c o [certify] wrote " << written << size_of_file(written) << std::endl;
 }
 
+// as in lean/Certify/Forward.lean: node 2, the first one, is the var after the CNF's
+int LratLog::node_var(const int node) const { return (int)conf.compile_nvars + node - 1; }
+
 int64_t LratLog::step(const std::vector<Lit>& cl, const int node) {
   ext.clear();
-  // as in lean/Certify/Forward.lean: node 2, the first one, is the var after the CNF's
-  if (node != 0) ext.push_back((int)conf.compile_nvars + node - 1);
+  if (node != 0) ext.push_back(node_var(node));
   for (const Lit l : cl) {
     const auto& m = conf.compile_lit_map.at(l.var() - 1);
     const int v = m.empty() ? (int)l.var() : m[0];
@@ -182,6 +184,46 @@ LratLog::Branch LratLog::close_branch(const int lev, const Lit dec, const std::v
 
 int64_t LratLog::define(const int node, const size_t arc) {
   return out.define(node, arc);
+}
+
+// The clause that gives it from the first literal of its class
+int64_t LratLog::equiv_id(const int other) const {
+  const auto it = conf.lrat_equiv_ids.find(other);
+  if (it == conf.lrat_equiv_ids.end()) lrat_fail("no clause for the equivalent literal " + std::to_string(other));
+  return it->second;
+}
+
+int64_t LratLog::define(const int node, const size_t arc, const MergedArc& m) {
+  std::vector<int64_t> why;
+  for (const auto& [n, lits] : m.free_ors) {
+    // n or not lits[0], then n
+    const std::vector<int> neg{node_var(n), -lits.at(0)};
+    std::vector<int64_t> hs;
+    for (size_t i = 1; i < lits.size(); i++) hs.push_back(equiv_id(lits[i]));
+    hs.push_back(out.define(n, 0));
+    hs = {out.add(neg, hs)};
+    for (size_t i = 1; i < lits.size(); i++) hs.push_back(equiv_id(-lits[i]));
+    hs.push_back(out.define(n, 1));
+    why.push_back(out.add({node_var(n)}, hs));
+  }
+  for (const auto& [first, other] : m.equiv) why.push_back(equiv_id(other));
+  why.push_back(out.define(node, arc));
+  std::vector<int> cl{node_var(node)};
+  for (const int l : m.firsts) cl.push_back(-l);
+  for (const int k : m.kids) cl.push_back(-node_var(k));
+  return out.add(cl, why);
+}
+
+LratLog::Lemma LratLog::with_units(const int node, const Lemma& inner) {
+  if (!inner.lits.empty()) lrat_fail("the root's lemma has a condition");
+  hints.clear();
+  if (inner.id != 0) hints.push_back(inner.id);
+  for (const auto& [l, id] : conf.lrat_unit_ids) hints.push_back(id);
+  std::sort(hints.begin(), hints.end());
+  hints.push_back(out.define(node, 0));
+  Lemma r{node, 0, {}};
+  r.id = step({}, node);
+  return r;
 }
 
 LratLog::Lemma LratLog::branch_lemma(const int node, const Branch& b, const std::vector<int64_t>& defs) {

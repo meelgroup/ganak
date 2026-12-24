@@ -304,14 +304,15 @@ def readNode (items : Items) (b : ByteArray) (self i : Nat) : Parse (Node × Nat
     a := a ++ vs.map (shared items.frees .free)
   return ([a.toList], i)
 
-/-- The nodes and the root. Root 0: false, 1: true, i + 2: node i. -/
-def parseCircuit (b : ByteArray) : Parse (Array Node × Nat) := do
+/-- The nodes, the root, and where the definitions are, 0 if there are none. Root 0: false, 1: true, i + 2: node i. -/
+def parseCircuit (b : ByteArray) : Parse (Array Node × Nat × Nat) := do
   if !isCircuit b then .error "not a circuit"
   if (← u32 b 8) ≠ 2 then .error "unknown version of the circuit format"
   let n := (← number b 16).1
   let items : Items := ⟨objects litItem (2 * n + 2) b.size, objects .free (n + 1) b.size⟩
   let mut i := 16 + (← u32 b 12)
   let mut nodes : Array Node := #[]
+  let mut defs := 0
   while i + 20 ≤ b.size do
     let kind := b.get! i
     if b.get! (i + 1) ≠ 0 then
@@ -320,8 +321,12 @@ def parseCircuit (b : ByteArray) : Parse (Array Node × Nat) := do
     let mut j := i + 20
     if kind = 2 then
       for _ in [0:3] do j := (← number b j).2
-      return (nodes, (← number b j).1)
-    if kind ≠ 1 then .error "the circuit has definitions"
+      return (nodes, (← number b j).1, defs)
+    if kind = 3 then
+      defs := j
+      i := j + size + 4
+      continue
+    if kind ≠ 1 then .error "unknown kind of block"
     for _ in [0:← u32 b (i + 4)] do
       let (n, k) ← readNode items b (nodes.size + 2) j
       j := k

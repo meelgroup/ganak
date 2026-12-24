@@ -50,6 +50,10 @@ public:
     circuit = std::make_unique<DDNNFCircuit>(fname, std::max(c.compile_nvars, counter.nVars()),
         c.compile_lit_map, c.compile_root_units, c.compile_root_free, std::move(defs),
         c.compile_projected, c.compile_proj, c.compile_meta, c.compile_frame, c.compile_uncompressed);
+    if (!c.certify_fname.empty() && !c.lrat_equiv_ids.empty()) {
+      circuit->counted.assign(c.compile_nvars + 1, !c.compile_projected);
+      for (const uint32_t v : c.compile_proj) circuit->counted[v] = 1;
+    }
     bool check = counter.get_conf().compile_check;
     SLOW_DEBUG_DO(check = true);
     // Unprojected, ganak's ORs are smooth: both arcs cover the comp's vars.
@@ -90,7 +94,7 @@ public:
     if (int ov = circuit->take_override(lev); ov >= 0) {
       compiled_node = ov;
       // its lits are all projected out: always true for the proof
-      if (proving()) compiled_lemma = {ov, ov == circuit->true_node ? 0 : counter.lrat->define(ov, 0), {}};
+      if (proving()) compiled_lemma = {ov, ov == circuit->true_node ? 0 : define(ov, 0), {}};
       if (circuit->checker())
         circuit->check_covers(ov, {}, {}, comp_vars(), "SAT witness of level " + std::to_string(lev));
       return;
@@ -191,8 +195,11 @@ public:
     const int n = circuit->mk_witness_var((int)v);
     const int lev = counter.dec_level();
     const bool b = counter.decisions.top().is_right_branch();
-    if (n != circuit->true_node) circuit->add_child(lev, b, n);
-    else if (circuit->checker()) {
+    if (n != circuit->true_node) {
+      circuit->add_child(lev, b, n);
+      // its lits are all projected out: always true for the proof
+      if (proving()) add_lemma(lev, b, {n, define(n, 0), {}});
+    } else if (circuit->checker()) {
       circuit->ensure_level(lev);
       circuit->free_nonproj[lev][b].push_back((int)v);
     }
@@ -260,13 +267,13 @@ public:
       auto& lr = *counter.lrat;
       const int node = dead[0] ? 0 : r.node;
       auto hints = to[0]->hints;
-      if (node != 0) hints.push_back(lr.define(node, 0));
+      if (node != 0) hints.push_back(define(node, 0));
       auto first = join_lits(to[0]->lits, {}, v);
       first.push_back(dec[1]);
       const int64_t id = lr.derive(node, first, hints);
       hints = {id};
       hints.insert(hints.end(), to[1]->hints.begin(), to[1]->hints.end());
-      if (node != 0) hints.push_back(lr.define(node, 1));
+      if (node != 0) hints.push_back(define(node, 1));
       r.hints = {lr.derive(node, r.lits, hints)};
     }
     return r;
@@ -303,7 +310,7 @@ public:
       if (top.units.empty()) l.id = top.hints.at(0);
       else {
         auto hints = top.hints;
-        hints.push_back(counter.lrat->define(node, 0));
+        hints.push_back(define(node, 0));
         l.id = counter.lrat->derive(node, top.lits, hints);
       }
       add_lemma(counter.dec_level(), counter.decisions.top().is_right_branch(), l);
@@ -365,15 +372,19 @@ public:
     if (circuit->checker() && inner != circuit->false_node)
       circuit->check_covers(inner, lits, circuit->free_nonproj[0][b], comp_vars(), "root");
     circuit->root = circuit->wrap_lits(inner, lits);
-    // the checker needs no proof for a circuit that is just true
-    if (proving() && circuit->root != circuit->true_node) {
-      auto& lr = *counter.lrat;
+    if (!proving()) return;
+    auto& lr = *counter.lrat;
+    LratLog::Lemma top{circuit->root, 0, {}};
+    if (circuit->root != circuit->true_node) {
       std::vector<int64_t> defs;
-      if (is_new_and(0, b)) defs.push_back(lr.define(inner, 0));
-      if (circuit->root != inner) defs.push_back(lr.define(circuit->root, 0));
+      if (is_new_and(0, b)) defs.push_back(define(inner, 0));
+      if (circuit->root != inner) defs.push_back(define(circuit->root, 0));
       const auto br = lr.close_branch(0, Lit(), counted_lits(lits), lemmas[0][b], counter.var_data);
-      lr.root(lr.branch_lemma(circuit->root, br, defs));
+      top = lr.branch_lemma(circuit->root, br, defs);
     }
+    if (circuit->finish_root()) top = lr.with_units(circuit->root, top);
+    // the checker needs no proof for a circuit that is just true
+    if (circuit->root != circuit->true_node) lr.root(top);
   }
 
   void do_finalize_and_write(bool unsat) override {
@@ -419,6 +430,13 @@ private:
     for (int l : ls) if ((uint32_t)std::abs(l) < counter.indep_support_end) r.emplace_back((uint32_t)std::abs(l), l > 0);
     return r;
   }
+  int64_t define(const int node, const size_t arc) {
+    const auto it = circuit->merged.find(DDNNFCircuit::arc_key(node, arc));
+    if (it == circuit->merged.end()) return counter.lrat->define(node, arc);
+    const int64_t id = counter.lrat->define(node, arc, it->second);
+    circuit->merged.erase(it);
+    return id;
+  }
   void add_lemma(const int lev, const bool b, const LratLog::Lemma& l) {
     if (l.node != circuit->true_node) lemmas[lev][b].push_back(l);
   }
@@ -434,8 +452,8 @@ private:
   }
   std::vector<int64_t> defs_above(const int kid, const int node, const int lev, const bool b) {
     std::vector<int64_t> r;
-    if (is_new_and(lev, b)) r.push_back(counter.lrat->define(kid, 0));
-    r.push_back(counter.lrat->define(node, b));
+    if (is_new_and(lev, b)) r.push_back(define(kid, 0));
+    r.push_back(define(node, b));
     return r;
   }
 

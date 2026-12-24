@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "proof/merged_arc.hpp"
 #include "proof/proof_write.hpp"
 #include "sat_proof.hpp"
 #include "structures.hpp"
@@ -63,6 +64,10 @@ public:
                       const std::vector<VarData>& var_data);
   // The clause "node, or not its arc"
   int64_t define(int node, size_t arc);
+  // The same over the first of equivalent literals, and without the nodes of free vars
+  int64_t define(int node, size_t arc, const MergedArc& m);
+  // `node` is `inner` (0: none) and the constants of the input
+  Lemma with_units(int node, const Lemma& inner);
   // hints of a branch, then the definitions of the nodes above it
   Lemma branch_lemma(int node, const Branch& b, const std::vector<int64_t>& defs);
   // left: of the other branch. It gives the decision of b, then the hints of b apply
@@ -106,6 +111,8 @@ private:
   [[nodiscard]] int64_t id_of(const Antecedent& ante, Lit other) const;
   template <class Fn> void for_each_lit(const Antecedent& ante, Fn&& fn) const;
   int64_t step(const std::vector<Lit>& cl, int node = 0);
+  [[nodiscard]] int node_var(int node) const;
+  [[nodiscard]] int64_t equiv_id(int other) const;
 };
 
 }

@@ -2,12 +2,14 @@
 
 /-
 The program `certify`: reads the files, runs the checker and prints the result, the progress and the errors.
-The theorems are about the functions that it calls, `checkIO`, `unsatIO`, `checkReverseIO` and `countIO`.
+The theorems are about the functions that it calls, `Arjun.compiledIO`, `Arjun.compiledUnsatIO`, `Arjun.arjunIO`,
+`checkReverseIO` and `countIO`.
 -/
 import Certify
 import Certify.CountCheck
 import Certify.CountParse
 import Certify.Progress
+import Certify.ArjunCircuit
 import Certify.ArjunIO
 
 open Certify
@@ -167,30 +169,74 @@ def stepStats (p : Proof) (ms : Nat) : IO Unit :=
   say s!"checked {rate p.steps "steps" ms}: {rate p.adds "derived clauses" ms}, {rate p.hints "hints" ms}, {p.defs} definition clauses, {p.dels} deletions"
 
 def usage : String := "Usage: certify [--verb 0] <cnf> <circuit> <proof>    proves the exact count
+       certify [--verb 0] <cnf> <circuit> <proof> <proof of arjun>    also the definitions
        certify [--verb 0] <cnf> <circuit>            only a lower bound
        certify [--verb 0] --count <cnf> <proof>      a proof without a circuit
        certify [--verb 0] --arjun <cnf> <proof>      arjun kept the projected models
 
-The files are from 'ganak --compile <circuit> --uncompressed --certify <proof>',
+The files are from 'ganak --compile <circuit> --uncompressed --certify <proof>', which also writes
+<proof>.arjun, unless '--arjun 0' is given,
 for --count from 'ganak --certify <proof>', for --arjun from 'arjun --certify <proof>'. The CNF can be gzipped.
 With a 'c p show' line in the CNF, the count is the projected one.
 --verb 0: print only the answer and errors.
 Exit code: 0 certified, 1 not certified, 2 a file or an argument is wrong."
 
-def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
+def arjunStats (what : String) (s : Arjun.Stats) : IO Unit :=
+  say s!"{what}: {rate s.steps "steps" s.ms}, {rate s.hints "hints" s.ms}, {s.lits} literals, T: {secs s.ms}"
+
+def reportArjun (inp : Input) (r : Arjun.Result) : IO Unit := do
+  say s!"input: {inp.vars} variables, {inp.cnf.length} clauses; output: {r.out.length} clauses, {r.defs.length} definitions"
+  arjunStats "input implies output" r.fwd
+  say s!"definitions: T: {secs r.defsMs}"
+  arjunStats "output and definitions imply input" r.bwd
+  say s!"clauses of the input: T: {secs r.coverMs}"
+
+def runArjun (cnf proof : String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
   let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
   let inp ← readCnf cnf
-  let (n, F, shown) := (inp.vars, inp.cnf, inp.shown)
-  let P := inProj shown
+  let b ← readBytes proof "a proof of arjun"
+  let readMs := (← IO.monoMsNow) - start
+  let tell := fun part k => state.set (progress s!"{part}, bytes" k b.size)
+  match ← timed (Arjun.arjunIO tell inp.vars (inProj inp.shown) inp.cnf b) with
+  | (.ok ⟨r, _⟩, ms) =>
+    reportArjun inp r
+    say s!"time: reading {secs readMs}, checking {secs ms}"
+    IO.println "s CERTIFIED PREPROCESSING"
+    return 0
+  | (.error e, _) => reject e
+
+def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
+  let start ← IO.monoMsNow
+  let state ← IO.mkRef "reading"
+  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
+  let inp ← readCnf cnf
+  let n := inp.vars
+  let P := inProj inp.shown
   state.set "reading the circuit"
-  let (nodes, root) ← orDie circ (parseCircuit (← readBytes circ "a circuit"))
+  let circBytes ← readBytes circ "a circuit"
+  let (nodes, root, defsAt) ← orDie circ (parseCircuit circBytes)
+  if defsAt ≠ 0 && arjun.isNone then failFile circ "the circuit has definitions: the proof of arjun is needed too"
+  let cdefs ← if defsAt = 0 then pure [] else orDie circ (Arjun.readCircuitDefs circBytes n defsAt)
   let proof ← match proof with
     | none => pure none
     | some p => some <$> readProof p state.set
   let readMs := (← IO.monoMsNow) - start
   let tell := fun what k total => state.set (progress what k total)
+  match hF : inRange n inp.cnf with
+  | false => failFile cnf "a variable is out of range"
+  | true =>
+  let pre : Arjun.Pre n P inp.cnf ← match arjun with
+    | none => pure (.self hF)
+    | some f =>
+      let b ← readBytes f "a proof of arjun"
+      match ← Arjun.arjunIO (fun part k => state.set (progress s!"arjun: {part}, bytes" k b.size)) n P inp.cnf b with
+      | .error e => return ← reject s!"{f}: {e}"
+      | .ok ⟨r, ok⟩ =>
+        reportArjun inp r
+        pure ⟨r.out, r.defs, ok⟩
+  let F := pre.out
   let report := fun (ms : Nat) => do
     say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
     if let some (p, _) := proof then stepStats p ms
@@ -199,7 +245,7 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
     match proof with
     | none => lower 0
     | some (_, again) =>
-      match ← timed (do unsatIO n F (← again)) with
+      match ← timed (do Arjun.compiledUnsatIO pre (← again)) with
       | (⟨none, _⟩, ms) =>
         report ms
         accept 0
@@ -218,7 +264,7 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
         lower c
       | (⟨none, _⟩, _) => reject (whyNotReverse n P F nodes root)
     | some (_, again) =>
-      match ← timed (do checkIO tell n P F nodes root (← again)) with
+      match ← timed (do Arjun.compiledIO tell pre cdefs nodes root (← again)) with
       | (⟨.ok c, _⟩, ms) =>
         report ms
         accept c
@@ -256,29 +302,6 @@ def runCount (cnf proof : String) : IO UInt32 := do
     else if (Rewrite.run inp.vars F p.rewrite).isSome then reject "the tree does not count the constraints"
     else reject "the constraints do not follow from the CNF, or do not imply it"
 
-def arjunStats (what : String) (s : Arjun.Stats) : IO Unit :=
-  say s!"{what}: {rate s.steps "steps" s.ms}, {rate s.hints "hints" s.ms}, {s.lits} literals, T: {secs s.ms}"
-
-def runArjun (cnf proof : String) : IO UInt32 := do
-  let start ← IO.monoMsNow
-  let state ← IO.mkRef "reading"
-  let _ ← IO.asTask (prio := .dedicated) (ticker start state 2)
-  let inp ← readCnf cnf
-  let b ← readBytes proof "a proof of arjun"
-  let readMs := (← IO.monoMsNow) - start
-  let tell := fun part k => state.set (progress s!"{part}, bytes" k b.size)
-  match ← timed (Arjun.arjunIO tell inp.vars (inProj inp.shown) inp.cnf b) with
-  | (.ok ⟨r, _⟩, ms) =>
-    say s!"input: {inp.vars} variables, {inp.cnf.length} clauses; output: {r.out.length} clauses, {r.defs.length} definitions"
-    arjunStats "input implies output" r.fwd
-    say s!"definitions: T: {secs r.defsMs}"
-    arjunStats "output and definitions imply input" r.bwd
-    say s!"clauses of the input: T: {secs r.coverMs}"
-    say s!"time: reading {secs readMs}, checking {secs ms}"
-    IO.println "s CERTIFIED PREPROCESSING"
-    return 0
-  | (.error e, _) => reject e
-
 def wrongArgs (m : String) : IO UInt32 := do
   IO.eprintln s!"{m}\n{usage}"
   return 2
@@ -302,8 +325,9 @@ partial def start (mode : String) (files : List String) : List String → IO UIn
     match mode, files with
     | "count", [cnf, proof] => runCount cnf proof
     | "arjun", [cnf, proof] => runArjun cnf proof
-    | "", [cnf, circ] => run cnf circ none
-    | "", [cnf, circ, proof] => run cnf circ (some proof)
+    | "", [cnf, circ] => run cnf circ none none
+    | "", [cnf, circ, proof] => run cnf circ (some proof) none
+    | "", [cnf, circ, proof, arjun] => run cnf circ (some proof) (some arjun)
     | _, _ => wrongArgs "wrong number of files"
 
 def main (args : List String) : IO UInt32 :=

@@ -87,7 +87,7 @@ affine_recovery::Result check(const Formula &f, unsigned mask) {
     }
     Budget projected(default_work_limit);
     auto got = count_image(f, visible, projected, detail);
-    require(got && *got == (unsigned long)image.size(), "incorrect projected count");
+    require(got && *got == unsigned(image.size()), "incorrect projected count");
     return system;
 }
 

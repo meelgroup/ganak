@@ -111,6 +111,8 @@ template <class Packed> struct Test {
     stack.push_back(open.get());
     stats.max_cache_size_bytes = stats.cache_bytes_memory_usage() - stats.cache_bytes_memory_usage() / 100;
     const auto before = stats.num_cache_dels;
+    std::vector<int> kept;
+    cache->keep_nodes = [&](const std::vector<int>& nodes) { kept = nodes; };
     while (stats.num_cache_dels == before && cache->get_num_entries_used() < 100000) add(num + 1, 1);
     stats.max_cache_size_bytes = 1ULL << 30;
     check(stats.num_cache_dels > before, "something was evicted");
@@ -123,6 +125,9 @@ template <class Packed> struct Test {
     for (uint32_t i = 0; i < num; i++) {
       find(i, -1);
       for (const int n : offered) check(n % 1000 == (int)i, "an entry keeps its own node");
+      for (const int n : {1000 + (int)i, 2000 + (int)i})
+        check(std::count(kept.begin(), kept.end(), n) == std::count(offered.begin(), offered.end(), n),
+            "eviction reports the nodes of the entries left");
       const auto left = offered.size();
       gone += left == 0;
       one += left == 1;
@@ -131,6 +136,15 @@ template <class Packed> struct Test {
       for (const int n : had) check(find(i, n / 1000) == n, "what survived can still be chosen");
     }
     check(gone > 0 && one > 0 && both > 0, "comps with none, one and both entries left");
+
+    uint32_t calls = 0;
+    cache->keep_nodes = [&](const std::vector<int>&) { calls++; stats.lemma_bytes = 0; };
+    add(num + 4, 1);
+    check(calls == 0, "no eviction while there is room");
+    stats.lemma_bytes = stats.max_cache_size_bytes;
+    add(num + 5, 1);
+    check(calls == 1, "lemmas count towards the cache limit");
+    cache->keep_nodes = nullptr;
 
     // removal from the end, then its numbers are used again
     const auto from = add(num + 2, 1);

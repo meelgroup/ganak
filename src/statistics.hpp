@@ -226,6 +226,7 @@ public:
 
   /* cache statistics */
   uint64_t max_cache_size_bytes = 0;
+  uint64_t lemma_bytes = 0; // --certify: of the cached circuit nodes
   uint64_t num_cache_hits = 0;
   uint64_t num_cache_dels = 0;
   uint64_t cache_inline_cnts = 0;
@@ -305,7 +306,8 @@ public:
 
   [[nodiscard]] uint64_t cache_bytes_memory_usage() const {
     return cache_infra_bytes_mem_usage
-           + sum_extra_bytes;
+           + sum_extra_bytes
+           + lemma_bytes;
   }
 
   void incorporate_cache_store(const uint64_t& extra_bytes, const uint32_t comp_nvars) {

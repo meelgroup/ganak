@@ -56,6 +56,8 @@ public:
   // --certify: may the circuit node of an entry be used here? If not, no hit. Several
   // entries can then hold the same comp.
   std::function<bool(int)> node_usable;
+  // --certify: called by eviction with the circuit nodes of the entries left, -1 for none
+  std::function<void(const std::vector<int>&)> keep_nodes;
   [[nodiscard]] virtual uint64_t get_num_entries_used() const = 0;
   [[nodiscard]] virtual uint64_t get_max_num_entries() const = 0;
   [[nodiscard]] virtual bool exists(CacheEntryID id) const = 0;

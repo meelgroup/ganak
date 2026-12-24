@@ -148,7 +148,7 @@ public:
 
   void do_record_comp_node() override {
     counter.comp_manager->set_comp_node(counter.decisions.top().super_comp(), compiled_node);
-    if (proving()) cached_lemmas[compiled_node] = compiled_lemma;
+    if (proving()) cache_lemma(compiled_lemma);
   }
 
   void do_attach_to_parent() override {
@@ -307,7 +307,7 @@ public:
         l.id = counter.lrat->derive(node, top.lits, hints);
       }
       add_lemma(counter.dec_level(), counter.decisions.top().is_right_branch(), l);
-      if (counter.conf.do_use_cache) cached_lemmas[node] = std::move(l);
+      cache_lemma(std::move(l));
     }
     circuit->add_child(counter.dec_level(), counter.decisions.top().is_right_branch(), node);
     if (counter.conf.do_use_cache) counter.comp_manager->set_comp_node(c.comp, node);
@@ -322,6 +322,18 @@ public:
     if (ok) hits++;
     else refused++;
     return ok;
+  }
+
+  void keep_nodes(const std::vector<int>& nodes) override {
+    auto live = nodes;
+    std::sort(live.begin(), live.end());
+    std::erase_if(cached_lemmas, [&](const auto& kv) {
+      if (std::binary_search(live.begin(), live.end(), kv.first)) return false;
+      lits_bytes -= bytes_of(kv.second);
+      return true;
+    });
+    cached_lemmas.rehash(0);
+    count_lemma_bytes();
   }
 
   void do_sat_witness_capture(int sat_start_dec_level) override {
@@ -370,7 +382,7 @@ public:
     const auto& conf = counter.get_conf();
     verb_print(1, "[compile] wrote " << fname << ": " << circuit->num_nodes() << " nodes, "
         << circuit->num_edges() << " edges" << size_of_file(fname));
-    if (!unsat && proving()) verb_print(1, "[certify] cache hits: " << hits << " entries refused: " << refused);
+    if (!unsat && proving()) verb_print(1, "[certify] cache hits: " << hits << " entries refused: " << refused << " lemmas left: " << cached_lemmas.size());
   }
 
 private:
@@ -379,9 +391,27 @@ private:
   std::vector<LratLog::Branch> left_branch = std::vector<LratLog::Branch>(1);
   LratLog::Lemma compiled_lemma;
   std::unordered_map<int, LratLog::Lemma> cached_lemmas;  // by node
+  uint64_t lits_bytes = 0;  // of cached_lemmas
   uint64_t hits = 0;
   uint64_t refused = 0;  // cache entries whose lemma did not apply
   [[nodiscard]] bool proving() const { return counter.lrat != nullptr; }
+
+  // As malloc rounds it
+  static uint64_t bytes_of(const LratLog::Lemma& l) {
+    return l.lits.capacity() == 0 ? 0 : (l.lits.capacity() * sizeof(Lit) + 8 + 15) / 16 * 16;
+  }
+  void count_lemma_bytes() {
+    constexpr uint64_t map_node = (sizeof(void*) + sizeof(decltype(cached_lemmas)::value_type) + 8 + 15) / 16 * 16;
+    counter.stats.lemma_bytes = lits_bytes + cached_lemmas.size() * map_node + cached_lemmas.bucket_count() * sizeof(void*);
+  }
+  void cache_lemma(LratLog::Lemma l) {
+    if (!counter.conf.do_use_cache) return;
+    auto& to = cached_lemmas[l.node];
+    lits_bytes -= bytes_of(to);
+    to = std::move(l);
+    lits_bytes += bytes_of(to);
+    count_lemma_bytes();
+  }
 
   // Of an arc, the lits that the proof sees: those on the projection
   [[nodiscard]] std::vector<Lit> counted_lits(const std::vector<int>& ls) const {

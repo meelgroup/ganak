@@ -397,6 +397,8 @@ bool CompCache<T>::delete_some_entries() {
   rebuild_table();
   remap_stack_ids();
 
+  if (keep_nodes) keep_nodes(compile_nodes);
+
   // must start from 0 to include entry_base[1], the root formula
   stats.sum_extra_bytes = std::accumulate(entry_base.begin(), entry_base.end(), 0ULL,
       [](uint64_t s, const auto& e) { return s + e.extra_bytes(); });

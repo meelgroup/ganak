@@ -75,6 +75,8 @@ struct Compiler {
   void cache_hit(int node)     { if (active_) do_cache_hit(node); }
   // --certify: is the proof of this node valid under the current assignment?
   virtual bool node_usable(int /*node*/) { return true; }
+  // --certify: forget the proofs of all other nodes
+  virtual void keep_nodes(const std::vector<int>& /*nodes*/) {}
   void sat_witness_capture(int sat_start_dec_level) {
     if (active_) do_sat_witness_capture(sat_start_dec_level);
   }

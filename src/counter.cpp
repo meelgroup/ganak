@@ -6334,8 +6334,10 @@ void Counter::init_and_preproc() {
   comp_manager->get_cache_if().set_anchor_source([this](vector<CacheEntryID*>& a) {
     for (auto& lev : decisions) if (lev.kept_from != 0) a.push_back(&lev.kept_from);
   });
-  if (lrat)
+  if (lrat) {
     comp_manager->get_cache_if().node_usable = [this](int node) { return compiler->node_usable(node); };
+    comp_manager->get_cache_if().keep_nodes = [this](const vector<int>& nodes) { compiler->keep_nodes(nodes); };
+  }
   bce = comp_manager->get_ana().get_bce();
   for(const auto& l: unit_cls) {
     if (val(l) == X_TRI) set_lit(l, 0);

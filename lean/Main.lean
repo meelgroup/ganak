@@ -2,7 +2,7 @@
 
 /-
 The program `certify`: reads the files, runs the checker and prints the result, the progress and the errors.
-The theorems are about the functions that it calls, `Arjun.compiledIO`, `Arjun.compiledUnsatIO`, `Arjun.arjunIO`, `Arjun.certifiedIO`,
+The theorems are about the functions that it calls, `Arjun.compiledIO`, `Arjun.compiledUnsatIO`, `Arjun.preIO`, `Arjun.certifiedIO`,
 `checkReverseIO` and `countIO`.
 -/
 import Certify
@@ -200,6 +200,11 @@ def reportArjun (inp : Input) (r : Arjun.Result) : IO Unit := do
   arjunStats "output and definitions imply input" r.bwd
   say s!"clauses of the input: T: {secs r.coverMs}"
 
+def reportChanges (log : List Arjun.Change) : IO Unit := do
+  for x in log.reverse do
+    arjunStats x.what x.stats
+    say s!"  what was to be shown: T: {secs x.coverMs}"
+
 def runArjun (cnf proof : String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
@@ -208,15 +213,11 @@ def runArjun (cnf proof : String) : IO UInt32 := do
   let b ← readBytes proof "a proof of arjun"
   let readMs := (← IO.monoMsNow) - start
   let tell := fun part k => state.set (progress s!"{part}, bytes" k b.size)
-  let changes {n P F} (c : Arjun.Changes n P F) : IO Unit := do
-    for x in c.log.reverse do
-      arjunStats x.what x.stats
-      say s!"  what was to be shown: T: {secs x.coverMs}"
   match ← timed (Arjun.certifiedIO tell inp.vars (inProj inp.shown) inp.cnf b) with
   | (.ok r, ms) =>
-    changes r.before
+    reportChanges r.before.log
     reportArjun inp r.main
-    changes r.after
+    reportChanges r.after.log
     say s!"count of the input = 2^{r.free} * count of the output on {((List.range inp.vars).filter fun v => r.after.now (v + 1)).length} variables"
     say s!"time: reading {secs readMs}, checking {secs ms}"
     IO.println "s CERTIFIED PREPROCESSING"
@@ -247,11 +248,12 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
     | none => pure (.self hF)
     | some f =>
       let b ← readBytes f "a proof of arjun"
-      match ← Arjun.arjunIO (fun part k => state.set (progress s!"arjun: {part}, bytes" k b.size)) n P inp.cnf b with
+      match ← Arjun.preIO (fun part k => state.set (progress s!"arjun: {part}, bytes" k b.size)) n P inp.cnf b with
       | .error e => return ← reject s!"{f}: {e}"
-      | .ok ⟨r, ok⟩ =>
+      | .ok (pre, r, log) =>
         reportArjun inp r
-        pure ⟨r.out, r.defs, ok⟩
+        reportChanges log
+        pure pre
   let F := pre.out
   let report := fun (ms : Nat) => do
     say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
@@ -274,11 +276,11 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
     let (nodes, root, proof) := if root = 1 then (#[[[]]], 0, proof.map fun (p, _) => (p, pure always)) else (nodes, root - 2, proof)
     match proof with
     | none =>
-      match ← timed (checkReverseIO tell n P F nodes.toList root) with
+      match ← timed (checkReverseIO tell n pre.proj F nodes.toList root) with
       | (⟨some c, _⟩, ms) =>
         report ms
         lower c
-      | (⟨none, _⟩, _) => reject (whyNotReverse n P F nodes root)
+      | (⟨none, _⟩, _) => reject (whyNotReverse n pre.proj F nodes root)
     | some (_, again) =>
       match ← timed (do Arjun.compiledIO tell pre cdefs nodes root (← again)) with
       | (⟨.ok c, _⟩, ms) =>

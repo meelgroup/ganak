@@ -5,7 +5,7 @@ Reads a proof of `arjun --certify` while checking it with Arjun.lean, shows how 
 The reader need not be trusted: `arjunIO` only gives an output that `Preprocessed` was proved for.
 -/
 import Certify.Arjun
-import Certify.Indep
+import Certify.ArjunCircuit
 import Certify.CountParse
 import Certify.Progress
 
@@ -162,19 +162,6 @@ def mainIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F :
 def atEnd (b : ByteArray) (i : Nat) : Except String Unit :=
   if skipSpace b i < b.size then .error s!"line {lineOf b (skipSpace b i)}: there is something after the end of the proof" else .ok ()
 
-/-- A proof without changes of the projection, as needed with a circuit. -/
-def arjunIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (b : ByteArray) :
-    IO (Except String { r : Result // Preprocessed n P F r.out r.defs }) := do
-  match readHeader b with
-  | .error e => return .error e
-  | .ok i =>
-  match ← mainIO tell n P F b i with
-  | .error e => return .error e
-  | .ok (j, r) =>
-  match atEnd b j with
-  | .error e => return .error e
-  | .ok () => return .ok r
-
 /-! ### Changes of the projection -/
 
 /-- What was done to the projection of a CNF, the last one first, and with what factor. -/
@@ -203,49 +190,53 @@ def sectionIO {I : Assign → Prop} (tell : Nat → IO Unit) (b : ByteArray) (si
     | .error e => return .error e
     | .ok (ids, j) => return .ok (r, ids, j)
 
+/-- That `small` determines `big`. -/
+def detIO (tell : String → Nat → IO Unit) (part : String) {n F} (hF : inRange n F = true) (b : ByteArray) (i : Nat)
+    (small big : Nat → Bool) : IO (Except String (Nat × Nat × Stats × Nat × PLift (Det n F small big))) := do
+  let t0 ← IO.monoMsNow
+  let gone := missing n small big
+  match ← sectionIO (tell part) b (4 * n + 4) i (Good.ofCnf (twice n small F)) with
+  | .error e => return fail part e
+  | .ok (r, ids, j) =>
+  let t1 ← IO.monoMsNow
+  let gones := ofList gone
+  let name := fun k => s!"that variable {gones.getD ((k - 1) / 2) 0} is determined by the others"
+  match hc : covers name r.db.1 1 r.m ((missing n small big).bind (equal n)) ids with
+  | some e => return fail part s!"line {lineOf b r.i}: {e}"
+  | none => return .ok (j, gone.length, { r.s with ms := t1 - t0 }, (← IO.monoMsNow) - t1, ⟨change_ok hF hc⟩)
+
+/-- The projection of a `q` line. -/
+def readProj (n : Nat) (b : ByteArray) (i : Nat) : Parse (List Nat × Nat) := do
+  let (k, j) ← readNat b i
+  let (vs, j) ← readNats b j k
+  match vs.find? fun v => v = 0 || v > n with
+  | some v => .error s!"line {lineOf b i}: there is no variable {v}"
+  | none => return (vs, j)
+
 /-- A `q` line: the new projection. -/
 def changeIO (tell : String → Nat → IO Unit) {n P F} (hF : inRange n F = true) (b : ByteArray) (i : Nat) (c : Changes n P F) :
     IO (Except String (Nat × Changes n P F)) := do
   let part := "change of the projection"
-  let at_ := s!"line {lineOf b i}"
-  let (k, i) ← match readNat b i with
-    | .error e => return fail part e
-    | .ok r => pure r
-  let (vs, i) ← match readNats b i k with
-    | .error e => return fail part e
-    | .ok r => pure r
-  if let some v := vs.find? fun v => v = 0 || v > n then return fail part s!"{at_}: there is no variable {v}"
+  match readProj n b i with
+  | .error e => return fail part e
+  | .ok (vs, j) =>
   let new := inSet (ofVars n vs)
-  let go (small big : Nat → Bool) (s : Sub n small big) :
-      IO (Except String (Nat × Stats × Nat × Nat × PLift (projCount n big F = projCount n small F))) := do
-    let t0 ← IO.monoMsNow
-    let gone := missing n small big
-    let db : Good (fun ρ => (twice n small F).eval ρ = true) := .ofCnf (twice n small F)
-    match ← sectionIO (tell part) b (4 * n + 4) i db with
-    | .error e => return fail part e
-    | .ok (r, ids, j) =>
-    let t1 ← IO.monoMsNow
-    let gones := ofList gone
-    let name := fun k => s!"that variable {gones.getD ((k - 1) / 2) 0} is determined by the others"
-    match hc : covers name r.db.1 1 r.m ((missing n small big).bind (equal n)) ids with
-    | some e => return fail part s!"line {lineOf b r.i}: {e}"
-    | none =>
-    let t2 ← IO.monoMsNow
-    return .ok (gone.length, { r.s with ms := t1 - t0 }, t2 - t1, j, ⟨change_ok hF s hc⟩)
   match h : outside n new c.now with
   | none =>
-    match ← go new c.now (outside_none h) with
+    match ← detIO tell part hF b j new c.now with
     | .error e => return .error e
-    | .ok (k, s, ms, j, ⟨e⟩) =>
-      return .ok (j, ⟨new, c.free, ⟨s!"projection: {k} determined variables dropped, {vs.length} left", s, ms⟩ :: c.log, by rw [← e]; exact c.ok⟩)
+    | .ok (j, k, s, ms, ⟨d⟩) =>
+      return .ok (j, ⟨new, c.free, ⟨s!"projection: {k} determined variables dropped, {vs.length} left", s, ms⟩ :: c.log,
+        by rw [← Det.projCount_eq (outside_none h) d]; exact c.ok⟩)
   | some v =>
     match h' : outside n c.now new with
     | none =>
-      match ← go c.now new (outside_none h') with
+      match ← detIO tell part hF b j c.now new with
       | .error e => return .error e
-      | .ok (k, s, ms, j, ⟨e⟩) =>
-        return .ok (j, ⟨new, c.free, ⟨s!"projection: {k} determined variables added, {vs.length} now", s, ms⟩ :: c.log, by rw [e]; exact c.ok⟩)
-    | some w => return fail part s!"{at_}: variable {v} is new, but {w} is gone: one line can only add or only drop"
+      | .ok (j, k, s, ms, ⟨d⟩) =>
+        return .ok (j, ⟨new, c.free, ⟨s!"projection: {k} determined variables added, {vs.length} now", s, ms⟩ :: c.log,
+          by rw [Det.projCount_eq (outside_none h') d]; exact c.ok⟩)
+    | some w => return fail part s!"line {lineOf b i}: variable {v} is new, but {w} is gone: one line can only add or only drop"
 
 /-- The classes of the `f` lines: of each variable, and the first variable of each. -/
 partial def readClasses (n : Nat) (b : ByteArray) (i : Nat) (cls : Array Nat) (reps : Array Nat) : Parse (Array Nat × Array Nat × Nat) := do
@@ -330,6 +321,47 @@ def certifiedIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool)
   match atEnd b i with
   | .error e => return .error e
   | .ok () => return .ok { before, main, after, pre }
+
+/-- A variable of the projection that has a definition. -/
+def definedIn (O : Nat → Bool) (ds : List Def) : Option Def := ds.find? fun
+  | .var v _ => O v
+  | .node .. => false
+
+theorem definedIn_none {O : Nat → Bool} {ds : List Def} (h : definedIn O ds = none) (v : Nat) (l : Lit) (m : Def.var v l ∈ ds) :
+    O v = false := by simpa using List.find?_eq_none.mp h _ m
+
+/-- A proof for a circuit: the projection can only change by an extension at the end. -/
+def preIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (b : ByteArray) :
+    IO (Except String (Pre n P F × Result × List Change)) := do
+  match readHeader b with
+  | .error e => return .error e
+  | .ok i =>
+  match ← mainIO tell n P F b i with
+  | .error e => return .error e
+  | .ok (i, ⟨r, ok⟩) =>
+  let i := skipSpace b i
+  if i < b.size && b.get! i = 'q'.toUInt8 then
+    let part := "extension of the projection"
+    match readProj n b (i + 1) with
+    | .error e => return fail part e
+    | .ok (vs, j) =>
+    let new := inSet (ofVars n vs)
+    match hs : outside n P new, hd : definedIn new r.defs, hG : inRange n r.out with
+    | some v, _, _ => return fail part s!"line {lineOf b i}: variable {v} is gone"
+    | _, some d, _ => return fail part s!"line {lineOf b i}: a variable has a definition: {d.show}"
+    | _, _, false => return fail part "the output has a variable that is not in the input"
+    | none, none, true =>
+    match ← detIO tell part hG b j P new with
+    | .error e => return .error e
+    | .ok (j, k, s, ms, ⟨d⟩) =>
+    match atEnd b j with
+    | .error e => return .error e
+    | .ok () => return .ok (⟨new, r.out, r.defs, outside_none hs, d, ok.widen (definedIn_none hd)⟩, r,
+        [⟨s!"projection: {k} determined variables added, {vs.length} now", s, ms⟩])
+  else
+    match atEnd b i with
+    | .error e => return .error e
+    | .ok () => return .ok (⟨P, r.out, r.defs, fun _ _ p => p, fun _ _ _ _ a => a, ok⟩, r, [])
 
 end Arjun
 end Certify

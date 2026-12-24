@@ -211,8 +211,8 @@ theorem checkReverse_projects {n P F ns root c} (h : checkReverse n P F ns root 
         exact List.mem_map.mpr ⟨x - 1, mem_range (by omega), by omega⟩
       · cases h
 
-theorem checkReverse_below {n P F ns root c} (h : checkReverse n P F ns root = some c) :
-    ∀ i nd, (ns.map (dropNode P))[i]? = some nd → Below (0 + i) nd := by
+theorem checkReverse_below (Q : Nat → Bool) {n P F ns root c} (h : checkReverse n P F ns root = some c) :
+    ∀ i nd, (ns.map (dropNode Q))[i]? = some nd → Below (0 + i) nd := by
   unfold checkReverse at h
   split at h
   · cases h
@@ -220,7 +220,7 @@ theorem checkReverse_below {n P F ns root c} (h : checkReverse n P F ns root = s
     intro i nd hn
     rw [List.getElem?_map] at hn
     obtain ⟨m, hm, rfl⟩ := Option.map_eq_some'.mp hn
-    exact (checkNodes_below hi i m hm).drop P
+    exact (checkNodes_below hi i m hm).drop Q
 
 theorem checkReverse_implies {n P F ns root c} (h : checkReverse n P F ns root = some c)
     (σ : Assign) (e : sem ns root σ = true) : Cnf.eval F σ = true := by

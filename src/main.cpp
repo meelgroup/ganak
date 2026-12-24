@@ -660,8 +660,8 @@ void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
     auto sc = simp_conf;
     sc.keep_empty_sampl = true;
     cnf = arjun.standalone_get_simplified_cnf(cnf, sc);
-    if (etof_conf.do_autarky && conf.certify_fname.empty()) arjun.standalone_autarky(cnf);
-    if (etof_conf.do_extend_indep && conf.certify_fname.empty() && cnf.get_opt_sampl_vars().size() != cnf.nVars())
+    if (etof_conf.do_autarky) arjun.standalone_autarky(cnf);
+    if (etof_conf.do_extend_indep && cnf.get_opt_sampl_vars().size() != cnf.nVars())
       arjun.standalone_extend_sampl_set(cnf, iconf);
   }
   cnf.renumber_sampling_vars_for_ganak();
@@ -670,7 +670,7 @@ void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
 }
 
 // Proof that Arjun kept the projected models. The clauses of its output are then the CNF for the proof of the circuit.
-ArjunNS::Arjun::Certified certify_arjun(const ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file) {
+ArjunNS::Arjun::Certified certify_arjun(ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file) {
   ArjunNS::Arjun arjun;
   arjun.set_verb(arjun_verb);
   vector<vector<CMSat::Lit>> input;
@@ -686,12 +686,20 @@ ArjunNS::Arjun::Certified certify_arjun(const ArjunNS::SimplifiedCNF& cnf, const
     exit(EXIT_FAILURE);
   }
   verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
-  const size_t before = r.cls.size() - cnf.get_clauses().size();
   conf.lrat_num_input = (int64_t)r.cls.size();
   conf.lrat_input_ids.clear();
-  for (size_t i = before; i < r.cls.size(); i++) conf.lrat_input_ids.push_back((int64_t)i + 1);
-  for (size_t i = 0; i < before; i++) {
+  vector<vector<CMSat::Lit>> kept;
+  vector<char> from_cnf(r.cls.size(), 0);
+  for (size_t i = 0; i < r.places.size(); i++) {
+    if (r.places[i] == ArjunNS::Arjun::Certified::gone) continue;
+    kept.push_back(cnf.get_clauses()[i]);
+    conf.lrat_input_ids.push_back((int64_t)r.places[i] + 1);
+    from_cnf[r.places[i]] = 1;
+  }
+  if (kept.size() < r.places.size()) cnf.set_all_clauses(std::move(kept), {});
+  for (size_t i = 0; i < r.cls.size(); i++) {
     const auto& cl = r.cls[i];
+    if (from_cnf[i]) continue;
     if (cl.size() == 1) conf.lrat_unit_ids[cl[0]] = (int64_t)i + 1;
     else conf.lrat_equiv_ids[cl.at(1)] = (int64_t)i + 1;  // {-first, other}, then {first, -other}
   }
@@ -1398,8 +1406,8 @@ int main(int argc, char *argv[]) try {
   }
 
   if (!conf.certify_fname.empty()) {
-    // ORs on optional vars are exclusive only given the CNF
-    strip_opt_indep = 1;
+    // ORs on optional vars are exclusive only given the CNF. Arjun's proof shows it
+    if (!compile_arjun) strip_opt_indep = 1;
   }
 
   const ZeroStatus zero_status(cnf);

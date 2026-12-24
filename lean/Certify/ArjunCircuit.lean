@@ -5,36 +5,49 @@ A circuit of `ganak --compile` that was made from the output of Arjun. The main 
 the projected models of the input, and its definitions make each model of it one of the input.
 -/
 import Certify.Arjun
+import Certify.Extended
 import Certify.Parse
 import Certify.Progress
 
 namespace Certify
 namespace Arjun
 
-/-- What there is to know about a circuit with the definitions `ds`, and `c`, its count. -/
-structure Compiled (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (ds : List Def) (c : Nat) : Prop where
+/-- `O`: `P`, and variables that it determines, see `Det`. The ORs of the circuit can differ on these too. -/
+structure Compiled (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (ds : List Def) (c : Nat) : Prop where
   count : projCount n P F = c
-  equiv : ∀ σ, projSem P nodes.data root σ = existsOver (((List.range n).map (· + 1)).filter (!P ·)) F.eval σ
+  sub : Sub n P O
+  det : Det n F P O
+  equiv : ∀ σ, projSem O nodes.data root σ = existsOver (((List.range n).map (· + 1)).filter (!O ·)) F.eval σ
   /-- A model of the circuit is one of the input once the defined variables have the values of their definitions. -/
   defs : ∀ σ, sem nodes.data root σ = true → ∃ τ, F.eval τ = true ∧ (∀ d ∈ ds, d.holds τ) ∧
-    ∀ v, v ≤ n → (P v = true ∨ v = 0 ∨ ∀ l, Def.var v l ∉ ds) → τ v = σ v
+    ∀ v, v ≤ n → (O v = true ∨ v = 0 ∨ ∀ l, Def.var v l ∉ ds) → τ v = σ v
   bwd : ∀ τ, sem nodes.data root τ = true → (∀ d ∈ ds, d.holds τ) → F.eval τ = true
 
-theorem check_implies {n P F nodes root proof c} (h : check n P F nodes root proof = some c) (σ : Assign)
-    (e : sem nodes.data root σ = true) : F.eval σ = true := by
-  unfold check at h
-  split at h
-  · cases h
-  · rename_i hrev; exact checkReverse_implies hrev σ e
-
-theorem compiled {n P F G nodes root proof ds c} (h : Preprocessed n P F G ds)
-    (k : check n P G nodes root proof = some c) : Compiled n P F nodes root ds c where
-  count := by rw [h.projCount_eq]; exact check_sound k
-  equiv := fun σ => by rw [check_equiv k σ, h.exists_eq]
+/-- A larger projection, none of whose new variables is defined. -/
+theorem Preprocessed.widen {n P O F G ds} (h : Preprocessed n P F G ds) (free : ∀ v l, Def.var v l ∈ ds → O v = false) :
+    Preprocessed n O F G ds where
+  fwd := h.fwd
+  bwd := h.bwd
+  range := h.range
   defs := fun σ e => by
-    obtain ⟨τ, g, d, a⟩ := h.defs σ (check_implies k σ e)
-    exact ⟨τ, h.bwd τ g d, d, a⟩
-  bwd := fun τ e => h.bwd τ (check_implies k τ e)
+    obtain ⟨τ, g, d, a⟩ := h.defs σ e
+    refine ⟨τ, g, d, fun v hv hp => a v hv (.inr ?_)⟩
+    rcases hp with p | p
+    · exact .inr fun l m => by rw [free v l m] at p; cases p
+    · exact p
+
+theorem compiled {n P O F G nodes root proof ds c} (h : Preprocessed n O F G ds) (s : Sub n P O) (d : Det n G P O)
+    (k : checkExt n P O G nodes root proof = some c) : Compiled n P O F nodes root ds c :=
+  have dF : Det n F P O := fun σ τ e f => d σ τ (h.fwd σ e) (h.fwd τ f)
+  have rev := (checkExt_parts k).1
+  { sub := s
+    det := dF
+    count := by rw [← Det.projCount_eq s dF, h.projCount_eq]; exact (checkExt_ok k d).1
+    equiv := fun σ => by rw [(checkExt_ok k d).2 σ, h.exists_eq]; rfl
+    defs := fun σ e => by
+      obtain ⟨τ, g, d, a⟩ := h.defs σ (checkReverse_implies rev σ e)
+      exact ⟨τ, h.bwd τ g d, d, a⟩
+    bwd := fun τ e => h.bwd τ (checkReverse_implies rev τ e) }
 
 /-! ### The definitions of the circuit: they have to be those of the proof, with the new variables first -/
 
@@ -70,9 +83,11 @@ theorem mem_nodesFirst {ds : List Def} {d : Def} : d ∈ nodesFirst ds ↔ d ∈
     · exact .inr ⟨h, rfl⟩
     · exact .inl ⟨h, rfl⟩
 
-theorem Compiled.mono {n P F nodes root ds ds' c} (h : Compiled n P F nodes root ds c)
-    (e : ∀ d, d ∈ ds' ↔ d ∈ ds) : Compiled n P F nodes root ds' c where
+theorem Compiled.mono {n P O F nodes root ds ds' c} (h : Compiled n P O F nodes root ds c)
+    (e : ∀ d, d ∈ ds' ↔ d ∈ ds) : Compiled n P O F nodes root ds' c where
   count := h.count
+  sub := h.sub
+  det := h.det
   equiv := h.equiv
   defs := fun σ s => by
     obtain ⟨τ, f, d, a⟩ := h.defs σ s
@@ -120,33 +135,41 @@ theorem sameDefs_ok {ds cs : List Def} (h : sameDefs ds cs = none) (d : Def) : d
 
 /-- What the circuit was made from: the output of Arjun, or the CNF itself. -/
 structure Pre (n : Nat) (P : Nat → Bool) (F : Cnf) where
+  proj : Nat → Bool
   out : Cnf
   defs : List Def
-  ok : Preprocessed n P F out defs
+  sub : Sub n P proj
+  det : Det n out P proj
+  ok : Preprocessed n proj F out defs
 
 def Pre.self {n P F} (h : inRange n F = true) : Pre n P F where
+  proj := P
   out := F
   defs := []
+  sub := fun _ _ p => p
+  det := fun _ _ _ _ a => a
   ok := {
     fwd := fun _ e => e
     bwd := fun _ e _ => e
     defs := fun σ e => ⟨σ, e, fun _ m => absurd m (List.not_mem_nil _), fun _ _ _ => rfl⟩
     range := h }
 
-/-- As `checkIO`, for the CNF that Arjun got. `cs`: the definitions of the circuit. -/
+/-- As `checkExtIO`, for the CNF that Arjun got. `cs`: the definitions of the circuit. -/
 def compiledIO {At : Type} {n P F} (tell : String → Nat → Nat → IO Unit) (pre : Pre n P F) (cs : List Def) (nodes : Array Node)
-    (root : Nat) (src : Source At) : IO { r : Except String Nat // ∀ c, r = .ok c → Compiled n P F nodes root cs c } := do
+    (root : Nat) (src : Source At) : IO { r : Except String Nat // ∀ c, r = .ok c → Compiled n P pre.proj F nodes root cs c } := do
   match h : sameDefs pre.defs cs with
   | some e => return ⟨.error e, fun _ e => nomatch e⟩
   | none =>
-    let ⟨r, k⟩ ← checkIO tell n P pre.out nodes root src
-    return ⟨r, fun c e => let ⟨_, hc⟩ := k c e; (compiled pre.ok hc).mono (sameDefs_ok h)⟩
+    let ⟨r, k⟩ ← checkExtIO tell n P pre.proj pre.out nodes root src
+    return ⟨r, fun c e => let ⟨_, hc⟩ := k c e; (compiled pre.ok pre.sub pre.det hc).mono (sameDefs_ok h)⟩
 
 /-- For a circuit that is just "false". -/
 def compiledUnsatIO {At : Type} {n P F} (pre : Pre n P F) (src : Source At) :
     IO { e : Option String // e = none → projCount n P F = 0 } := do
   let ⟨e, k⟩ ← unsatIO n pre.out src
-  return ⟨e, fun h => by rw [pre.ok.projCount_eq]; exact k h P⟩
+  return ⟨e, fun h => by
+    have dF : Det n F P pre.proj := fun σ τ e f => pre.det σ τ (pre.ok.fwd σ e) (pre.ok.fwd τ f)
+    rw [← Det.projCount_eq pre.sub dF, pre.ok.projCount_eq]; exact k h pre.proj⟩
 
 end Arjun
 end Certify

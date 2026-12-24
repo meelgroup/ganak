@@ -220,8 +220,8 @@ def nodeLits : Parse (List Step) → Bool
 def arjunCnf : String := "p cnf 4 5\n-1 -2 3 0\n1 -3 0\n2 -3 0\n3 4 0\n1 -1 4 0\nc p show 1 2 0\n"
 def arjun (cnf proof : String) : IO String := do
   let .ok inp := parseCnf cnf | return "bad cnf"
-  match ← Arjun.arjunIO (fun _ _ => pure ()) inp.vars (inProj inp.shown) inp.cnf proof.toUTF8 with
-  | .ok ⟨r, _⟩ => return s!"{r.out.length} clauses, {r.defs.length} definitions"
+  match ← Arjun.preIO (fun _ _ => pure ()) inp.vars (inProj inp.shown) inp.cnf proof.toUTF8 with
+  | .ok (pre, r, _) => return s!"{r.out.length} clauses, {r.defs.length} definitions" ++ (if pre.proj 3 then ", 3 added" else "")
   | .error e => return e
 def arjunProof (defs last : String) : String := s!"arjun 1\no 0\n{defs}{last}"
 def andDefs : String := "n 1 2 0\nd 3 5 0\nd 4 -3 0\n"
@@ -287,6 +287,17 @@ def addAnd : String := "q 3 1 2 3\n11 -3 9 0 2 3 6 0\n12 3 -9 0 7 8 1 0\ne 2 11 
 /-- info: "line 4: there is something after the end of the proof" -/
 #guard_msgs in #eval indep ("arjun 1\n" ++ sameOut ++ "o 0\n")
 
+/-! An extension in a proof for a circuit: 3 has to stay in the output -/
+
+def extCnf : String := "p cnf 3 3\n-1 -2 3 0\n1 -3 0\n2 -3 0\nc p show 1 2 0\n"
+def extended (q : String) : String := s!"arjun 1\no 3 1 2 3\ni 3 1 2 3\n{q}\n7 -3 7 0 2 3 4 0\n8 3 -7 0 5 6 1 0\ne 2 7 8\n"
+/-- info: "3 clauses, 0 definitions, 3 added" -/
+#guard_msgs in #eval arjun extCnf (extended "q 3 1 2 3")
+/-- info: "extension of the projection: line 4: variable 2 is gone" -/
+#guard_msgs in #eval arjun extCnf (extended "q 2 1 3")
+/-- info: "extension of the projection: line 10: a variable has a definition: 3 := [5]" -/
+#guard_msgs in #eval arjun arjunCnf (arjunProof andDefs (backwards ++ "i 5 10 8 9 7 0\nq 3 1 2 3\ne 0\n"))
+
 end Certify.Test
 
 /-- info: 'Certify.checkCount_sound' depends on axioms: [propext, Quot.sound] -/
@@ -307,3 +318,12 @@ end Certify.Test
 #guard_msgs in #print axioms Certify.Arjun.Certified.count
 /-- info: 'Certify.Arjun.certifiedIO' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.Arjun.certifiedIO
+-- a partial function hides what is below it
+/-- info: 'Certify.Arjun.change_ok' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.change_ok
+/-- info: 'Certify.Arjun.free_ok' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.free_ok
+/-- info: 'Certify.Arjun.Det.projCount_eq' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.Det.projCount_eq
+/-- info: 'Certify.Arjun.preIO' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.preIO

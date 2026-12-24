@@ -3,7 +3,8 @@ c c RUN: %solver --arjun 0 --compile %t.bdnnf --certify %t.pf %s | %OutputCheck 
 c c RUN: %bdnnf dump-proof %t.pf %t.txt
 c c RUN: grep -q '^[0-9]* n [0-9]* 1 0$' %t.txt
 c c RUN: tail -1 %t.txt | grep -q '^[0-9]* 0 [0-9]* [0-9]* 0$'
-c c RUN: not %solver --arjun 1 --compile %t.bdnnf --certify %t.pf %s
+c c RUN: %solver --arjun 1 --compile %t.bdnnf --certify %t.pf %s | %OutputCheck %s
+c c RUN: head -1 %t.pf.arjun | grep -q '^arjun 1$'
 p cnf 6 7
 1 2 3 0
 -1 -2 0

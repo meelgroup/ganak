@@ -183,11 +183,11 @@ def countIO (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (p :
     return ⟨addSolutions u.isSome p.solutions.length r, by simp only [checkProjCount, h, e]⟩
 
 /-- The number of models of the CNF, projected to `P`, see `check_sound`, or what is wrong. `tell`: see `checkNodesIO`. -/
-def checkIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source At) :
-    IO { r : Except String Nat // ∀ c, r = .ok c → ∃ proof, check n P F nodes root proof = some c } := do
-  let ⟨reverse, h⟩ ← checkReverseIO tell n P F nodes.data root
+def checkExtIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat)
+    (src : Source At) : IO { r : Except String Nat // ∀ c, r = .ok c → ∃ proof, checkExt n P O F nodes root proof = some c } := do
+  let ⟨reverse, h⟩ ← checkReverseIO tell n O F nodes.data root
   match reverse, h with
-  | none, _ => return ⟨.error (whyNotReverse n P F nodes root), fun _ e => nomatch e⟩
+  | none, _ => return ⟨.error (whyNotReverse n O F nodes root), fun _ e => nomatch e⟩
   | some c, h =>
     match hF : inRange n F with
     | false => return ⟨.error "the CNF has a variable that is out of range", fun _ e => nomatch e⟩
@@ -198,7 +198,7 @@ def checkIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat) (P
       | none => return ⟨.ok c, fun d hd => by
           cases hd
           obtain ⟨proof, hp⟩ := he rfl
-          exact ⟨proof, by rw [dropNodes_eq] at hp; simp only [check, ← h, hF, hp]; rfl⟩⟩
+          exact ⟨proof, by rw [dropNodes_eq] at hp; simp only [checkExt, ← h, hF, hp]; rfl⟩⟩
       | some m => return ⟨.error m, fun _ e => nomatch e⟩
 
 /-- For a circuit that is just "false". -/

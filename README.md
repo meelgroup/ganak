@@ -287,7 +287,15 @@ lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof
 ```
 
 This prints `s CERTIFIED` and the count, the projected one if the CNF has a `c p show` line.
-Weights and Arjun are not supported yet.
+Weights are not supported yet.
+
+Without `--arjun 0`, Ganak also writes `circuit.proof.arjun`: that the preprocessing kept the
+projected models, and that the circuit's definitions are right. Give it to the checker as well:
+
+```bash
+./ganak --compile circuit.bdnnf --uncompressed --certify circuit.proof input.cnf.gz
+lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof circuit.proof.arjun
+```
 
 Without `--compile`, only the count is proven, with no circuit. This works only for some kinds of
 CNFs, for example parity equations, projected or not. For all others, Ganak stops with an error:

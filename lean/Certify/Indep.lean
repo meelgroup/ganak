@@ -144,7 +144,7 @@ theorem upTo_less {n k : Nat} {P Q : Nat → Bool} (hk : k < n) (hp : P (k + 1) 
   before := by simp [upTo, hp]
   after := by simp [upTo, hq]
   same := fun v hv => by
-    have : decide (k + 1 < v) = decide (k < v) := decide_eq_decide.mpr (by omega)
+    have : decide (k + 1 < v) = decide (k < v) := decide_eq_decide.mpr ⟨fun _ => by omega, fun _ => by omega⟩
     simp only [upTo, this]
 
 theorem upTo_same {k : Nat} {P Q : Nat → Bool} (h : ¬(P (k + 1) = true ∧ Q (k + 1) = false)) (v : Nat) :
@@ -157,7 +157,7 @@ theorem upTo_same {k : Nat} {P Q : Nat → Bool} (h : ¬(P (k + 1) = true ∧ Q 
     · cases hq : Q (k + 1)
       · exact absurd ⟨hp, hq⟩ h
       · rfl
-  · have : decide (k + 1 < v) = decide (k < v) := decide_eq_decide.mpr (by omega)
+  · have : decide (k + 1 < v) = decide (k < v) := decide_eq_decide.mpr ⟨fun _ => by omega, fun _ => by omega⟩
     simp only [upTo, this]
 
 theorem upTo_zero {n : Nat} {P Q : Nat → Bool} : ∀ v ∈ vars n, upTo P Q 0 v = P v := fun v hv => by
@@ -366,11 +366,10 @@ theorem outside_none {n : Nat} {Q P : Nat → Bool} (h : outside n Q P = none) :
   · simp [q, p] at this
   · rfl
 
-/-- `P` and `Q` have the same count if the larger one is determined by the smaller one. -/
-theorem change_ok {n : Nat} {F : Cnf} {small big : Nat → Bool} {k ids m} (r : inRange n F = true) (s : Sub n small big)
+theorem change_ok {n : Nat} {F : Cnf} {small big : Nat → Bool} {k ids m} (r : inRange n F = true)
     {db : Good (fun ρ => (twice n small F).eval ρ = true)} {name}
-    (c : covers name db.1 k m ((missing n small big).bind (equal n)) ids = none) : projCount n big F = projCount n small F :=
-  Det.projCount_eq s (det_ok r fun ρ h => covers_ok (db.2 ρ h) c)
+    (c : covers name db.1 k m ((missing n small big).bind (equal n)) ids = none) : Det n F small big :=
+  det_ok r fun ρ h => covers_ok (db.2 ρ h) c
 
 /-- The class of each variable. The first one of each is the one in the projection. -/
 def classOf (n : Nat) (a : Array Nat) (v : Nat) : Nat := if 0 < v && v ≤ n then a.getD v 0 else 0

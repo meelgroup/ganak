@@ -23,6 +23,7 @@ import Certify.Define
 import Certify.Color
 import Certify.Descend
 import Certify.Domains
+import Certify.Extended
 import Certify.Forward
 import Certify.Hide
 import Certify.Equation

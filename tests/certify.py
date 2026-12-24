@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""End-to-end test of certified counting. Usage: certify.py tools|lean|count|scpog GANAK BDNNF LEAN_CHECKER SCPOG_CHECK"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|count|scpog GANAK BDNNF LEAN_CHECKER SCPOG_CHECK"""
 
 import gzip
 import os
@@ -207,6 +207,41 @@ def check_lean(name, n, cls, want, projected=False):
     return {"swept": swept, **({"hits": int(m[1]), "refused": int(m[2])} if m else {})}
 
 
+# variables, clauses, count, projection, and what has to be in arjun's proof
+ARJUN = [
+    # 3 is a function of 1 and 2 that is used in more clauses
+    ("gate", 3, clauses("-1 -2 3,1 -3,2 -3"), 4, [1, 2], r"^d 3 "),
+    ("equivalent variables", 4, clauses("1 -2,-1 2,2 3 4"), 4, [1, 2, 3], None),
+    ("autarky", 5, clauses("1 2,3 4 5 1,3 -4 5,-3 4 5 2,4 -5 3,-3 -4 5"), 3, [1, 2], r"^d 3 "),
+    ("extension", 12, clauses("-8 -7,-11 7 -4,-3 12 4,8 11,3 11 12,-12 7,-10 2 -1 11,6 -10 -11"), None, list(range(1, 11)), r"^q "),
+    ("no model", 3, clauses("1 2,1 -2,-1 2,-1 -2"), 0, [1, 3], None),
+]
+
+
+def check_arjun(name, n, cls, want, proj, in_proof):
+    """With Arjun on: its proof and that of the circuit together, for this CNF only."""
+    found = 0
+    for opts in ([], ["--puurabve", "0"], ["--puuraautarky", "0", "--arjunextend", "0"]):
+        rc, out, err = run(GANAK, *opts, "--compile", "c", "--uncompressed", "--certify", "p", "f.cnf")
+        if rc != 0 or count(out) != want:
+            die(f"{name} {opts}: --certify with arjun, exit {rc}, expected {want}:\n{out}{err}")
+        lean(f"{name} {opts}", want, "f.cnf", "c", "p", "p.arjun")
+        with open("p.arjun") as f:
+            proof = f.read()
+        found += in_proof is not None and re.search(in_proof, proof, re.M) is not None
+        cut = proof[:proof.rindex("\ni ")]
+        write("bad", cut + "\n")
+        lean(f"{name} {opts}, arjun's proof cut", None, "f.cnf", "c", "p", "bad")
+    if in_proof is not None and not found:
+        die(f"{name}: no line {in_proof!r} in arjun's proof")
+    for i in range(len(cls)):
+        changed = cls[:i] + [[-l for l in cls[i]]] + cls[i + 1:]
+        write_cnf("other.cnf", n, changed, proj)
+        rc, out, err = run(LEAN, "other.cnf", "c", "p", "p.arjun")
+        if rc not in (0, 1) or (rc == 0 and count(out) != count(run(GANAK, "--arjun", "0", "other.cnf")[1])):
+            die(f"{name}: with clause {i + 1} negated, exit {rc}:\n{out}{err}")
+
+
 PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "join", "relations", "solutions"]
 
 
@@ -396,12 +431,23 @@ def check_long_lists():
 
 
 def main():
-    if MODE in ("lean", "count") and not os.path.exists(LEAN):
+    if MODE in ("lean", "arjun", "count") and not os.path.exists(LEAN):
         print("SKIPPED: no Lean checker, build it with: cd lean && lake build")
         sys.exit(SKIP)
     if MODE == "scpog" and not os.path.exists(SCPOG):
         print("SKIPPED: no scpog-check, configure with -DSCPOG_DIR=<checkout of github.com/rebryant/scpog>")
         sys.exit(SKIP)
+    if MODE == "arjun":
+        with tempfile.TemporaryDirectory() as d:
+            os.chdir(d)
+            for name, n, cls, want, proj, in_proof in ARJUN:
+                write_cnf("f.cnf", n, cls, proj)
+                if want is None:
+                    want = count(run(GANAK, "--arjun", "0", "f.cnf")[1])
+                check_arjun(name, n, cls, want, proj, in_proof)
+            os.chdir("/")
+        print(f"{len(ARJUN)} CNFs OK")
+        return
     check = {"tools": check_tools, "lean": check_lean, "scpog": check_scpog, "count": check_count}[MODE]
     total = {}
     with tempfile.TemporaryDirectory() as d:

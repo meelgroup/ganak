@@ -173,12 +173,13 @@ def countIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (p : CountProof) : IO {
     IO.lazyPure fun _ => ⟨E.bind fun E => p.tree.run E 0 (upTo n) R, by
       rw [checkCount, h, e]; show _ = runProof _ _ _ _; unfold runProof; cases addLemmas p.lemmas #[] <;> rfl⟩
 
-/-- The number of models of the CNF, projected to `P`, or what is wrong. -/
-def checkIO {At : Type} (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source At) :
+/-- The number of models of the CNF, projected to `P`, or what is wrong. `tell`: see `impliesAllIO`. -/
+def checkIO {At : Type} (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (src : Source At) :
     IO { r : Except String Nat // ∀ c, r = .ok c → projCount n P F = c } := do
-  match h : checkReverse n P F nodes.data root with
-  | none => return ⟨.error (whyNotReverse n P F nodes root), fun _ e => nomatch e⟩
-  | some c =>
+  let ⟨reverse, h⟩ ← checkReverseIO tell n P F nodes.data root
+  match reverse, h with
+  | none, _ => return ⟨.error (whyNotReverse n P F nodes root), fun _ e => nomatch e⟩
+  | some c, h =>
     match hF : inRange n F with
     | false => return ⟨.error "the CNF has a variable that is out of range", fun _ e => nomatch e⟩
     | true =>
@@ -188,7 +189,7 @@ def checkIO {At : Type} (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array No
       | none => return ⟨.ok c, fun d hd => by
           cases hd
           obtain ⟨proof, hp⟩ := he rfl
-          exact check_sound (nodes := nodes) (root := root) (proof := proof) (by rw [dropNodes_eq] at hp; simp only [check, h, hF, hp]; rfl)⟩
+          exact check_sound (nodes := nodes) (root := root) (proof := proof) (by rw [dropNodes_eq] at hp; simp only [check, ← h, hF, hp]; rfl)⟩
       | some m => return ⟨.error m, fun _ e => nomatch e⟩
 
 /-- For a circuit that is just "false". -/

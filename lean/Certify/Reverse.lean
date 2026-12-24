@@ -95,6 +95,9 @@ theorem mem_range {x n : Nat} (h : x < n) : x ∈ List.range n := by
         · exact .inl (by omega)
   exact key n [] (.inl h)
 
+/-- A waiting clause takes up to 24 bytes at each of the `k` nodes, but every batch looks at all nodes again. -/
+def batchSize (clauses k : Nat) : Nat := max (clauses / 16 + 1) (2 ^ 24 / k)
+
 /-- Every clause is implied. The pass from the root is enough for what Ganak writes; other
 circuits may need the clauses one by one, which is slow. -/
 def impliesAll (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Stored) (root : Nat) : Bool :=
@@ -103,10 +106,8 @@ def impliesAll (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Stored) (root
   let k := ns.length
   let w : Work := ⟨.empty F.length, .empty (2 * n + 2), .empty k, mkArray (n + 1) 0⟩
   let nodes := ofList ns
-  -- a waiting clause takes up to 24 bytes
-  let size := max 32 (2 ^ 24 / k)
   batches (fun xs => if h : root < (mkArray k ([] : List Nat)).size
-    then descend Fa infos nodes k ((mkArray k []).set ⟨root, h⟩ xs) w else false) size xs.length xs ||
+    then descend Fa infos nodes k ((mkArray k []).set ⟨root, h⟩ xs) w else false) (batchSize xs.length k) xs.length xs ||
     F.all (implies ns root)
 
 theorem impliesAll_ok {P n F ns infos root} (hi : checkNodes P ns #[] = some infos)
@@ -140,6 +141,18 @@ theorem impliesAll_ok {P n F ns infos root} (hi : checkNodes P ns #[] = some inf
       · cases h
     · exact tautology_ok ht σ
 
+/-- `tell` gets the number of clauses that are left. -/
+def impliesAllIO (tell : Nat → IO Unit) (n : Nat) (F : Cnf) (ns : List Node) (infos : Array Stored) (root : Nat) :
+    IO { r : Bool // r = impliesAll n F ns infos root } := do
+  let Fa : Array Clause := ofList F
+  let xs := (List.range F.length).filter fun x => !(match Fa[x]? with | some c => tautology c | none => false)
+  let k := ns.length
+  let w : Work := ⟨.empty F.length, .empty (2 * n + 2), .empty k, mkArray (n + 1) 0⟩
+  let nodes := ofList ns
+  let ⟨r, e⟩ ← batchesIO tell (fun xs => if h : root < (mkArray k ([] : List Nat)).size
+    then descend Fa infos nodes k ((mkArray k []).set ⟨root, h⟩ xs) w else false) (batchSize xs.length k) xs.length xs
+  return ⟨r || F.all (implies ns root), by rw [e]; rfl⟩
+
 /-- The circuit's structure, its projected count, and that all its models satisfy the CNF. -/
 def checkReverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) : Option Nat :=
   match checkNodes P ns #[] with
@@ -150,6 +163,24 @@ def checkReverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root :
     | some (v, c) =>
       if v.filter P = ((List.range n).map (· + 1)).filter P ∧ v.all (fun x => 0 < x && x ≤ n) = true ∧
         impliesAll n F ns infos root = true then some c else none
+
+def checkReverseIO (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) :
+    IO { r : Option Nat // r = checkReverse n P F ns root } := do
+  match h : checkNodes P ns #[] with
+  | none => return ⟨none, by unfold checkReverse; rw [h]⟩
+  | some infos =>
+    match hr : infos[root]?.map Stored.info with
+    | none => return ⟨none, by unfold checkReverse; rw [h]; dsimp only; rw [hr]⟩
+    | some (v, c) =>
+      if hv : v.filter P = ((List.range n).map (· + 1)).filter P ∧ v.all (fun x => 0 < x && x ≤ n) = true then
+        let ⟨r, e⟩ ← impliesAllIO tell n F ns infos root
+        return ⟨if r then some c else none, by
+          unfold checkReverse; rw [h]; dsimp only; rw [hr]; dsimp only; rw [e]
+          cases hi : impliesAll n F ns infos root with
+          | true => rw [if_pos rfl, if_pos ⟨hv.1, hv.2, rfl⟩]
+          | false => rw [if_neg Bool.false_ne_true, if_neg fun x => Bool.false_ne_true x.2.2]⟩
+      else return ⟨none, by
+        unfold checkReverse; rw [h]; dsimp only; rw [hr]; dsimp only; rw [if_neg fun x => hv ⟨x.1, x.2.1⟩]⟩
 
 /-- What the circuit computes without the literals of projected-out variables. -/
 def projSem (P : Nat → Bool) (ns : List Node) : Sem := sem (ns.map (dropNode P))

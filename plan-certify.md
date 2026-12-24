@@ -332,7 +332,10 @@ Off by default; normal counting must not get slower.
        then to check it, with deletions added after
        the last uses. Both times it comes from the disk in pieces of 64 KB. The variable list of a node is kept as
        bytes (`Packed.lean`), each literal is one shared object, the circuit is only copied if something is
-       projected out, and the clauses go down the circuit in batches.
+       projected out, and the clauses go down the circuit in batches, at most 16: every batch looks at all
+       nodes again. With thousands of batches `2023_133` did not finish in 900 s.
+     - Larger ones, Ganak without Arjun: `2023_133` 134 s, proof 648 MB, check 176 s and 4.6 GB.
+       Refused cache entries there: 240k, next to 1.18M hits.
 6. `[done]` **In-search counters.** `--frontierstates` and `--groupedsweep`; `--buddy` is left
    out (decided), it is off by default.
    - `[done]` `--compilestates N`: `--compile`, also with `--certify`, builds small components

@@ -2,7 +2,7 @@
 
 /-
 The program `certify`: reads the files, runs the checker and prints the result, the progress and the errors.
-The theorems are about the functions that it calls, `checkIO`, `unsatIO`, `checkReverse` and `countIO`.
+The theorems are about the functions that it calls, `checkIO`, `unsatIO`, `checkReverseIO` and `countIO`.
 -/
 import Certify
 import Certify.CountCheck
@@ -56,6 +56,8 @@ def readBytes (file want : String) : IO ByteArray := do
 /-- Gives the next bytes of a file, about as many as asked for, none at its end. -/
 abbrev More := Nat → IO ByteArray
 
+def progress (what : String) (k total : Nat) : String := s!"{what} {k}/{total} ({100 * k / max 1 total}%)"
+
 /-- The size of a file, and how to read it from its start, as often as needed. A pipe is kept in memory for that. -/
 def reopenable (file : String) : IO (Nat × IO More) := do
   let info ← named file (System.FilePath.metadata file)
@@ -93,7 +95,7 @@ def readProof (file : String) (tell : String → IO Unit) : IO (Proof × IO (Sou
   return (p, do
     let more ← reopen
     return { start := (← more 65536, p.start), next := fun (b, a) => do
-      tell s!"steps {a.last - p.start.last}/{p.steps}"
+      tell (progress "steps" (a.last - p.start.last) p.steps)
       let (ss, r) ← nextSteps file p more b a
       return (p.withDeletes ss, r) })
 where
@@ -179,6 +181,8 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
     | some p => some <$> readProof p state.set
   let readMs := (← IO.monoMsNow) - start
   state.set "circuit against the CNF"
+  let clauses := F.length
+  let tell := fun left => state.set (progress "circuit against the CNF, clauses" (clauses - left) clauses)
   let report := fun (ms : Nat) => do
     say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
     if let some (p, _) := proof then stepStats p ms
@@ -200,13 +204,13 @@ def run (cnf circ : String) (proof : Option String) : IO UInt32 := do
     let (nodes, root, proof) := if root = 1 then (#[[[]]], 0, proof.map fun (p, _) => (p, pure always)) else (nodes, root - 2, proof)
     match proof with
     | none =>
-      match ← timed (IO.lazyPure fun _ => checkReverse n P F nodes.toList root) with
-      | (some c, ms) =>
+      match ← timed (checkReverseIO tell n P F nodes.toList root) with
+      | (⟨some c, _⟩, ms) =>
         report ms
         lower c
-      | (none, _) => reject (whyNotReverse n P F nodes root)
+      | (⟨none, _⟩, _) => reject (whyNotReverse n P F nodes root)
     | some (_, again) =>
-      match ← timed (do checkIO n P F nodes root (← again)) with
+      match ← timed (do checkIO tell n P F nodes root (← again)) with
       | (⟨.ok c, _⟩, ms) =>
         report ms
         accept c

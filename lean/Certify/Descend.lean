@@ -425,4 +425,17 @@ theorem batches_ok {test : List Nat → Bool} {size : Nat} : ∀ {k : Nat} {xs :
       | inl hx => exact ⟨_, hx, h.1⟩
       | inr hx => exact batches_ok h.2 x hx
 
+/-- `tell` gets the number of elements that are left. -/
+def batchesIO (tell : Nat → IO Unit) (test : List Nat → Bool) (size : Nat) :
+    (k : Nat) → (xs : List Nat) → IO { r : Bool // r = batches test size k xs }
+  | 0, xs => return ⟨test xs, rfl⟩
+  | k + 1, xs => do
+    tell xs.length
+    if h : xs.isEmpty then return ⟨true, by unfold batches; rw [h]; rfl⟩
+    else match ht : test (xs.take size) with
+      | false => return ⟨false, by unfold batches; rw [ht, Bool.eq_false_iff.mpr h]; rfl⟩
+      | true =>
+        let ⟨r, e⟩ ← batchesIO tell test size k (xs.drop size)
+        return ⟨r, by unfold batches; rw [ht, Bool.eq_false_iff.mpr h, e]; rfl⟩
+
 end Certify

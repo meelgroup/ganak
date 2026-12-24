@@ -627,14 +627,15 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   verb_print(1, "Arjun T: " << (cpu_time()-my_time));
 }
 
+string arjun_proof_fname() { return conf.certify_fname + ".arjun"; }
+
 // Compile-safe simplification: only steps whose effect on the models Arjun
 // records (need_aig) and that never take an input projection var out. No
 // independent-support minimisation, SBVA or cover drop. Extension is safe: it
 // only lets ganak branch on vars defined by the projection, which splits the
 // projected models disjointly.
-void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
+void run_arjun_compile(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf) {
   double const my_time = cpu_time();
-  ArjunNS::Arjun arjun;
   ArjunNS::Arjun::InterpConf iconf;
   if (conf.verb == 0) arjun_verb = 0;
   arjun.set_verb(arjun_verb);
@@ -657,6 +658,7 @@ void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
   }
   if (do_pre_backbone && sat) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   if (do_puura && sat) {
+    if (!conf.certify_fname.empty()) arjun.set_certify_log(arjun_proof_fname());
     auto sc = simp_conf;
     sc.keep_empty_sampl = true;
     cnf = arjun.standalone_get_simplified_cnf(cnf, sc);
@@ -669,10 +671,8 @@ void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
   verb_print(1, "[compile] Arjun T: " << (cpu_time() - my_time));
 }
 
-// Proof that Arjun kept the projected models. The clauses of its output are then the CNF for the proof of the circuit.
-ArjunNS::Arjun::Certified certify_arjun(ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file) {
-  ArjunNS::Arjun arjun;
-  arjun.set_verb(arjun_verb);
+// Proof that Arjun kept the projected models: arjun is the one that simplified cnf. The clauses of its output are then the CNF for the proof of the circuit.
+ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file) {
   vector<vector<CMSat::Lit>> input;
   for (const auto& cl : in_file) {
     input.emplace_back();
@@ -680,7 +680,7 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::SimplifiedCNF& cnf, const vecto
   }
   ArjunNS::Arjun::Certified r;
   std::string err;
-  const string fname = conf.certify_fname + ".arjun";
+  const string fname = arjun_proof_fname();
   if (!arjun.standalone_certify(cnf, input, false, fname, err, &r)) {
     cerr << "ERROR: --certify: Arjun's output cannot be proved: " << err << endl;
     exit(EXIT_FAILURE);
@@ -1414,7 +1414,8 @@ int main(int argc, char *argv[]) try {
   vector<vector<CMSat::Lit>> compile_orig_cls;
   if (compile_check_thorough && !conf.compile_fname.empty()) compile_orig_cls = cnf.get_clauses();
   // Run Arjun
-  if (compile_arjun) run_arjun_compile(cnf);
+  ArjunNS::Arjun arjun;
+  if (compile_arjun) run_arjun_compile(arjun, cnf);
   else if (!do_arjun) {
     cnf.renumber_sampling_vars_for_ganak();
     disconnected_allowed = true;
@@ -1435,7 +1436,7 @@ int main(int argc, char *argv[]) try {
   // Run Ganak
   conf.disconnected_allowed = disconnected_allowed;
   if (!conf.compile_fname.empty()) {
-    if (compile_arjun && !certify_fname.empty()) set_compile_map(certify_arjun(cnf, in_file), cnf.get_orig_num_vars());
+    if (compile_arjun && !certify_fname.empty()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
     else set_compile_map(cnf, compile_arjun);
     conf.compile_meta = {
       {"input", in_fname},

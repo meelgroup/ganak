@@ -528,14 +528,10 @@ Off by default; normal counting must not get slower.
     - `[done]` 5 parity systems (`2023_161`, 165, 167, 194, 196), with 1 or 2 solutions: prover `solutions` lists up to 16
       solutions, blocks each, and refutes the rest with CryptoMiniSat's XOR steps (`lean/Certify/Solution.lean`,
       `Equation.lean`). 3-24 s to write, 25-170 MB, 1-7 s to check. The projection need not be removed for this.
-11. `[todo]` **Blocked clauses (BCE)**, last: good to have, less important than 9 and 10. The search
-    drops a clause K when flipping one projected-out literal l of K repairs any model. Off with
-    `--compile`, since the circuit's witness can then violate K. Idea, not proven: `CNF ⇒ C'` does
-    not change. For the other direction the proof names, per node, the pairs (K, l) dropped there.
-    The pass from the root down accepts a pair if l's variable is below the node and each clause with
-    `not l` still to be implied there, and not dropped before, has the negation of another literal of K
-    whose variable is below the node too. The circuit's count is then right, its witnesses are not:
-    the file has to say so, or the queries have to repair them.
+11. **Blocked clauses (BCE): left out** (decided 2026-12-25). The search drops a clause K when flipping one
+    projected-out literal of K repairs any model. K may be all that connects two components, so a circuit without it
+    has the right projected count, but models that violate the CNF, and queries that need them are wrong.
+    So `--compile` keeps BCE off, and there is nothing to certify.
 
 ## Risks
 

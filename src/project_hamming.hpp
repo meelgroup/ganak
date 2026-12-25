@@ -57,9 +57,16 @@ template <class Formula> class Enumerator {
         const auto &vars = original.get_sampl_vars();
         for (unsigned j = 0; j < vars.size(); ++j)
             fixed.emplace_back(vars[j], !(ones[j] & lane));
-        auto answer = Search(original.get_clauses(), {}, {}, work).count(original.nVars(), fixed);
+        // One lane on the full CNF takes about 16 times as long per unit
+        // as the packed sweeps. Charge the difference, so that the limit
+        // also bounds the time of a domain that the sweeps cannot decide.
+        const uint64_t before = work.used();
+        auto answer = work.limited(work.remaining() / 16, [&](circuit::Budget &b) {
+            return Search(original.get_clauses(), {}, {}, b).count(original.nVars(), fixed);
+        });
         if (!answer)
             throw Decline{};
+        work.charge(15 * (work.used() - before));
         return answer->models != 0;
     }
 

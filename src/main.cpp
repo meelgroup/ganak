@@ -414,8 +414,8 @@ void add_ganak_options()
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
-    add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1, 0 = off)");
-    add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1, 0 = off)");
+    add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
     add_arg("--placementcnt", direct.placement, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");

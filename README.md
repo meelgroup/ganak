@@ -152,8 +152,8 @@ unweighted, w = weighted, proj = projected):
 
 | Option | Input | Counts |
 | --- | --- | --- |
-| [`--hammingwork`](src/project_hamming.hpp) | unw, w, proj | Projections confined to a certified Hamming-distance range (off by default) |
-| [`--thresholdwork`](src/project_threshold.hpp) | unw, w, proj | Projections that reach the rest of the CNF through a few threshold outputs (off by default) |
+| [`--hammingwork`](src/project_hamming.hpp) | unw, w, proj | Projections confined to a certified Hamming-distance range |
+| [`--thresholdwork`](src/project_threshold.hpp) | unw, w, proj | Projections that reach the rest of the CNF through a few threshold outputs |
 | [`--projectwork`](src/project_enum.hpp) | unw, w, proj | At most 8192 projected models, by enumeration (off by default) |
 | [`--placementcnt`](src/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
 | [`--groupedsweep`](src/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |

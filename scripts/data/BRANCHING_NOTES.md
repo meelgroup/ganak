@@ -215,3 +215,39 @@ Arjun 2058-3060 s over identical runs). The order among equal scores does not ma
 
 Beware when reading +-2 solves: near-timeout instances flip on Arjun's time alone, which
 varies by up to 50% between identical runs of Arjun-heavy instances.
+
+## Min-fill TD candidates (`--tdminfill`, 2026-12)
+
+After FlowCutter and the TD library's greedy orders, `Counter::td_try_min_fill` runs 8
+randomized min-fill elimination orders on the same graph (`src/td_minfill.hpp`: exact
+fill-in counts, ties broken by degree, then at random) and keeps the narrowest TD. It
+replaces the TD only if it is at least `--tdminfillgain` percent narrower (default 4).
+The work is counted in 64-bit word operations (`--tdminfillwork`, default 2e9, about 9 s
+at worst); graphs over 16384 nodes are skipped. Measured cost: at most 1.1 s, median
+under 0.05 s.
+
+Corpus of issue #168, inputs that develop does not solve in 1 h or solves in 300-3600 s,
+local runs of one thread, 3.5 GiB:
+
+* Width: narrower than the TD of develop on 25 of 97 unsolved and 6 of 28 solved inputs
+  screened; at least 4% narrower on 16 and 2 (24 -> 16, 54 -> 43, 51 -> 42, 42 -> 35,
+  41 -> 35, 31 -> 27).
+* More min-fill runs gain little: on a 2597-node graph 1 run gives 48, 8 runs 43, 32 runs 41
+  (FlowCutter: 54).
+* Solved inputs, decisions against develop, same counts:
+
+  | width | decisions | |
+  |---|---|---|
+  | 31 -> 27 | 1.36M vs 64.2M | 25 s instead of 1007 s |
+  | 69 -> 66 | 1.86M vs 5.15M | |
+  | 52 -> 51 | 20.8M vs 24.6M | |
+  | 51 -> 50 | 163.3M vs 161.9M | |
+  | 81 -> 79 | 8.38M vs 7.03M | |
+  | 34 -> 33 | over 14.1M vs 8.7M | timeout instead of a solve at 2914 s |
+
+  A TD that is 1-3% narrower is a different TD of the same quality: the work moves by
+  x0.85 to over x1.6 either way. Hence the 4% gate, below which the search is the one of
+  develop.
+* Unsolved inputs with a gain of 4% or more: 1 of 11 run is solved (41 -> 35, 463 s);
+  the 8 run for a full hour stay unsolved (24 -> 16, 33 -> 29, 42 -> 35, 51 -> 42, 31 -> 28,
+  37 -> 33, 48 -> 42, 21 -> 19). Width is not what limits most of them.

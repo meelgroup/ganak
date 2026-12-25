@@ -15,7 +15,7 @@ from pathlib import Path
 DIRECT_OFF = [x for o in ("groupedsweep", "frontierstates", "composework", "labelwork", "controlwork", "conditionwork",
                           "elimwork", "relationwork", "pricedwork", "finitework", "coveragework", "circuitwork",
                           "placementcnt") for x in ("--" + o, "0")]
-ROUTES = (["--tdminfill", "0"], [], ["--tdminfill", "-4"], ["--arjun", "0", "--tdminfill", "-1"],
+ROUTES = (["--tdminfill", "0"], [], ["--tdminfillgain", "0"], ["--tdminfill", "-4"], ["--arjun", "0", "--tdminfill", "-1"],
           ["--arjun", "0", "--tdminfill", "-8", "--tdminfillwork", "3000"],
           ["--arjun", "0", "--tdminfill", "-3", "--restart", "1", "--rstfirst", "20"])
 

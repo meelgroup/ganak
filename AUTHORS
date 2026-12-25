@@ -1,21 +1,42 @@
-This codebase has many authors. All authors licensed their works with MIT except BreakID, which is licensed with GPL.
+This codebase has many authors. Everything is licensed with MIT unless noted below.
 
-The authors are:
+Code in this repository:
 * GANAK-specific code by: Mate Soos, Kuldeep S. Meel, Subhajit Roy, Shubham Sharma, Christian Reitwiessner
 * Specialized solvers for structured inputs (graph coloring; Sudoku, Latin square and other labeled exact covers) by Christian Reitwiessner
-* CryptoMiniSat maintained by Mate Soos, see CryptoMiniSat's AUTHORS file for list of authors
-* Arjun preprocessor by Mate Soos and Kuldeep S. Meel.
-* Top-down search idea by Davis, Putnam, Logemann, and Loveland
-* Decomposition d-dNNF idea by Adnan Darwiche
-* TD idea&code by Korhonen and Jarvisalo
-* Oracle code and idea by Tuukka Korhonen and Matti Jaervisalo
-* Graph library by Tuukka Korhonen and Matti Jaervisalo
-* TD search code by Ben Strasser. BSD2 license
-* Modifications to flow_cutter & 'GPMC' heuristic by Kenji Hashimoto
-* LBD idea by Simon and Audemard
-* chibihash by N-R-K, released to the public domain
-* VSIDS idea by Moskewicz, Zhao, Zhang, and Malik
-* VSADS by Tian Sang, Paul Beame, and Henry Kautz
-* CCAnr by Shaowei Cai, Chuan Luo, Kaile Su
 * Based on SharpSAT by Marc Thurley
-* Randal Bryant for BDDs
+* BuDDy BDD library by Jorn Lind-Nielsen and others, see src/buddy-2.4/AUTHORS. BuDDy's own permissive license
+* MurmurHash3 by Austin Appleby, released to the public domain
+* argparse by Pranav Srinivas Kumar
+
+Libraries Ganak links to:
+* CryptoMiniSat maintained by Mate Soos, see CryptoMiniSat's AUTHORS file for list of authors
+* CCAnr (in CryptoMiniSat) by Shaowei Cai, Chuan Luo, Kaile Su
+* Oracle (in CryptoMiniSat) by Tuukka Korhonen and Matti Jaervisalo
+* Arjun preprocessor by Mate Soos and Kuldeep S. Meel
+* ApproxMC by Kuldeep S. Meel, Mate Soos, Daniel Fremont and others
+* treedecomp: TD code and graph library by Tuukka Korhonen and Matti Jaervisalo, FlowCutter by
+  Ben Strasser, modifications to FlowCutter & 'GPMC' heuristic by Kenji Hashimoto. BSD2 license
+* CaDiCaL SAT solver by Armin Biere, Katalin Fazekas, Mathias Fleury, Nils Froleyks,
+  Florian Pollitt, Tobias Faller
+* CadiBack backbone extractor by Armin Biere
+* SBVA by Andrew Haberlandt and Harrison Green, with advice from Marijn Heule
+* KaHyPar hypergraph partitioner by Sebastian Schlag, Tobias Heuer, Lars Gottesbüren,
+  Robin Andre, Yaroslav Akhremtsev, Vitali Henne, Nikolai Maas, Tobias Fuchs. GPLv3, optional
+* EvalMaxSAT by Florent Avellaneda, only when Arjun is built with EXTRA_SYNTH. GPLv3
+
+Ideas:
+* Top-down search by Davis, Putnam, Logemann, and Loveland
+* Clause learning by Marques-Silva and Sakallah
+* Component caching by Bacchus, Dalmao, and Pitassi, and in Cachet by Sang, Bacchus, Beame,
+  Kautz, and Pitassi; the compact component cache by Marc Thurley
+* Decomposition d-DNNF by Adnan Darwiche
+* Tree decomposition guided counting by Korhonen and Jarvisalo
+* Chronological backtracking by Alexander Nadel and Vadim Ryvchin
+* LBD by Simon and Audemard
+* VSIDS by Moskewicz, Zhao, Zhang, and Malik
+* VSADS by Tian Sang, Paul Beame, and Henry Kautz
+* Polarity caching by Pipatsrisawat and Darwiche
+* Learnt clause shrinking by Fleury and Biere
+* Vivification by Piette, Hamadi, and Sais; of learnt clauses by Luo, Li, Xiao, Manya, and Lu
+* Dynamic blocked clause elimination by Lagniez, Marquis, and Biere
+* BDDs by Randal Bryant

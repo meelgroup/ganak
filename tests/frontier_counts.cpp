@@ -1,5 +1,5 @@
-#include "src/frontier_tables.hpp"
-#include "src/grouped_sweep.hpp"
+#include "src/direct_count/frontier/frontier_tables.hpp"
+#include "src/direct_count/frontier/grouped_sweep.hpp"
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -63,6 +63,34 @@ static std::optional<Mask> grouped_count(unsigned n, const std::vector<Clause>& 
   return GanakInt::grouped::execute_ring(groups.factors, *order, n, ring);
 }
 
+// The recorded states must count the same: a layer has at least one state, and a
+// clause that ends a branch is false there.
+static Mask trace_count(unsigned n, const std::vector<Clause>& clauses, const Trace& trace, unsigned trial) {
+  if (trace.size() != n) throw std::runtime_error("trace has a wrong length on trial " + std::to_string(trial));
+  struct Path { Mask count = 0, pos = ~Mask{0}, neg = ~Mask{0}; };  // the lits false on all paths to the state
+  std::vector<Path> cur(1);
+  cur[0] = {1, 0, 0};
+  for (const auto& layer : trace) {
+    std::vector<Path> next;
+    if (layer.next.size() != cur.size()) throw std::runtime_error("trace layer size, trial " + std::to_string(trial));
+    for (size_t s = 0; s < cur.size(); ++s) for (const bool value : {true, false}) {
+      const Mask pos = cur[s].pos | (value ? 0 : bit(layer.var)), neg = cur[s].neg | (value ? bit(layer.var) : 0);
+      const int32_t to = layer.next[s][!value];
+      if (to < 0) {
+        const Clause& c = clauses.at(~to);
+        if ((c.pos & ~pos) || (c.neg & ~neg)) throw std::runtime_error("clause not false, trial " + std::to_string(trial));
+        continue;
+      }
+      if (next.size() <= size_t(to)) next.resize(to + 1);
+      next[to].count += cur[s].count;
+      next[to].pos &= pos;
+      next[to].neg &= neg;
+    }
+    cur = std::move(next);
+  }
+  return cur.size() == 1 ? cur[0].count : 0;
+}
+
 int main() {
   std::mt19937_64 rng(20261118);
   for (unsigned trial = 0; trial < 2000; ++trial) {
@@ -83,6 +111,9 @@ int main() {
       uint64_t peak = 0;
       check(sweep(n, clauses, 1u << 20, peak, variable_bound), expected, "sparse", trial);
       check(sweep(n, clauses, 2, peak, variable_bound), expected, "bounded sparse", trial, false);
+      Trace trace;
+      check(sweep(n, clauses, 1u << 20, peak, variable_bound, IntRing{}, trace), expected, "traced sparse", trial);
+      if (expected) check(trace_count(n, clauses, trace, trial), expected, "trace", trial);
     }
     TestRing ring;
     for (unsigned v = 0; v < n; ++v)

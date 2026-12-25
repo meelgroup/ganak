@@ -21,14 +21,14 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "bce.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 #include <algorithm>
 #include <cassert>
 
 using namespace GanakInt;
 
 void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint32_t blk_var_start,
-    const std::vector<std::vector<Lit>>& cls, uint32_t _first_bin,
+    const Clauses& cls, uint32_t _first_bin,
     const std::vector<uint32_t>& _bin_pair, uint32_t num_pairs,
     uint64_t occ_prod_lim, uint64_t cand_lim) {
   const double my_time = cpu_time();
@@ -38,14 +38,6 @@ void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint
   pair_blocked.assign(num_pairs, 0);
   const uint32_t ncls = cls.size();
   const uint32_t nlits = 2*(nvars+1);
-
-  cl_off.assign(ncls+1, 0);
-  lits.clear();
-  for (uint32_t id = 0; id < ncls; id++) {
-    cl_off[id] = lits.size();
-    for (const auto& l : cls[id]) lits.push_back(l);
-  }
-  cl_off[ncls] = lits.size();
 
   occ_off.assign(nlits+1, 0);
   for (uint32_t id = 1; id < ncls; id++) for (const auto& l : cls[id]) occ_off[l.raw()+1]++;
@@ -68,7 +60,6 @@ void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint
   q.clear();
   to_recheck.clear();
   reproc.clear();
-  cur_blocked = 0;
 
   std::vector<uint32_t> mark(nlits, 0);
   uint32_t stamp = 0;
@@ -87,15 +78,14 @@ void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint
       }
       for (const uint32_t* a = p_beg; a != p_end; a++) {
         stamp++;
-        for (uint32_t i = cl_off[*a]; i < cl_off[*a+1]; i++) mark[lits[i].raw()] = stamp;
+        for (Lit m : cls[*a]) mark[m.raw()] = stamp;
         Tri tr;
         tr.l = l;
         tr.cl = *a;
         tr.cs = cands.size();
         for (const uint32_t* b = n_beg; b != n_end; b++) {
           bool taut = false;
-          for (uint32_t i = cl_off[*b]; i < cl_off[*b+1]; i++) {
-            const Lit m = lits[i];
+          for (Lit m : cls[*b]) {
             if (m.var() != v && mark[m.neg().raw()] == stamp) { taut = true; break; }
           }
           if (!taut) cands.push_back(*b);
@@ -158,7 +148,6 @@ void BCE::block(uint32_t cl, uint32_t t) {
   evs.push_back({EV_BLOCK, cl, t});
   if (is_bin(cl)) pair_blocked[bin_pair[cl-first_bin]]++;
   q.push_back(cl);
-  cur_blocked++;
   stats.blocked++;
 }
 
@@ -262,7 +251,6 @@ void BCE::backtrack(uint32_t keep_from) {
       case EV_BLOCK:
         st[e.id] = 0;
         if (is_bin(e.id)) pair_blocked[bin_pair[e.id-first_bin]]--;
-        cur_blocked--;
         to_recheck.push_back(e.t);
         break;
       case EV_RECHECK:

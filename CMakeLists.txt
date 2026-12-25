@@ -18,7 +18,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.20 FATAL_ERROR)
 
 # CMP0104 (CUDA architectures default) was introduced in 3.18; guard needed
 if(POLICY CMP0104)
@@ -63,7 +63,7 @@ set(CMAKE_EXPORT_PACKAGE_REGISTRY OFF)
 project(ganak)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 99)
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(GenerateExportHeader)
 include(GNUInstallDirs)
@@ -82,11 +82,14 @@ option(BUILD_PYTHON_EXTENSION "Build the pyganak Python extension module" OFF)
 
 # static compilation
 option(BUILD_SHARED_LIBS "Build the shared library" ON)
+option(X86_EXTENSIONS "Use POPCNT and SSE4.2 on x86 (not in the x86-64 baseline)" ON)
 # STATIC_BINARY controls whether the ganak executable is linked fully statically.
-# Defaults to ON when BUILD_SHARED_LIBS=OFF, but can be set to OFF independently
+# MSYS2 packages MPFR against the GMP DLL, even in libmpfr.a. Keep the
+# MinGW import libraries unless a fully static toolchain is explicitly requested.
+# Other platforms default to ON when BUILD_SHARED_LIBS=OFF, with an override
 # (e.g. when building the Python wheel: BUILD_SHARED_LIBS=OFF embeds static .a
 # deps in the .so, but we don't want a fully static ganak binary).
-if(NOT BUILD_SHARED_LIBS)
+if(NOT BUILD_SHARED_LIBS AND NOT MINGW)
     option(STATIC_BINARY "Link the ganak binary fully statically" ON)
 else()
     option(STATIC_BINARY "Link the ganak binary fully statically" OFF)
@@ -231,9 +234,10 @@ if(NOT WIN32)
     # Everything is built -fPIC, the static binary too. Without this GCC must assume an
     # exported function can be interposed, so it does not inline it even within its own TU.
     add_cxx_flag_if_supported("-fno-semantic-interposition")
-    add_cxx_flag_if_supported("-mpopcnt")
-    add_cxx_flag_if_supported("-msse4.2")
-    add_cxx_flag_if_supported("-mpclmul")
+    if(X86_EXTENSIONS)
+        add_cxx_flag_if_supported("-mpopcnt")
+        add_cxx_flag_if_supported("-msse4.2")
+    endif()
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
       # add_cxx_flag_if_supported("-flto")
       # add_c_flag_if_supported("-flto")
@@ -266,9 +270,10 @@ endif()
 if(NOT WIN32)
     message(STATUS "${CMAKE_C_FLAGS}")
     add_c_flag_if_supported("-Wall")
-    add_c_flag_if_supported("-msse4.2")
-    add_c_flag_if_supported("-mpclmul")
-    add_c_flag_if_supported("-mpopcnt")
+    if(X86_EXTENSIONS)
+        add_c_flag_if_supported("-msse4.2")
+        add_c_flag_if_supported("-mpopcnt")
+    endif()
 endif()
 
 option(SANITIZE "Use Clang sanitizers. You MUST use clang++ as the compiler for this to work" OFF)
@@ -313,7 +318,7 @@ endif()
 # Dependencies
 # -----------------------------------------------------------------------------
 # When building statically, prefer .a over .so for all find_library/find_package calls
-if(NOT BUILD_SHARED_LIBS)
+if(NOT BUILD_SHARED_LIBS AND (NOT MINGW OR STATIC_BINARY))
     set(CMAKE_FIND_LIBRARY_SUFFIXES ".a" ".so" ".dylib")
 endif()
 find_package(PkgConfig REQUIRED)
@@ -339,6 +344,11 @@ if(BUILD_PYTHON_EXTENSION AND UNIX AND NOT APPLE)
     unset(CMAKE_FIND_LIBRARY_SUFFIXES)
 endif()
 pkg_check_modules(GMP REQUIRED IMPORTED_TARGET gmp)
+if(MINGW AND STATIC_BINARY)
+    # MSYS2's gmp.h defaults to DLL imports. Apply gmp.pc's static flags
+    # before adding subprojects so CryptoMiniSat also calls libgmp.a directly.
+    add_compile_options(${GMP_STATIC_CFLAGS_OTHER})
+endif()
 find_library(GMPXX_LIBRARY NAMES gmpxx HINTS ${GMP_LIBRARY_DIRS})
 if(GMPXX_LIBRARY)
     get_property(_gmp_iface_libs TARGET PkgConfig::GMP PROPERTY INTERFACE_LINK_LIBRARIES)
@@ -426,33 +436,40 @@ set(BUILD_PYTHON_EXTENSION OFF)
 macro(declare_pinned_deps)
     FetchContent_Declare(cryptominisat5
         GIT_REPOSITORY https://github.com/msoos/cryptominisat
-        GIT_TAG        release/v5.19.0
+        GIT_TAG        release/v5.20.0
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(arjun
         GIT_REPOSITORY https://github.com/meelgroup/arjun.git
-        GIT_TAG        release/v2.12.0
+        GIT_TAG        release/v2.13.0
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(approxmc
         GIT_REPOSITORY https://github.com/meelgroup/ApproxMC.git
-        GIT_TAG        release/v4.4.4
+        GIT_TAG        release/v4.4.5
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(treedecomp
         GIT_REPOSITORY https://github.com/meelgroup/treedecomp.git
-        GIT_TAG        0495b40c220b0b97a0d7c8e8d86480b4060476a8)
+        GIT_TAG        release/v1.0.0
+        GIT_SHALLOW    TRUE)
     FetchContent_Declare(cadical
         GIT_REPOSITORY https://github.com/meelgroup/cadical
-        GIT_TAG        rel-3.0.1-meel.1
+        GIT_TAG        rel-3.0.1-meel.2
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(cadiback
         GIT_REPOSITORY https://github.com/meelgroup/cadiback
-        GIT_TAG        rel-0.3.0
+        GIT_TAG        rel-0.4.0
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(sbva
         GIT_REPOSITORY https://github.com/meelgroup/SBVA.git
-        GIT_TAG        306d037a4f4d787312f99d2a139b66be741344d5)
+        GIT_TAG        release/v1.3.0
+        GIT_SHALLOW    TRUE)
     FetchContent_Declare(EvalMaxSAT
         GIT_REPOSITORY https://github.com/meelgroup/EvalMaxSAT.git
         GIT_TAG        9587d6e215054bfc74d0c496c01a12afd7a92a6e)
+    FetchContent_Declare(kahypar
+        GIT_REPOSITORY https://github.com/meelgroup/kahypar.git
+        GIT_TAG        release/v1.4.0
+        GIT_SHALLOW    TRUE
+        GIT_SUBMODULES external_tools/WHFC external_tools/kahypar-shared-resources)
 endmacro()
 
 # ---- cadical / cadiback (transitive deps of arjun/cryptominisat) ----
@@ -544,23 +561,27 @@ endif()
 unset(ENABLE_TESTING)
 unset(BUILD_PYTHON_EXTENSION)
 
-option(NOKAHYPAR "Don't use KaHyPar (hyper-cut, --hc, is then off)" OFF)
+# ---- KaHyPar ----
+# GPLv3: binaries that contain it have to be distributed under the GPLv3
+option(NOKAHYPAR "Don't use KaHyPar (hyper-cut, --hc, is then off)" ${EMSCRIPTEN})
+set(kahypar_DIR "" CACHE PATH "KaHyPar install/build prefix (contains kahyparConfig.cmake). Auto-resolved if empty.")
+set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, used if it exists")
 set(KAHYPAR_FOUND OFF)
 if(NOT NOKAHYPAR)
-    set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, with the library built in build/lib")
-    find_library(kahypar
-      NAMES libkahypar kahypar
-      PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu ${KAHYPAR_DIR}/build/lib)
-    if(kahypar)
-        set(KAHYPAR_FOUND ON)
-        message(STATUS "OK, Found KaHyPar: ${kahypar}")
-        if(NOT BUILD_SHARED_LIBS)
-            set(Boost_USE_STATIC_LIBS ON)
-        endif()
-        find_package(Boost COMPONENTS program_options REQUIRED)
+    if(TARGET kahypar)
+        message(STATUS "KaHyPar: using the target of the parent project")
+    elseif(kahypar_DIR)
+        find_package(kahypar CONFIG REQUIRED HINTS "${kahypar_DIR}")
+        message(STATUS "KaHyPar: using pre-built at ${kahypar_DIR}")
+    elseif(EXISTS "${KAHYPAR_DIR}/lib/standalone/CMakeLists.txt")
+        add_subdirectory("${KAHYPAR_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/kahypar-build")
+        message(STATUS "KaHyPar: using ${KAHYPAR_DIR}")
     else()
-        message(WARNING "Did not find KaHyPar, hyper-cut (--hc) will be off")
+        declare_pinned_deps()
+        FetchContent_MakeAvailable(kahypar)
+        message(STATUS "KaHyPar: fetched from GitHub")
     endif()
+    set(KAHYPAR_FOUND ON)
 endif()
 
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)
@@ -658,6 +679,84 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
+  add_executable(fields-test tests/fields.cpp)
+  target_include_directories(fields-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(fields-test PRIVATE arjun PkgConfig::flint PkgConfig::MPFR PkgConfig::GMP)
+  add_test(NAME fields COMMAND fields-test)
+  function(add_direct_test target test)
+    add_executable(${target} tests/${test}.cpp)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(${target} PRIVATE ganak-direct)
+    add_test(NAME ${test} COMMAND ${target})
+  endfunction()
+  add_direct_test(coverage-test coverage_counts)
+  add_direct_test(finite-domain-test finite_domain_counts)
+  add_direct_test(circuit-count-test circuit_counts)
+  add_direct_test(parity-projection-test parity_projection)
+  add_direct_test(projected-count-test projected_counts)
+  add_direct_test(and-tables-test and_tables)
+  add_direct_test(composition-test composition)
+  add_direct_test(elimination-test elimination)
+  add_direct_test(control-priority-test control_priority)
+  add_direct_test(control-counts-test control_counts)
+  add_direct_test(shared-guard-test shared_guard)
+  add_direct_test(diagram-test diagram)
+  add_direct_test(word-order-test word_order)
+  if(TARGET cadical)
+    add_direct_test(control-backbone-test control_backbone)
+    target_link_libraries(control-backbone-test PRIVATE cadical)
+    add_direct_test(control-prefix-test control_prefix)
+    target_link_libraries(control-prefix-test PRIVATE cadical)
+    add_direct_test(control-patterns-test control_patterns)
+    target_link_libraries(control-patterns-test PRIVATE cadical)
+  endif()
+  add_direct_test(labels-test labels)
+  add_direct_test(lrat-log-test lrat_log)
+  target_link_libraries(lrat-log-test PRIVATE ganak)
+  if(ZSTD_FOUND)
+    target_include_directories(lrat-log-test PRIVATE ${ZSTD_INCLUDE_DIRS})
+    target_link_libraries(lrat-log-test PRIVATE ${ZSTD_LIBRARY})
+  endif()
+  add_direct_test(comp-cache-test comp_cache)
+  target_link_libraries(comp-cache-test PRIVATE ganak arjun)
+  add_direct_test(comp-pack-test comp_pack)
+  target_link_libraries(comp-pack-test PRIVATE ganak arjun)
+  add_direct_test(comp-analyzer-test comp_analyzer)
+  target_link_libraries(comp-analyzer-test PRIVATE ganak arjun approxmc treedecomp)
+  # They change the layout of Counter
+  target_compile_definitions(comp-analyzer-test PRIVATE $<TARGET_PROPERTY:ganak,COMPILE_DEFINITIONS>)
+  target_include_directories(comp-analyzer-test PRIVATE $<TARGET_PROPERTY:ganak,INCLUDE_DIRECTORIES>)
+  add_direct_test(relations-test relations)
+  add_direct_test(affine-recovery-test affine_recovery)
+  add_direct_test(affine-proof-test affine_proof)
+  add_direct_test(gate-proof-test gate_proof)
+  add_direct_test(elim-proof-test elim_proof)
+  add_direct_test(obligations-test obligations)
+  add_direct_test(projected-extensions-test projected_extensions)
+  add_direct_test(priced-test priced)
+  add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
+  # Without Lean, certify_lean is reported as skipped
+  if(TARGET cadical AND NOT WIN32)
+    set(CERTIFY_LEAN ${CMAKE_CURRENT_SOURCE_DIR}/lean/.lake/build/bin/certify)
+    # certify_scpog too, without a checkout of https://github.com/rebryant/scpog
+    set(SCPOG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../scpog CACHE PATH "Checkout of SCPOG, for its checker")
+    set(SCPOG_SRC ${SCPOG_DIR}/cpog/checker)
+    if(EXISTS ${SCPOG_SRC}/cpog-check.c)
+      enable_language(C)
+      add_executable(scpog-check ${SCPOG_SRC}/cpog-check.c ${SCPOG_SRC}/q25.c)
+      target_compile_options(scpog-check PRIVATE -w)
+      set_target_properties(scpog-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+    endif()
+    foreach(mode tools lean arjun weights count scpog)
+      add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}
+        $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN}
+        ${PROJECT_BINARY_DIR}/scpog-check)
+      set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+  endif()
+
   if(BUILD_PYTHON_EXTENSION)
     find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
     add_test(NAME python

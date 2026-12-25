@@ -53,19 +53,21 @@ set(BUDDY_SOURCES
 
 set(SOURCES
     bce.cpp
-    comp_analyzer.cpp
-    comp_types/comp_archetype.cpp
-    comp_management.cpp
+    components/comp_analyzer.cpp
+    components/comp_archetype.cpp
+    components/comp_management.cpp
     compiler.cpp
     counter.cpp
+    proof/lrat_log.cpp
     outer_counter.cpp
+    proof/sat_proof.cpp
     statistics.cpp
     clauseallocator.cpp
-    MurmurHash3.cpp
+    components/MurmurHash3.cpp
     ${BUDDY_SOURCES}
     ganak.cpp
     ganak_c.cpp
-    comp_cache_if.cpp
+    components/comp_cache_if.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/GitSHA1.cpp
 )
 
@@ -76,7 +78,7 @@ endif()
 
 # MurmurHash3.cpp intentionally falls through in its switch; silence the warning.
 if (NOT MSVC)
-  set_source_files_properties(MurmurHash3.cpp PROPERTIES COMPILE_OPTIONS "-Wno-implicit-fallthrough")
+  set_source_files_properties(components/MurmurHash3.cpp PROPERTIES COMPILE_OPTIONS "-Wno-implicit-fallthrough")
 endif()
 
 target_include_directories(ganak
@@ -102,8 +104,7 @@ target_link_libraries(ganak
 )
 if(KAHYPAR_FOUND)
   target_compile_definitions(ganak PRIVATE KAHYPAR_ENABLED)
-  target_link_libraries(ganak PUBLIC ${kahypar} Boost::program_options)
-  target_include_directories(ganak PRIVATE ${KAHYPAR_DIR}/include)
+  target_link_libraries(ganak PRIVATE kahypar)
 endif()
 
 set_target_properties(ganak PROPERTIES
@@ -120,19 +121,68 @@ if(WIN32)
   set_target_properties(ganak PROPERTIES OUTPUT_NAME ganakwin)
 endif()
 
-add_executable(ganak-bin main.cpp)
-add_executable(example-bin example.cpp)
-add_executable(example-c-bin example.c)
-add_executable(bdnnf-bin bdnnf_main.cpp bdnnf_verify.cpp bdnnf_query.cpp
-  bdnnf_dump.cpp bdnnf_to_d4.cpp bdnnf_dot.cpp bdnnf_compact.cpp bdnnf_stats.cpp)
+# Keep one implementation of the direct methods for the CLI and the
+# stand-alone exhaustive tests. They depend on GMP, not on solver state.
+add_library(ganak-direct STATIC
+    direct_count/composition/count.cpp
+    direct_count/elimination/count.cpp
+    direct_count/control/count.cpp
+    direct_count/labels/count.cpp
+    direct_count/relations/count.cpp
+    direct_count/priced/count.cpp
+    direct_count/coverage/count.cpp
+    direct_count/circuit/affine.cpp
+    direct_count/circuit/affine_proof.cpp
+    direct_count/selector/blocks_proof.cpp
+    direct_count/placement/placement_proof.cpp
+    direct_count/circuit/circuit_proof.cpp
+    direct_count/circuit/forward_proof.cpp
+    direct_count/circuit/join_proof.cpp
+    direct_count/circuit/gate_proof.cpp
+    direct_count/count_proof/hide.cpp
+    direct_count/count_proof/problem.cpp
+    direct_count/elimination/proof.cpp
+    direct_count/finite_domain/domains_proof.cpp
+    direct_count/finite_domain/arrange.cpp
+    direct_count/finite_domain/naming.cpp
+    direct_count/finite_domain/pigeonholes.cpp
+    direct_count/finite_domain/proof.cpp
+    direct_count/relations/proof.cpp
+    direct_count/circuit/and_tables.cpp
+    direct_count/circuit/forward.cpp
+    direct_count/circuit/image.cpp
+    direct_count/circuit/inline.cpp
+    direct_count/circuit/projected.cpp
+    direct_count/circuit/quadratic.cpp
+    direct_count/circuit/circuit.cpp
+    direct_count/circuit/count.cpp
+    direct_count/circuit/gates.cpp
+    direct_count/circuit/simplify.cpp
+    direct_count/finite_domain/count.cpp
+    direct_count/finite_domain/lift.cpp
+    direct_count/finite_domain/small_domains.cpp)
+target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
+add_executable(ganak-bin main.cpp direct_count/root_count.cpp)
+if(TARGET cadical)
+    target_link_libraries(ganak-bin PRIVATE cadical)
+    target_compile_definitions(ganak-bin PRIVATE GANAK_CONTROL_CADICAL)
+endif()
+add_executable(example-bin readme_examples/example.cpp)
+add_executable(example-c-bin readme_examples/example.c)
+add_executable(bdnnf-bin bdnnf/bdnnf_main.cpp bdnnf/bdnnf_verify.cpp bdnnf/bdnnf_query.cpp
+  bdnnf/bdnnf_dump.cpp bdnnf/bdnnf_to_d4.cpp bdnnf/bdnnf_to_scpog.cpp bdnnf/bdnnf_dot.cpp bdnnf/bdnnf_compact.cpp bdnnf/bdnnf_stats.cpp)
 target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
-add_executable(ganak-model-bin gmodel_main.cpp gmodel_parse.cpp gmodel_encode.cpp)
-add_executable(bdnnf-compact-fuzz bdnnf_compact_fuzz.cpp)
+# Only headers: the CNF parser and its rational weights
+target_include_directories(bdnnf-bin PRIVATE
+  $<TARGET_PROPERTY:cryptominisat5,INTERFACE_INCLUDE_DIRECTORIES>
+  $<TARGET_PROPERTY:arjun,INTERFACE_INCLUDE_DIRECTORIES>)
+add_executable(ganak-model-bin gmodel/gmodel_main.cpp gmodel/gmodel_parse.cpp gmodel/gmodel_encode.cpp)
+add_executable(bdnnf-compact-fuzz fuzzers/bdnnf_compact_fuzz.cpp)
 set_target_properties(bdnnf-compact-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
-add_executable(bdnnf-query-fuzz bdnnf_query_fuzz.cpp)
+add_executable(bdnnf-query-fuzz fuzzers/bdnnf_query_fuzz.cpp)
 target_link_libraries(bdnnf-query-fuzz PRIVATE PkgConfig::GMP)
 set_target_properties(bdnnf-query-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
-add_executable(buddy-fuzz buddy_fuzz.cpp ${BUDDY_SOURCES})
+add_executable(buddy-fuzz fuzzers/buddy_fuzz.cpp ${BUDDY_SOURCES})
 target_compile_definitions(buddy-fuzz PRIVATE CACHESTATS)
 target_include_directories(buddy-fuzz PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/ ${CMAKE_CURRENT_SOURCE_DIR}/buddy-2.4/src/)
@@ -140,7 +190,7 @@ set_target_properties(buddy-fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_B
 if(ZSTD_FOUND)
   # Plain library paths, not an imported target: keeps the exported static
   # ganak target usable without a matching find_dependency.
-  foreach(t ganak bdnnf-bin bdnnf-compact-fuzz bdnnf-query-fuzz)
+  foreach(t ganak ganak-bin bdnnf-bin bdnnf-compact-fuzz bdnnf-query-fuzz)
     target_include_directories(${t} PRIVATE ${ZSTD_INCLUDE_DIRS})
     target_link_libraries(${t} PRIVATE ${ZSTD_LIBRARY})
   endforeach()
@@ -148,6 +198,7 @@ endif()
 
 target_link_libraries(ganak-bin
     PRIVATE
+      ganak-direct
       ganak
       arjun
       PkgConfig::flint
@@ -199,6 +250,8 @@ target_include_directories(example-c-bin PRIVATE
 if(ZLIB_FOUND)
     target_include_directories(ganak-bin PRIVATE ${ZLIB_INCLUDE_DIR})
     target_link_libraries(ganak-bin PUBLIC ${ZLIB_LIBRARY})
+    target_include_directories(bdnnf-bin PRIVATE ${ZLIB_INCLUDE_DIR})
+    target_link_libraries(bdnnf-bin PRIVATE ${ZLIB_LIBRARY})
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
@@ -279,7 +332,7 @@ foreach(_dep_copy_target
         CopyPublicHeaders_sbva
         CopyPublicHeaders)
     if(TARGET ${_dep_copy_target})
-        foreach(_tgt ganak ganak-bin example-bin example-c-bin)
+        foreach(_tgt ganak ganak-bin bdnnf-bin example-bin example-c-bin)
             add_dependencies(${_tgt} ${_dep_copy_target})
         endforeach()
     endif()

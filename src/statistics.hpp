@@ -29,7 +29,7 @@ THE SOFTWARE.
 #include "counter_config.hpp"
 #include <array>
 #include <string>
-#include "comp_cache_if.hpp"
+#include "components/comp_cache_if.hpp"
 #include "common.hpp"
 #include "lit.hpp"
 
@@ -47,7 +47,6 @@ public:
   DataAndStatistics (const CounterConfiguration& _conf, const FG& _fg): conf(_conf), fg(_fg->dup()) {}
   const CounterConfiguration& conf;
   FG fg;
-  uint64_t num_bin_irred_cls = 0;
   uint64_t num_bin_red_cls = 0;
 
   // Cubes
@@ -194,7 +193,6 @@ public:
   }
   struct BuddyBucket {
     uint64_t seen = 0;            // comps of this size that reached the route choice
-    uint64_t backoff_skipped = 0;
     uint64_t cm_dpll = 0;      // the cost model sent them to branching
     uint64_t called = 0;          // BuDDy tried
     uint64_t cut_skipped = 0;     // the order's cut width was too wide
@@ -228,6 +226,7 @@ public:
 
   /* cache statistics */
   uint64_t max_cache_size_bytes = 0;
+  uint64_t lemma_bytes = 0; // --certify: of the cached circuit nodes
   uint64_t num_cache_hits = 0;
   uint64_t num_cache_dels = 0;
   uint64_t cache_inline_cnts = 0;
@@ -265,7 +264,7 @@ public:
   uint64_t br_top_largest_vars = 0;
 
   // Branching: what picked the decision variable
-  uint64_t br_decisions = 0; // decisions that went through score_of()
+  uint64_t br_decisions = 0; // decisions that went through score_parts_of()
   uint64_t br_cands = 0; // sum of candidate vars
   uint64_t br_td_decisions = 0; // decisions where the TD score was in use
   uint64_t br_td_ties = 0; // sum of candidates sharing the best TD score
@@ -307,7 +306,8 @@ public:
 
   [[nodiscard]] uint64_t cache_bytes_memory_usage() const {
     return cache_infra_bytes_mem_usage
-           + sum_extra_bytes;
+           + sum_extra_bytes
+           + lemma_bytes;
   }
 
   void incorporate_cache_store(const uint64_t& extra_bytes, const uint32_t comp_nvars) {
@@ -327,10 +327,6 @@ public:
     sum_cache_hit_sizes += comp_nvars;
   }
 
-  void incorporateIrredClauseData(const vector<Lit>& clause) {
-    if (clause.size() == 2) num_bin_irred_cls++;
-  }
-
   void print_short(const Counter* counter, const std::unique_ptr<CompCacheIF>& cache) const;
   static void print_short_formula_info(const Counter* counter);
 
@@ -340,7 +336,7 @@ public:
         / static_cast<double>(num_cache_look_ups);
   }
 
-  [[nodiscard]] long double get_avg_cache_store_sz() const {
+  [[nodiscard]] long double get_avg_cache_hit_size() const {
     if(num_cache_hits == 0) return 0.0L;
     return sum_cache_hit_sizes / static_cast<long double>(num_cache_hits);
   }

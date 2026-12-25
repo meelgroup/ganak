@@ -23,7 +23,7 @@ THE SOFTWARE.
 #include "statistics.hpp"
 #include "common.hpp"
 #include "counter.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 
 #include <gmpxx.h>
 #include <iostream>
@@ -360,7 +360,7 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
   stat_line("cache miss rate                ",
     << setprecision(3) << cache_miss_rate());
   stat_line("avg hit/store num vars ",
-    << get_avg_cache_store_sz()
+    << get_avg_cache_hit_size()
     << " / "
     << get_avg_cache_store_size());
   if (conf.verb >= 2) counter->get_cache()->debug_mem_data();

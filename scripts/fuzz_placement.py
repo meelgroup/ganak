@@ -6,8 +6,11 @@
 # labels), in the pairwise and the capacity encoding, with random clues,
 # renaming, and mutations that must make the counter decline or still agree.
 # Usage: scripts/fuzz_placement.py [--num N] [--ganak build/ganak] [-j 16]
-import argparse, os, random, re, subprocess, sys
-from multiprocessing.pool import ThreadPool as Pool  # workers only wait on subprocesses
+if __package__:
+    from .fuzz_direct import fuzz
+else:
+    from fuzz_direct import fuzz
+
 
 def regions(rng, n):
     """Constraint families over the n*n grid, each a list of cell lists."""
@@ -125,17 +128,8 @@ def mutate(rng, nv, cls):
     else:
         cls.append(list(cls[rng.randrange(len(cls))]))
 
-def run(ganak, opts, fname, timeout):
-    try:
-        out = subprocess.run([ganak] + opts + [fname], capture_output=True, text=True, timeout=timeout).stdout
-    except subprocess.TimeoutExpired:
-        return None, None, ""
-    m = re.search(r"^c s exact arb int (\d+)", out, re.M)
-    return (int(m.group(1)) if m else "NOCOUNT"), re.search(r"\[placement\].*", out), out
 
-def one(args):
-    seed, ganak, tmpdir, timeout = args
-    rng = random.Random(seed)
+def generate(rng):
     built = None
     while built is None: built = build(rng)
     nv, cls, n, degenerate = built
@@ -146,50 +140,13 @@ def one(args):
     cls = [[(1 if l > 0 else -1) * perm[abs(l)-1] for l in c] for c in cls]
     rng.shuffle(cls)
     for c in cls: rng.shuffle(c)
-    fname = os.path.join(tmpdir, f"placement-{seed}.cnf")
-    with open(fname, "w") as f:
-        f.write(f"p cnf {nv} {len(cls)}\n")
-        for c in cls: f.write(" ".join(map(str, c)) + " 0\n")
-    normal_opts = ["--colorcnt", "0", "--groupedsweep", "0", "--frontierstates", "0"]
-    opts = normal_opts + [
+    options = [
         "--placementcnt", "1",
         "--placementbudget", str(rng.choice([0, 3, 100, 10000, 2000000000, 2000000000])),
         "--placementdomain", str(rng.choice([1, 5, 200000, 200000])),
     ]
-    got, info, out = run(ganak, opts, fname, timeout)
-    ref, _, _ = run(ganak, normal_opts + ["--placementcnt", "0"], fname, timeout)
-    msg = None
-    if got == "NOCOUNT" or ref == "NOCOUNT":
-        msg = f"no count / crash: {out[-500:]}"
-    elif got is not None and ref is not None and got != ref:
-        msg = f"WRONG: placement {got} vs normal {ref}"
-    elif not mutated and not degenerate and info is None and got is not None:
-        msg = "unmutated labeled exact cover was not recognized"
-    if msg is None:
-        os.unlink(fname)
-        return seed, None, info is not None and "counted" in info.group(0), info is not None
-    return seed, f"{msg}\n  ganak {' '.join(opts)} {fname}", False, info is not None
+    return nv, cls, options, not mutated and not degenerate
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--num", type=int, default=300)
-    p.add_argument("--ganak", default="build/ganak")
-    p.add_argument("--seed", type=int, default=random.randrange(1 << 30))
-    p.add_argument("-j", type=int, default=16)
-    p.add_argument("-t", type=float, default=30)
-    a = p.parse_args()
-    tmpdir = "fuzz-placement-out"
-    os.makedirs(tmpdir, exist_ok=True)
-    fails = counted = decoded = 0
-    with Pool(a.j) as pool:
-        for seed, err, cnt, dec in pool.imap_unordered(one, [(a.seed+i, a.ganak, tmpdir, a.t) for i in range(a.num)]):
-            counted += cnt
-            decoded += dec
-            if err:
-                fails += 1
-                print(f"seed {seed}: {err}", flush=True)
-    print(f"{a.num} runs, {decoded} recognized, {counted} counted directly, {fails} failures (base seed {a.seed})")
-    sys.exit(1 if fails else 0)
 
 if __name__ == "__main__":
-    main()
+    fuzz("placement", generate, default_num=300)

@@ -106,25 +106,14 @@ jobs:
       if: contains(matrix.os, 'ubuntu')
       run: sudo apt-get update && sudo apt-get install -yq help2man libgmp-dev libmpfr-dev
 
-    - name: Install flint
-      if: "!contains(matrix.os, 'windows')"
-      run: |
-        wget https://github.com/flintlib/flint/releases/download/v3.2.0-rc1/flint-3.2.0-rc1.tar.gz
-        tar xzf flint-3.2.0-rc1.tar.gz
-        cd flint-3.2.0-rc1
-        if [ "$RUNNER_OS" = macOS ]; then
-          ./configure --enable-static --enable-shared --with-gmp=$(brew --prefix gmp) --with-mpfr=$(brew --prefix mpfr)
-        else
-          ./configure --enable-static --enable-shared
-        fi
-        make -j8
-        sudo make install
-        cd ..
-
     - uses: actions/checkout@v4
       with:
         path: project
         submodules: 'true'
+
+    - name: Install flint
+      if: "!contains(matrix.os, 'windows')"
+      uses: ./project/.github/actions/flint
 
     - uses: actions/checkout@v4
       if: matrix.shared_libs == 'ON'
@@ -149,7 +138,7 @@ jobs:
         -DCMAKE_C_COMPILER_LAUNCHER=$COMPILER_LAUNCHER \
         -DCMAKE_CXX_COMPILER_LAUNCHER=$COMPILER_LAUNCHER \
         -S ..
-        cmake --build . --config ${{matrix.build_type}} -v
+        cmake --build . --config ${{matrix.build_type}} -j$(getconf _NPROCESSORS_ONLN) -v
 
     - name: Build project (Windows)
       if: contains(matrix.os, 'windows')
@@ -164,6 +153,31 @@ jobs:
         -G Ninja \
         -S ..
         cmake --build . --config ${{matrix.build_type}} -v
+
+    # certify_lean is skipped without it
+    - name: Build the Lean checker
+      if: contains(matrix.os, 'ubuntu')
+      run: |
+        # not elan-init.sh: it installs the latest elan, whatever its own version is
+        case $(uname -m) in
+          x86_64) sum=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 ;;
+          aarch64) sum=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695 ;;
+        esac
+        curl -sSfL -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.5.0/elan-$(uname -m)-unknown-linux-gnu.tar.gz
+        echo "$sum  elan.tar.gz" | sha256sum -c
+        tar xzf elan.tar.gz
+        ./elan-init -y --default-toolchain none
+        cd project/lean
+        ~/.elan/bin/lake build
+
+    # certify_scpog is skipped without it
+    - name: Build SCPOG's checker
+      if: contains(matrix.os, 'ubuntu')
+      run: |
+        git clone -q https://github.com/rebryant/scpog
+        git -C scpog checkout -q 708dcc81db4fc64ffdd11a0c9156b319b9f0674f
+        cd scpog/cpog/checker
+        gcc -O2 -w -o ../../../project/build/scpog-check cpog-check.c q25.c
 
     - name: Test (non-Windows)
       if: "!contains(matrix.os, 'windows')"

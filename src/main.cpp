@@ -24,11 +24,12 @@ THE SOFTWARE.
 #include <cryptominisat5/dimacsparser.h>
 #include <cryptominisat5/streambuffer.h>
 #include <cryptominisat5/solvertypesmini.h>
+#include <cstdlib>
 
 #include "ganak.hpp"
 #include "GitSHA1.hpp"
 #include "common.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 
 #include <cstdio>
 #include <new>
@@ -45,20 +46,15 @@ THE SOFTWARE.
 #include <charconv>
 #include <random>
 #include <type_traits>
-/* #include <breakid/breakid.hpp> */
 #include <arjun/arjun.h>
-#include "src/argparse.hpp"
-#include "mpoly.hpp"
-#include "mparity.hpp"
+#include "src/utils/argparse.hpp"
+#include "modes/mpoly.hpp"
+#include "modes/mparity.hpp"
 #include <approxmc/approxmc.h>
 #include <treedecomp/treedecomp_version.hpp>
-#include "file_read_helper.h"
-#include "color_count.hpp"
-#include "placement_count.hpp"
-#include "grouped_sweep.hpp"
-#include "selector_sweep.hpp"
-
-static constexpr uint32_t max_digit_precision = 1e6;
+#include "utils/file_read_helper.hpp"
+#include "proof/proof_write.hpp"
+#include "direct_count/root_count.hpp"
 
 using namespace GanakInt;
 using std::setprecision;
@@ -91,6 +87,11 @@ template<class T> static T parse_opt(const std::string& s) {
     }
 }
 
+template<class T> static T parse_named(const char* name, const std::string& s) {
+    try { return parse_opt<T>(s); }
+    catch (const std::invalid_argument& e) { throw std::invalid_argument(std::string(name) + ": " + e.what()); }
+}
+
 using std::string;
 using std::vector;
 argparse::ArgumentParser program = argparse::ArgumentParser("ganak",
@@ -100,24 +101,15 @@ argparse::ArgumentParser program = argparse::ArgumentParser("ganak",
 template<typename T>
 void add_arg(const char* name, T& var, const char* hhelp) {
     program.add_argument(name)
-        .action([&var](const std::string& a) { var = parse_opt<T>(a); })
+        .action([&var, name](const std::string& a) { var = parse_named<T>(name, a); })
         .default_value(var)
         .help(hhelp);
 }
 template<typename T>
 void add_arg2(const char* name1, const char* name2, T& var, const char* hhelp) {
     program.add_argument(name1, name2)
-        .action([&var](const std::string& a) { var = parse_opt<T>(a); })
+        .action([&var, name2](const std::string& a) { var = parse_named<T>(name2, a); })
         .default_value(var)
-        .help(hhelp);
-}
-template<typename T>
-void myflag(const char* name, T& var, const char* hhelp) {
-    static_assert(std::is_same_v<T, int>, "myflag var must be int");
-    program.add_argument(name)
-        .action([&var](const auto&) { var = 1; })
-        .default_value(var)
-        .flag()
         .help(hhelp);
 }
 
@@ -125,7 +117,6 @@ CounterConfiguration conf;
 int arjun_verb = 1;
 int do_arjun = 1;
 int arjun_gates = 1;
-/* int do_breakid = 0; */
 int arjun_extend_max_confl = 30000;
 int do_pre_backbone = 0;
 int64_t pre_backbone_max_confl = 20000;
@@ -136,11 +127,23 @@ ArjunNS::Arjun::ElimToFileConf etof_conf;
 ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
 int compile_check_thorough = 0;
+string certify_fname;
+bool certify_count = false; // --certify without a circuit
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
 int arjun_cms_sweep = 0;
 string arjun_cms_oracle_dump;
+
+// Arjun's master branch lacks the oracle dump API available on develop.
+template<class T>
+concept HasOracleDump = requires(T& a) { a.set_cms_oracle_dump(arjun_cms_oracle_dump); };
+
+static void configure_oracle_dump(auto& arjun) {
+  if constexpr (HasOracleDump<decltype(arjun)>)
+    arjun.set_cms_oracle_dump(arjun_cms_oracle_dump);
+}
+
 int do_puura = 1;
 bool disconnected_allowed = false;
 uint32_t arjun_further_min_cutoff = 10;
@@ -148,13 +151,7 @@ int arjun_extend_ccnr = 0;
 int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
-int color_cnt = 1;
-int color_precolored = 0;
-uint64_t color_nodes = 250000;
-uint64_t color_dom_nodes = 180000000;
-int placement_cnt = 1;
-uint64_t placement_budget = 30000000000;
-uint64_t placement_max_domain = 200000;
+root::Options direct;
 uint32_t shuffle_vars_seed = 0;
 FG fg = nullptr;
 
@@ -180,7 +177,6 @@ string print_version()
     ss << "c o TreeDecomp SHA1: " << TWD::get_version_sha1() << endl;
     ss << "c o KaHyPar SHA1: " << GANAK::get_kahypar_version_sha1() << endl;
     ss << "c o BuDDy: " << (GANAK::buddy_enabled() ? "enabled" : "not compiled in") << endl;
-    /* ss << "c o BreakID SHA1: " << BID::BreakID::get_version_sha1() << endl; */
     ss << ArjunNS::Arjun::get_thanks_info("c o ") << endl;
     ss << CMSat::SATSolver::get_thanks_info("c o ") << endl;
     ss << "c o Using Graph library by Tuukka Korhonen and Matti Jarvisalo" << endl;
@@ -217,7 +213,6 @@ void add_ganak_options()
     add_arg("--prime", prime_field, "Prime for prime field counting");
     add_arg("--npolyvars", poly_nvars, "Number of variables in the polynomial field");
     add_arg("--delta", conf.delta, "Delta");
-    /* add_arg("--breakid", do_breakid, "Enable BreakID"); */
     add_arg("--appmct", conf.appmc_timeout, "after K seconds");
     add_arg("--epsilon", conf.appmc_epsilon, "AppMC epsilon");
     add_arg("--prob", conf.do_probabilistic_hashing, "Use probabilistic hashing. When set to 0, we are not running in probabilistic mode, but in deterministic mode, i.e. delta is 0 in Ganak mode (not in case we switch to ApproxMC mode via --appmct)");
@@ -232,8 +227,15 @@ void add_ganak_options()
 
     // d-DNNF compilation
     add_arg("--compilecheck", conf.compile_check, "With --compile, check every node of the circuit as it is written (decomposable, deterministic, smooth if unprojected, and counting what was counted for its level), and abort at the first wrong one");
+    add_arg("--compilestates", conf.compile_states, "With --compile, compile residual components of at most 62 independent vars from a clause-frontier sweep of at most this many states per variable. 0 = off");
     add_arg("--compileframe", conf.compile_frame, "With --compile, start a new node frame after this many bytes of node records (a test knob: small frames exercise the frame index)");
+    program.add_argument("--uncompressed")
+        .action([&](const auto&) { conf.compile_uncompressed = true; })
+        .flag()
+        .help("With --compile, write the circuit without zstd compression, so that the checker in lean/ can read it");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
+    add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
+    add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -284,7 +286,8 @@ void add_ganak_options()
     add_arg("--arjuncmsmult", arjun_cms_glob_mult,  "Pass this multiplier to CMSat through Arjun");
     add_arg("--arjuncmsabsbudget", arjun_cms_abs_budget, "CMSat inside Arjun: absolute intree/distill budgets instead of search-relative ones");
     add_arg("--arjuncmssweep", arjun_cms_sweep, "CMSat inside Arjun: SAT sweeping (occ-sweep)");
-    add_arg("--arjunoracledump", arjun_cms_oracle_dump, "CMSat inside Arjun: write the CNF of every oracle-vivif/oracle-sparsify call to PREFIX-<n>-<token>.cnf, replayable with cryptominisat5 --oraclerun");
+    if constexpr (HasOracleDump<ArjunNS::Arjun>)
+      add_arg("--arjunoracledump", arjun_cms_oracle_dump, "CMSat inside Arjun: write the CNF of every oracle-vivif/oracle-sparsify call to PREFIX-<n>-<token>.cnf, replayable with cryptominisat5 --oraclerun");
     add_arg("--arjunsamplcutoff", arjun_further_min_cutoff,  "Only perform further arjun-based minimization in case the minimized indep support is larger or equal to this");
     add_arg("--arjunextendccnr", arjun_extend_ccnr,  "Filter extend of ccnr gates via CCNR mems, in the millions");
     add_arg("--arjunweakenlim", simp_conf.weaken_limit,  "Arjun's weaken limitation");
@@ -344,7 +347,7 @@ void add_ganak_options()
 
     // Cache options
     add_arg("--cache", conf.do_use_cache, "Use (i.e. store and retrieve) cache");
-    add_arg("--maxcache", conf.maximum_cache_size_MB, "Max cache size in MB");
+    add_arg("--maxcache", conf.maximum_cache_size_MB, "Max cache size in MB, can be a fraction");
     add_arg("--cachetime", conf.cache_time_update, "2 = set to mid-point");
     add_arg("--lru", conf.lru_eviction, "Cache eviction: 1 = LRU (evict oldest), 0 = reverse-LRU/default (evict newest)");
 
@@ -405,13 +408,19 @@ void add_ganak_options()
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
-    add_arg("--colorprecolored", color_precolored, "Recognize bit-plane graph colorings with a fully precolored triangle");
-    add_arg("--colorcnt", color_cnt, "If the whole (unweighted, unprojected) input CNF is a graph coloring encoding, count the colorings directly");
-    add_arg("--colornodes", color_nodes, "Node budget of the direct coloring search before the domain search");
-    add_arg("--colordomnodes", color_dom_nodes, "Node budget of the 4/5-color domain search, 0 = unlimited. Over budget: fall back to normal counting");
-    add_arg("--placementcnt", placement_cnt, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
-    add_arg("--placementbudget", placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
-    add_arg("--placementdomain", placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
+    add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
+    add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
+    add_arg("--controlwork", direct.limits.control, "Work limit for guarded counting, 0 = off");
+    add_arg("--conditionwork", direct.condition_work, "Extra work for shared guards, control prefixes and residual diagrams, 0 = off");
+    add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
+    add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
+    add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
+    add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
+    add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
+    add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
+    add_arg("--placementcnt", direct.placement, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
+    add_arg("--placementbudget", direct.placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
+    add_arg("--placementdomain", direct.placement_max_domain, "Maximum placements per label in the placement counter. More: fall back to normal counting");
     add_arg("--shufflevars", shuffle_vars_seed, "After Arjun, randomly renumber vars (within the no-touch/indep/opt-indep/rest blocks) and shuffle clause order, with this seed. The count is unchanged: measures how much solve time depends on presentation. 0 = off");
 
     // Analyze candidates options
@@ -438,7 +447,7 @@ void add_ganak_options()
     add_arg("--threads", num_threads, "Number of threads to use. -1 = all available cores");
     add_arg("--bitsjobs", bits_jobs, "Number of variables to multi-thread on (8 = 256 jobs)");
     add_arg("--debugthreads", debug_threads, "Debug threads -- use thread system, even though only one thread is allowed");
-    program.add_argument("inputfile").remaining().help("input CNF");
+    program.add_argument("inputfile").nargs(argparse::nargs_pattern::optional).help("input CNF, standard input if not given");
 
     // Minor options
     add_arg("--mpfrprec", mpfr_precision, "MPFR precision in bits");
@@ -464,7 +473,9 @@ void parse_supported_options(int argc, char** argv) {
             for (auto& [k, v] : seen)
                 if (v > 1) msg += ": " + k;
         }
-        std::cerr << msg << std::endl;
+        if (const string old = "Maximum number of positional arguments exceeded, failed to parse "; msg.starts_with(old))
+            msg = "only one CNF can be given, there is also " + msg.substr(old.size());
+        std::cerr << "ERROR: " << msg << std::endl;
         exit(EXIT_FAILURE);
     }
     if (!conf.compile_fname.empty()) {
@@ -483,13 +494,31 @@ void parse_supported_options(int argc, char** argv) {
         shuffle_vars_seed = 0;
       }
       num_threads = 1;
-      cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
+      if (conf.verb) cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
+    if (!certify_fname.empty() && do_arjun && conf.compile_fname.empty()) {
+      cerr << "ERROR: --certify without --compile needs --arjun 0" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (conf.compile_uncompressed && conf.compile_fname.empty()) {
+      cerr << "ERROR: --uncompressed needs --compile" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (!direct.prover.empty() && (certify_fname.empty() || !conf.compile_fname.empty())) {
+      cerr << "ERROR: --prover needs --certify, without --compile" << endl;
+      exit(EXIT_FAILURE);
+    }
+    certify_count = !certify_fname.empty() && conf.compile_fname.empty();
+    if (!certify_count) conf.certify_fname = certify_fname;
     if (bits_jobs < 0 || bits_jobs > 20) {
       cerr << "ERROR: bitsjobs must be between 0 and 20, inclusive" << endl;
       exit(EXIT_FAILURE);
     }
     // dropped: 1 (only when the TD did not run; 2 does that and more), 3 (in place of the TD)
+    if (!(conf.maximum_cache_size_MB >= 0 && conf.maximum_cache_size_MB <= 1e9)) {
+      cerr << "ERROR: --maxcache must be between 0 and 1e9 MB" << endl;
+      exit(EXIT_FAILURE);
+    }
     if (conf.do_hyper != 0 && conf.do_hyper != 2 && conf.do_hyper != 4) {
       cerr << "ERROR: --hc must be 0, 2 or 4" << endl;
       exit(EXIT_FAILURE);
@@ -574,7 +603,7 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_cms_glob_mult(arjun_cms_glob_mult);
   arjun.set_cms_abs_budget(arjun_cms_abs_budget);
   arjun.set_cms_sweep(arjun_cms_sweep);
-  arjun.set_cms_oracle_dump(arjun_cms_oracle_dump);
+  configure_oracle_dump(arjun);
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   arjun.standalone_minimize_indep(cnf, iconf, etof_conf.all_indep);
   arjun.set_extend_ccnr(arjun_extend_ccnr);
@@ -598,14 +627,15 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   verb_print(1, "Arjun T: " << (cpu_time()-my_time));
 }
 
+string arjun_proof_fname() { return conf.certify_fname + ".arjun"; }
+
 // Compile-safe simplification: only steps whose effect on the models Arjun
 // records (need_aig) and that never take an input projection var out. No
 // independent-support minimisation, SBVA or cover drop. Extension is safe: it
 // only lets ganak branch on vars defined by the projection, which splits the
 // projected models disjointly.
-void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
+void run_arjun_compile(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf) {
   double const my_time = cpu_time();
-  ArjunNS::Arjun arjun;
   ArjunNS::Arjun::InterpConf iconf;
   if (conf.verb == 0) arjun_verb = 0;
   arjun.set_verb(arjun_verb);
@@ -628,6 +658,7 @@ void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
   }
   if (do_pre_backbone && sat) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   if (do_puura && sat) {
+    if (!conf.certify_fname.empty()) arjun.set_certify_log(arjun_proof_fname());
     auto sc = simp_conf;
     sc.keep_empty_sampl = true;
     cnf = arjun.standalone_get_simplified_cnf(cnf, sc);
@@ -638,6 +669,65 @@ void run_arjun_compile(ArjunNS::SimplifiedCNF& cnf) {
   cnf.renumber_sampling_vars_for_ganak();
   disconnected_allowed = true;
   verb_print(1, "[compile] Arjun T: " << (cpu_time() - my_time));
+}
+
+// Proof that Arjun kept the projected models: arjun is the one that simplified cnf. The clauses of its output are then the CNF for the proof of the circuit.
+ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file) {
+  vector<vector<CMSat::Lit>> input;
+  for (const auto& cl : in_file) {
+    input.emplace_back();
+    for (const int l : cl) input.back().emplace_back((uint32_t)std::abs(l) - 1, l < 0);
+  }
+  ArjunNS::Arjun::Certified r;
+  std::string err;
+  const string fname = arjun_proof_fname();
+  if (!arjun.standalone_certify(cnf, input, false, fname, err, &r)) {
+    cerr << "ERROR: --certify: Arjun's output cannot be proved: " << err << endl;
+    exit(EXIT_FAILURE);
+  }
+  verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
+  conf.lrat_num_input = (int64_t)r.cls.size();
+  SLOW_DEBUG_DO(conf.lrat_inputs = r.cls);
+  conf.lrat_input_ids.clear();
+  vector<vector<CMSat::Lit>> kept;
+  vector<char> from_cnf(r.cls.size(), 0);
+  for (size_t i = 0; i < r.places.size(); i++) {
+    if (r.places[i] == ArjunNS::Arjun::Certified::gone) continue;
+    kept.push_back(cnf.get_clauses()[i]);
+    conf.lrat_input_ids.push_back((int64_t)r.places[i] + 1);
+    from_cnf[r.places[i]] = 1;
+  }
+  if (kept.size() < r.places.size()) cnf.set_all_clauses(std::move(kept), {});
+  for (size_t i = 0; i < r.cls.size(); i++) {
+    const auto& cl = r.cls[i];
+    if (from_cnf[i]) continue;
+    if (cl.size() == 1) conf.lrat_unit_ids[cl[0]] = (int64_t)i + 1;
+    else conf.lrat_equiv_ids[cl.at(1)] = (int64_t)i + 1;  // {-first, other}, then {first, -other}
+  }
+  return r;
+}
+
+// As set_compile_map(), with the classes and definitions of the proof
+void set_compile_map(const ArjunNS::Arjun::Certified& c, const uint32_t onv) {
+  conf.compile_nvars = onv;
+  conf.compile_lit_map = c.classes;
+  vector<char> seen(onv + 1, 0);
+  for (const auto& ls : c.classes) for (const int l : ls) seen[std::abs(l)] = 1;
+  auto ref_of = [&](const int l) {
+    const uint32_t v = std::abs(l);
+    return 2 * (uint64_t)(v <= onv ? v : v == onv + 1 ? 0 : v - 1) + (l < 0);
+  };
+  for (const auto& [a, b] : c.def_nodes) conf.compile_def_nodes.emplace_back(ref_of(a), ref_of(b));
+  for (const auto& [v, l] : c.defs) {
+    conf.compile_defs.emplace_back((uint32_t)v, ref_of(l));
+    seen[v] = 1;
+  }
+  for (const auto& [l, _] : conf.lrat_unit_ids) {
+    conf.compile_root_units.push_back(l);
+    seen[std::abs(l)] = 1;
+  }
+  std::sort(conf.compile_root_units.begin(), conf.compile_root_units.end());
+  for (uint32_t v = 1; v <= onv; v++) if (!seen[v]) conf.compile_root_free.push_back((int)v);
 }
 
 // The circuit is given over the input's vars: map each internal var to the
@@ -715,6 +805,47 @@ void set_compile_map(const ArjunNS::SimplifiedCNF& cnf, const bool with_arjun) {
     }
     conf.compile_defs.emplace_back(o + 1, ref_of(d));
   }
+}
+
+// Proof checkers number the clauses by their place in the file, but add_clause() drops tautologies
+struct CertifiedCNF : ArjunNS::SimplifiedCNF {
+  using SimplifiedCNF::SimplifiedCNF;
+  vector<vector<int>> in_file;
+
+  void add_clause(const vector<CMSat::Lit>& cl) {
+    vector<int> lits;
+    for (const auto& l : cl) lits.push_back(l.sign() ? -(int)l.var() - 1 : (int)l.var() + 1);
+    in_file.push_back(lits);
+    conf.lrat_num_input++;
+    SLOW_DEBUG_DO(conf.lrat_inputs.push_back(lits));
+    const size_t before = get_clauses().size();
+    SimplifiedCNF::add_clause(cl);
+    if (get_clauses().size() > before) conf.lrat_input_ids.push_back(conf.lrat_num_input);
+  }
+};
+
+// --certify without --compile. The proof is written only when it is complete.
+mpz_class write_count_proof(const ArjunNS::SimplifiedCNF& cnf, vector<vector<int>> in_file) {
+  auto fail = [&](const string& m) {
+    cerr << "ERROR: --certify without --compile: " << m << endl;
+    exit(EXIT_FAILURE);
+  };
+  const GanakInt::circuit::Formula f{cnf.nVars(), std::move(in_file)};
+  direct.temp_file = certify_fname + ".sat.tmp";
+  GanakInt::circuit::Projection visible(f.n + 1);
+  for (const auto& v : cnf.get_sampl_vars()) visible[v + 1] = 1;
+  const bool projected = cnf.get_sampl_vars().size() < f.n;
+  const auto proof = root::prove(f, projected ? &visible : nullptr, direct, conf);
+  if (!proof) fail("no direct counter can prove the count of this CNF, use --compile");
+  std::ofstream out(certify_fname, std::ios::binary);
+  out << proof->text;
+  out.close();
+  if (!out) {
+    std::remove(certify_fname.c_str());
+    fail("cannot write " + certify_fname);
+  }
+  verb_print(1, "[certify] wrote " << certify_fname << size_of_file(certify_fname));
+  return proof->count;
 }
 
 // The CNF the circuit is compiled from, over the input's vars: the simplified
@@ -956,24 +1087,64 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
     mpfr_clear(e);
 }
 
-void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, const double start_time,
-    const mpz_class* precomputed = nullptr) {
-    FF cnt = cnf.get_multiplier_weight()->dup();
-    if (precomputed) *cnt *= ArjunNS::FMpz(*precomputed);
-    // --compile writes the circuit as a side effect of counting: count even when
-    // the weights already make the result zero.
-    else if (!cnt->is_zero() || !conf.compile_fname.empty())
-      *cnt *= *counter.count(bits_jobs, num_threads, debug_threads);
-    cout << "c o Total time [Arjun+GANAK]: " << setprecision(2)
+// A zero total may be due to cancellation or a zero price. For the
+// general solver, retain a bounded copy before preprocessing changes the
+// support. This check affects only the SAT status, never the count.
+class ZeroStatus {
+  using Rows = std::vector<std::vector<CMSat::Lit>>;
+  const unsigned n;
+  bool ambiguous = false;
+  std::optional<Rows> rows;
+
+public:
+  explicit ZeroStatus(const ArjunNS::SimplifiedCNF& f) : n(f.nVars()) {
+    if (mode != 1 && mode != 2) return;
+    ambiguous = f.get_multiplier_weight()->is_zero();
+    for (const auto& entry : f.get_weights()) {
+      if (ambiguous) break;
+      const auto& w = entry.second;
+      const auto* a = dynamic_cast<const ArjunNS::FMpq*>(w.pos.get());
+      const auto* b = dynamic_cast<const ArjunNS::FMpq*>(w.neg.get());
+      // The simple sign test applies only to rational weights. A fixed
+      // nonzero sign per variable rules out cancellation.
+      ambiguous = !a || !b || sgn(a->val) * sgn(b->val) != 1;
+    }
+    if (!ambiguous || n > 100000 || f.get_clauses().size() > 300000 || f.get_num_quant_blocks()) return;
+    size_t volume = 0;
+    for (const auto& c : f.get_clauses())
+      if ((volume += c.size()) > 1500000) return;
+    try {
+      rows.emplace(f.get_clauses());
+    } catch (const std::bad_alloc&) {
+      // The exact count remains available without the optional SAT check.
+    }
+  }
+
+  const char* decide() const try {
+    if (!ambiguous) return "UNSATISFIABLE";
+    if (!rows) return "UNKNOWN";
+    CMSat::SATSolver solver;
+    solver.set_verbosity(0);
+    solver.new_vars(n);
+    for (const auto& c : *rows)
+      if (!solver.add_clause(c)) return "UNSATISFIABLE";
+    solver.set_max_confl(20000);
+    const auto sat = solver.solve();
+    if (sat == CMSat::l_True) return "SATISFIABLE";
+    if (sat == CMSat::l_False) return "UNSATISFIABLE";
+    return "UNKNOWN";
+  } catch (const std::bad_alloc&) {
+    return "UNKNOWN";
+  }
+};
+
+static void print_count(const FF& cnt, const char* status, bool projected, double start_time,
+                        const Ganak* counter = nullptr) {
+    const bool approximate = counter && counter->get_is_approximate();
+    if (conf.verb) cout << "c o Total time [Arjun+GANAK]: " << setprecision(2)
         << std::fixed << (cpu_time() - start_time) << endl;
 
-    string out = "c o type ";
-    if (cnf.get_projected()) out+="p";
-    if (cnf.get_weighted()) out += "wmc";
-    else out += "mc";
-
-    if (!cnt->is_zero()) cout << "s SATISFIABLE" << endl;
-    else cout << "s UNSATISFIABLE" << endl;
+    cout << "s " << status << endl;
     if (mode == 0 || mode == 1 || mode == 2 || mode == 6 || mode == 7) {
       std::stringstream ss;
       ss << std::scientific << setprecision(40);
@@ -981,19 +1152,19 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
       assert(ptr != nullptr);
       if (mode == 0) {
         // Integer numbers
-        if (cnf.get_projected()) cout << "c s type pmc" << endl;
+        if (projected) cout << "c s type pmc" << endl;
         else cout << "c s type mc" << endl;
         const ArjunNS::FMpz* od = dynamic_cast<const ArjunNS::FMpz*>(ptr);
         print_log(od->val);
         ss << *od;
-        if (counter.get_is_approximate()) {
+        if (approximate) {
           cout << "c s approx arb int "  << ss.str() << endl;
         } else {
           cout << "c s exact arb int "  << ss.str() << endl;
         }
       } else if (mode == 1) {
         // Rational numbers
-        if (cnf.get_projected()) cout << "c s type pwmc" << endl;
+        if (projected) cout << "c s type pwmc" << endl;
         else cout << "c s type wmc" << endl;
         const ArjunNS::FMpq* od = dynamic_cast<const ArjunNS::FMpq*>(ptr);
         mpfr_t r;
@@ -1030,7 +1201,7 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
         mpfr_printf("c s exact %s %.8Re + %.8Rei\n", mpfr_prec_name(mpfr_precision), od->real, od->imag);
       } else if (mode == 7) {
         // MPFR numbers
-        if (cnf.get_projected()) cout << "c s type pwmc" << endl;
+        if (projected) cout << "c s type pwmc" << endl;
         else cout << "c s type wmc" << endl;
         const ArjunNS::FMpfr* od = dynamic_cast<const ArjunNS::FMpfr*>(ptr);
         print_log(od->val);
@@ -1045,16 +1216,15 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
     } else if (mode == 5) {
       cout << "c s exact modprime " << *cnt << " mod " << prime_field << endl;
     }
-    if (counter.get_is_approximate()) {
+    if (approximate) {
       cout << "c s pac guarantees epsilon: " << conf.appmc_epsilon << " delta: " << conf.delta << endl;
-    } else if (counter.get_num_cache_lookups() == 0 || counter.get_max_cache_elems() == 0) {
-      cout << "c s pac guarantees epsilon: 0" << " delta: " << 0 << endl;
-    } else if (!conf.do_probabilistic_hashing) {
+    } else if (!counter || !conf.do_probabilistic_hashing ||
+               counter->get_num_cache_lookups() == 0 || counter->get_max_cache_elems() == 0) {
       cout << "c s pac guarantees epsilon: 0 delta: 0" << endl;
     } else {
       mpfr_t collision_prob;
       mpfr_init2(collision_prob, 256);
-      compute_collision_prob(collision_prob, counter.get_num_cache_lookups(), counter.get_max_cache_elems());
+      compute_collision_prob(collision_prob, counter->get_num_cache_lookups(), counter->get_max_cache_elems());
       cout << "c s pac guarantees epsilon: 0" << " delta: ";
       char* tmp = nullptr;
       mpfr_asprintf(&tmp, "%.8Re", collision_prob);
@@ -1062,6 +1232,35 @@ void run_weighted_counter(Ganak& counter, const ArjunNS::SimplifiedCNF& cnf, con
       mpfr_free_str(tmp);
       mpfr_clear(collision_prob);
     }
+}
+
+bool same_output(const string& a, const string& b) {
+  if (a.empty() || b.empty()) return false;
+  std::error_code ec;
+  if (std::filesystem::exists(a, ec) && !std::filesystem::is_regular_file(a, ec)) return false;  // e.g. /dev/null
+  return bdnnf::same_file(a, b) || std::filesystem::weakly_canonical(std::filesystem::absolute(a, ec), ec) ==
+         std::filesystem::weakly_canonical(std::filesystem::absolute(b, ec), ec);
+}
+
+// Before anything is written or parsed.
+void check_files(const string& cnf) {
+  auto fail = [](const string& m) {
+    cerr << "ERROR: " << m << endl;
+    exit(EXIT_FAILURE);
+  };
+  const vector<std::pair<string, string>> outs{
+    {"--compile", conf.compile_fname}, {"--certify", certify_fname}, {"--arjundebugcnf", debug_arjun_cnf}};
+  for (size_t i = 0; i < outs.size(); i++) {
+    if (cnf != "-" && same_output(outs[i].second, cnf)) fail(outs[i].first + " would overwrite the input CNF");
+    for (size_t j = 0; j < i; j++)
+      if (same_output(outs[i].second, outs[j].second)) fail(outs[j].first + " and " + outs[i].first + " are the same file");
+  }
+  std::error_code ec;
+  if (cnf == "-" || !std::filesystem::is_regular_file(cnf, ec)) return;  // a pipe can be read only once
+  string start(8, 0);
+  std::ifstream(cnf, std::ios::binary).read(start.data(), 8);
+  if (start == string((const char*)bdnnf::MAGIC, 8)) fail(cnf + " is a circuit, not a CNF");
+  if (start == ProofWriter::magic) fail(cnf + " is a proof, not a CNF");
 }
 
 int main(int argc, char *argv[]) try {
@@ -1104,14 +1303,14 @@ int main(int argc, char *argv[]) try {
         break;
     case 3:
         if (poly_nvars == -1) {
-          cout << "c o [arjun] ERROR: Must provide number of polynomial vars for mode 3 via --npolyvars" << endl;
+          cerr << "ERROR: Must provide number of polynomial vars for mode 3 via --npolyvars" << endl;
           exit(EXIT_FAILURE);
         }
         fg = std::make_unique<FGenPoly>(poly_nvars);
         break;
     case 13:
         if (poly_nvars == -1) {
-          cout << "c o [arjun] ERROR: Must provide number of polynomial vars for mode 13 via --npolyvars" << endl;
+          cerr << "ERROR: Must provide number of polynomial vars for mode 13 via --npolyvars" << endl;
           exit(EXIT_FAILURE);
         }
         fg = std::make_unique<LaurentPolyGen>(poly_nvars);
@@ -1121,18 +1320,18 @@ int main(int argc, char *argv[]) try {
         break;
     case 5:
         if (prime_field == -1) {
-          cout << "c o [arjun] ERROR: Must provide prime field for mode 5 via --prime" << endl;
+          cerr << "ERROR: Must provide prime field for mode 5 via --prime" << endl;
           exit(EXIT_FAILURE);
         }
         // weights are divided by, so it must be a field
         if (prime_field < 2 || mpz_probab_prime_p(mpz_class(prime_field).get_mpz_t(), 30) == 0) {
-          cout << "c o ERROR: --prime " << prime_field << " is not a prime" << endl;
+          cerr << "ERROR: --prime " << prime_field << " is not a prime" << endl;
           exit(EXIT_FAILURE);
         }
         fg = std::make_unique<FGenPrime>(prime_field);
         break;
     default:
-        cout << "c o [arjun] ERROR: Unknown mode" << endl;
+        cerr << "ERROR: Unknown mode " << mode << ", see --help" << endl;
         exit(EXIT_FAILURE);
   }
   ArjunNS::SimplifiedCNF cnf(fg);
@@ -1143,21 +1342,17 @@ int main(int argc, char *argv[]) try {
 
   // Parse the CNF
   std::string in_fname = "-";
-  if (program.is_used("inputfile")) {
-    auto files = program.get<std::vector<std::string>>("inputfile");
-    if (files.empty()) {
-      cerr << "ERROR: you provided --inputfile but no file. Strange. Exiting. " << endl;
-      exit(EXIT_FAILURE);
-    } else if (files.size() != 1) {
-        cerr << "ERROR: you must only give one CNF as input (or none, and then we read from STDIN)" << endl;
-        cout << "       You provided " << files.size() << " files: ";
-        for (const auto& f: files) cout << f << " ";
-        cout << endl;
-        exit(EXIT_FAILURE);
-    }
-    in_fname = files[0];
+  if (program.is_used("inputfile")) in_fname = program.get<string>("inputfile");
+  check_files(in_fname);
+  vector<vector<int>> in_file;
+  if (certify_fname.empty()) read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
+  else {
+    CertifiedCNF read(fg);
+    if (compile_arjun) read.set_need_aig();
+    read_in_a_file(in_fname, &read, etof_conf.all_indep, fg);
+    cnf = read;
+    in_file = std::move(read.in_file);
   }
-  read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   // Arjun keeps no definitions together with 'c p no-touch': compile without it
   if (compile_arjun && cnf.get_num_no_touch() > 0) {
     if (in_fname == "-") {
@@ -1189,90 +1384,45 @@ int main(int argc, char *argv[]) try {
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
   }
 
-  const bool whole_unweighted_cnf = mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
-      && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
-      && conf.compile_fname.empty() && debug_arjun_cnf.empty();
-  if (color_cnt && whole_unweighted_cnf) {
-    if (auto g = GanakInt::color::decode(cnf.nVars(), cnf.get_clauses(), color_precolored)) {
-      const double t = cpu_time();
-      if (!g->fixed_triangle.empty()) verb_print(1, "[color] recognized precolored triangle");
-      uint64_t edges = 0;
-      for (const auto& e : g->edges) edges += e.size();
-      auto c = GanakInt::color::count(*g, color_nodes, color_dom_nodes);
-      verb_print(1, "[color] input is a " << g->colors << "-coloring of "
-        << g->edges.size() << " vertices, " << edges/2 << " edges: "
-        << (c ? "counted" : "over budget, counting normally") << " T: " << (cpu_time()-t));
-      if (c) {
-        Ganak counter(conf, fg);
-        run_weighted_counter(counter, cnf, start_time, &*c);
-        return 0;
-      }
-    }
+  // The circuit does not depend on the weights: the checker reads them from the CNF
+  const bool weighted = mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one();
+  if (certify_count && weighted) {
+    cerr << "ERROR: --certify without --compile is only for unweighted counting, --mode 0" << endl;
+    exit(EXIT_FAILURE);
+  }
+  if (!certify_fname.empty() && mode > 2) {
+    cerr << "ERROR: --certify is only for --mode 0, 1 and 2" << endl;
+    exit(EXIT_FAILURE);
   }
 
-  // --placementcnt by Christian Reitwiessner, PR #133
-  if (placement_cnt && whole_unweighted_cnf) {
-    const double t = cpu_time();
-    if (auto p = GanakInt::placement::decode(cnf.nVars(), cnf.get_clauses())) {
-      GanakInt::placement::Stats st;
-      auto c = GanakInt::placement::count(*p, placement_budget, placement_max_domain, st);
-      std::stringstream doms;
-      for (auto d : st.domains) doms << " " << d;
-      verb_print(1, "[placement] " << p->certificate << " exact cover: " << p->cells << " cells, "
-        << p->scopes.size() << " labels, placements per label:" << doms.str()
-        << " enum nodes: " << st.enum_nodes << " estimated join work: " << std::setprecision(3) << st.estimate
-        << " join nodes: " << st.join_nodes << " memo hits: " << st.memo_hits
-        << (st.fast_join ? " (bit-parallel join)" : "") << ": "
-        << (c ? "counted" : "over budget, counting normally") << " T: " << (cpu_time()-t));
-      if (c) {
-        Ganak counter(conf, fg);
-        run_weighted_counter(counter, cnf, start_time, &*c);
-        return 0;
-      }
-    } else verb_print(2, "[placement] not a labeled exact cover T: " << (cpu_time()-t));
+  if (certify_count) {
+    const ArjunNS::FMpz total(write_count_proof(cnf, std::move(in_file)));
+    print_count(total.dup(), total.is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", cnf.get_projected(), start_time);
+    mpfr_free_cache();
+    return 0;
   }
 
-  // Grouped root count: needs the original clause scopes, before preprocessing
-  if (conf.grouped_sweep && mode == 0 && !cnf.get_weighted() && !cnf.get_projected()
-      && cnf.get_sampl_vars().size() == cnf.nVars() && cnf.get_red_clauses().empty()
-      && cnf.nVars() <= 200000 && conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
-    const double t = cpu_time();
-    GanakInt::grouped::Factors groups;
-    bool eligible = true;
-    std::optional<GanakInt::selector::Encoding> selectors;
-    if (GanakInt::selector::Encoding::fits(cnf.nVars(), cnf.get_clauses().size()))
-      selectors.emplace(cnf.nVars());
-    for (const auto &cl : cnf.get_clauses()) {
-      std::vector<int> lits;
-      for (auto l : cl) lits.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
-      if (selectors && !selectors->add(lits)) selectors.reset();
-      if (eligible) eligible = groups.add(lits);
-      if (!eligible && !selectors) break;
-    }
-    GanakInt::selector::RootStats selector_stats;
-    auto result = selectors ? selectors->solve(&selector_stats) : std::nullopt;
-    if (result)
-      verb_print(1, "[sweep] grouped root selector blocks " << selector_stats.blocks
-           << " pairs-per-block " << selector_stats.pairs_per_block
-           << " rows " << selector_stats.rows
-           << " method " << (selector_stats.witness_search ? "witness-search" : "subset-transform")
-           << " work " << selector_stats.work);
-    else if (eligible) {
-      result = GanakInt::grouped::solve(groups, cnf.nVars());
-      if (result) verb_print(1, "[sweep] grouped root scopes " << groups.factors.size());
-    }
-    verb_print(1, "[sweep] grouped root " << (result ? "counted" : "declined") << " T: " << (cpu_time()-t));
-    if (result) {
-      Ganak counter(conf, fg);
-      run_weighted_counter(counter, cnf, start_time, &*result);
+  // Compilation and debug exports require every original variable identity.
+  if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+    if (auto result = root::count(cnf, mode, direct, conf)) {
+      print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
+                  cnf.get_projected(), start_time);
+      mpfr_free_cache();
       return 0;
     }
   }
 
+  if (!conf.certify_fname.empty()) {
+    // ORs on optional vars are exclusive only given the CNF. Arjun's proof shows it
+    if (!compile_arjun) strip_opt_indep = 1;
+  }
+
+  const ZeroStatus zero_status(cnf);
   vector<vector<CMSat::Lit>> compile_orig_cls;
   if (compile_check_thorough && !conf.compile_fname.empty()) compile_orig_cls = cnf.get_clauses();
   // Run Arjun
-  if (compile_arjun) run_arjun_compile(cnf);
+  ArjunNS::Arjun arjun;
+  if (compile_arjun) run_arjun_compile(arjun, cnf);
   else if (!do_arjun) {
     cnf.renumber_sampling_vars_for_ganak();
     disconnected_allowed = true;
@@ -1287,22 +1437,17 @@ int main(int argc, char *argv[]) try {
     }
   }
 
-  /* // Run BreakID */
-  /* vector<map<Lit, Lit>> generators; */
-  /* if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && conf.do_restart && do_breakid && cnf.clauses.size() > 1) */
-  /*   generators = run_breakid(cnf); */
 
   if (!debug_arjun_cnf.empty() && conf.compile_fname.empty()) cnf.write_simpcnf(debug_arjun_cnf, true);
 
   // Run Ganak
   conf.disconnected_allowed = disconnected_allowed;
   if (!conf.compile_fname.empty()) {
-    set_compile_map(cnf, compile_arjun);
-    std::string command;
-    for (int i = 0; i < argc; i++) command += (i ? " " : "") + std::string(argv[i]);
+    if (compile_arjun && !certify_fname.empty()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
+    else set_compile_map(cnf, compile_arjun);
     conf.compile_meta = {
       {"input", in_fname},
-      {"command", command},
+      {"command", command_line},
       {"arjun", ArjunNS::Arjun::get_version_sha1()},
       {"sbva", ArjunNS::Arjun::get_sbva_version_sha1()},
       {"cryptominisat", CMSat::SATSolver::get_version_sha1()},
@@ -1326,7 +1471,12 @@ int main(int argc, char *argv[]) try {
   }
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
-  run_weighted_counter(counter, cnf, start_time);
+  FF total = cnf.get_multiplier_weight()->dup();
+  // Compilation must still write a circuit for a zero multiplier.
+  if (!total->is_zero() || !conf.compile_fname.empty())
+    *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
+              cnf.get_projected(), start_time, &counter);
   mpfr_free_cache();
   return 0;
 } catch (const std::bad_alloc&) {

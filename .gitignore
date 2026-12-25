@@ -44,8 +44,12 @@ fuzz-color-out/
 fuzz-sweep-out/
 /build-*
 fuzz-placement-out/
+fuzz-structure-out/
+fuzz-count-proof-out/
+lean/.lake/
 /CaraSolver
 /Hydra
 /cudd
 .claude
 /scripts/__pycache__
+/todo-nix-release.md

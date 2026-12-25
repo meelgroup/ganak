@@ -1,0 +1,153 @@
+c c What bdnnf prints, above all for wrong arguments and files.
+c c RUN: %solver --arjun 0 --compile %t.c --certify %t.p %s
+c c RUN: gzip -c %s > %t.cnf.gz
+c c RUN: printf 'p cnf 5 1\n-2 0\n' > %t.more.cnf
+c c RUN: gzip -c %t.more.cnf > %t.more.cnf.gz
+c c RUN: printf '1\n-2 3 0\n' > %t.q
+c c RUN: printf '1 x\n' > %t.badq
+c c RUN: printf 'x 1\n' > %t.obj
+c c RUN: printf 'p cnf 5 1\nc p weight 1 0.x 0\n1 0\n' > %t.badw
+c c RUN: head -c 60 %t.c > %t.cut
+c c RUN: %bdnnf count %t.c > %t.log 2>&1
+c c CHECK: ^15$
+c c RUN: %bdnnf count %t.c --assume 1,2 >> %t.log 2>&1
+c c CHECK: ^4$
+c c RUN: %bdnnf count %t.c --assume '1 2' >> %t.log 2>&1
+c c CHECK: ^4$
+c c RUN: not %bdnnf count %t.c --assume 1,x >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*--assume: 'x' is not a literal$
+c c RUN: not %bdnnf count %t.c --assume 1x >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*'1x' is not a literal$
+c c RUN: not %bdnnf count %t.c --assume 99999999999 >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*'99999999999' is not a literal$
+c c RUN: not %bdnnf count %t.c --assume 9 >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*--assume 9: not a projection var$
+c c RUN: not %bdnnf count %t.c --assume >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*--assume needs a value$
+c c RUN: not %bdnnf count %t.c --cnf %t.badw >> %t.log 2>&1
+c c CHECK: ^bdnnf count: cannot read '.*\.badw'$
+c c RUN: not %bdnnf sample %t.c -n x >> %t.log 2>&1
+c c CHECK: ^bdnnf sample: .*-n needs a non-negative integer, not 'x'$
+c c RUN: not %bdnnf sample %t.c -n 99999999999999999999 >> %t.log 2>&1
+c c CHECK: ^bdnnf sample: .*is too large$
+c c RUN: not %bdnnf enum %t.c --start -3 >> %t.log 2>&1
+c c CHECK: ^bdnnf enum: .*--start needs a non-negative integer, not '-3'$
+c c RUN: %bdnnf batch %t.c %t.q >> %t.log 2>&1
+c c CHECK: ^7$
+c c CHECK-NEXT: ^3$
+c c RUN: not %bdnnf batch %t.c %t.badq >> %t.log 2>&1
+c c CHECK: ^bdnnf batch: .*'x' is not a literal$
+c c RUN: not %bdnnf batch %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf batch: .*no file of queries given$
+c c RUN: not %bdnnf batch %t.c %t.q --cache x >> %t.log 2>&1
+c c CHECK: ^bdnnf batch: .*--cache needs a number of GB, not 'x'$
+c c RUN: not %bdnnf twise-check %t.c %t.badq >> %t.log 2>&1
+c c CHECK: ^bdnnf twise-check: .*'x' is not a literal$
+c c RUN: not %bdnnf opt %t.c --obj %t.obj >> %t.log 2>&1
+c c CHECK: ^bdnnf opt: .*'x' is not a literal$
+c c RUN: %bdnnf sample %t.c -n 3 --cnf %t.cnf.gz >> %t.log 2>&1
+c c CHECK: ^c o 3 models satisfy the CNF$
+c c RUN: not %bdnnf sample %t.c -n 30 --cnf %t.more.cnf.gz >> %t.log 2>&1
+c c CHECK: ^bdnnf sample: 
+c c RUN: not %bdnnf nonsense %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf: unknown command 'nonsense', see bdnnf -h$
+c c RUN: not %bdnnf count >> %t.log 2>&1
+c c CHECK: ^bdnnf count: no circuit given$
+c c CHECK-NEXT: ^Usage: bdnnf count <
+c c RUN: not %bdnnf count %t.c --bogus >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*unknown option --bogus$
+c c CHECK-NEXT: ^Usage: bdnnf count <
+c c RUN: not %bdnnf count %t.c %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf count: unexpected argument 
+c c RUN: not %bdnnf count %t.no >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*\.no: cannot open the file$
+c c RUN: not %bdnnf count %t.p >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*not a circuit but a proof, see bdnnf dump-proof$
+c c RUN: not %bdnnf count %t.more.cnf >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*not a circuit but a CNF$
+c c RUN: not %bdnnf count %t.cnf.gz >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*not a circuit but a gzipped file$
+c c RUN: not %bdnnf count %t.cut >> %t.log 2>&1
+c c CHECK: ^bdnnf count: .*cut: 
+c c RUN: not %bdnnf dump-proof %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf dump-proof: .*is not a proof of ganak --certify$
+c c RUN: %bdnnf verify %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf verify: OK \(count=15, nodes=6\)$
+c c RUN: not %bdnnf verify %t.c --cnf %t.more.cnf >> %t.log 2>&1
+c c CHECK: ^bdnnf verify: FAIL: 
+c c RUN: not %bdnnf verify %t.c --cnf %t.no >> %t.log 2>&1
+c c CHECK: ^bdnnf verify: cannot open '.*\.no': No such file or directory$
+c c RUN: %bdnnf dump %t.c %t.out >> %t.log 2>&1
+c c CHECK: ^c o wrote .*\.out: 
+c c RUN: not %bdnnf dump %t.c %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf dump: .*input and output must differ$
+c c RUN: not %bdnnf dump %t.no %t.out >> %t.log 2>&1
+c c CHECK: ^bdnnf dump: .*\.no: cannot open the file$
+c c RUN: not %bdnnf dump --bogus >> %t.log 2>&1
+c c CHECK: ^bdnnf dump: .*unknown option --bogus$
+c c CHECK: ^Usage: bdnnf dump <
+c c RUN: %bdnnf dot %t.c %t.out >> %t.log 2>&1
+c c CHECK: ^c o wrote .*\.out: 
+c c RUN: not %bdnnf dot %t.c %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf dot: .*input and output must differ$
+c c RUN: not %bdnnf dot %t.no %t.out >> %t.log 2>&1
+c c CHECK: ^bdnnf dot: .*\.no: cannot open the file$
+c c RUN: not %bdnnf dot --bogus >> %t.log 2>&1
+c c CHECK: ^bdnnf dot: .*unknown option --bogus$
+c c CHECK: ^Usage: bdnnf dot <
+c c RUN: %bdnnf to-d4 %t.c %t.out >> %t.log 2>&1
+c c CHECK: ^c o wrote .*\.out: 
+c c RUN: not %bdnnf to-d4 %t.c %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf to-d4: .*input and output must differ$
+c c RUN: not %bdnnf to-d4 %t.no %t.out >> %t.log 2>&1
+c c CHECK: ^bdnnf to-d4: .*\.no: cannot open the file$
+c c RUN: not %bdnnf to-d4 --bogus >> %t.log 2>&1
+c c CHECK: ^bdnnf to-d4: .*unknown option --bogus$
+c c CHECK: ^Usage: bdnnf to-d4 <
+c c RUN: %bdnnf compact %t.c %t.out >> %t.log 2>&1
+c c CHECK: ^c o wrote .*\.out: 
+c c RUN: not %bdnnf compact %t.c %t.c >> %t.log 2>&1
+c c CHECK: ^bdnnf compact: .*input and output must differ$
+c c RUN: not %bdnnf compact %t.no %t.out >> %t.log 2>&1
+c c CHECK: ^bdnnf compact: .*\.no: cannot open the file$
+c c RUN: not %bdnnf compact --bogus >> %t.log 2>&1
+c c CHECK: ^bdnnf compact: .*unknown option --bogus$
+c c CHECK: ^Usage: bdnnf compact <
+c c RUN: %bdnnf to-scpog %t.c %t.out --cnf %s --proof %t.p >> %t.log 2>&1
+c c CHECK: ^c o wrote .*\.out: 
+c c RUN: not %bdnnf to-scpog %t.c %t.c --cnf %s --proof %t.p >> %t.log 2>&1
+c c CHECK: ^bdnnf to-scpog: .*input and output must differ$
+c c RUN: cp %s %t.cnf
+c c RUN: not %bdnnf to-scpog %t.c %t.cnf --cnf %t.cnf --proof %t.p >> %t.log 2>&1
+c c CHECK: ^bdnnf to-scpog: .*input and output must differ$
+c c RUN: cmp %s %t.cnf
+c c RUN: cp %t.p %t.p2
+c c RUN: not %bdnnf to-scpog %t.c %t.p2 --cnf %s --proof %t.p2 >> %t.log 2>&1
+c c CHECK: ^bdnnf to-scpog: .*input and output must differ$
+c c RUN: cmp %t.p %t.p2
+c c RUN: not %bdnnf to-scpog %t.no %t.out --cnf %s --proof %t.p >> %t.log 2>&1
+c c CHECK: ^bdnnf to-scpog: .*\.no: cannot open the file$
+c c RUN: not %bdnnf to-scpog --bogus >> %t.log 2>&1
+c c CHECK: ^bdnnf to-scpog: .*unknown option --bogus$
+c c CHECK: ^Usage: bdnnf to-scpog <
+c c RUN: %bdnnf dump-proof %t.p %t.out >> %t.log 2>&1
+c c CHECK: ^c o wrote .*\.out: 
+c c RUN: %bdnnf dot -h >> %t.log 2>&1
+c c CHECK: ^Usage: bdnnf dot <
+c c RUN: %bdnnf -h >> %t.log 2>&1
+c c CHECK: ^bdnnf: queries on BDNNF
+c c RUN: %bdnnf dump %t.c %t.out --verb 0 > %t.quiet 2>&1
+c c RUN: test ! -s %t.quiet
+c c RUN: %bdnnf dot %t.c %t.out --verb 0 > %t.quiet 2>&1
+c c RUN: test ! -s %t.quiet
+c c RUN: %bdnnf to-d4 %t.c %t.out --verb 0 > %t.quiet 2>&1
+c c RUN: test ! -s %t.quiet
+c c RUN: %bdnnf compact %t.c %t.out --verb 0 > %t.quiet 2>&1
+c c RUN: test ! -s %t.quiet
+c c RUN: %bdnnf sample %t.c --cnf %s --verb 0 2> %t.quiet
+c c RUN: test ! -s %t.quiet
+c c RUN: %OutputCheck %s < %t.log
+p cnf 5 3
+1 2 0
+-1 3 0
+4 -5 2 0

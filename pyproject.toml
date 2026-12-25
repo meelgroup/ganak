@@ -1,13 +1,13 @@
 [build-system]
-requires = ["scikit-build-core>=0.10", "cmake>=3.18,<4", "ninja"]
+requires = ["scikit-build-core>=0.10", "cmake>=3.20,<4", "ninja"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "pyganak"
-version = "2.11.0"
+version = "2.12.0"
 description = "Bindings to Ganak, a high-performance exact model counter"
 keywords = ["sat", "model counting", "exact counting", "projected counting"]
-license = { file = "LICENSE.txt" }
+license = { text = "GPL-3.0-or-later" }  # with KaHyPar; our own code is MIT
 maintainers = [{name="Mate Soos", email="soos.mate@gmail.com"}]
 authors = [{name="Mate Soos", email="soos.mate@gmail.com"}]
 classifiers = [
@@ -23,7 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Utilities",
@@ -40,9 +40,9 @@ cmake.args = [
     "-DENABLE_TESTING=OFF",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DSTATIC_BINARY=OFF",
-    "-DNOKAHYPAR=ON",  # GPL, the package is MIT
     "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
 ]
+wheel.license-files = ["LICENSE.txt", "LICENSE-GPL-3.0.txt"]
 wheel.packages = []           # no pure-Python packages; extension only
 build.targets = ["pyganak"]
 install.components = ["python"]  # only install pyganak.so, not the full ganak install
@@ -64,14 +64,16 @@ before-all = """
 set -e
 yum install -y epel-release && yum install -y ccache curl gcc-c++ mpfr-devel
 GMP_VER=6.3.0
+# Tuning for the runner's CPU (-march=native, ADX assembly) makes the wheel crash on other CPUs
+if [ "$(uname -m)" = x86_64 ]; then GMP_FAT=--enable-fat; FLINT_ASM=--disable-assembly; else GMP_FAT=; FLINT_ASM=; fi
 curl -fL -o gmp-${GMP_VER}.tar.xz https://gmplib.org/download/gmp/gmp-${GMP_VER}.tar.xz || \
   curl -fL -o gmp-${GMP_VER}.tar.xz https://ftp.gnu.org/gnu/gmp/gmp-${GMP_VER}.tar.xz
 tar xf gmp-${GMP_VER}.tar.xz
-cd gmp-${GMP_VER} && ./configure --prefix=/usr --enable-cxx --disable-static && make -j$(nproc) && make install && cd ..
+cd gmp-${GMP_VER} && ./configure --prefix=/usr --enable-cxx --disable-static $GMP_FAT && make -j$(nproc) && make install && cd ..
 FLINT_VER=3.1.2
 curl -fL -o flint-${FLINT_VER}.tar.gz https://github.com/flintlib/flint/releases/download/v${FLINT_VER}/flint-${FLINT_VER}.tar.gz
 tar xf flint-${FLINT_VER}.tar.gz
-cd flint-${FLINT_VER} && ./configure --prefix=/usr --disable-static --with-gmp=/usr --with-mpfr=/usr && make -j$(nproc) && make install && cd ..
+cd flint-${FLINT_VER} && ./configure --prefix=/usr --disable-static --with-gmp=/usr --with-mpfr=/usr --disable-arch $FLINT_ASM && make -j$(nproc) && make install && cd ..
 ldconfig
 """
 # CCACHE_DIR must be under /project so the host-side actions/cache step can reach it.

@@ -93,7 +93,7 @@ out the count of the branch(es) it's on.</p>
 <pre class="mermaid">
 flowchart TD
   IN(["a component was selected"]) --> DECIDE["<code>Counter::decide_lit()</code><br/>push a new <code>StackLevel</code>"]
-  DECIDE --> SCORE["<code>Counter::find_best_branch()</code> → <code>Counter::score_of(v)</code><br/>over vars of this component:<br/>td_weight+ VSIDS+ frequency in the component"]
+  DECIDE --> SCORE["<code>Counter::find_best_branch()</code> → <code>Counter::score_parts_of(v)</code><br/>over vars of this component:<br/>td_weight+ VSIDS+ frequency in the component"]
   SCORE --> POLAR["<code>Counter::get_polarity(v)</code><br/>activity-based, if equal, cached "]
   POLAR --> SATQ{"only non-independent<br/>vars left?"}
 

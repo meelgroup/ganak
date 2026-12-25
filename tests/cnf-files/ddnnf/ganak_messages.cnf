@@ -1,0 +1,50 @@
+c c What ganak says about wrong options and files, and what it writes.
+c c RUN: not %solver %s --bogus > %t.log 2>&1
+c c CHECK: ^ERROR: Unknown argument: --bogus$
+c c RUN: not %solver %s other.cnf >> %t.log 2>&1
+c c CHECK: ^ERROR: only one CNF can be given, there is also 'other\.cnf'$
+c c RUN: not %solver --mode x %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --mode: not an integer: x$
+c c RUN: not %solver --mode 99 %s 2>> %t.log
+c c CHECK: ^ERROR: Unknown mode 99, see --help$
+c c RUN: not %solver --maxcache -1 %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --maxcache must be between 0 and 1e9 MB$
+c c RUN: not %solver --maxcache inf %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --maxcache must be between 0 and 1e9 MB$
+c c RUN: not %solver --uncompressed %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --uncompressed needs --compile$
+c c RUN: not %solver --prover sat %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --prover needs --certify, without --compile$
+c c RUN: not %solver --arjun 0 --prover nonsense --certify %t.p %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --prover: there is no nonsense, see --help$
+c c CHECK-NOT: no direct counter
+c c The options after the CNF:
+c c RUN: %solver %s --arjun 0 --compile %t.c --certify %t.p >> %t.log 2>&1
+c c CHECK: ^c o \[compile\] wrote .*\.c: 6 nodes, 6 edges, [0-9]+ bytes$
+c c CHECK: ^c o \[certify\] wrote .*\.p, [0-9]+ bytes$
+c c RUN: not %solver %t.c >> %t.log 2>&1
+c c CHECK: ^ERROR: .*\.c is a circuit, not a CNF$
+c c RUN: not %solver %t.p >> %t.log 2>&1
+c c CHECK: ^ERROR: .*\.p is a proof, not a CNF$
+c c RUN: cp %s %t.cnf
+c c RUN: not %solver --compile %t.cnf %t.cnf >> %t.log 2>&1
+c c CHECK: ^ERROR: --compile would overwrite the input CNF$
+c c RUN: not %solver --arjun 0 --certify %t.cnf %t.cnf >> %t.log 2>&1
+c c CHECK: ^ERROR: --certify would overwrite the input CNF$
+c c RUN: cmp %s %t.cnf
+c c RUN: rm -f %t.new
+c c RUN: not %solver --arjun 0 --compile %t.new --certify %t.new %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --compile and --certify are the same file$
+c c RUN: not test -e %t.new
+c c RUN: mkdir -p %t.d
+c c RUN: cd %t.d
+c c RUN: not %solver --arjun 0 --compile no_such_file --certify ./no_such_file %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --compile and --certify are the same file$
+c c RUN: %OutputCheck %s < %t.log
+c c RUN: %solver --verb 0 --arjun 0 --compile %t.c --certify %t.p %s > %t.quiet 2>&1
+c c RUN: not grep "^c o" %t.quiet
+c c RUN: grep "^c s exact arb int 15$" %t.quiet
+p cnf 5 3
+1 2 0
+-1 3 0
+4 -5 2 0

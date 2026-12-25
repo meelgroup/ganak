@@ -31,9 +31,10 @@ _strongly_ encouraged, as Ganak requires a specific set of libraries to be
 installed. Each release archive (Linux, Mac, Windows) contains three ready-to-run
 binaries: `ganak`, `bdnnf`, the query tool for circuits compiled with `ganak
 --compile` (see [below](#querying-the-circuit-bdnnf)), and `ganak-model` (see
-[below](#probabilistic-models-ganak-model)). The second best thing to use is Nix. Simply [install
+[below](#probabilistic-models-ganak-model)). They contain [KaHyPar](https://github.com/meelgroup/kahypar), so they
+are under the GPLv3, while Ganak's source code is MIT. The second best thing to use is Nix. Simply [install
 nix](https://nixos.org/download/) and then:
-```shell
+```bash
 nix shell github:meelgroup/ganak#ganak
 ```
 
@@ -152,27 +153,27 @@ unweighted, w = weighted, proj = projected):
 
 | Option | Input | Counts |
 | --- | --- | --- |
-| [`--comparisonwork`](src/labels/README.md#signed-comparisons) | unw | Complementary four-literal clauses with verified reflections |
-| [`--placementcnt`](src/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
-| [`--groupedsweep`](src/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
-| [`--relationwork`](src/relations/README.md) | unw | Set-valued choices, label symmetries |
-| [`--labelwork`](src/labels/README.md) | unw | Label grids, Latin-square orbits, permutation orders, two-bit colorings |
-| [`--finitework`](src/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
-| [`--circuitwork`](src/circuit/README.md) | unw, proj | Affine constraints, circuits |
-| [`--coveragework`](src/coverage/README.md) | unw | Local models across crossing clauses |
-| [`--composework`](src/composition/README.md) | unw | Components, each by one of the other counters |
-| [`--controlwork`](src/control/README.md) | unw | Guarded clauses, feasible guard patterns |
-| [`--elimwork`](src/elimination/README.md) | unw | Variable elimination, circuits with narrow supports |
-| [`--pricedwork`](src/priced/README.md) | w, proj | Rational and complex weights |
-| [`--conditionwork`](src/control/README.md) | unw | Shared guards, SAT prefixes, ordered words, residual diagrams |
+| [`--comparisonwork`](src/direct_count/labels/README.md#signed-comparisons) | unw | Complementary four-literal clauses with verified reflections |
+| [`--placementcnt`](src/direct_count/placement/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
+| [`--groupedsweep`](src/direct_count/frontier/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
+| [`--relationwork`](src/direct_count/relations/README.md) | unw | Set-valued choices, label symmetries |
+| [`--labelwork`](src/direct_count/labels/README.md) | unw | Label grids, Latin-square orbits, permutation orders, two-bit colorings |
+| [`--finitework`](src/direct_count/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
+| [`--circuitwork`](src/direct_count/circuit/README.md) | unw, proj | Affine constraints, circuits |
+| [`--coveragework`](src/direct_count/coverage/README.md) | unw | Local models across crossing clauses |
+| [`--composework`](src/direct_count/composition/README.md) | unw | Components, each by one of the other counters |
+| [`--controlwork`](src/direct_count/control/README.md) | unw | Guarded clauses, feasible guard patterns |
+| [`--elimwork`](src/direct_count/elimination/README.md) | unw | Variable elimination, circuits with narrow supports |
+| [`--pricedwork`](src/direct_count/priced/README.md) | w, proj | Rational and complex weights |
+| [`--conditionwork`](src/direct_count/control/README.md) | unw | Shared guards, SAT prefixes, ordered words, residual diagrams |
 
 
 These count components during search:
 
 | Option | Input | Counts |
 | --- | --- | --- |
-| [`--frontierstates`](src/frontier.hpp) | unw, w | Small components, by tables |
-| [`--groupedsweep`](src/grouped_sweep.hpp) | unw, w | Components with over 64 clauses |
+| [`--frontierstates`](src/direct_count/frontier/frontier.hpp) | unw, w | Small components, by tables |
+| [`--groupedsweep`](src/direct_count/frontier/grouped_sweep.hpp) | unw, w | Components with over 64 clauses |
 | [`--buddy`](src/buddy-2.4/) | unw, w | Small components, by BDDs (off by default) |
 
 
@@ -239,7 +240,7 @@ runs and can be queried without loading it into memory. See
 
 Compiling still prints the count:
 
-```shell
+```bash
 ./ganak --compile out.bdnnf in.cnf
 ```
 
@@ -267,7 +268,7 @@ condition on literals.
 | `compact OUT` | drop the nodes the root does not reach, merge identical ones |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` for legacy tools |
 
-```shell
+```bash
 ./bdnnf count out.bdnnf --cnf in.cnf --assume 3,-5
 ./bdnnf sample out.bdnnf -n 100 --cnf in.cnf
 ```
@@ -275,6 +276,39 @@ condition on literals.
 See [BDNNF-TOOL.md](BDNNF-TOOL.md) for all options, and its [comparison with
 ddnnife](BDNNF-TOOL.md#comparison-with-ddnnife) for how the commands correspond
 to those of [ddnnife](https://github.com/practical-kc/ddnnife).
+
+### Certified counts: `certify`
+
+Ganak can write a proof of its count. A small checker, proven correct in
+[Lean 4](https://lean-lang.org), checks it, so you don't have to trust Ganak:
+
+```bash
+(cd lean && lake build)     # once: builds the checker
+./ganak --arjun 0 --compile circuit.bdnnf --uncompressed --certify circuit.proof input.cnf.gz
+lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof
+```
+
+This prints `s CERTIFIED` and the count, the projected one if the CNF has a `c p show` line.
+With weights and `--mode 1` or `2`, it is the exact weighted count. The circuit and its proof do not
+depend on the weights: you can change them in the CNF and check it with the same proof.
+
+Without `--arjun 0`, Ganak also writes `circuit.proof.arjun`: that the preprocessing kept the
+projected models, and that the circuit's definitions are right. Give it to the checker as well:
+
+```bash
+./ganak --compile circuit.bdnnf --uncompressed --certify circuit.proof input.cnf.gz
+lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof circuit.proof.arjun
+```
+
+Without `--compile`, only the count is proven, with no circuit. This works only for some kinds of
+CNFs, for example parity equations, projected or not. For all others, Ganak stops with an error:
+
+```bash
+./ganak --arjun 0 --certify count.proof input.cnf.gz
+lean/.lake/build/bin/certify --count input.cnf.gz count.proof
+```
+
+Proof formats: [spec-proof.md](spec-proof.md), [spec-count-proof.md](spec-count-proof.md).
 
 ## Probabilistic models: `ganak-model`
 
@@ -294,7 +328,7 @@ query dual given no_thrust
 require no_thrust < 1e-8
 ```
 
-```shell
+```bash
 ./ganak-model --solve model.gm          # exact answers, requirements PASS/FAIL
 ./ganak-model model.gm -o model.cnf     # the CNF, for ganak --compile and bdnnf
 ```
@@ -336,7 +370,7 @@ Note that this can _only_ be used with `--mode 0`, i.e. in unweighted
 counting.
 
 ## Using as a Library
-Ganak can be used as a library. The file `src/example.cpp` gives an example of
+Ganak can be used as a library. The file `src/readme_examples/example.cpp` gives an example of
 how to use Ganak as a library. Let's go through it step by step:
 ```cpp
   std::unique_ptr<CMSat::FieldGen> fg = std::make_unique<ArjunNS::FGenMpq>();

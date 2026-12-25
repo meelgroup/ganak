@@ -25,6 +25,7 @@ THE SOFTWARE.
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace GanakInt {
@@ -51,8 +52,19 @@ struct CounterConfiguration {
   std::vector<uint32_t> compile_proj;  // input projection vars (may be empty)
   std::vector<std::pair<uint64_t, uint64_t>> compile_def_nodes;
   std::vector<std::pair<uint32_t, uint64_t>> compile_defs;
+  // With compile_fname: write to this file why no model is missing from the circuit
+  std::string certify_fname;
+  std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file
+  int64_t lrat_num_input = 0;
+  std::vector<std::vector<int>> lrat_inputs;  // for SLOW_DEBUG: these clauses
+  // With Arjun the clauses are those of its output, and an internal var can stand for several projected ones: for each
+  // literal of those but the first in compile_lit_map the ID of the clause that gives it from the first one's.
+  std::unordered_map<int, int64_t> lrat_equiv_ids;
+  std::unordered_map<int, int64_t> lrat_unit_ids;  // of the projected ones of compile_root_units
   // d-DNNF: check every node as it is written, abort at the first wrong one.
   int compile_check = 0;
+  int compile_states = 0;  // --compilestates
+  bool compile_uncompressed = false;
   uint64_t compile_frame = 128 * 1024;  // bytes of node records per BDNNF frame
 
   int do_restart = 0;
@@ -60,7 +72,7 @@ struct CounterConfiguration {
   int rst_min_tw = 20; // no restarts below this TD width
   int bj_defer = 1; // backjump: keep the target level's finished comps, drop them if it turns out UNSAT
   uint64_t first_restart = 20000U;
-  uint64_t maximum_cache_size_MB = 2500;
+  double maximum_cache_size_MB = 2500;
   int restart_type = 7; // conflicts, luby
   int do_readjust_for_restart = 1;
   int max_num_rst = -1;
@@ -155,7 +167,6 @@ struct CounterConfiguration {
   int hc_max_net = 2000;
   int do_td = 1;
   uint32_t td_varlim = 150000;
-  double td_ratiolim = 100.0;
   double td_maxweight = 60;
   double td_minweight = 7;
   double td_divider = 1e3;

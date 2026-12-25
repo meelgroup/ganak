@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "src/labels/anchored.hpp"
-#include "src/labels/comparisons.hpp"
-#include "src/labels/decode.hpp"
-#include "src/labels/histogram.hpp"
-#include "src/circuit/simplify.hpp"
+#include "src/direct_count/labels/anchored.hpp"
+#include "src/direct_count/labels/comparisons.hpp"
+#include "src/direct_count/labels/decode.hpp"
+#include "src/direct_count/labels/histogram.hpp"
+#include "src/direct_count/circuit/simplify.hpp"
 
 #include <map>
 #include <stdexcept>

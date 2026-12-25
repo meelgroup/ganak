@@ -30,7 +30,7 @@ THE SOFTWARE.
 #include <treedecomp/IFlowCutter.hpp>
 #include "arjun/arjun.h"
 #include "counter.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 #include "common.hpp"
 #include "ganak.hpp"
 

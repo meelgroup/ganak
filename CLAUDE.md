@@ -41,6 +41,7 @@ cd ../count_fuzzer
 ./fuzz.py --threads K            # pass --threads K to ganak
 ./fuzz.py -t T                   # per-instance timeout (default 4s)
 ./fuzz.py --valgrind P           # P% of runs under valgrind (default 1)
+./fuzz.py --proof                # only check proofs (else 20% of tests: --proofperc; with --compile and without)
 ./fuzz.py                        # non-stop, everything
 ```
 
@@ -52,13 +53,15 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 |---|---|---|
 | `src/buddy-2.4/`, `--buddy` code (also after any significant change) | `cmake --build build --target buddy-fuzz -j16`, then `seq 1 16 \| xargs -P16 -I{} sh -c './build/buddy-fuzz --num 2000 --seed {} \| tail -1'` | prints seed + CNF |
 | vivification, watches, backtracking | `scripts/fuzz_vivif.py --num 300` (needs `build-vivif/` with `-DCMAKE_CXX_FLAGS="-DCHECK_VIVIF -DSLOW_DEBUG"`) | `fuzz-vivif-out/` |
-| `src/finite_domain/` | `scripts/fuzz_finite.py --num 500` | `fuzz-finite-out/` |
-| `src/circuit/` | `scripts/fuzz_circuit.py --num 500` | `fuzz-circuit-out/` |
-| `src/placement_count.hpp` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
-| `src/frontier*.hpp`, `src/grouped_sweep.hpp`, `src/selector_*.hpp`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
-| `src/labels/`, `src/control/`, `src/elimination/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
-| `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DNOKAHYPAR=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
-| `src/gmodel_*`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
+| `src/direct_count/finite_domain/` | `scripts/fuzz_finite.py --num 500` | `fuzz-finite-out/` |
+| `src/direct_count/circuit/` | `scripts/fuzz_circuit.py --num 500` | `fuzz-circuit-out/` |
+| `src/direct_count/placement/` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
+| `src/direct_count/{frontier,selector}/`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
+| `src/direct_count/{labels,control,elimination}/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
+| `src/bdnnf/bdnnf_to_scpog.cpp`, `src/proof/`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
+| `src/direct_count/**/*proof.*`, `src/direct_count/count_proof/`, `lean/Certify/Tree.lean` and what it uses | `scripts/fuzz_count_proof.py --num 700` | `fuzz-count-proof-out/` |
+| `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |
+| `src/gmodel/`, `html/src/model.ts` | `scripts/fuzz_gmodel.py --num 500` | `fuzz-gmodel-out/` |
 
 count_fuzzer never generates graph colorings, Sudoku/Latin-square exact covers,
 finite-domain CSPs, gate circuits, parity systems, table-counter-shaped CNFs,
@@ -72,7 +75,7 @@ hence the dedicated fuzzers.
   the `build/bdnnf` queries against ganak, never by enumeration.
 - Minimize: `./minim_bdnnf.py file.cnf [--check verify|count|sample|structural|weights]`.
 - `build/bdnnf-compact-fuzz [--num N]` for `bdnnf compact`; `build/bdnnf-query-fuzz [--num N]`
-  for the other `bdnnf` queries, on random circuits (`src/bdnnf_gen.hpp`).
+  for the other `bdnnf` queries, on random circuits (`src/fuzzers/bdnnf_gen.hpp`).
 - `--compilecheck 1` (or a `SLOW_DEBUG` build) checks every node at emission.
 - `./ddnnife_diff.py --num 500` compares with ddnnife (`cd ../ddnnife && cargo
   +nightly build --release -p ddnnife_cli`); `scripts/bench_bdnnf.py` (~6 min)
@@ -80,6 +83,14 @@ hence the dedicated fuzzers.
 - d4 for comparisons: `../d4-mccomp2026`, `cd c++/compiler && ./build.sh -j`,
   then `c++/compiler/build/compiler -i in.cnf --compiler.dump-file=out.nnf`
   (ddnnife reads it with `-t <nvars>`).
+
+### Certified checker (`lean/`, plan in `plan-certify.md`)
+
+`cd lean && lake build`: checks every proof, runs the unit tests (`Test.lean`) and
+builds the checker, which `ctest -R certify` and `count_fuzzer/fuzz.py --proof` then use. Both also use `build/scpog-check`, built if `../scpog` is there (`-DSCPOG_DIR`). By hand:
+`ganak --arjun 0 --compile C --uncompressed --certify P F`, `lean/.lake/build/bin/certify F C P`. Core Lean only, never `sorry` or new axioms.
+`certify --arjun F P` checks a proof of `arjun --certify P F` (`Arjun.lean`, `ArjunIO.lean`; format: `spec-certify.md` of Arjun),
+fuzzed by `count_fuzzer/fuzz.py --preprocess-only --proof`.
 
 ## Tests
 ```
@@ -96,17 +107,19 @@ break them.
 `outer_counter.cpp` (one `Counter` per thread) → `counter.cpp` (DPLL search,
 learning, restarts; main loop `outer_count()`) → `comp_management.cpp`
 (`CompManager`: `CompAnalyzer` finds components, `CompCache` memoizes counts).
-Config in `counter_config.hpp`, stats in `statistics.hpp`, component types in
-`comp_types/`. ganak-model: `src/gmodel_*.cpp`, `spec-ganak-model.md`.
+Circuit code (`--compile`, `build/bdnnf`): `src/bdnnf/`, its proof: `src/proof/`. Counters for special structure,
+tried before the search: `src/direct_count/`, chosen in `root_count.cpp`.
+Config in `counter_config.hpp`, stats in `statistics.hpp`, components in
+`components/`. ganak-model: `src/gmodel/`, `spec-ganak-model.md`.
 
 Arithmetic is polymorphic over `CMSat::Field`/`FieldGen` (`FF`/`FG` are
-`unique_ptr`s); complex fields in arjun's `arjun.h`, `mparity.hpp`, `mpoly.hpp`.
+`unique_ptr`s); complex fields in arjun's `arjun.h`, `src/modes/`.
 
 | `--mode` | Field |
 |---|---|
 | 0 | Integer (default; `--appmct` approximate fallback) |
 | 1 | Rational (GMP mpq) |
-| 2 | Complex rational (weights `a b`) |
+| 2 | Complex rational (weights `a+bi`) |
 | 3 | Polynomial over finite field (`--npolyvars N`) |
 | 4 | Parity (mod 2) |
 | 5 | Integer mod prime (`--prime X`) |
@@ -119,7 +132,7 @@ one that catches the bug.
 
 | Flag | Use for |
 |---|---|
-| `SLOW_DEBUG` | Internal invariants (trail, comps, cache, d-DNNF decomposability). First thing to turn on. |
+| `SLOW_DEBUG` | Internal invariants (trail, comps, cache, d-DNNF decomposability, each step of a `--certify` proof, direct counters agree). First thing to turn on. |
 | `CHECK_PROPAGATED` | BCP / watch-list bugs |
 | `CHECK_IMPLIED` | Conflict-analysis bugs (learnt clauses implied) |
 | `CHECK_COUNT` | **Wrong counts.** Recounts every sub-count; also pass `--cache 0` |

@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: MIT
+
+// Changes to a problem of clauses together with their proof lines: setting literals, splitting into parts, and lemmas
+// that are used again with renamed variables. Shared by the provers.
+
+#include "problem.hpp"
+#include "parts.hpp"
+
+#include <algorithm>
+#include <numeric>
+
+namespace GanakInt::count_proof {
+
+using circuit::var_of;
+
+namespace {
+// Indexed by variable and all 0 between calls: a map costs too much here, and clearing
+// it for every small problem too.
+std::vector<int> &scratch(const Problem &p) {
+    thread_local std::vector<int> table;
+    if (!p.vars.empty() && table.size() <= size_t(p.vars.back()))
+        table.resize(size_t(p.vars.back()) + 1);
+    return table;
+}
+// Also when the budget runs out.
+struct Reset {
+    std::vector<int> &table;
+    const std::vector<int> &used;
+    ~Reset() { for (int v : used) table[v] = 0; }
+};
+} // namespace
+
+void word(std::string &out, uint64_t x) {
+    out += std::to_string(x);
+    out += ' ';
+}
+
+void literal_form(std::string &out, int lit) {
+    out += lit < 0 ? "1 " : "0 ";
+    word(out, var_of(lit));
+    out += "0 ";
+}
+
+void write_row(std::string &out, const Clause &c) {
+    word(out, c.size());
+    for (int l : c)
+        literal_form(out, l);
+}
+
+void rename_row(Clause &c, const std::map<int, int> &to) {
+    for (int &l : c)
+        l = l < 0 ? -to.at(-l) : to.at(l);
+}
+
+void append_key(std::vector<int> &key, const Clause &c) {
+    key.insert(key.end(), c.begin(), c.end());
+    key.push_back(0);
+}
+
+bool propagate(Problem &p, std::string &out, Budget &budget) {
+    budget.charge(p.rows.size() + p.vars.size());
+    bool unit = false;
+    size_t total = 0;
+    for (const Clause &c : p.rows) {
+        if (c.empty())
+            return false;
+        unit |= c.size() == 1;
+        total += c.size();
+    }
+    if (!unit)
+        return true;
+    budget.charge(2 * total);
+    out += "U\n";
+
+    const std::vector<int> vars = p.vars;
+    auto &place = scratch(p); // variable -> 1 + its index in vars
+    const Reset reset{place, vars};
+    for (size_t k = 0; k < vars.size(); ++k)
+        place[vars[k]] = int(k) + 1;
+    auto index = [&](int l) { return size_t(place[var_of(l)] - 1); };
+    auto code = [&](int l) { return 2 * index(l) + (l < 0); };
+
+    // The checker normalizes every constraint, not only the changed ones.
+    std::vector<Clause> rows(p.rows.size());
+    std::vector<char> gone(rows.size());
+    std::vector<size_t> last(2 * vars.size()); // literal -> 1 + the last row with it
+    std::vector<size_t> begin(2 * vars.size() + 1);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        for (int l : p.rows[i]) {
+            const size_t k = code(l);
+            if (last[k] == i + 1)
+                continue;
+            last[k] = i + 1;
+            gone[i] |= last[k ^ 1] == i + 1;
+            rows[i].push_back(l);
+            ++begin[k];
+        }
+    }
+    std::partial_sum(begin.begin(), begin.end(), begin.begin());
+    std::vector<size_t> where(begin.back());
+    std::vector<size_t> left(rows.size()); // literals that are not in the done part of the trail
+    std::vector<int> value(vars.size()), trail;
+    auto assign = [&](int l) {
+        int &v = value[index(l)];
+        if (!v)
+            trail.push_back(v = l);
+    };
+    for (size_t i = 0; i < rows.size(); ++i) {
+        left[i] = rows[i].size();
+        for (int l : rows[i])
+            where[--begin[code(l)]] = i;
+        if (left[i] == 1)
+            assign(rows[i][0]);
+    }
+    for (size_t t = 0; t < trail.size(); ++t) {
+        const size_t yes = code(trail[t]), no = yes ^ 1;
+        for (size_t j = begin[yes]; j < begin[yes + 1]; ++j)
+            gone[where[j]] = 1;
+        for (size_t j = begin[no]; j < begin[no + 1]; ++j) {
+            const size_t i = where[j];
+            if (gone[i])
+                continue;
+            if (--left[i] == 0)
+                return false;
+            if (left[i] == 1)
+                for (int l : rows[i])
+                    assign(l); // at most one has no value yet
+        }
+    }
+
+    std::erase_if(p.vars, [&](int v) { return value[index(v)] != 0; });
+    p.rows.clear();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (gone[i])
+            continue;
+        std::erase_if(rows[i], [&](int l) { return value[index(l)] != 0; });
+        p.rows.push_back(std::move(rows[i]));
+    }
+    return true;
+}
+
+std::pair<Problem, Problem> split(const Problem &p, int lit, std::string &out) {
+    out += "s ";
+    literal_form(out, lit);
+    out.back() = '\n';
+    std::pair<Problem, Problem> r{p, p};
+    r.first.rows.insert(r.first.rows.begin(), Clause{lit});
+    r.second.rows.insert(r.second.rows.begin(), Clause{-lit});
+    return r;
+}
+
+std::vector<Problem> components(const Problem &p, unsigned &free, Budget &budget) {
+    thread_local Splitter splitter;
+    auto parts = parts_of(p, splitter.split(p.rows.size(), [&](size_t i, const auto &f) {
+        budget.charge(p.rows[i].size());
+        for (int l : p.rows[i])
+            f(var_of(l));
+    }));
+    std::sort(parts.begin(), parts.end(), [](const Problem &a, const Problem &b) { return a.vars[0] < b.vars[0]; });
+    free = unsigned(p.vars.size());
+    for (const Problem &part : parts)
+        free -= unsigned(part.vars.size());
+    return parts;
+}
+
+void part(const Problem &component, std::string &out) { write_part(out, std::span(&component, 1)); }
+
+std::string keep_all(size_t clauses) {
+    std::string r = "count 1\nk ";
+    for (size_t i = 1; i <= clauses; ++i)
+        word(r, i);
+    return r + "0\n";
+}
+
+} // namespace GanakInt::count_proof

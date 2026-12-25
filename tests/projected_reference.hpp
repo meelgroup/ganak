@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "src/circuit/count.hpp"
+#include "src/direct_count/circuit/count.hpp"
 
 #include <algorithm>
 #include <cstdlib>

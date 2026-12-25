@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "src/control/priority.hpp"
+#include "src/direct_count/control/priority.hpp"
 #include <iostream>
 #include <numeric>
 #include <stdexcept>

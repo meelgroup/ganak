@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "src/composition/count.hpp"
-#include "src/circuit/inline.hpp"
+#include "src/direct_count/composition/count.hpp"
+#include "src/direct_count/circuit/inline.hpp"
 
 #include <algorithm>
 #include <cstdlib>

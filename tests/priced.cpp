@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "src/priced/count.hpp"
+#include "src/direct_count/priced/count.hpp"
 
 #include <algorithm>
 #include <climits>

@@ -20,13 +20,13 @@ System libraries: GMP (with C++ support), MPFR, FLINT 3, and optionally zlib
 (gzipped CNFs) and zstd (compressed BDNNF; fetched automatically for static
 builds). On Debian/Ubuntu:
 
-```shell
+```bash
 sudo apt-get install libgmp-dev libmpfr-dev zlib1g-dev libzstd-dev
 ```
 
 and FLINT from source if the distribution's is older than 3 (as the CI does):
 
-```shell
+```bash
 wget https://github.com/flintlib/flint/releases/download/v3.2.0-rc1/flint-3.2.0-rc1.tar.gz
 tar xzf flint-3.2.0-rc1.tar.gz && cd flint-3.2.0-rc1
 ./configure --enable-static --enable-shared
@@ -41,12 +41,14 @@ one in this order:
 2. a sibling checkout next to `ganak/` (e.g. `../arjun`), built as part of Ganak;
 3. otherwise it is fetched from GitHub.
 
-KaHyPar (and Boost's program_options) is optional, for hyper-cut (`--hc`): it is
-used if `../../kahypar/build/lib` (or `-DKAHYPAR_DIR=...`) has the library.
+KaHyPar, for hyper-cut (`--hc`), works the same way, except that its checkout is
+looked for at `../../kahypar` (or `-DKAHYPAR_DIR=...`). It is under the GPL: a
+binary that contains it has to be distributed under the GPLv3, as the released
+ones are. `-DNOKAHYPAR=ON` leaves it out, which is the default for WebAssembly.
 
 So a plain build needs only the system libraries:
 
-```shell
+```bash
 git clone https://github.com/meelgroup/ganak
 cd ganak
 mkdir build && cd build
@@ -70,7 +72,7 @@ is normally compiled without `-fPIC` (fine for a native static binary), but
 `-fPIC` is required whenever the static `.a` is linked into a shared object,
 e.g. the Python extension. `--with-pic` makes both work:
 
-```shell
+```bash
 wget https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
 tar xf gmp-6.3.0.tar.xz
 cd gmp-6.3.0
@@ -83,7 +85,7 @@ cd ..
 Then point CMake at the installed static GMP (use `/usr/local/lib/`, not a
 custom build directory, which may be compiled for the wrong architecture):
 
-```shell
+```bash
 mkdir build && cd build
 cmake -DBUILD_SHARED_LIBS=OFF \
     -DGMPXX_LIBRARY=/usr/local/lib/libgmpxx.a \
@@ -102,7 +104,7 @@ dependencies (which must themselves be static), and
 a checkout (scikit-build-core, `-DBUILD_PYTHON_EXTENSION=ON` is set by
 `pyproject.toml`):
 
-```shell
+```bash
 pip install .
 ```
 

@@ -202,6 +202,7 @@ public:
 private:
   // DDNNFCompiler reads private search state (trail, decisions, components).
   friend class DDNNFCompiler;
+  friend struct AnalyzerTest;  // tests/comp_analyzer.cpp
   std::unique_ptr<Compiler> compiler;
   std::unique_ptr<LratLog> lrat;  // null without --certify
   void lrat_set_id(const vector<Lit>& cl, Clause* long_cl, int64_t id);

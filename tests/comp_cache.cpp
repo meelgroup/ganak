@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Unit test of the component cache as --certify uses it: entries whose lemma does not apply are passed over,
-// a comp can have several, and each keeps its circuit node through eviction and removal.
+// Unit test of the component cache: counts of all sizes and fields, growth and removal. And as --certify uses it: entries
+// whose lemma does not apply are passed over, a comp can have several, each keeps its circuit node through eviction and removal.
 
 #include <algorithm>
 #include <iostream>
@@ -182,9 +182,68 @@ void same_size() {
   for (void* p : walls) std::free(p);
   fresh.release();
 }
+
+// Enough entries for the table to grow. Every 5th count is 0
+template <class Packed> void plain(const FG& fg, const char* what) {
+  constexpr uint32_t n = 120000;
+  CounterConfiguration conf;
+  conf.verb = 0;
+  DataAndStatistics stats{conf, fg};
+  stats.max_cache_size_bytes = 1ULL << 30;
+  BPCSizes bpc{};
+  bpc.calcPackSize(n + 2, n + 2);
+  const CompPtr super(reserve_comp_space(n + 2, n + 2));
+  super->create_init_comp(n + 2, n + 2, 0);
+  const std::vector<Comp*> stack{super.get()};
+  CompCache<CacheableComp<Packed>> cache(stats, conf, *fg);
+  cache.init(*super, 1, bpc, &stack);
+
+  // around the limits of what fits into an entry: 64 and 128 bits
+  std::vector<FF> sizes;
+  for (const unsigned bits : {0, 1, 63, 64, 127, 128, 200}) for (const int less : {0, 1}) {
+    if (bits == 0 && less) continue;
+    auto x = fg->one();
+    const auto one = fg->one(), two = one->add(*one);
+    for (unsigned b = 0; b < bits; b++) *x *= *two;
+    if (less) *x -= *one;
+    sizes.push_back(std::move(x));
+  }
+  auto count = [&](uint32_t i) { return i % 5 == 0 ? fg->zero() : sizes[i % sizes.size()]->dup(); };
+  auto find = [&](uint32_t i) {
+    cache.set_probe(*comp(i), 1, bpc);
+    StackLevel top(0, 1, true, 0, fg);
+    top.include_solution(sizes[1]);
+    if (!cache.find_probe_and_incorporate_cnt(top, 2)) return false;
+    auto want = count(i);
+    *want *= *sizes[1];
+    check(*top.val_or_zero(false) == *want, what);
+    return true;
+  };
+
+  std::vector<CacheEntryID> ids;
+  for (uint32_t i = 0; i < n; i++) {
+    cache.set_probe(*comp(i), 1, bpc);
+    ids.push_back(cache.add_probe(2, *super));
+    if (i % 1000 == 0) check(!find(i), "no hit before the count is known");
+    cache.store_value(ids[i], count(i));
+    cache.make_entry_deletable(ids[i]);
+  }
+  uint32_t found = 0;
+  for (uint32_t i = 0; i < n; i++) found += find(i);
+  check(found == n, "everything is found after the table grew");
+  check(!find(n), "a comp that was not added is not found");
+  cache.remove_from(ids[n / 2]);
+  found = 0;
+  for (uint32_t i = 0; i < n; i++) found += find(i) == (i < n / 2);
+  check(found == n, "after a removal exactly the rest is found");
+}
 }  // namespace
 
 int main() {
+  const FG integers = std::make_unique<ArjunNS::FGenMpz>();
+  const FG rationals = std::make_unique<ArjunNS::FGenMpq>();
+  plain<HashedComp>(integers, "a hit multiplies by the integer count");
+  plain<DiffPackedComp>(rationals, "a hit multiplies by the rational count");
   same_size();
   Test<DiffPackedComp>().run();
   Test<HashedComp>().run();

@@ -105,8 +105,8 @@ public:
     if (*comp.cls_begin() != sentinel) {
       for (auto it = comp.cls_begin() + 1; *it != sentinel; it++) {
         cl = cl*3 + *it;
-        if (*it - *(it - 1) - 1 > max_clause_diff)
-          max_clause_diff = *it - *(it - 1) - 1;
+        if (*it - *(it - 1) > max_clause_diff)
+          max_clause_diff = *it - *(it - 1);
       }
     }
 
@@ -146,8 +146,9 @@ public:
       bs.stuff(bits_per_clause_diff, 5);
       bs.stuff(*comp.cls_begin(), sz.bits_per_clause);
       if(bits_per_clause_diff) {
+        // Not minus 1 as for vars: the number of clauses is not stored, and a 0 would look like the padding
         for (auto jt = comp.cls_begin() + 1; *jt != sentinel; jt++)
-          bs.stuff(*jt - *(jt - 1) - 1, bits_per_clause_diff);
+          bs.stuff(*jt - *(jt - 1), bits_per_clause_diff);
       }
     }
 

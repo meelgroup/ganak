@@ -465,6 +465,11 @@ macro(declare_pinned_deps)
     FetchContent_Declare(EvalMaxSAT
         GIT_REPOSITORY https://github.com/meelgroup/EvalMaxSAT.git
         GIT_TAG        9587d6e215054bfc74d0c496c01a12afd7a92a6e)
+    FetchContent_Declare(kahypar
+        GIT_REPOSITORY https://github.com/meelgroup/kahypar.git
+        GIT_TAG        release/v1.4.0
+        GIT_SHALLOW    TRUE
+        GIT_SUBMODULES external_tools/WHFC external_tools/kahypar-shared-resources)
 endmacro()
 
 # ---- cadical / cadiback (transitive deps of arjun/cryptominisat) ----
@@ -556,23 +561,27 @@ endif()
 unset(ENABLE_TESTING)
 unset(BUILD_PYTHON_EXTENSION)
 
-option(NOKAHYPAR "Don't use KaHyPar (hyper-cut, --hc, is then off)" OFF)
+# ---- KaHyPar ----
+# GPLv3: binaries that contain it have to be distributed under the GPLv3
+option(NOKAHYPAR "Don't use KaHyPar (hyper-cut, --hc, is then off)" ${EMSCRIPTEN})
+set(kahypar_DIR "" CACHE PATH "KaHyPar install/build prefix (contains kahyparConfig.cmake). Auto-resolved if empty.")
+set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, used if it exists")
 set(KAHYPAR_FOUND OFF)
 if(NOT NOKAHYPAR)
-    set(KAHYPAR_DIR "${PROJECT_SOURCE_DIR}/../../kahypar" CACHE PATH "KaHyPar source dir, with the library built in build/lib")
-    find_library(kahypar
-      NAMES libkahypar kahypar
-      PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu /usr/local/lib/x86_64-linux-gnu ${KAHYPAR_DIR}/build/lib)
-    if(kahypar)
-        set(KAHYPAR_FOUND ON)
-        message(STATUS "OK, Found KaHyPar: ${kahypar}")
-        if(NOT BUILD_SHARED_LIBS)
-            set(Boost_USE_STATIC_LIBS ON)
-        endif()
-        find_package(Boost COMPONENTS program_options REQUIRED)
+    if(TARGET kahypar)
+        message(STATUS "KaHyPar: using the target of the parent project")
+    elseif(kahypar_DIR)
+        find_package(kahypar CONFIG REQUIRED HINTS "${kahypar_DIR}")
+        message(STATUS "KaHyPar: using pre-built at ${kahypar_DIR}")
+    elseif(EXISTS "${KAHYPAR_DIR}/lib/standalone/CMakeLists.txt")
+        add_subdirectory("${KAHYPAR_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/kahypar-build")
+        message(STATUS "KaHyPar: using ${KAHYPAR_DIR}")
     else()
-        message(WARNING "Did not find KaHyPar, hyper-cut (--hc) will be off")
+        declare_pinned_deps()
+        FetchContent_MakeAvailable(kahypar)
+        message(STATUS "KaHyPar: fetched from GitHub")
     endif()
+    set(KAHYPAR_FOUND ON)
 endif()
 
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib)

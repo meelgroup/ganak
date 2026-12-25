@@ -102,6 +102,29 @@
         "type": "github"
       }
     },
+    "kahypar": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798226986,
+        "narHash": "sha256-Dp/Ni5Au72+O8ismOXn3Vt6TXciU/5f/9m4d8RztNhw=",
+        "ref": "master",
+        "rev": "c5ae2df8a2777e50f30315d48685b81827d8084a",
+        "revCount": 3150,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/meelgroup/kahypar"
+      },
+      "original": {
+        "ref": "master",
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/meelgroup/kahypar"
+      }
+    },
     "meel-cadiback": {
       "inputs": {
         "meel-cadical": "meel-cadical",
@@ -167,6 +190,7 @@
         "approxmc": "approxmc",
         "arjun": "arjun",
         "cryptominisat": "cryptominisat",
+        "kahypar": "kahypar",
         "meel-cadiback": "meel-cadiback",
         "nixpkgs": "nixpkgs",
         "sbva": "sbva",

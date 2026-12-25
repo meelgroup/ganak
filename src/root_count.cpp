@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <numeric>
+#include <treedecomp/IFlowCutter.hpp>
+#include <treedecomp/graph.hpp>
 #include <sstream>
 
 namespace GanakInt::root {
@@ -98,7 +100,8 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail) {
+                                           std::string &detail, const priced::Limits *limits = nullptr,
+                                           const std::vector<unsigned> *hint = nullptr) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -106,6 +109,7 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
         for (unsigned bit = 0; bit < 2; ++bit) {
             const auto *weight = bit ? w.pos.get() : w.neg.get();
             auto &price = prices[v + 1][bit];
+            if (mode == 0) return {};
             if (mode == 1) {
                 auto *q = dynamic_cast<const ArjunNS::FMpq *>(weight);
                 if (!q) return {};
@@ -117,7 +121,7 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    return priced::count(f.nVars(), rows, visible, prices, budget, detail, limits ? *limits : priced::Limits{}, hint);
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -140,6 +144,60 @@ Result placements(const SimplifiedCNF &f, const Options &options, const CounterC
                                      << (answer ? "counted" : "over budget, counting normally"));
     }
     return answer;
+}
+
+// Elimination order of a tree decomposition of the primal graph: bags
+// from the leaves up, each removing the variables absent from its parent.
+// Then every variable meets only live neighbors from its own bag.
+std::optional<std::vector<unsigned>> decomposition_order(unsigned n, const circuit::Clauses &rows,
+                                                         const CounterConfiguration &conf) {
+    if (n < 2) return {};
+    TWD::Graph primal(n);
+    uint64_t pairs = 0;
+    for (const auto &row : rows) {
+        if ((pairs += row.size() * row.size()) > 4'000'000) return {};
+        for (int x : row)
+            for (int y : row)
+                if (circuit::var_of(x) < circuit::var_of(y))
+                    primal.addEdge(circuit::var_of(x) - 1, circuit::var_of(y) - 1);
+    }
+    if (!primal.numEdges() || (int64_t)primal.numEdges() > conf.td_max_edges) return {};
+    TWD::IFlowCutter cutter(primal.numNodes(), primal.numEdges(), 0);
+    cutter.importGraph(primal);
+    auto td = cutter.constructTD(conf.td_steps, conf.td_iters, conf.td_band_pct, conf.td_dense_pct);
+    const auto &bags = td.Bags();
+    const auto &tree = td.get_adj_list();
+    if (bags.empty() || tree.size() != bags.size()) return {};
+    std::vector<int> parent(bags.size(), -2), walk;
+    std::vector<unsigned> position(n + 1, UINT32_MAX);
+    std::vector<uint8_t> above(n);
+    unsigned next = 0;
+    for (size_t root = 0; root < bags.size(); ++root) {
+        if (parent[root] != -2) continue;
+        parent[root] = -1;
+        const size_t base = walk.size();
+        walk.push_back(int(root));
+        for (size_t i = base; i < walk.size(); ++i)
+            for (int b : tree[walk[i]])
+                if (parent[b] == -2) {
+                    parent[b] = walk[i];
+                    walk.push_back(b);
+                }
+    }
+    // Reversed breadth-first order visits every bag after its subtree.
+    for (size_t i = walk.size(); i--;) {
+        const int b = walk[i];
+        if (parent[b] >= 0)
+            for (int v : bags[parent[b]]) above[v] = 1;
+        for (int v : bags[b])
+            if (!above[v] && position[v + 1] == UINT32_MAX) position[v + 1] = next++;
+        if (parent[b] >= 0)
+            for (int v : bags[parent[b]]) above[v] = 0;
+    }
+    for (unsigned v = 1; v <= n; ++v)
+        if (position[v] == UINT32_MAX) position[v] = next++;
+    position[0] = 0;
+    return position;
 }
 
 // Feed the grouped methods during conversion. Keep the signed rows only
@@ -288,5 +346,67 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                                                 << remainder.formula.n << " variables");
     }
     return {};
+}
+std::optional<Answer> count_simplified(const SimplifiedCNF &f, int mode, const Options &options,
+                                       const CounterConfiguration &conf) {
+    const unsigned n = f.nVars();
+    // The switch of the direct route of the same mode also applies here.
+    if (mode < 0 || mode > 2 || !options.simplified_work || (mode == 0 && f.get_weighted()) ||
+        !(mode == 0 ? options.limits.circuit : options.priced_work) || f.get_num_quant_blocks() ||
+        n > priced::max_variables || f.get_clauses().size() > priced::max_clauses)
+        return {};
+    try {
+        // Arjun's optional sampling variables are functions of the sampling
+        // set, so each counted assignment extends to them in one way and
+        // they may carry weights. One absent from every clause would be
+        // free instead, which the general counter has to decide.
+        circuit::Projection visible(n + 1), used(n + 1);
+        circuit::Clauses rows;
+        rows.reserve(f.get_clauses().size());
+        for (const auto &clause : f.get_clauses()) {
+            auto &row = rows.emplace_back();
+            row.reserve(clause.size());
+            for (auto l : clause) {
+                if (l.var() >= n) return {};
+                used[l.var() + 1] = 1;
+                row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+            }
+        }
+        for (auto v : f.get_sampl_vars()) {
+            if (v >= n) return {};
+            visible[v + 1] = 1;
+        }
+        if (f.get_opt_sampl_vars_set())
+            for (auto v : f.get_opt_sampl_vars()) {
+                if (v >= n || (!visible[v + 1] && !used[v + 1])) return {};
+                visible[v + 1] = 1;
+            }
+        // The greedy order alone if that costs next to nothing. Otherwise
+        // also the order of a tree decomposition, and the cheaper of both.
+        std::string detail;
+        circuit::Budget budget(options.simplified_work);
+        auto mass = budget.limited(options.simplified_quick, [&](circuit::Budget &trial) {
+            return count_prices(f, mode, rows, visible, trial, detail, &priced::simplified_limits);
+        });
+        if (!mass) {
+            const auto order = decomposition_order(n, rows, conf);
+            mass = count_prices(f, mode, rows, visible, budget, detail, &priced::simplified_limits,
+                                order ? &*order : nullptr);
+        }
+        verb_print((mass ? 1 : 2), "[priced] simplified formula " << (mass ? "counted " : "declined ")
+                                                                   << detail << " | work " << budget.used());
+        if (!mass) return {};
+        auto total = f.get_multiplier_weight()->dup();
+        if (mode == 0) {
+            if (mass->total.real.get_den() != 1) return {};
+            *total *= ArjunNS::FMpz(mass->total.real.get_num());
+        } else if (mode == 1)
+            *total *= ArjunNS::FMpq(mass->total.real);
+        else
+            *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
+        return Answer{std::move(total), mass->feasible};
+    } catch (const std::bad_alloc &) {
+        return {};
+    }
 }
 } // namespace GanakInt::root

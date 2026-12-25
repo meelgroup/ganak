@@ -55,6 +55,43 @@ struct Gaussian {
     }
 };
 
+__extension__ typedef unsigned __int128 Wide;
+
+// Arithmetic modulo an odd prime below 2^62. Products use Montgomery form.
+struct Modulus {
+    uint64_t p = 0, inverse = 0, square = 0;
+
+    explicit Modulus(uint64_t prime) : p(prime) {
+        uint64_t x = p; // Newton: correct bits double each round
+        for (int i = 0; i < 6; ++i)
+            x *= 2 - p * x;
+        inverse = 0 - x;
+        const uint64_t r = uint64_t((Wide(1) << 64) % p);
+        square = uint64_t(Wide(r) * r % p);
+    }
+    uint64_t multiply(uint64_t a, uint64_t b) const {
+        const Wide t = Wide(a) * b;
+        const uint64_t m = uint64_t(t) * inverse;
+        const uint64_t u = uint64_t((t + Wide(m) * p) >> 64);
+        return u >= p ? u - p : u;
+    }
+    uint64_t add(uint64_t a, uint64_t b) const { return a + b >= p ? a + b - p : a + b; }
+    uint64_t sub(uint64_t a, uint64_t b) const { return a >= b ? a - b : a + p - b; }
+    uint64_t enter(uint64_t a) const { return multiply(a, square); }
+    uint64_t leave(uint64_t a) const { return multiply(a, 1); }
+};
+
+mpz_class big(uint64_t x) {
+    mpz_class z;
+    mpz_import(z.get_mpz_t(), 1, 1, sizeof x, 0, 0, &x);
+    return z;
+}
+uint64_t small(const mpz_class &z) {
+    uint64_t x = 0;
+    mpz_export(&x, nullptr, 1, sizeof x, 0, 0, z.get_mpz_t());
+    return x;
+}
+
 // The two coordinates and both polarities of one variable share a
 // denominator. Every visible tuple pays that denominator exactly once.
 // A hidden tuple never contributes a price or a multiplicity.
@@ -187,18 +224,20 @@ Formula normalize(unsigned n, const Clauses &input, Budget &budget) {
 // hidden variable. Thus every hidden bucket combines Boolean relations
 // exclusively and can existentially abstract by OR.
 class Elimination {
-    static constexpr unsigned max_width = 18;
-    static constexpr uint64_t max_bytes = 96ull << 20;
-    static constexpr uint64_t max_cells = 8'000'000;
     static constexpr unsigned max_vertices = 65536;
     Budget &budget;
     const Scaled &weights;
+    const Limits limits;
+    // Optional position of each variable in a given elimination order.
+    const Scope *const hint;
+    std::vector<size_t> keys;
     Projection visible;
     std::vector<std::set<unsigned>> neighbors;
     Clauses clauses;
     Scope order, rank;
     unsigned width = 0;
-    uint64_t edges = 0;
+    uint64_t edges = 0, plan_cells = 0, moduli = 0, estimate = 0;
+    bool prepared = false;
 
     void connect(unsigned x, unsigned y) {
         if (neighbors[x].insert(y).second) {
@@ -232,11 +271,18 @@ class Elimination {
                 for (int x : row)
                     if (visible[var_of(x)] == pass)
                         sorted.push_back(x);
+            // In a given order the gates go right before the clause.
+            size_t first = SIZE_MAX;
+            if (hint)
+                for (int x : row)
+                    first = std::min(first, keys[var_of(x)] - 1);
             int a = sorted[0];
             for (size_t j = 1; j + 2 < sorted.size(); ++j) {
                 require(visible.size() <= max_vertices);
                 int b = sorted[j], t = int(visible.size());
                 visible.push_back(visible[var_of(a)] && visible[var_of(b)]);
+                if (hint)
+                    keys.push_back(first);
                 neighbors.emplace_back();
                 clause({-a, t});
                 clause({-b, t});
@@ -252,23 +298,25 @@ class Elimination {
         std::priority_queue<Key, std::vector<Key>, std::greater<Key>> heap;
         const unsigned end = unsigned(visible.size());
         rank.assign(end, end);
+        auto key = [&](unsigned v) { return hint ? keys[v] : neighbors[v].size(); };
         for (unsigned v = 1; v < end; ++v)
-            heap.emplace(neighbors[v].size(), v);
-        uint64_t cells = 0;
+            heap.emplace(key(v), v);
         while (!heap.empty()) {
             budget.charge();
-            const auto [degree, v] = heap.top();
+            const unsigned v = heap.top().second;
+            const size_t degree = neighbors[v].size();
+            const bool stale = rank[v] != end || (!hint && heap.top().first != degree);
             heap.pop();
-            if (rank[v] != end || neighbors[v].size() != degree)
+            if (stale)
                 continue;
             // Each future removal of a neighbor enqueues this vertex again.
             budget.charge(degree);
             if (visible[v] && std::any_of(neighbors[v].begin(), neighbors[v].end(),
                                           [&](unsigned u) { return !visible[u]; }))
                 continue;
-            require(degree <= max_width);
-            cells += 1ull << degree;
-            require(cells <= max_cells && cells <= budget.remaining());
+            require(degree <= limits.width);
+            plan_cells += 1ull << degree;
+            require(plan_cells <= limits.cells && plan_cells <= budget.remaining());
             width = std::max(width, unsigned(degree));
             rank[v] = unsigned(order.size());
             order.push_back(v);
@@ -278,7 +326,7 @@ class Elimination {
                 for (unsigned y : neighbors[v])
                     if (x < y)
                         connect(x, y);
-                heap.emplace(neighbors[x].size(), x);
+                heap.emplace(key(x), x);
             }
         }
         require(order.size() + 1 == end);
@@ -331,7 +379,7 @@ class Elimination {
         out.length = visible[v] ? length + 1 : 0;
         // Fixed accounting independent of architecture and allocator.
         out.bytes = cells * (visible[v] ? 128 + 16 * words(out.length) : 1);
-        require(live + out.bytes <= max_bytes);
+        require(live + out.bytes <= limits.bytes);
         cost += words(out.length);
         require(cost <= budget.remaining() / (2 * cells));
         budget.charge(2 * cells * cost);
@@ -414,16 +462,339 @@ class Elimination {
         return weights.finish(answer, true);
     }
 
-public:
-    Elimination(Budget &work, const Scaled &weights_, const Projection &mask)
-        : budget(work), weights(weights_), visible(mask), neighbors(mask.size()) {}
+    // Second evaluation of the same plan, for wide plans and long numbers.
+    // Every table holds residues modulo a few primes in place of exact
+    // integers, so a cell has a fixed size. The total is a sum of products
+    // of weights. Its coordinates are below the product over the visible
+    // variables of the sum of the absolute coordinates of both weights,
+    // so enough primes determine it by the Chinese remainder theorem.
+    // Cost and memory follow from the plan alone and are checked first.
+    struct Step {
+        Scope vars, incoming;
+        std::vector<Exclusion> exclusions;
+        // Index bits of this table, by byte of the row of its consumer.
+        std::vector<uint32_t> lookup;
+        std::array<uint8_t, 2> unit{1, 1}, real{1, 1};
+        unsigned chunks = 0;
+        bool complex = false;
+    };
+    struct Residues {
+        std::vector<uint8_t> support;
+        std::vector<uint64_t> mass;
+    };
+    static constexpr unsigned max_batch = 16;
 
-    std::optional<Answer> run(const Clauses &rows, std::string &detail) try {
+    uint64_t table_bytes(const Step &s, unsigned v, unsigned batch) const {
+        return (1 + (visible[v] ? 8ull * batch * (s.complex ? 2 : 1) : 0)) << s.vars.size();
+    }
+
+    std::vector<Step> schedule() {
+        const unsigned end = unsigned(visible.size());
+        std::vector<Step> steps(end);
+        budget.charge(4 * end + clauses.size());
+        Scope slots(end);
+        for (unsigned v : order) {
+            auto &s = steps[v];
+            s.vars.assign(neighbors[v].begin(), neighbors[v].end());
+            if (visible[v] && v < weights.pairs.size())
+                for (unsigned b = 0; b < 2; ++b) {
+                    const auto &w = weights.pairs[v][b];
+                    s.real[b] = w.imag == 0;
+                    s.unit[b] = s.real[b] && w.real == 1;
+                }
+            s.complex = !s.real[0] || !s.real[1];
+            for (unsigned u : s.incoming)
+                s.complex |= steps[u].complex;
+            s.complex &= bool(visible[v]);
+            slots[v] = 0;
+            for (unsigned j = 0; j < s.vars.size(); ++j)
+                slots[s.vars[j]] = j + 1;
+            for (unsigned u : s.incoming) {
+                auto &t = steps[u];
+                t.chunks = unsigned(s.vars.size() / 8 + 1);
+                budget.charge(256 * t.chunks);
+                t.lookup.assign(256 * t.chunks, 0);
+                for (unsigned j = 0; j < t.vars.size(); ++j) {
+                    const unsigned slot = slots[t.vars[j]];
+                    for (unsigned byte = 0; byte < 256; ++byte)
+                        t.lookup[256 * (slot / 8) + byte] |= ((byte >> (slot % 8)) & 1u) << j;
+                }
+            }
+            if (!s.vars.empty()) {
+                const auto next = *std::min_element(s.vars.begin(), s.vars.end(), [&](unsigned a, unsigned b) {
+                    return rank[a] < rank[b];
+                });
+                steps[next].incoming.push_back(v);
+            }
+        }
+        for (const auto &row : clauses) {
+            int x = *std::min_element(row.begin(), row.end(), [&](int a, int b) {
+                return rank[var_of(a)] < rank[var_of(b)];
+            });
+            const unsigned v = var_of(x);
+            slots[v] = 0;
+            for (unsigned j = 0; j < steps[v].vars.size(); ++j)
+                slots[steps[v].vars[j]] = j + 1;
+            auto &e = steps[v].exclusions.emplace_back();
+            for (int y : row) {
+                const unsigned bit = 1u << slots[var_of(y)];
+                e.mask |= bit;
+                if (y < 0)
+                    e.forbidden |= bit;
+            }
+        }
+        return steps;
+    }
+
+    // Live table bytes at the worst moment, for a number of primes at once.
+    uint64_t peak(const std::vector<Step> &steps, unsigned batch) const {
+        uint64_t live = 0, most = 0;
+        for (unsigned v : order) {
+            live += table_bytes(steps[v], v, batch);
+            most = std::max(most, live);
+            for (unsigned u : steps[v].incoming)
+                live -= table_bytes(steps[u], u, batch);
+            if (steps[v].vars.empty())
+                live -= table_bytes(steps[v], v, batch);
+        }
+        return most;
+    }
+
+    Answer evaluate_modular() {
+        const auto steps = schedule();
+        mpz_class bound = 2;
+        uint64_t unit_cost = 0, lookups = 0;
+        for (unsigned v : order) {
+            const auto &s = steps[v];
+            unit_cost += (2 + s.exclusions.size() + (s.vars.size() / 4 + 1) * s.incoming.size()) << s.vars.size();
+            lookups += 4ull * s.lookup.size();
+            if (!visible[v])
+                continue;
+            unsigned factors = !(s.unit[0] && s.unit[1]);
+            for (unsigned u : s.incoming)
+                factors += visible[u];
+            unit_cost += (2 * (s.complex ? 4 : 1) * uint64_t(factors)) << s.vars.size();
+            if (v >= weights.pairs.size()) {
+                bound *= 2;
+                continue;
+            }
+            mpz_class sum = 0;
+            for (const auto &w : weights.pairs[v])
+                sum += abs(w.real) + abs(w.imag);
+            budget.charge(1 + words(bits(bound)));
+            bound *= sum;
+        }
+        // Every prime exceeds 2^61. The product must exceed twice the bound.
+        const uint64_t count = bits(bound) / 61 + 1;
+        require(count <= 1u << 20);
+        unsigned batch = unsigned(std::min<uint64_t>(max_batch, count));
+        while (batch > 1 && lookups + peak(steps, batch) > limits.bytes)
+            batch /= 2;
+        require(lookups + peak(steps, batch) <= limits.bytes);
+        estimate = unit_cost <= UINT64_MAX / count ? unit_cost * count : UINT64_MAX;
+        require(unit_cost <= budget.remaining() / count);
+        budget.charge(unit_cost * count + 4096 * count + count * count / 8);
+        moduli = count;
+
+        std::vector<Modulus> primes;
+        for (mpz_class c = (mpz_class(1) << 62) - 1; primes.size() < count; c -= 2)
+            if (mpz_probab_prime_p(c.get_mpz_t(), 30))
+                primes.emplace_back(small(c));
+
+        const unsigned end = unsigned(visible.size());
+        std::vector<Residues> tables(end);
+        std::vector<std::array<uint64_t, 2>> totals;
+        totals.reserve(count);
+        // Residues of the weights of one variable: polarity, coordinate, prime.
+        std::vector<uint64_t> prices;
+        std::array<uint64_t, max_batch> re, im, one;
+        for (size_t first = 0; first < count; first += batch) {
+            const unsigned lanes = unsigned(std::min<uint64_t>(batch, count - first));
+            const Modulus *mod = primes.data() + first;
+            std::array<uint64_t, max_batch> total_re, total_im{};
+            for (unsigned k = 0; k < lanes; ++k)
+                total_re[k] = one[k] = mod[k].enter(1);
+            for (unsigned v : order) {
+                const auto &s = steps[v];
+                auto &out = tables[v];
+                const unsigned stride = (s.complex ? 2 : 1) * lanes;
+                const size_t cells = size_t(1) << s.vars.size();
+                out.support.assign(cells, 0);
+                if (visible[v])
+                    out.mass.assign(cells * stride, 0);
+                if (visible[v] && v < weights.pairs.size()) {
+                    prices.resize(4 * lanes);
+                    mpz_class r;
+                    for (unsigned j = 0; j < 4; ++j) {
+                        const auto &w = weights.pairs[v][j / 2];
+                        for (unsigned k = 0; k < lanes; ++k) {
+                            mpz_mod(r.get_mpz_t(), (j % 2 ? w.imag : w.real).get_mpz_t(), big(mod[k].p).get_mpz_t());
+                            prices[j * lanes + k] = mod[k].enter(small(r));
+                        }
+                    }
+                }
+                std::array<size_t, 64> at;
+                const size_t fan = s.incoming.size();
+                std::vector<size_t> spill;
+                size_t *index = at.data();
+                if (fan > at.size()) {
+                    spill.resize(fan);
+                    index = spill.data();
+                }
+                for (size_t m = 0; m < cells; ++m) {
+                    for (unsigned b = 0; b < 2; ++b) {
+                        const unsigned row = unsigned(2 * m + b);
+                        if (std::any_of(s.exclusions.begin(), s.exclusions.end(), [&](Exclusion e) {
+                                return (row & e.mask) == e.forbidden;
+                            }))
+                            continue;
+                        bool supported = true;
+                        for (size_t i = 0; i < fan && supported; ++i) {
+                            const auto &t = steps[s.incoming[i]];
+                            uint32_t x = 0;
+                            for (unsigned c = 0; c < t.chunks; ++c)
+                                x |= t.lookup[256 * c + ((row >> (8 * c)) & 255u)];
+                            index[i] = x;
+                            supported = tables[s.incoming[i]].support[x];
+                        }
+                        if (!supported)
+                            continue;
+                        out.support[m] = 1;
+                        if (!visible[v])
+                            break;
+                        // Start from the weight or, for a unit weight, from
+                        // the first table. Track whether the imaginary part
+                        // can be nonzero to skip products with zero.
+                        bool started = !s.unit[b], imaginary = !s.real[b];
+                        if (started)
+                            for (unsigned k = 0; k < lanes; ++k) {
+                                re[k] = prices[(2 * b) * lanes + k];
+                                im[k] = prices[(2 * b + 1) * lanes + k];
+                            }
+                        for (size_t i = 0; i < fan; ++i) {
+                            const unsigned u = s.incoming[i];
+                            if (!visible[u])
+                                continue;
+                            const bool pair = steps[u].complex;
+                            const uint64_t *f = tables[u].mass.data() + index[i] * (pair ? 2 : 1) * lanes;
+                            const uint64_t *g = f + lanes;
+                            if (!started) {
+                                for (unsigned k = 0; k < lanes; ++k) {
+                                    re[k] = f[k];
+                                    im[k] = pair ? g[k] : 0;
+                                }
+                                started = true;
+                                imaginary = pair;
+                            } else if (!pair) {
+                                for (unsigned k = 0; k < lanes; ++k) {
+                                    re[k] = mod[k].multiply(re[k], f[k]);
+                                    if (imaginary)
+                                        im[k] = mod[k].multiply(im[k], f[k]);
+                                }
+                            } else if (!imaginary) {
+                                for (unsigned k = 0; k < lanes; ++k) {
+                                    im[k] = mod[k].multiply(re[k], g[k]);
+                                    re[k] = mod[k].multiply(re[k], f[k]);
+                                }
+                                imaginary = true;
+                            } else {
+                                for (unsigned k = 0; k < lanes; ++k) {
+                                    const auto &q = mod[k];
+                                    const uint64_t x = q.sub(q.multiply(re[k], f[k]), q.multiply(im[k], g[k]));
+                                    im[k] = q.add(q.multiply(re[k], g[k]), q.multiply(im[k], f[k]));
+                                    re[k] = x;
+                                }
+                            }
+                        }
+                        if (!started) {
+                            re = one;
+                            imaginary = false;
+                        }
+                        uint64_t *sum = out.mass.data() + m * stride;
+                        for (unsigned k = 0; k < lanes; ++k)
+                            sum[k] = mod[k].add(sum[k], re[k]);
+                        if (imaginary)
+                            for (unsigned k = 0; k < lanes; ++k)
+                                sum[lanes + k] = mod[k].add(sum[lanes + k], im[k]);
+                    }
+                }
+                for (unsigned u : s.incoming)
+                    tables[u] = {};
+                if (!s.vars.empty())
+                    continue;
+                if (!out.support.front())
+                    return {};
+                if (visible[v])
+                    for (unsigned k = 0; k < lanes; ++k) {
+                        const auto &q = mod[k];
+                        const uint64_t f = out.mass[k], g = s.complex ? out.mass[lanes + k] : 0;
+                        const uint64_t x = q.sub(q.multiply(total_re[k], f), q.multiply(total_im[k], g));
+                        total_im[k] = q.add(q.multiply(total_re[k], g), q.multiply(total_im[k], f));
+                        total_re[k] = x;
+                    }
+                out = {};
+            }
+            for (unsigned k = 0; k < lanes; ++k)
+                totals.push_back({mod[k].leave(total_re[k]), mod[k].leave(total_im[k])});
+        }
+
+        // Garner: extend the residue system by one prime at a time.
+        Gaussian z;
+        mpz_class product = 1, t, inverse;
+        for (size_t i = 0; i < count; ++i) {
+            const mpz_class p = big(primes[i].p);
+            mpz_invert(inverse.get_mpz_t(), product.get_mpz_t(), p.get_mpz_t());
+            for (unsigned j = 0; j < 2; ++j) {
+                auto &x = j ? z.imag : z.real;
+                t = (big(totals[i][j]) - x) * inverse;
+                mpz_mod(t.get_mpz_t(), t.get_mpz_t(), p.get_mpz_t());
+                x += product * t;
+            }
+            product *= p;
+        }
+        for (auto *x : {&z.real, &z.imag})
+            if (2 * *x > product)
+                *x -= product;
+        return weights.finish(z, true);
+    }
+
+public:
+    Elimination(Budget &work, const Scaled &weights_, const Projection &mask, const Limits &limits_,
+                const Scope *hint_ = nullptr)
+        : budget(work), weights(weights_), limits(limits_), hint(hint_), visible(mask), neighbors(mask.size()) {
+        if (hint) {
+            keys.assign(mask.size(), 0);
+            for (size_t v = 1; v < mask.size(); ++v)
+                keys[v] = 2 * size_t((*hint)[v]) + 1;
+        }
+    }
+
+    // What a declined plan would have needed, for the log.
+    std::string summary() const {
+        if (!limits.modular || order.empty())
+            return {};
+        return " (width " + std::to_string(width) + ", " + std::to_string(plan_cells) + " cells" +
+               (estimate ? ", work " + std::to_string(estimate) : "") + (hint ? ", given order)" : ")");
+    }
+
+    // Table cells of the plan, or nothing if it exceeds a cap.
+    std::optional<uint64_t> prepare(const Clauses &rows) try {
+        prepared = true;
         encode(rows);
         plan();
-        auto result = evaluate();
+        return plan_cells;
+    } catch (const Unsupported &) {
+        return {};
+    }
+
+    std::optional<Answer> run(const Clauses &rows, std::string &detail) try {
+        if (!prepared && !prepare(rows))
+            return {};
+        auto result = limits.modular ? evaluate_modular() : evaluate();
         detail = "priced width=" + std::to_string(width) + " auxiliaries=" +
                  std::to_string(visible.size() - weights.pairs.size());
+        if (limits.modular)
+            detail += " cells=" + std::to_string(plan_cells) + " primes=" + std::to_string(moduli);
         return result;
     } catch (const Unsupported &) {
         return {};
@@ -515,8 +886,10 @@ Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights
 } // namespace
 
 std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &visible, const Prices &prices,
-                            Budget &budget, std::string &detail) {
+                            Budget &budget, std::string &detail, const Limits &limits,
+                            const std::vector<unsigned> *hint) {
     detail.clear();
+    std::string note;
     if (n > max_variables || input.size() > max_clauses || visible.size() != n + 1 || visible[0] ||
         prices.size() != n + 1)
         return {};
@@ -529,8 +902,25 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
             detail = "priced contradiction";
             return Answer{{0, 0}, false};
         }
-        auto eliminate = [&](const Projection &mask) {
-            return Elimination(budget, weights, mask).run(f.clauses, detail);
+        auto eliminate = [&](const Projection &mask) -> std::optional<Answer> {
+            Elimination greedy(budget, weights, mask, limits);
+            if (!hint || hint->size() != n + 1) {
+                auto answer = greedy.run(f.clauses, detail);
+                note = greedy.summary();
+                return answer;
+            }
+            // Plan both orders and evaluate the one with fewer cells, on a
+            // tie the given one.
+            Elimination given(budget, weights, mask, limits, hint);
+            const auto a = greedy.prepare(f.clauses), b = given.prepare(f.clauses);
+            if (!a && !b)
+                return {};
+            const bool second = b && (!a || *b <= *a);
+            auto answer = (second ? given : greedy).run(f.clauses, detail);
+            note = (second ? given : greedy).summary();
+            if (answer && second)
+                detail += " given order";
+            return answer;
         };
         if (auto answer = eliminate(visible))
             return answer;
@@ -543,9 +933,9 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         }
         return condition(f.clauses, visible, weights, budget, detail);
     } catch (const Unsupported &) {
-        detail = "priced unsupported";
+        detail = "priced unsupported" + note;
     } catch (const circuit::OutOfBudget &) {
-        detail = "priced work limit";
+        detail = "priced work limit" + note;
     } catch (const std::bad_alloc &) {
         return {};
     }

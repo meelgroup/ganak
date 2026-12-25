@@ -23,6 +23,8 @@ struct Options {
     uint64_t condition_work = 180'000'000'000;
     uint64_t compose_work = composition::default_work;
     uint64_t priced_work = priced::default_work;
+    uint64_t simplified_work = priced::simplified_work;
+    uint64_t simplified_quick = priced::simplified_quick;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;
     uint64_t placement_max_domain = 200'000;
@@ -38,5 +40,10 @@ struct Answer {
 // sampling set. A decline leaves an equivalent CNF and multiplier.
 std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
                             const CounterConfiguration &conf);
+
+// After preprocessing: exact elimination on the simplified formula if its
+// width is small. The total includes the multiplier of the formula.
+std::optional<Answer> count_simplified(const ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
+                                       const CounterConfiguration &conf);
 
 } // namespace GanakInt::root

@@ -415,6 +415,8 @@ void add_ganak_options()
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
+    add_arg("--simpelimquick", direct.simplified_quick, "Part of --simpelimwork for the greedy elimination order alone; over it, the order of a tree decomposition is tried as well");
+    add_arg("--simpelimwork", direct.simplified_work, "Work limit for exact elimination on the formula after Arjun (modes 0, 1, 2), about 1 ns per unit, 0 = off; also off with --pricedwork 0 (--circuitwork 0 in mode 0)");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
@@ -1327,6 +1329,16 @@ int main(int argc, char *argv[]) try {
     && conf.compile_fname.empty() && debug_arjun_cnf.empty();
   if (scale) unscale = scale_weights_to_integers(cnf);
   if (unscale) verb_print(1, "[weight-scale] weights scaled to coprime integers");
+  // Short integer weights also keep the tables of the elimination small
+  if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+    if (auto result = root::count_simplified(cnf, mode, direct, conf)) {
+      if (unscale) *result->total *= *unscale;
+      print_count(result->total, result->total->is_zero() ? zero_status.decide() : "SATISFIABLE",
+                  cnf.get_projected(), start_time);
+      mpfr_free_cache();
+      return 0;
+    }
+  }
   // Integer complex weights are counted over FGauss, the CNF stays over FComplex
   const bool gauss = mode == 2 && scale && complex_weights_are_integers(cnf);
   std::unique_ptr<CMSat::FieldGen> count_fg = gauss ? std::make_unique<FGenGauss>() : fg->dup();

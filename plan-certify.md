@@ -208,6 +208,9 @@ generated from a fixed seed, no large CNFs in the repository.
   checker on the circuit; skipped where it is not built)
 - `[done]` the Lean checker reads the circuit file itself, if written with `--uncompressed`
   (core Lean has no zstd), and `.gz` CNFs through `gzip`
+- `[done]` the arithmetic of the weights of every `--mode`, `tests/fields.cpp`: the laws, and the same results as GMP
+- `[done]` with `SLOW_DEBUG`, `StepCheck` follows each step of a circuit's proof as it is logged and aborts at the first
+  wrong one, and all direct counters that can count a CNF have to agree
 - `[wip]` CI builds the Lean checker on Linux (`build.yml`), so that `certify_lean` runs there;
   not run yet: the pull request of `develop-certified` is exempt from CI for now, drop the
   `if: github.head_ref != ...` lines in `.github/workflows/` before merging
@@ -224,7 +227,8 @@ full set was not run again at the end). Next, easiest first:
 3. `[done]` The rule that joins two sweeps at a cut, for circuit files (9d).
 4. `[todo]` Hardest, maybe skip: `--coveragework` (`2024_102`, `106`, `111`), quadratic parity systems.
 5. `[todo]` The simplifications below, those that are wanted.
-6. `[todo]` Before merging PR 173: CI on again, see the end of "Unit tests".
+6. `[todo]` Before merging PR 173: CI on again, see the end of "Unit tests". `ctest -R fields` needs an Arjun release with the
+   fix of `FComplex` (2026-12-25).
 
 ## Possible simplifications
 

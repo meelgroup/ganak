@@ -353,8 +353,11 @@ public:
   bool is_zero() const final { return fmpq_mpoly_is_zero(poly, ctx->ctx); }
 
   bool is_one() const final {
-    for (auto s : shift) if (s != 0) return false;
-    return fmpq_mpoly_is_one(poly, ctx->ctx);
+    if (all_zero(shift)) return fmpq_mpoly_is_one(poly, ctx->ctx);
+    if (fmpq_mpoly_length(poly, ctx->ctx) != 1) return false;
+    LaurentPoly one(ctx);
+    one.set_one();
+    return operator==(one);
   }
 
   void set_zero() final {

@@ -23,7 +23,7 @@ namespace {
 }
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
-    : conf(_conf), written(_conf.verb ? _conf.certify_fname : ""), alloc(_alloc), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
+    : conf(_conf), written(_conf.verb ? _conf.certify_fname : ""), alloc(_alloc), check(_conf.lrat_inputs), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
   if (!out.open(conf.certify_fname, conf.compile_nvars, conf.lrat_num_input)) {
     std::cerr << "ERROR: cannot write the proof to " << conf.certify_fname << std::endl;
     std::exit(EXIT_FAILURE);
@@ -50,7 +50,22 @@ int64_t LratLog::step(const std::vector<Lit>& cl, const int node) {
     const int v = m.empty() ? (int)l.var() : m[0];
     ext.push_back(l.sign() ? v : -v);
   }
-  return out.add(ext, hints);
+  return add(ext, hints);
+}
+
+int64_t LratLog::add(const std::vector<int>& cl, const std::vector<int64_t>& why) {
+  const int64_t id = out.add(cl, why);
+  SLOW_DEBUG_DO(check.add(id, cl, why));
+  return id;
+}
+
+void LratLog::has_arc(const int node, const size_t arc, const std::vector<int>& lits, const std::vector<int>& kids) {
+  std::vector<int> cl{node_var(node)};
+  for (const int l : lits)
+    if (!conf.compile_projected || std::find(conf.compile_proj.begin(), conf.compile_proj.end(), (uint32_t)std::abs(l)) != conf.compile_proj.end())
+      cl.push_back(-l);
+  for (const int k : kids) if (k >= 2) cl.push_back(-node_var(k));
+  check.arc(node, arc, std::move(cl));
 }
 
 int64_t LratLog::input(const std::vector<Lit>& orig, const std::vector<Lit>& cl) {
@@ -183,7 +198,9 @@ LratLog::Branch LratLog::close_branch(const int lev, const Lit dec, const std::v
 }
 
 int64_t LratLog::define(const int node, const size_t arc) {
-  return out.define(node, arc);
+  const int64_t id = out.define(node, arc);
+  SLOW_DEBUG_DO(check.define(id, node, arc));
+  return id;
 }
 
 // The clause that gives it from the first literal of its class
@@ -200,18 +217,18 @@ int64_t LratLog::define(const int node, const size_t arc, const MergedArc& m) {
     const std::vector<int> neg{node_var(n), -lits.at(0)};
     std::vector<int64_t> hs;
     for (size_t i = 1; i < lits.size(); i++) hs.push_back(equiv_id(lits[i]));
-    hs.push_back(out.define(n, 0));
-    hs = {out.add(neg, hs)};
+    hs.push_back(define(n, 0));
+    hs = {add(neg, hs)};
     for (size_t i = 1; i < lits.size(); i++) hs.push_back(equiv_id(-lits[i]));
-    hs.push_back(out.define(n, 1));
-    why.push_back(out.add({node_var(n)}, hs));
+    hs.push_back(define(n, 1));
+    why.push_back(add({node_var(n)}, hs));
   }
   for (const auto& [first, other] : m.equiv) why.push_back(equiv_id(other));
-  why.push_back(out.define(node, arc));
+  why.push_back(define(node, arc));
   std::vector<int> cl{node_var(node)};
   for (const int l : m.firsts) cl.push_back(-l);
   for (const int k : m.kids) cl.push_back(-node_var(k));
-  return out.add(cl, why);
+  return add(cl, why);
 }
 
 LratLog::Lemma LratLog::with_units(const int node, const Lemma& inner) {
@@ -220,7 +237,7 @@ LratLog::Lemma LratLog::with_units(const int node, const Lemma& inner) {
   if (inner.id != 0) hints.push_back(inner.id);
   for (const auto& [l, id] : conf.lrat_unit_ids) hints.push_back(id);
   std::sort(hints.begin(), hints.end());
-  hints.push_back(out.define(node, 0));
+  hints.push_back(define(node, 0));
   Lemma r{node, 0, {}};
   r.id = step({}, node);
   return r;
@@ -253,6 +270,8 @@ LratLog::Lemma LratLog::join(const Lemma& left, const Branch& b, const std::vect
 
 void LratLog::root(const Lemma& l) {
   if (!l.lits.empty()) lrat_fail("the root's lemma has a condition");
-  hints = {l.id, out.not_root()};
+  const int64_t id = out.not_root();
+  SLOW_DEBUG_DO(check.arc(0, 0, {-node_var(l.node)}); check.define(id, 0, 0));
+  hints = {l.id, id};
   step({});
 }

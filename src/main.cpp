@@ -687,6 +687,7 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
   }
   verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
   conf.lrat_num_input = (int64_t)r.cls.size();
+  SLOW_DEBUG_DO(conf.lrat_inputs = r.cls);
   conf.lrat_input_ids.clear();
   vector<vector<CMSat::Lit>> kept;
   vector<char> from_cnf(r.cls.size(), 0);
@@ -816,6 +817,7 @@ struct CertifiedCNF : ArjunNS::SimplifiedCNF {
     for (const auto& l : cl) lits.push_back(l.sign() ? -(int)l.var() - 1 : (int)l.var() + 1);
     in_file.push_back(lits);
     conf.lrat_num_input++;
+    SLOW_DEBUG_DO(conf.lrat_inputs.push_back(lits));
     const size_t before = get_clauses().size();
     SimplifiedCNF::add_clause(cl);
     if (get_clauses().size() > before) conf.lrat_input_ids.push_back(conf.lrat_num_input);

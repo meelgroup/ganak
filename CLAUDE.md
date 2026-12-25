@@ -119,7 +119,7 @@ Arithmetic is polymorphic over `CMSat::Field`/`FieldGen` (`FF`/`FG` are
 |---|---|
 | 0 | Integer (default; `--appmct` approximate fallback) |
 | 1 | Rational (GMP mpq) |
-| 2 | Complex rational (weights `a b`) |
+| 2 | Complex rational (weights `a+bi`) |
 | 3 | Polynomial over finite field (`--npolyvars N`) |
 | 4 | Parity (mod 2) |
 | 5 | Integer mod prime (`--prime X`) |
@@ -132,7 +132,7 @@ one that catches the bug.
 
 | Flag | Use for |
 |---|---|
-| `SLOW_DEBUG` | Internal invariants (trail, comps, cache, d-DNNF decomposability). First thing to turn on. |
+| `SLOW_DEBUG` | Internal invariants (trail, comps, cache, d-DNNF decomposability, each step of a `--certify` proof, direct counters agree). First thing to turn on. |
 | `CHECK_PROPAGATED` | BCP / watch-list bugs |
 | `CHECK_IMPLIED` | Conflict-analysis bugs (learnt clauses implied) |
 | `CHECK_COUNT` | **Wrong counts.** Recounts every sub-count; also pass `--cache 0` |

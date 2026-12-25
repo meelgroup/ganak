@@ -54,6 +54,8 @@ public:
       circuit->counted.assign(c.compile_nvars + 1, !c.compile_projected);
       for (const uint32_t v : c.compile_proj) circuit->counted[v] = 1;
     }
+    SLOW_DEBUG_DO(if (!c.certify_fname.empty())
+      circuit->on_arc = [this](int node, size_t arc, const auto& lits, const auto& kids) { counter.lrat->has_arc(node, arc, lits, kids); });
     bool check = counter.get_conf().compile_check;
     SLOW_DEBUG_DO(check = true);
     // Unprojected, ganak's ORs are smooth: both arcs cover the comp's vars.

@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <iostream>
 #include <unordered_map>
@@ -90,6 +91,8 @@ public:
 
   std::unordered_map<uint64_t, MergedArc> merged;  // --certify: by node and arc
   std::vector<char> counted;  // --certify with Arjun: by input var, is it on the projection? Else empty
+  // For SLOW_DEBUG: the literals and children of each arc written
+  std::function<void(int node, size_t arc, const std::vector<int>& lits, const std::vector<int>& kids)> on_arc;
   static uint64_t arc_key(int node, size_t arc) { return ((uint64_t)node << 1) | arc; }
 
   // AND of children: drop TRUE; any FALSE -> FALSE; empty -> TRUE;
@@ -123,7 +126,7 @@ public:
       w.begin_or();
       for (const auto& a : arcs) if (a.child != false_node) {
         w.or_arc(mapped(a.lits), (uint64_t)a.child);
-        if (chk) written.push_back(Arc{a.child, mapped(a.lits)});
+        if (chk || on_arc) written.push_back(Arc{a.child, mapped(a.lits)});
       }
       id = check_id(w.end_or());
     });
@@ -134,6 +137,7 @@ public:
       }
     }
     if (chk) chk->on_or((uint64_t)id, written);
+    tell_arcs(id, written);
     return id;
   }
 
@@ -236,6 +240,7 @@ public:
     if (root != true_node) root_children.push_back(root);
     guard([&] { root = check_id(w.add_and(root_children, root_units, root_free)); });
     if (chk) chk->on_and((uint64_t)root, root_children, root_units, root_free);
+    if (on_arc) on_arc(root, 0, root_units, root_children);
     root_units.clear();
     root_free.clear();
     return true;
@@ -271,6 +276,10 @@ private:
       std::cerr << "ERROR: writing d-DNNF: " << e.what() << std::endl;
       exit(EXIT_FAILURE);
     }
+  }
+
+  void tell_arcs(const int id, const std::vector<Arc>& arcs) const {
+    if (on_arc) for (size_t i = 0; i < arcs.size(); i++) on_arc(id, i, arcs[i].lits, {arcs[i].child});
   }
 
   static int check_id(uint64_t id) {
@@ -342,6 +351,7 @@ private:
         oid = check_id(w.end_or());
       });
       if (chk) chk->on_or((uint64_t)oid, arcs);
+      tell_arcs(oid, arcs);
       k.push_back(oid);
       if (!counted.empty()) {
         std::erase_if(arcs[0].lits, [&](int l) { return !counted[std::abs(l)]; });
@@ -351,6 +361,7 @@ private:
     guard([&] { id = check_id(w.add_and(k, mu, mf)); });
     note_merged(id, 0, units, k0, std::move(free_ors));
     if (chk) chk->on_and((uint64_t)id, k, mu, mf);
+    if (on_arc) on_arc(id, 0, mu, k);
     return id;
   }
 

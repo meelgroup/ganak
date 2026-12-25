@@ -195,6 +195,35 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
 }
 } // namespace
 
+// For SLOW_DEBUG: every method that can count it on its own, with little work, has to agree. `visible`: as in prove().
+[[maybe_unused]] static void check_all(const unsigned n, const circuit::Clauses &rows, const circuit::Projection *visible,
+                                       const Options &options, const mpz_class &count) {
+    if (!circuit::within_limits(n, rows)) return;
+    auto compare = [&](const Result &other, const std::string &name) {
+        if (!other || *other == count) return;
+        std::cerr << "ERROR: counted " << count << " models, but " << name << " counts " << *other << std::endl;
+        std::abort();
+    };
+    constexpr uint64_t work = 10'000'000;
+    std::string detail;
+    if (visible) {
+        compare(circuit::count_cnf(n, rows, std::min(options.limits.circuit, work), detail, visible), "circuit");
+        return;
+    }
+    using composition::Limits;
+    for (const auto method : {&Limits::finite, &Limits::circuit, &Limits::coverage, &Limits::relations, &Limits::labels,
+                              &Limits::control, &Limits::elimination}) {
+        Limits only{0, 0, 0, 0};
+        only.*method = std::min(options.limits.*method, work);
+        circuit::Budget budget(work);
+        composition::Remainder partial;
+        std::string name;
+        const auto other = composition::count_whole(n, rows, only, budget, partial,
+            [&](const char *method_name, bool, const std::string &, uint64_t) { name = method_name; });
+        compare(other, name);
+    }
+}
+
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                             const CounterConfiguration &conf) {
     if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
@@ -211,6 +240,16 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         verb_print(1, "[compact] removed " << original - n << " unused variables, active " << n);
 
     auto integer_answer = [&](const mpz_class &z) {
+        SLOW_DEBUG_DO({
+            circuit::Clauses rows;
+            for (const auto &clause : f.get_clauses()) {
+                rows.emplace_back();
+                for (auto l : clause) rows.back().push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+            }
+            circuit::Projection visible(n + 1);
+            for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
+            check_all(n, rows, projected ? &visible : nullptr, options, z);
+        });
         auto total = f.get_multiplier_weight()->dup();
         *total *= ArjunNS::FMpz(z);
         bool feasible = !total->is_zero();
@@ -508,6 +547,7 @@ std::optional<circuit::CountProof> prove(const circuit::Formula &formula, const 
                 verb_print(1, "[certify] " << p.name << (proof ? ": counted, " : ": declined, ") << detail << " | work " << budget.used());
                 if (proof) {
                     if (!visible || !p.projected) check_count(*proof, forms[i].formula, options);
+                    SLOW_DEBUG_DO(check_all(formula.n, formula.clauses, visible, options, proof->count));
                     proof->text.insert(proof->text.find('\n') + 1, forms[i].steps);
                     return proof;
                 }

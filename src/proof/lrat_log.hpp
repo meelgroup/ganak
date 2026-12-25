@@ -12,6 +12,7 @@
 
 #include "proof/merged_arc.hpp"
 #include "proof/proof_write.hpp"
+#include "proof/step_check.hpp"
 #include "sat_proof.hpp"
 #include "structures.hpp"
 
@@ -62,6 +63,8 @@ public:
   // arc: the branch's literals; must be called while they are on the trail
   Branch close_branch(int lev, Lit dec, const std::vector<Lit>& arc, const std::vector<Lemma>& kids,
                       const std::vector<VarData>& var_data);
+  // For SLOW_DEBUG: an arc that define() can use, with its literals and children in the input's numbering
+  void has_arc(int node, size_t arc, const std::vector<int>& lits, const std::vector<int>& kids);
   // The clause "node, or not its arc"
   int64_t define(int node, size_t arc);
   // The same over the first of equivalent literals, and without the nodes of free vars
@@ -87,6 +90,7 @@ private:
   const std::string written;  // for the destructor, conf is gone by then. Empty: say nothing
   const ClauseAllocator& alloc;
   ProofWriter out;
+  StepCheck check;  // for SLOW_DEBUG
   bool reading = true;
   size_t next_input = 0;
   bool refuted = false;  // the inputs alone gave the empty clause
@@ -111,6 +115,7 @@ private:
   [[nodiscard]] int64_t id_of(const Antecedent& ante, Lit other) const;
   template <class Fn> void for_each_lit(const Antecedent& ante, Fn&& fn) const;
   int64_t step(const std::vector<Lit>& cl, int node = 0);
+  int64_t add(const std::vector<int>& cl, const std::vector<int64_t>& why);
   [[nodiscard]] int node_var(int node) const;
   [[nodiscard]] int64_t equiv_id(int other) const;
 };

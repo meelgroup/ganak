@@ -22,11 +22,11 @@ THE SOFTWARE.
 
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <iomanip>
 #include <sstream>
 #include <cstdint>
-#include <random>
 #include <iostream>
 #include <gmpxx.h>
 #include <cryptominisat5/solvertypesmini.h>
@@ -127,6 +127,12 @@ constexpr bool must_check_count = false;
 #endif
 
 #define verb_print(a, b) do { if (conf.verb >= a) cout << "c o " << b << endl; } while (0)
+// ", 123 bytes", nothing for a device
+inline std::string size_of_file(const std::string& path) {
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(path, ec);
+  return ec ? "" : ", " + std::to_string(size) + " bytes";
+}
 #define clear_toclear_seen() \
     do {\
       for(const auto& x: to_clear) seen[x] = 0;\
@@ -193,10 +199,6 @@ inline std::string print_value_kilo_mega(const int64_t value, bool use_setw = tr
     ss << value;
   }
   return ss.str();
-}
-inline uint32_t rnd_uint(std::mt19937_64& mtrand, const uint32_t maximum) {
-    std::uniform_int_distribution<uint32_t> dist(0, maximum);
-    return dist(mtrand);
 }
 
 inline uint32_t mlog2(uint32_t v) {

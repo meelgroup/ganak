@@ -38,7 +38,6 @@ struct CDat {
   map<GanakInt::Lit, FF> lit_weights;
   uint32_t nvars = 0;
   vector<vector<GanakInt::Lit>> irred_cls;
-  vector<uint8_t> irred_cls_used;
   vector<std::pair<vector<GanakInt::Lit>, uint32_t>> red_cls;
   bool print_indep_distrib = false;
   bool is_approximate = false;

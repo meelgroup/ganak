@@ -1,0 +1,187 @@
+-- SPDX-License-Identifier: MIT
+
+/-
+Parity forms: the xor of two, elimination of a variable from constraints,
+and what that does to the count.
+-/
+import Certify.Constraint
+
+namespace Certify
+
+/-- Symmetric difference of ascending lists. -/
+def symDiff (acc : List Nat) : List Nat → List Nat → List Nat
+  | [], w => acc.reverse ++ w
+  | v, [] => acc.reverse ++ v
+  | x :: v, y :: w =>
+    if x < y then symDiff (x :: acc) v (y :: w)
+    else if x = y then symDiff acc v w
+    else symDiff (y :: acc) (x :: v) w
+termination_by v w => v.length + w.length
+
+/-- `f`, given that `g` is true: without `x` if both have it. -/
+def Form.subst (g : Form) (x : Nat) (f : Form) : Form :=
+  if f.vars.contains x then ⟨symDiff [] f.vars g.vars, !(xor f.flip g.flip)⟩ else f
+
+/-- Without its constant forms and repetitions; none if it is always true. -/
+def norm : Con → Con → Option Con
+  | acc, [] => some acc.reverse
+  | acc, f :: c =>
+    if f.vars = [] then if f.flip then none else norm acc c
+    else if acc.contains f then norm acc c
+    else if acc.contains f.not then none
+    else norm (f :: acc) c
+
+def member (a : Array Bool) (v : Nat) : Bool := a.getD v false
+def table (V vs : List Nat) : Array Bool :=
+  vs.foldl (fun a v => a.setD v true) (mkArray (V.foldl max 0 + 1) false)
+
+/-! ### Forms -/
+
+theorem symDiff_parity (σ : Assign) (acc v w : List Nat) :
+    parity σ (symDiff acc v w) = xor (parity σ acc) (xor (parity σ v) (parity σ w)) := by
+  induction acc, v, w using symDiff.induct with
+  | case1 acc w => unfold symDiff; simp [parity_append, parity_reverse, parity]
+  | case2 acc v h => 
+    cases v with
+    | nil => exact absurd rfl h
+    | cons x v => unfold symDiff; simp [parity_append, parity_reverse, parity]
+  | case3 acc x v y w hlt ih =>
+    unfold symDiff; rw [if_pos hlt, ih]; simp only [parity]
+    cases σ x <;> cases σ y <;> cases parity σ acc <;> cases parity σ v <;> cases parity σ w <;> rfl
+  | case4 acc v y w hlt ih =>
+    unfold symDiff; rw [if_neg hlt, if_pos rfl, ih]; simp only [parity]
+    cases σ y <;> cases parity σ acc <;> cases parity σ v <;> cases parity σ w <;> rfl
+  | case5 acc x v y w hlt hne ih =>
+    unfold symDiff; rw [if_neg hlt, if_neg hne, ih]; simp only [parity]
+    cases σ x <;> cases σ y <;> cases parity σ acc <;> cases parity σ v <;> cases parity σ w <;> rfl
+
+theorem symDiff_mem {z : Nat} (acc v w : List Nat) (h : z ∈ symDiff acc v w) : z ∈ acc ∨ z ∈ v ∨ z ∈ w := by
+  induction acc, v, w using symDiff.induct with
+  | case1 acc w => unfold symDiff at h; simp at h; exact h.imp_right .inr
+  | case2 acc v hv =>
+    cases v with
+    | nil => exact absurd rfl hv
+    | cons x v => unfold symDiff at h; simp at h; simp; exact h
+  | case3 acc x v y w hlt ih =>
+    unfold symDiff at h; rw [if_pos hlt] at h
+    have := ih h
+    simp only [List.mem_cons] at *
+    rcases this with (h | h) | h | h | h <;> simp [h]
+  | case4 acc v y w hlt ih =>
+    unfold symDiff at h; rw [if_neg hlt, if_pos rfl] at h
+    have := ih h
+    simp only [List.mem_cons] at *
+    rcases this with h | h | h <;> simp [h]
+  | case5 acc x v y w hlt hne ih =>
+    unfold symDiff at h; rw [if_neg hlt, if_neg hne] at h
+    have := ih h
+    simp only [List.mem_cons] at *
+    rcases this with (h | h) | (h | h) | h <;> simp [h]
+
+theorem Form.eval_subst {g : Form} {σ : Assign} (hg : g.eval σ = true) (x : Nat) (f : Form) :
+    (g.subst x f).eval σ = f.eval σ := by
+  unfold Form.subst
+  split
+  · unfold Form.eval at *
+    simp only [symDiff_parity, parity]
+    cases parity σ f.vars <;> cases h2 : parity σ g.vars <;> cases f.flip <;> cases h4 : g.flip <;>
+      simp_all
+  · rfl
+
+def optEval (σ : Assign) : Option Con → Bool
+  | some d => Con.eval d σ
+  | none => true
+
+theorem norm_eval (σ : Assign) : ∀ (c acc : Con), optEval σ (norm acc c) = (Con.eval acc σ || Con.eval c σ)
+  | [], acc => by
+    show Con.eval acc.reverse σ = _
+    apply Bool.eq_iff_iff.mpr; simp [Con.eval, List.any_eq_true]
+  | f :: c, acc => by
+    have hc : Con.eval (f :: c) σ = (f.eval σ || Con.eval c σ) := rfl
+    unfold norm
+    by_cases hv : f.vars = []
+    · rw [if_pos hv]
+      by_cases hf : f.flip = true
+      · rw [if_pos hf]
+        have : f.eval σ = true := by simp [Form.eval, hv, hf, parity]
+        rw [hc, this]; simp [optEval]
+      · rw [if_neg hf]
+        have : f.eval σ = false := by simp [Form.eval, hv, hf, parity]
+        rw [hc, this, norm_eval σ c acc]; simp
+    · rw [if_neg hv]
+      by_cases ha : acc.contains f = true
+      · rw [if_pos ha]
+        have hm : f ∈ acc := by simpa using ha
+        rw [hc, norm_eval σ c acc]
+        cases hf : f.eval σ
+        · simp
+        · have : Con.eval acc σ = true := List.any_eq_true.mpr ⟨f, hm, hf⟩
+          simp [this]
+      · rw [if_neg ha]
+        by_cases hn : acc.contains f.not = true
+        · rw [if_pos hn]
+          have hm : f.not ∈ acc := by simpa using hn
+          rw [hc]
+          cases hf : f.eval σ
+          · have : Con.eval acc σ = true := List.any_eq_true.mpr ⟨_, hm, by rw [Form.eval_not, hf]; rfl⟩
+            simp [this, optEval]
+          · simp [optEval]
+        · rw [if_neg hn, norm_eval σ c (f :: acc), hc]
+          show ((f.eval σ || Con.eval acc σ) || _) = _
+          cases f.eval σ <;> cases Con.eval acc σ <;> rfl
+
+theorem norm_mem {f : Form} : ∀ {c acc d : Con}, norm acc c = some d → f ∈ d → f ∈ acc ∨ f ∈ c
+  | [], acc, d, h, m => by cases h; exact .inl (List.mem_reverse.mp m)
+  | g :: c, acc, d, h, m => by
+    unfold norm at h
+    split at h
+    · split at h
+      · cases h
+      · exact (norm_mem h m).imp_right (List.mem_cons_of_mem _)
+    · split at h
+      · exact (norm_mem h m).imp_right (List.mem_cons_of_mem _)
+      · split at h
+        · cases h
+        · cases norm_mem h m with
+          | inl h =>
+            cases List.mem_cons.mp h with
+            | inl e => exact .inr (e ▸ List.mem_cons_self _ _)
+            | inr h => exact .inl h
+          | inr h => exact .inr (List.mem_cons_of_mem _ h)
+
+theorem evalAll_reverse (R : List Con) (σ : Assign) : evalAll R.reverse σ = evalAll R σ := by
+  apply Bool.eq_iff_iff.mpr; simp [evalAll_iff]
+
+/-! ### Counting -/
+
+/-- One value of `x` makes `g` true, and then `R` is `R'`, which does not have `x`. -/
+theorem count_elim {g : Form} {x : Nat} {V : List Nat} {h h' : Assign → Bool} (hx : x ∉ V)
+    (once : occurs x g.vars = 1) (same : ∀ σ, g.eval σ = true → h σ = h' σ)
+    (indep : ∀ σ b, h' (upd σ x b) = h' σ) (σ : Assign) :
+    count (x :: V) (fun σ => g.eval σ && h σ) σ = count V h' σ := by
+  have flips : ∀ τ, g.eval (upd τ x true) = !g.eval (upd τ x false) := fun τ => by
+    unfold Form.eval; rw [parity_upd_once once]
+    cases parity (upd τ x false) g.vars <;> cases g.flip <;> rfl
+  show count V _ (upd σ x true) + count V _ (upd σ x false) = _
+  rw [count_upd σ hx, count_upd σ hx, ← count_or]
+  · congr 1
+    funext τ
+    have st := same (upd τ x true)
+    have sf := same (upd τ x false)
+    rw [indep] at st sf
+    have ft := flips τ
+    cases ht : g.eval (upd τ x true) <;> cases hf : g.eval (upd τ x false) <;> simp_all
+  · intro τ
+    have ft := flips τ
+    cases ht : g.eval (upd τ x true) <;> cases hf : g.eval (upd τ x false) <;> simp_all
+
+theorem evalAll_fails (R : List Con) (σ : Assign) : ∀ c : Con,
+    evalAll (c.map (fun f => [f.not]) ++ R) σ = (!c.eval σ && evalAll R σ)
+  | [] => by simp [Con.eval]
+  | f :: c => by
+    show (Con.eval [f.not] σ && evalAll (c.map _ ++ R) σ) = (!(f.eval σ || Con.eval c σ) && evalAll R σ)
+    rw [evalAll_fails R σ c]
+    simp only [Con.eval, List.any_cons, List.any_nil, Form.eval_not]
+    cases f.eval σ <;> simp
+
+end Certify

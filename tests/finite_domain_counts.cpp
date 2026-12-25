@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "src/finite_domain/count.hpp"
-#include "src/finite_domain/subtotal.hpp"
+#include "src/direct_count/finite_domain/count.hpp"
+#include "src/direct_count/finite_domain/subtotal.hpp"
 #include <algorithm>
 #include <iostream>
 #include <numeric>

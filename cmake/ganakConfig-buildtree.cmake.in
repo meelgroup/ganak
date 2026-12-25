@@ -25,6 +25,10 @@ if(NOT "@TREEDECOMP_CMAKE_DIR_FOR_CONFIG@" STREQUAL "")
 endif()
 find_dependency(treedecomp REQUIRED CONFIG)
 
+if(@KAHYPAR_FOUND@)
+    find_dependency(kahypar REQUIRED CONFIG)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/ganakTargets.cmake")
 set(GANAK_LIBRARIES ganak)
 set(GANAK_STATIC_LIBRARIES ganak)

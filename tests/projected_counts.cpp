@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Differential checks for the projected witness and separator counter.
-#include "src/circuit/projected.hpp"
+#include "src/direct_count/circuit/projected.hpp"
 #include "projected_reference.hpp"
 
 #include <algorithm>

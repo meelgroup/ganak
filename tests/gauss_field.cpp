@@ -1,6 +1,6 @@
 // FGauss against FComplex on random elements: every operation, with and
 // without denominators, must give the same complex rational.
-#include "src/mgauss.hpp"
+#include "src/modes/mgauss.hpp"
 #include <cstdlib>
 #include <random>
 

@@ -36,6 +36,13 @@ cache misses. Measured and rejected: prefetching in `record_comp` / `propagate` 
 32-bit stamps, reusing the cache-probe object, building comps from sorted touched lists.
 On mid-range instances Arjun/CMS and FlowCutter often take 80%+ of the time.
 
+2026-12, `record_comp` on analysis-heavy instances: up to 91% of the scanned clause entries are
+clauses satisfied already (track1_177 of 2024). `CompAnalyzer::drop_dead` drops them when they are
+most of a list: cycles -17% (track1_177), -12% (track3_146 of 2023), the other three +-3% (noise);
+local single runs, not yet on the cluster. Rejected: dropping them from every list (+8% on
+track1_087 of 2023), a branch-free scan that first collects the live entries (+10%, fewer
+mispredictions but more instructions).
+
 ## Branching
 
 | idea | runs | result | decision |

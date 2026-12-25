@@ -287,7 +287,8 @@ lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof
 ```
 
 This prints `s CERTIFIED` and the count, the projected one if the CNF has a `c p show` line.
-Weights are not supported yet.
+With weights and `--mode 1` or `2`, it is the exact weighted count. The circuit and its proof do not
+depend on the weights: you can change them in the CNF and check it with the same proof.
 
 Without `--arjun 0`, Ganak also writes `circuit.proof.arjun`: that the preprocessing kept the
 projected models, and that the circuit's definitions are right. Give it to the checker as well:

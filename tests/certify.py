@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|count|scpog GANAK BDNNF LEAN_CHECKER SCPOG_CHECK"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog GANAK BDNNF LEAN_CHECKER SCPOG_CHECK"""
 
 import gzip
+import itertools
 import os
+import random
 import re
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 
 import to_binary
 
@@ -242,6 +245,107 @@ def check_arjun(name, n, cls, want, proj, in_proof):
             die(f"{name}: with clause {i + 1} negated, exit {rc}:\n{out}{err}")
 
 
+def value(out):
+    """The weighted count as (real, imaginary)."""
+    m = re.search(r"^c s exact arb (?:frac|int) (\S+)(?: \+ (\S+)i)?$", out, re.M)
+    return (Fraction(m[1]), Fraction(m[2] or 0)) if m else None
+
+
+def times(a, b):
+    return a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]
+
+
+def plus(a, b):
+    return a[0] + b[0], a[1] + b[1]
+
+
+ONE = (Fraction(1), Fraction(0))
+
+
+def brute(n, cls, proj, weights, scale):
+    """weights: literal -> weight. One weight only: that of the other literal is 1 - w."""
+    def weight(lit):
+        if lit in weights or -lit not in weights:
+            return weights.get(lit, ONE)
+        return 1 - weights[-lit][0], -weights[-lit][1]
+    shown = list(range(1, n + 1)) if proj is None else proj
+    total, seen = (Fraction(0), Fraction(0)), set()
+    for bits in itertools.product((False, True), repeat=n):
+        cube = tuple(v if bits[v - 1] else -v for v in shown)
+        if cube in seen or not all(any(bits[abs(x) - 1] == (x > 0) for x in c) for c in cls):
+            continue
+        seen.add(cube)
+        prod = scale
+        for lit in cube:
+            prod = times(prod, weight(lit))
+        total = plus(total, prod)
+    return total
+
+
+def random_weights(rng, n, cpx):
+    """The lines for the CNF, and the weights by literal."""
+    lines, weights = [], {}
+
+    def number():
+        a, b = rng.randint(-9, 9), rng.randint(1, 9)
+        return rng.choice([(f"{a}/{b}", Fraction(a, b)), (f"{a / 10}", Fraction(a, 10)), (f"{a}", Fraction(a)), (f"{a}e-2", Fraction(a, 100)),
+                           ("0", Fraction(0)), ("1", Fraction(1))])
+
+    def weight():
+        (s, x), (t, y) = number(), number()
+        if not cpx:
+            return s, (x, Fraction(0))
+        return f"{s} + {t}i", (x, y)
+    for v in range(1, n + 1):
+        for lit in rng.choice([[v], [-v], [v, -v], [-v, v], []]):
+            s, w = weight()
+            lines.append(f"c p weight {lit} {s} 0\n")
+            weights[lit] = w
+    scale = ONE
+    if rng.randrange(3) == 0:
+        s, scale = weight()
+        lines.append(f"c MUST MULTIPLY BY {s} 0\n")
+    return lines, weights, scale
+
+
+def check_weights():
+    """The circuit and its proof are for any weights: Ganak, the Lean checker and brute force agree."""
+    rng = random.Random(1)
+    cases = [(*c[:4], None) for c in CASES] + PROJECTED + [c[:5] for c in ARJUN]
+    cases = [c for c in cases if c[1] <= 12]
+    nonzero = 0
+    for (name, n, cls, _, proj), mode in itertools.product(cases, (1, 2)):
+        made = [random_weights(rng, n, mode == 2) for _ in range(3)]
+        for i, (lines, weights, scale) in enumerate(made):
+            write_cnf(f"w{i}.cnf", n, cls, proj)
+            with open(f"w{i}.cnf") as f:
+                text = f.read().replace("c t pmc", "c t wpmc")
+            write(f"w{i}.cnf", text + "".join(lines))
+        wants = [brute(n, cls, proj, w, s) for _, w, s in made]
+        nonzero += sum(w != (0, 0) for w in wants)
+        for arjun in ("0", "1"):
+            rc, out, err = run(GANAK, "--arjun", arjun, "--mode", str(mode), "--compile", "c", "--uncompressed", "--certify", "p", "w0.cnf")
+            if rc != 0 or value(out) != wants[0]:
+                die(f"{name}, --mode {mode} --arjun {arjun}: exit {rc}, expected {wants[0]}:\n{out}{err}")
+            proofs = ["p"] + (["p.arjun"] if arjun == "1" else [])
+            for i, want in enumerate(wants):
+                rc, out, err = run(LEAN, f"w{i}.cnf", "c", *proofs)
+                if rc != 0 or "s CERTIFIED\n" not in out or value(out) != want:
+                    die(f"{name}, --mode {mode} --arjun {arjun}, weights {i}: exit {rc}, expected {want}:\n{out}{err}")
+    for files in (["w0.cnf", "c"], ["--count", "w0.cnf", "p"]):
+        rc, out, err = run(LEAN, *files)
+        if rc != 2 or "weights" not in err:
+            die(f"weights without the proof of a circuit, exit {rc}:\n{out}{err}")
+    write("f.cnf", "p cnf 2 1\n1 2 0\n")
+    for mode, opts in (("1", []), ("4", ["--compile", "c", "--uncompressed"])):
+        rc, _, err = run(GANAK, "--mode", mode, *opts, "--certify", "p", "f.cnf")
+        if rc == 0 or "ERROR: --certify" not in err:
+            die(f"--mode {mode} {opts} is not refused, exit {rc}:\n{err}")
+    if nonzero < len(cases):
+        die(f"only {nonzero} counts are not 0")
+    print(f"{len(cases)} CNFs OK, {nonzero} counts not 0")
+
+
 PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "join", "relations", "solutions"]
 
 
@@ -431,7 +535,7 @@ def check_long_lists():
 
 
 def main():
-    if MODE in ("lean", "arjun", "count") and not os.path.exists(LEAN):
+    if MODE in ("lean", "arjun", "weights", "count") and not os.path.exists(LEAN):
         print("SKIPPED: no Lean checker, build it with: cd lean && lake build")
         sys.exit(SKIP)
     if MODE == "scpog" and not os.path.exists(SCPOG):
@@ -447,6 +551,12 @@ def main():
                 check_arjun(name, n, cls, want, proj, in_proof)
             os.chdir("/")
         print(f"{len(ARJUN)} CNFs OK")
+        return
+    if MODE == "weights":
+        with tempfile.TemporaryDirectory() as d:
+            os.chdir(d)
+            check_weights()
+            os.chdir("/")
         return
     check = {"tools": check_tools, "lean": check_lean, "scpog": check_scpog, "count": check_count}[MODE]
     total = {}

@@ -84,26 +84,29 @@ theorem Less.exists_iff {n P Q x} (h : Less n P Q x) (F : Cnf) (ρ : Assign) :
   · rintro (⟨τ, a, e⟩ | ⟨τ, a, e⟩) <;>
       exact ⟨τ, fun v hv => by rw [a v (up v hv).1, upd_ne _ _ (up v hv).2], e⟩
 
+theorem Less.exclusive {n P Q x} (h : Less n P Q x) {F : Cnf}
+    (d : ∀ σ τ : Assign, F.eval σ = true → F.eval τ = true → (∀ v ∈ vars n, Q v = true → σ v = τ v) → σ x = τ x) (ρ : Assign) :
+    (existsOver ((vars n).filter (!P ·)) F.eval (upd ρ x true) && existsOver ((vars n).filter (!P ·)) F.eval (upd ρ x false)) = false := by
+  cases e1 : existsOver ((vars n).filter (!P ·)) F.eval (upd ρ x true)
+  · rfl
+  cases e2 : existsOver ((vars n).filter (!P ·)) F.eval (upd ρ x false)
+  · rfl
+  obtain ⟨σ, a, f⟩ := (existsOver_iff _ _).mp e1
+  obtain ⟨τ, b, g⟩ := (existsOver_iff _ _).mp e2
+  have out : ∀ v, P v = true → v ∉ (vars n).filter (!P ·) := fun v hv m => by
+    have := (List.mem_filter.mp m).2; rw [hv] at this; exact absurd this Bool.false_ne_true
+  have := d σ τ f g fun v _ hv => by
+    have hne : v ≠ x := fun e => by rw [e, h.after] at hv; cases hv
+    have hp : P v = true := by rw [← h.same v hne]; exact hv
+    rw [a v (out v hp), b v (out v hp), upd_ne _ _ hne, upd_ne _ _ hne]
+  rw [a x (out x h.before), b x (out x h.before), upd_eq, upd_eq] at this
+  cases this
+
 theorem Less.determined {n P Q x} (h : Less n P Q x) {F : Cnf}
     (d : ∀ σ τ : Assign, F.eval σ = true → F.eval τ = true → (∀ v ∈ vars n, Q v = true → σ v = τ v) → σ x = τ x) :
     projCount n P F = projCount n Q F := by
-  rw [h.split F, ← count_or, projCount_def]
-  · congr 1; funext ρ; exact (h.exists_iff F ρ).symm
-  · intro ρ
-    cases e1 : existsOver ((vars n).filter (!P ·)) F.eval (upd ρ x true)
-    · rfl
-    cases e2 : existsOver ((vars n).filter (!P ·)) F.eval (upd ρ x false)
-    · rfl
-    obtain ⟨σ, a, f⟩ := (existsOver_iff _ _).mp e1
-    obtain ⟨τ, b, g⟩ := (existsOver_iff _ _).mp e2
-    have out : ∀ v, P v = true → v ∉ (vars n).filter (!P ·) := fun v hv m => by
-      have := (List.mem_filter.mp m).2; rw [hv] at this; exact absurd this Bool.false_ne_true
-    have := d σ τ f g fun v _ hv => by
-      have hne : v ≠ x := fun e => by rw [e, h.after] at hv; cases hv
-      have hp : P v = true := by rw [← h.same v hne]; exact hv
-      rw [a v (out v hp), b v (out v hp), upd_ne _ _ hne, upd_ne _ _ hne]
-    rw [a x (out x h.before), b x (out x h.before), upd_eq, upd_eq] at this
-    cases this
+  rw [h.split F, ← count_or (h.exclusive d), projCount_def]
+  congr 1; funext ρ; exact (h.exists_iff F ρ).symm
 
 theorem Less.free {n P Q x} (h : Less n P Q x) {F : Cnf} {fl : Assign → Assign}
     (keeps : ∀ σ, F.eval σ = true → F.eval (fl σ) = true) (flips : ∀ σ, fl σ x = !σ x)

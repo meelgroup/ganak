@@ -8,6 +8,7 @@ import Certify.Arjun
 import Certify.Extended
 import Certify.Parse
 import Certify.Progress
+import Certify.Weighted
 
 namespace Certify
 namespace Arjun
@@ -22,6 +23,15 @@ structure Compiled (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node)
   defs : ∀ σ, sem nodes.data root σ = true → ∃ τ, F.eval τ = true ∧ (∀ d ∈ ds, d.holds τ) ∧
     ∀ v, v ≤ n → (O v = true ∨ v = 0 ∨ ∀ l, Def.var v l ∉ ds) → τ v = σ v
   bwd : ∀ τ, sem nodes.data root τ = true → (∀ d ∈ ds, d.holds τ) → F.eval τ = true
+  checked : ∃ G k, checkReverse n O G nodes.data root = some k
+
+/-- One more pass over the circuit gives the weighted count, whatever the weights are. -/
+theorem Compiled.weight {n P O F nodes root ds c} (h : Compiled n P O F nodes root ds c) (w : Weights) :
+    projWeight n P w F = weigh (inside P w) O nodes.data root := by
+  obtain ⟨G, k, hc⟩ := h.checked
+  rw [← projWeight_inside, ← Det.projWeight_eq h.sub h.det fun v b p => by unfold inside; rw [p]; rfl,
+    ← checkReverse_weight hc (inside P w) fun _ => false, projWeight]
+  simp only [← funext h.equiv]
 
 /-- A larger projection, none of whose new variables is defined. -/
 theorem Preprocessed.widen {n P O F G ds} (h : Preprocessed n P F G ds) (free : ∀ v l, Def.var v l ∈ ds → O v = false) :
@@ -47,7 +57,8 @@ theorem compiled {n P O F G nodes root proof ds c} (h : Preprocessed n O F G ds)
     defs := fun σ e => by
       obtain ⟨τ, g, d, a⟩ := h.defs σ (checkReverse_implies rev σ e)
       exact ⟨τ, h.bwd τ g d, d, a⟩
-    bwd := fun τ e => h.bwd τ (checkReverse_implies rev τ e) }
+    bwd := fun τ e => h.bwd τ (checkReverse_implies rev τ e)
+    checked := ⟨G, c, rev⟩ }
 
 /-! ### The definitions of the circuit: they have to be those of the proof, with the new variables first -/
 
@@ -94,6 +105,7 @@ theorem Compiled.mono {n P O F nodes root ds ds' c} (h : Compiled n P O F nodes 
     refine ⟨τ, f, fun x m => d x ((e x).mp m), fun v hv hp => a v hv ?_⟩
     exact hp.imp id (Or.imp id fun k l m => k l ((e _).mpr m))
   bwd := fun τ s d => h.bwd τ s fun x m => d x ((e x).mpr m)
+  checked := h.checked
 
 /-- The block of definitions, `spec-bdnnf.md`, of a circuit with `n` variables. `n + 1` is true, then the AND nodes. -/
 def readCircuitDefs (b : ByteArray) (n i : Nat) : Parse (List Def) := do

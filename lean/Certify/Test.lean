@@ -142,7 +142,7 @@ def packs (l : List Nat) : Bool := (pack l).each (fun a x => x :: a) [] = l && f
 /-! ### parsers -/
 def good {α} : Parse α → Bool | .ok _ => true | .error _ => false
 def cnfIs (r : Input) : Parse Input → Bool | .ok q => q = r | .error _ => false
-#guard cnfIs ⟨2, [[p 1, n 2], [p 2]], none⟩ (parseCnf "c x\np cnf 2 2\n1 -2 0 2\n0\n")
+#guard cnfIs ⟨2, [[p 1, n 2], [p 2]], none, none⟩ (parseCnf "c x\np cnf 2 2\n1 -2 0 2\n0\n")
 #guard good (parseCnf "p cnf 1 1\n0\n") -- the empty clause
 #guard !good (parseCnf "1 0\n")
 #guard !good (parseCnf "p cnf 1 1\n2 0\n")
@@ -150,9 +150,34 @@ def cnfIs (r : Input) : Parse Input → Bool | .ok q => q = r | .error _ => fals
 #guard !good (parseCnf "p cnf 1 1\n1\n")
 #guard !good (parseCnf "p cnf 1 1\nx 0\n")
 #guard !good (parseCnf "")
-#guard cnfIs ⟨3, [[p 1]], some [3, 1]⟩ (parseCnf "c p show 3 1 0\np cnf 3 1\n1 0\n")
-#guard cnfIs ⟨3, [[p 1]], some []⟩ (parseCnf "p cnf 3 1\n1 0\nc p show 0\n")
-#guard (List.range 5).map (inProj (Input.shown ⟨3, [], some [3, 1]⟩)) = [false, true, false, true, false]
+#guard cnfIs ⟨3, [[p 1]], some [3, 1], none⟩ (parseCnf "c p show 3 1 0\np cnf 3 1\n1 0\n")
+#guard cnfIs ⟨3, [[p 1]], some [], none⟩ (parseCnf "p cnf 3 1\n1 0\nc p show 0\n")
+
+/-! ### weights -/
+def weightIs (s : String) (z : Gauss) (d : Nat) : Bool := match weight s with | .ok x => x = (z, d) | .error _ => false
+#guard weightIs "0.30 0" ⟨3, 0⟩ 10
+#guard weightIs " -2/4 0 " ⟨-1, 0⟩ 2
+#guard weightIs "+15e-1 0" ⟨3, 0⟩ 2
+#guard weightIs "1.5E+2 0" ⟨150, 0⟩ 1
+#guard weightIs "1/2 - 3i 0" ⟨1, -6⟩ 2
+#guard weightIs "0 + -1/3i 0" ⟨0, -1⟩ 3
+#guard weightIs "0 0" ⟨0, 0⟩ 1
+#guard ["0.3", "0.3 1", "1 2 0", "1/0 0", "x 0", ".5 0", "1/2e3 0", "1+2 0", "1+i 0", "1 0 0", "1 00", "1e200000 0"].all fun s => !(weight s).isOk
+
+/-- The count of the CNF with the weights in `s`: by the definition, and by the circuit. -/
+def weighed (s : String) (nodes : Array Node) (root : Nat) : Option ((Gauss × Gauss) × Nat) :=
+  match parseCnf s with
+  | .error _ => none
+  | .ok i => i.weights.map fun w =>
+    let P := inProj i.shown
+    ((projWeight i.vars P w.weights i.cnf, weigh (Arjun.inside P w.weights) P nodes.data root), w.total i.vars P)
+#guard weighed "c p weight 1 0.3 0\nc p weight 2 2 0\nc p weight -2 1/2 0\np cnf 2 1\n1 2 0\n" nodes 0 = some ((⟨43, 0⟩, ⟨43, 0⟩), 20)
+#guard weighed "c t wmc\np cnf 2 1\n1 2 0\n" nodes 0 = some ((⟨3, 0⟩, ⟨3, 0⟩), 1)
+#guard weighed "c p show 1 0\nc p weight 1 0.3 0\nc p weight 2 5 0\np cnf 2 1\n1 2 0\n" nodes 0 = some ((⟨10, 0⟩, ⟨10, 0⟩), 10)
+#guard weighed "p cnf 2 1\n1 2 0\n" nodes 0 = none
+#guard !good (parseCnf "c p weight 3 0.3 0\np cnf 2 1\n1 2 0\n")
+#guard !good (parseCnf "c p weight 1 0.3\np cnf 2 1\n1 2 0\n")
+#guard (List.range 5).map (inProj (Input.shown ⟨3, [], some [3, 1], none⟩)) = [false, true, false, true, false]
 #guard !good (parseCnf "p cnf 1 0\nc p show 1\n")
 #guard !good (parseCnf "p cnf 1 0\nc p show 2 0\n")
 #guard !good (parseCnf "p cnf 1 0\nc p show 0 1 0\n")

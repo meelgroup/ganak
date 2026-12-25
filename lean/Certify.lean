@@ -44,3 +44,4 @@ import Certify.Tables
 import Certify.Test
 import Certify.Tree
 import Certify.Weaken
+import Certify.Weighted

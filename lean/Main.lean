@@ -22,6 +22,19 @@ def accept (c : Nat) : IO UInt32 := do
   IO.println s!"s CERTIFIED\nc s exact arb int {c}"
   return 0
 
+def fractionOf (a : Int) (d : Nat) : String :=
+  let g := max 1 (a.natAbs.gcd d)
+  let a := (if a < 0 then "-" else "") ++ toString (a.natAbs / g)
+  if d / g = 1 then a else s!"{a}/{d / g}"
+
+/-- `z`: the `projWeight` of the input. -/
+def acceptWeighted (w : Weighting) (n : Nat) (P : Nat → Bool) (z : Gauss) : IO UInt32 := do
+  let z := w.scale * z
+  let d := w.total n P
+  let im := if z.im = 0 then "" else s!" + {fractionOf z.im d}i"
+  IO.println s!"s CERTIFIED\nc s exact arb frac {fractionOf z.re d}{im}"
+  return 0
+
 def lower (c : Nat) : IO UInt32 := do
   IO.println s!"s CERTIFIED LOWER BOUND\nc s lower bound {c}"
   return 0
@@ -186,7 +199,8 @@ def usage : String := "Usage: certify [--verb 0] <cnf> <circuit> <proof>    prov
 The files are from 'ganak --compile <circuit> --uncompressed --certify <proof>', which also writes
 <proof>.arjun, unless '--arjun 0' is given,
 for --count from 'ganak --certify <proof>', for --arjun from 'arjun --certify <proof>'. The CNF can be gzipped.
-With a 'c p show' line in the CNF, the count is the projected one.
+With a 'c p show' line in the CNF, the count is the projected one. With weights ('c p weight') it is the weighted one,
+which needs a circuit and its proof.
 --verb 0: print only the answer and errors.
 Exit code: 0 certified, 1 not certified, 2 a file or an argument is wrong."
 
@@ -231,6 +245,7 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
   let inp ← readCnf cnf
   let n := inp.vars
   let P := inProj inp.shown
+  if inp.weights.isSome && proof.isNone then failFile cnf "the CNF has weights: the proof of the circuit is needed too"
   state.set "reading the circuit"
   let circBytes ← readBytes circ "a circuit"
   let (nodes, root, defsAt) ← orDie circ (parseCircuit circBytes)
@@ -264,9 +279,13 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
     | none => lower 0
     | some (_, again) =>
       match ← timed (do Arjun.compiledUnsatIO pre (← again)) with
-      | (⟨none, _⟩, ms) =>
+      | (⟨none, h⟩, ms) =>
         report ms
-        accept 0
+        match inp.weights with
+        | none => accept 0
+        | some w =>
+          let z : { z // projWeight n P w.weights inp.cnf = z } := ⟨.zero, projWeight_zero (h rfl)⟩
+          acceptWeighted w n P z.val
       | (⟨some e, _⟩, _) => reject e
   else
     -- a circuit that is just "true" has no node, and its proof no steps
@@ -283,9 +302,18 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
       | (⟨none, _⟩, _) => reject (whyNotReverse n pre.proj F nodes root)
     | some (_, again) =>
       match ← timed (do Arjun.compiledIO tell pre cdefs nodes root (← again)) with
-      | (⟨.ok c, _⟩, ms) =>
+      | (⟨.ok c, h⟩, ms) =>
         report ms
-        accept c
+        match inp.weights with
+        | none => accept c
+        | some w =>
+          state.set "weighted count"
+          say s!"models: {c}"
+          let t ← IO.monoMsNow
+          let z : { z // projWeight n P w.weights inp.cnf = z } := ⟨_, (h c rfl).weight w.weights⟩
+          let r ← acceptWeighted w n P z.val
+          say s!"weighted count: T: {secs ((← IO.monoMsNow) - t)}"
+          return r
       | (⟨.error e, _⟩, _) => reject e
 
 def runCount (cnf proof : String) : IO UInt32 := do
@@ -294,6 +322,7 @@ def runCount (cnf proof : String) : IO UInt32 := do
   withTicker start state do
   let inp ← readCnf cnf
   let P := inProj inp.shown
+  if inp.weights.isSome then failFile cnf "the CNF has weights: these are only for a circuit"
   let p ← text proof (← readBytes proof "a proof for --count") parseCountProof
   let readMs := (← IO.monoMsNow) - start
   let total := p.lemmas.length

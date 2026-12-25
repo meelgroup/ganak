@@ -1382,9 +1382,14 @@ int main(int argc, char *argv[]) try {
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
   }
 
-  // The checker counts the models of the clauses, whatever the weights are
-  if (!certify_fname.empty() && (mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one())) {
-    cerr << "ERROR: --certify is only for unweighted counting, --mode 0" << endl;
+  // The circuit does not depend on the weights: the checker reads them from the CNF
+  const bool weighted = mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one();
+  if (certify_count && weighted) {
+    cerr << "ERROR: --certify without --compile is only for unweighted counting, --mode 0" << endl;
+    exit(EXIT_FAILURE);
+  }
+  if (!certify_fname.empty() && mode > 2) {
+    cerr << "ERROR: --certify is only for --mode 0, 1 and 2" << endl;
     exit(EXIT_FAILURE);
   }
 

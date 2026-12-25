@@ -28,11 +28,30 @@ def lit (s : String) : Parse Lit := do
 
 def words (l : String) : List String := l.split Char.isWhitespace |>.filter (· ≠ "")
 
+/-- The weights: that of a literal is its number in `num` over the one in `den`, which is the same for both literals of a
+variable. A variable that is not there has weight 1. What is counted is multiplied by `scale / scaleDen`. -/
+structure Weighting where
+  num : Array (Gauss × Gauss)
+  den : Array Nat
+  scale : Gauss := .one
+  scaleDen : Nat := 1
+deriving DecidableEq
+
+def Weighting.weights (w : Weighting) : Weights := fun v b =>
+  let (p, n) := w.num.getD v (.one, .one)
+  if b then p else n
+
+/-- The denominator of each term of `projWeight`, as a term has one literal of each variable of the projection. -/
+def Weighting.total (w : Weighting) (n : Nat) (P : Nat → Bool) : Nat :=
+  (((List.range n).map (· + 1)).filter P).foldl (fun d v => d * w.den.getD v 1) w.scaleDen
+
 structure Input where
   vars : Nat
   cnf : Cnf
   /-- The variables of the `c p show` line, if there is one. -/
   proj : Option (List Nat) := none
+  /-- If the CNF is weighted. -/
+  weights : Option Weighting := none
 deriving DecidableEq
 
 def Input.shown (i : Input) : Option (Array Bool) :=
@@ -50,29 +69,118 @@ def showLine (n : Nat) (ws : List String) : Parse (List Nat) := do
   if vs.dropLast.any fun v => v = 0 || v > n then .error "bad variable in the 'c p show' line"
   return vs.dropLast
 
+/-! ### Weights -/
+
+/-- A number of Ganak's weights, `sign digits`, then `.digits` or `/digits`, then `e sign digits` unless there was a `/`.
+Gives the numerator, the denominator and what comes after it. -/
+def fraction (cs : List Char) : Parse (Int × Nat × List Char) := do
+  let (neg, cs) := sign cs
+  let (a, _, cs) ← digits cs
+  let (a, d, frac, cs) ← match cs with
+    | '.' :: cs => do
+      let (b, k, cs) ← digits cs
+      pure (a * 10 ^ k + b, 10 ^ k, false, cs)
+    | '/' :: cs => do
+      let (b, _, cs) ← digits cs
+      if b = 0 then .error "division by 0 in a weight"
+      pure (a, b, true, cs)
+    | _ => pure (a, 1, false, cs)
+  let (a, d, cs) ← match cs with
+    | 'e' :: cs | 'E' :: cs => do
+      if frac then .error "a weight with both '/' and an exponent"
+      let (eneg, cs) := sign cs
+      let (e, _, cs) ← digits cs
+      if e > 100000 then .error "the exponent of a weight is too large"
+      pure (if eneg then (a, d * 10 ^ e, cs) else (a * 10 ^ e, d, cs))
+    | _ => pure (a, d, cs)
+  let g := max 1 (a.gcd d)
+  return (if neg then -((a / g : Nat) : Int) else (a / g : Nat), d / g, cs)
+where
+  sign : List Char → Bool × List Char
+    | '-' :: cs => (true, cs)
+    | '+' :: cs => (false, cs)
+    | cs => (false, cs)
+  digits (cs : List Char) : Parse (Nat × Nat × List Char) :=
+    let ds := cs.takeWhile Char.isDigit
+    if ds.isEmpty then .error "a weight is not a number"
+    else .ok (ds.foldl (fun n c => 10 * n + (c.toNat - '0'.toNat)) 0, ds.length, cs.dropWhile Char.isDigit)
+
+/-- `a` or `a+bi`, then the 0 that ends the line. Gives the numerator and the denominator. -/
+def weight (s : String) : Parse (Gauss × Nat) := do
+  let skip := fun (cs : List Char) => cs.dropWhile Char.isWhitespace
+  let (a, d, cs) ← fraction (skip s.data)
+  let (z, cs) ← match skip cs with
+    | '+' :: cs => im a d 1 (skip cs)
+    | '-' :: cs => im a d (-1) (skip cs)
+    | cs => pure ((⟨a, 0⟩, d), cs)
+  if (skip cs).takeWhile (!Char.isWhitespace ·) ≠ ['0'] || !(skip ((skip cs).drop 1)).isEmpty then
+    .error s!"wrong weight, or no 0 at the end: {s}"
+  return z
+where
+  im (a : Int) (d : Nat) (sign : Int) (cs : List Char) : Parse ((Gauss × Nat) × List Char) := do
+    let (b, e, cs) ← fraction cs
+    match cs.dropWhile Char.isWhitespace with
+    | 'i' :: cs => return ((⟨a * e, sign * b * d⟩, d * e), cs)
+    | _ => .error "no 'i' after the imaginary part of a weight"
+
+/-- `ws`: the literals and their weights, in the order of the file. The first weight `w` of a variable makes that of its
+other literal `1 - w`, later ones replace it. -/
+def weighting (n : Nat) (ws : List (Lit × Gauss × Nat)) (scale : Gauss × Nat) : Parse Weighting := do
+  let mut t : Array (Option ((Gauss × Nat) × (Gauss × Nat))) := mkArray (n + 1) none
+  for (l, z, d) in ws do
+    if l.var > n then .error s!"variable too large in a weight: {l.var}"
+    let (p, q) := (t.getD l.var none).getD (((⟨d - z.re, -z.im⟩, d)), (⟨d - z.re, -z.im⟩, d))
+    t := t.setD l.var (some (if l.pos then ((z, d), q) else (p, (z, d))))
+  let common := t.map fun
+    | none => ((Gauss.one, Gauss.one), 1)
+    | some ((a, d), (b, e)) =>
+      let m := d.lcm e
+      let times := fun (z : Gauss) (k : Nat) => (⟨z.re * k, z.im * k⟩ : Gauss)
+      ((times a (m / d), times b (m / e)), m)
+  return { num := common.map (·.1), den := common.map (·.2), scale := scale.1, scaleDen := scale.2 }
+
+/-- What comes after the first `k` words of a line. -/
+def afterWords : Nat → String → String
+  | 0, s => s
+  | k + 1, s => afterWords k (s.trimLeft.dropWhile (!Char.isWhitespace ·))
+
 /-- DIMACS, strict: the header must be there and be right. -/
 def parseCnf (s : String) : Parse Input := do
   let mut head : Option (Nat × Nat) := none
   let mut cls : Array Clause := #[]
   let mut cl : Array Lit := #[]
   let mut shown : Option (List String) := none
+  let mut ws : Array (Lit × Gauss × Nat) := #[]
+  let mut scale : Option (Gauss × Nat) := none
+  let mut weighted := false
   for l in s.splitOn "\n" do
-    let ws := words l
-    match ws with
+    let line := words l
+    match line with
     | [] => continue
     | "c" :: "p" :: "show" :: vs =>
       if shown.isSome then .error "two 'c p show' lines"
       shown := some vs
       continue
+    | "c" :: "p" :: "weight" :: x :: _ =>
+      weighted := true
+      ws := ws.push (← lit x, ← weight (afterWords 4 l))
+      continue
+    | "c" :: "p" :: "weight" :: _ => .error s!"a weight without a literal: {l}"
+    | "c" :: "MUST" :: "MULTIPLY" :: "BY" :: _ =>
+      scale := some (← weight (afterWords 4 l))
+      continue
+    | "c" :: "t" :: t :: _ =>
+      if t = "wmc" || t = "wpmc" || t = "pwmc" then weighted := true
+      continue
     | "c" :: "ind" :: _ => .error "'c ind' is not supported, use 'c p show'"
     | w :: _ => if w.startsWith "c" then continue
     match head with
     | none =>
-      match ws with
+      match line with
       | ["p", "cnf", n, m] => head := some (← nat n, ← nat m)
       | _ => .error s!"no header before: {l}"
     | some (n, _) =>
-      for w in ws do
+      for w in line do
         if (← int w) = 0 then
           cls := cls.push cl.toList
           cl := #[]
@@ -88,7 +196,8 @@ def parseCnf (s : String) : Parse Input := do
     let proj ← match shown with
       | none => pure none
       | some vs => some <$> showLine n vs
-    return { vars := n, cnf := cls.toList, proj }
+    let weights ← if weighted || scale.isSome then some <$> weighting n ws.toList (scale.getD (.one, 1)) else pure none
+    return { vars := n, cnf := cls.toList, proj, weights }
 
 def magic : ByteArray := "GNKPROOF".toUTF8
 

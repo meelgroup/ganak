@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Optional test, links CaDiCaL in addition to the standalone counter.
-#include "src/control/backbone.hpp"
+#include "src/direct_count/control/backbone.hpp"
 
 #include <algorithm>
 #include <cstdlib>

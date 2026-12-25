@@ -1,5 +1,11 @@
-There is a BSD 2-style license for Flow Cutter and an MIT license for the rest
-of Ganak. Here, for completeness, both are present.
+Ganak's source code has a BSD 2-style license for Flow Cutter and an MIT
+license for the rest. Here, for completeness, both are present.
+
+Ganak can be built with KaHyPar, which is under the GPL, version 3 or later. The
+released binaries and Python wheels contain it, so they are distributed under
+the GPLv3, see LICENSE-GPL-3.0.txt. Their source code is at
+https://github.com/meelgroup/ganak and https://github.com/meelgroup/kahypar.
+Building with -DNOKAHYPAR=ON leaves KaHyPar out.
 
 For the rest of Ganak:
 

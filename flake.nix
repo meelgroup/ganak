@@ -40,6 +40,11 @@
       inputs.sbva.follows = "sbva";
       inputs.treedecomp.follows = "treedecomp";
     };
+    # Its sources are in submodules, which github: does not fetch
+    kahypar = {
+      url = "git+https://github.com/meelgroup/kahypar?ref=master&submodules=1";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # breakid = {
     #   url = "github:meelgroup/breakid/master";
     #   inputs.nixpkgs.follows = "nixpkgs";
@@ -57,6 +62,7 @@
       cryptominisat,
       sbva,
       treedecomp,
+      kahypar,
     }:
     let
       inherit (nixpkgs) lib;
@@ -82,6 +88,7 @@
           python3,
           python3Packages,
           treedecomp,
+          kahypar,
         }:
         stdenv.mkDerivation {
           name = "ganak";
@@ -90,6 +97,7 @@
             "-Darjun_DIR=${arjun}/lib/cmake/arjun"
             "-Dapproxmc_DIR=${approxmc}/lib/cmake/approxmc"
             "-Dtreedecomp_DIR=${treedecomp}/lib/cmake/treedecomp"
+            "-Dkahypar_DIR=${kahypar}/lib/cmake/kahypar"
           ];
           nativeBuildInputs = [
             cmake
@@ -109,6 +117,7 @@
             # breakid
             approxmc
             treedecomp
+            kahypar
           ];
           src = ./.;
         };
@@ -142,6 +151,7 @@
             # breakid = breakid.packages.${system}.breakid;
             approxmc = approxmc.packages.${system}.approxmc;
             treedecomp = treedecomp.packages.${system}.treedecomp;
+            kahypar = kahypar.packages.${system}.kahypar;
           };
         in
         {

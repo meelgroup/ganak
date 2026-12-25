@@ -21,8 +21,8 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "counter.hpp"
-#include "frontier_tables.hpp"
-#include "grouped_sweep.hpp"
+#include "direct_count/frontier/frontier_tables.hpp"
+#include "direct_count/frontier/grouped_sweep.hpp"
 #include "GitSHA1.hpp"
 
 #include <algorithm>
@@ -41,7 +41,6 @@ THE SOFTWARE.
 #include <map>
 #include <set>
 #include <tuple>
-#include <unordered_set>
 #include <memory>
 #include <mutex>
 #include <fstream>
@@ -49,12 +48,12 @@ THE SOFTWARE.
 #include <utility>
 #include <arjun/arjun.h>
 #include "common.hpp"
-#include "comp_types/comp.hpp"
+#include "components/comp.hpp"
 #include "cryptominisat5/solvertypesmini.h"
 #include "counter_config.hpp"
 #include "stack.hpp"
 #include "structures.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 #include <treedecomp/IFlowCutter.hpp>
 #include <treedecomp/graph.hpp>
 #ifdef BUDDY_ENABLED
@@ -64,14 +63,13 @@ THE SOFTWARE.
 #ifdef KAHYPAR_ENABLED
 #include <libkahypar.h>
 #endif
-#include "timer.hpp"
+#include "utils/timer.hpp"
 
 using std::set;
 using std::setprecision;
 using std::setw;
 using std::string;
 using std::unique_ptr;
-using std::unordered_set;
 
 using namespace GanakInt;
 
@@ -224,11 +222,11 @@ void Counter::read_td_from_file(const std::string& fname) {
               exit(EXIT_FAILURE);
             }
             tdscore[i++] = num;
-        } catch (const std::invalid_argument& e) {
+        } catch (const std::invalid_argument&) {
             // Handle error - line couldn't be converted to float
             file.close();
             throw std::runtime_error("Invalid float in file: " + line);
-        } catch (const std::out_of_range& e) {
+        } catch (const std::out_of_range&) {
             // Handle error - number is out of range for float
             file.close();
             throw std::runtime_error("Float out of range in file: " + line);
@@ -1025,10 +1023,20 @@ void Counter::fix_weights() {
   debug_print("Fixed weights via " << __func__);
 }
 
+void Counter::refute() {
+  if (!lrat) return;
+  if (sat_solver->solve() != CMSat::l_False) {
+    cerr << "ERROR: --certify: the SAT solver does not agree that there is no solution" << endl;
+    exit(EXIT_FAILURE);
+  }
+  lrat->refutation(sat_proof);
+}
+
 FF Counter::outer_count() {
   fix_weights();
   if (!conf.compile_fname.empty()) compiler = make_ddnnf_compiler(*this, conf.compile_fname);
   if (!ok) {
+    refute();
     compiler->finalize_and_write(/*unsat=*/true);
     return fg->zero();
   }
@@ -1065,6 +1073,7 @@ FF Counter::outer_count() {
     return count;
   }
   auto ret = sat_solver->solve();
+  if (ret == CMSat::l_False) refute();
 
   start_time = cpu_time();
   count_wall_start = std::chrono::steady_clock::now();
@@ -1645,7 +1654,7 @@ struct FieldRing {
 
 void Counter::print_sweep_stats() const {
   const auto& s = sweep_stats;
-  if (conf.frontier_states > 0)
+  if (conf.frontier_states > 0 || compiler->active())
     verb_print(1, "[sweep] residual attempts " << s.attempts << " finished " << s.finished
       << " (words " << s.word << " buckets " << s.bucket << " sparse " << s.sparse << ")"
       << " peak states " << s.peak << " field recounts " << s.field << " T: " << s.cpu);
@@ -1720,18 +1729,20 @@ bool Counter::try_sweep() {
   const auto& comp = *comp_manager->at(index);
   const unsigned n = comp.nVars();
   // run 2963257: the field recounts lost 4-14 solves on track2/4, off by default
-  if (compiler->active() || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
+  const bool compiling = compiler->active();
+  if ((compiling && conf.compile_states <= 0) || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
   const unsigned num_clauses = comp.num_long_cls() + comp.num_bin_cls()/2;
-  const bool sweep_enabled = conf.frontier_states > 0 && int(n) >= conf.frontier_min_vars;
+  const bool sweep_enabled = (compiling || conf.frontier_states > 0) && int(n) >= conf.frontier_min_vars;
   bool wide_candidate = sweep_enabled && num_clauses > 64 && num_clauses <= 256;
   if (wide_candidate && wide_skip) {
     --wide_skip;
     wide_candidate = false;
   }
   const bool sweep_candidate = (sweep_enabled && num_clauses <= 64) || wide_candidate;
-  const bool grouped_candidate = conf.grouped_sweep && sweep_stats.grouped_attempts < 32 && num_clauses > 64;
+  const bool grouped_candidate = !compiling && conf.grouped_sweep && sweep_stats.grouped_attempts < 32 && num_clauses > 64;
   if (!sweep_candidate && !grouped_candidate) return false;
-  const unsigned limit = weighted() ? std::min(conf.frontier_states, conf.frontier_field_states) : conf.frontier_states;
+  const int max_states = compiling ? conf.compile_states : conf.frontier_states;
+  const unsigned limit = weighted() ? std::min(max_states, conf.frontier_field_states) : max_states;
   const auto* vars = comp.vars_begin();
   if (vars[n-1] >= indep_support_end) return false;
   if (sweep_int_field < 0) sweep_int_field = dynamic_cast<const ArjunNS::FMpz*>(two.get()) != nullptr;
@@ -1771,8 +1782,18 @@ bool Counter::try_sweep() {
     return true;
   };
   const auto& analyzer = comp_manager->get_ana();
+  SweptComp swept;
+  const bool certify = compiling && lrat;
   for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
     frontier::Clause clause;
+    if (certify) {
+      auto& c = swept.cls.emplace_back();
+      for (Lit l : analyzer.long_cl_lits(*it)) {
+        if (val(l) == F_TRI && var(l).decision_level == 0) c.hints.push_back(lrat->unit_of(l.var()));
+        else c.lits.push_back(l);
+      }
+      c.hints.push_back(sweep_cl_ids.at(*it - 1));
+    }
     for (Lit l : analyzer.long_cl_lits(*it)) {
       if (val(l) == T_TRI) return false;
       if (val(l) == X_TRI && !add_lit(clause, l)) return false;
@@ -1790,6 +1811,7 @@ bool Counter::try_sweep() {
         frontier::Clause clause;
         if (!add_lit(clause,l) || !add_lit(clause,w.lit())) return false;
         clauses.push_back(clause);
+        if (certify) swept.cls.push_back({{l, w.lit()}, {lrat->long_or_bin(Antecedent(w.lit()), l)}});
       }
     }
   }
@@ -1870,11 +1892,12 @@ bool Counter::try_sweep() {
     done(exact, recount);
     return true;
   };
-  if (auto r = frontier::word_count(n, clauses, limit, iring)) {
+  // only the sweep's states make a circuit
+  if (!compiling) if (auto r = frontier::word_count(n, clauses, limit, iring)) {
     ++sweep_stats.word;
     return finish_int(*r, [&] { return frontier::word_count(n, clauses, limit, *ring); });
   }
-  if (conf.frontier_bucket && (wide_candidate || n >= 20)) {
+  if (!compiling && conf.frontier_bucket && (wide_candidate || n >= 20)) {
     if (auto r = frontier::bucket_count(n, clauses, limit, iring)) {
       ++sweep_stats.bucket;
       return finish_int(*r, [&] { return frontier::bucket_count(n, clauses, limit, *ring); });
@@ -1888,9 +1911,19 @@ bool Counter::try_sweep() {
     // Components with more than 64 clauses mostly either need a few dozen
     // states or blow up; a small cap keeps the failed attempts cheap.
     const unsigned wide_limit = std::min(limit, frontier::wide_sweep_states);
-    const unsigned lim = num_clauses > 64 ? wide_limit : limit;
-    if (auto r = frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring)) {
+    const unsigned lim = num_clauses > 64 && !compiling ? wide_limit : limit;
+    const auto r = compiling ? frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring, swept.trace)
+                             : frontier::sweep(n, clauses, lim, sweep_stats.peak, variable_bound, iring);
+    // the proof of an UNSAT comp needs a learnt clause: left to the search
+    if (r && !(compiling && *r == 0)) {
       ++sweep_stats.sparse;
+      if (compiling) {
+        swept.comp = index;
+        swept.vars = vars;
+        swept.nvars = n;
+        if (!weighted()) swept.count = std::to_string(*r);
+        compiler->swept(swept);
+      }
       return finish_int(*r, [&] {
         uint64_t peak = 0;
         return frontier::sweep(n, clauses, lim, peak, variable_bound, *ring); });
@@ -1921,7 +1954,7 @@ void Counter::count_loop() {
         if (run_sat_solver(state, true)) continue;
         goto start11;
       }
-      if ((conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
+      if ((compiler->active() || conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
           && try_sweep()) {
         if (decisions.top().branch_found_unsat()) goto backtrack;
         continue;
@@ -3142,8 +3175,8 @@ void Counter::check_implied(const vector<Lit>& cl) {
 void Counter::reduce_db_if_needed() {
   if (stats.learnt_cls_added > last_reducedb_cls_added+conf.reduce_db_everyN) {
     reduce_db();
-    if (stats.cls_deleted_since_compaction > conf.consolidate_every_n && alloc->consolidate(this)) {
-        stats.cls_deleted_since_compaction = 0;
+    if (stats.cls_deleted_since_compaction > conf.consolidate_every_n) {
+      if (alloc->consolidate(this)) stats.cls_deleted_since_compaction = 0;
     }
     last_reducedb_confl = stats.conflicts;
     last_reducedb_cls_added = stats.learnt_cls_added;
@@ -3156,7 +3189,14 @@ RetState Counter::resolve_conflict() {
   VERBOSE_DEBUG_DO(cout << "******" << __FUNCTION__<< " START" << endl);
   VERBOSE_DEBUG_DO(print_trail());
 
+  const Antecedent lrat_confl = confl;
+  const Lit lrat_other = confl_lit;
   create_uip_cl();
+  int64_t lrat_id = 0;
+  if (lrat) {
+    lrat_id = lrat->learnt(uip_clause, lrat_confl, lrat_other, var_data);
+    if (uip_clause.size() == 1) lrat->set_unit(uip_clause[0], lrat_id);
+  }
   if (uip_clause.size() == 1 && !exists_unit_cl_of(uip_clause[0]))
     unit_cls.push_back(uip_clause[0]);
 
@@ -3182,7 +3222,7 @@ RetState Counter::resolve_conflict() {
   // --compile: a flip sets the lit at backj-1 without resetting that level, so
   // what it implies in a sibling comp not yet searched is on no arc (issue #132)
   if (!flipped_declit || (sat_mode() && backj-1 >= sat_start_dec_level)
-      || (compiler->active() && !sat_mode())) {
+      || (compiler->active() && (!sat_mode() || lrat))) {
     debug_print("---- NOT FLIPPED DECLIT ----------");
     VERBOSE_DEBUG_DO(print_trail(true, false));
     VERBOSE_DEBUG_DO(print_conflict_info());
@@ -3196,6 +3236,7 @@ RetState Counter::resolve_conflict() {
     if (compiler->active()) go_back_to(lev_to_set);
     else go_back_to(backj-1, !sat_mode());
     auto ant = add_uip_confl_cl(uip_clause);
+    if (lrat) lrat_set_id(uip_clause, ant.isAClause() ? alloc->ptr(ant.as_cl()) : nullptr, lrat_id);
     set_lit(uip_clause[0], lev_to_set, ant);
     VERBOSE_DEBUG_DO(print_trail());
     return RESOLVED;
@@ -3217,6 +3258,7 @@ RetState Counter::resolve_conflict() {
     debug_print("FLIPPING. Setting reason the conflict cl");
     assert(var(uip_clause[0]).decision_level != -1);
     ant = add_uip_confl_cl(uip_clause);
+    if (lrat) lrat_set_id(uip_clause, ant.isAClause() ? alloc->ptr(ant.as_cl()) : nullptr, lrat_id);
     var(top_dec_lit()).ante = ant;
   }
   debug_print("Ant is :" << ant);
@@ -3487,8 +3529,8 @@ void Counter::minimize_uip_cl() {
 
   stats.uip_lits_ccmin+=tmp_cl_minim.size();
   // A || (!A && C) simplifies to A || C
-  if (stats.rem_lits_tried <= (200ULL*1000ULL) ||
-      ((double)stats.rem_lits_with_bins/(double)stats.rem_lits_tried > 3))
+  if (!lrat && (stats.rem_lits_tried <= (200ULL*1000ULL) ||
+      ((double)stats.rem_lits_with_bins/(double)stats.rem_lits_tried > 3)))
     minimize_uip_cl_with_bins(tmp_cl_minim);
   stats.final_cl_sz+=tmp_cl_minim.size();
   uip_clause = tmp_cl_minim;
@@ -6110,6 +6152,7 @@ void Counter::set_lit(const Lit lit, int32_t dec_lev, Antecedent ant) {
   debug_print("setting lit: " << lit << " to lev: " << dec_lev << " cur val: " << lit_val_str(lit) << " ante: " << ant << " sublev: " << trail.size());
   var(lit).decision_level = dec_lev;
   var(lit).ante = ant;
+  if (lrat && dec_lev == 0 && ant.isAnt()) [[unlikely]] lrat->unit_propagated(lit, ant);
   if (!ant.isNull()) var(lit).last_polarity = lit.sign();
   var(lit).sublevel = trail.size();
   qhead = std::min<uint32_t>(qhead, trail.size());
@@ -6269,6 +6312,7 @@ void Counter::collect_bce_stats() {
 }
 
 void Counter::init_and_preproc() {
+  if (lrat) lrat->inputs_done();
   VERY_SLOW_DEBUG_DO(
       check_cls_deriveable();
       check_opt_sampling_determined();
@@ -6277,7 +6321,7 @@ void Counter::init_and_preproc() {
   seen.clear();
   seen.resize(2*(nVars()+2), 0);
   shrink_seen.assign(nVars()+2, 0);
-  stats.max_cache_size_bytes = conf.maximum_cache_size_MB*1024*1024;
+  stats.max_cache_size_bytes = (uint64_t)(conf.maximum_cache_size_MB*1024*1024);
   collect_bce_stats();
   bce = nullptr;
   comp_manager = std::make_unique<CompManager>(conf, stats, values, this);
@@ -6286,9 +6330,14 @@ void Counter::init_and_preproc() {
 
   // This below will initialize the disjoint component analyzer (ana)
   comp_manager->initialize(watches, alloc.get(), long_irred_cls);
+  if (lrat) sweep_cl_ids = lrat->ids_of(comp_manager->get_ana().get_cls_by_id());
   comp_manager->get_cache_if().set_anchor_source([this](vector<CacheEntryID*>& a) {
     for (auto& lev : decisions) if (lev.kept_from != 0) a.push_back(&lev.kept_from);
   });
+  if (lrat) {
+    comp_manager->get_cache_if().node_usable = [this](int node) { return compiler->node_usable(node); };
+    comp_manager->get_cache_if().keep_nodes = [this](const vector<int>& nodes) { compiler->keep_nodes(nodes); };
+  }
   bce = comp_manager->get_ana().get_bce();
   for(const auto& l: unit_cls) {
     if (val(l) == X_TRI) set_lit(l, 0);
@@ -6467,6 +6516,10 @@ void Counter::new_vars(const uint32_t n) {
     cerr << "ERROR: you can only call new_vars() once!" << endl;
     exit(EXIT_FAILURE);
   }
+  if (!conf.certify_fname.empty()) {
+    sat_proof.start(*sat_solver, conf.certify_fname + ".sat.tmp", conf.lrat_input_ids.size());
+    lrat = std::make_unique<LratLog>(conf, *alloc, n);
+  }
   sat_solver->new_vars(n);
 
   assert(var_data.empty());
@@ -6527,18 +6580,32 @@ bool Counter::filter_lits(const vector<Lit>& lits_orig, vector<Lit>& lits) const
   return false;
 }
 
+void Counter::lrat_set_id(const vector<Lit>& cl, Clause* long_cl, const int64_t id) {
+  if (cl.size() == 1) lrat->set_unit(cl[0], id);
+  else if (cl.size() == 2) lrat->set_bin(cl[0], cl[1], id);
+  else long_cl->set_proof_id(id);
+}
+
 bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
   if (!ok) return ok;
-  if (!sat_solver->add_clause(ganak_to_cms_cl(lits_orig))) { ok = false; return ok; }
+  const bool sat_ok = sat_solver->add_clause(ganak_to_cms_cl(lits_orig));
+  if (!sat_ok) { ok = false; if (!lrat) return ok; }
 
+  const bool log_input = lrat && lrat->reading_inputs();
   vector<Lit> lits;
-  if (filter_lits(lits_orig, lits)) return ok;
+  if (filter_lits(lits_orig, lits)) {
+    if (log_input) lrat->skip_input();
+    return ok;
+  }
   assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {
     return l.var() <= nVars() && l.var() > 0;
   }));
   if (!remove_duplicates(lits)) return ok;
 
-  Clause const* cl = add_cl(lits, false);
+  const int64_t lrat_id = log_input ? lrat->input(lits_orig, lits) : 0;
+  if (!ok) return ok;
+  Clause* cl = add_cl(lits, false);
+  if (log_input && ok) lrat_set_id(lits, cl, lrat_id);
   if (cl) {
     auto off = alloc->get_offset(cl);
     long_irred_cls.push_back(off);
@@ -6548,6 +6615,7 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 }
 
 bool Counter::add_red_cl(const vector<Lit>& lits_orig, int lbd) {
+  if (lrat) return ok; // there is no proof of them
   vector<Lit> lits;
   if (filter_lits(lits_orig, lits)) return ok;
   assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {

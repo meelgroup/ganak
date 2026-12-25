@@ -49,7 +49,7 @@ export interface GmModel {
   stmts: GmStmt[];
 }
 
-// ---- syntax highlighting (mirrors lex() in src/gmodel_parse.cpp) ----
+// ---- syntax highlighting (mirrors lex() in src/gmodel/gmodel_parse.cpp) ----
 
 export type GmTokCls = "com" | "kw" | "kw2" | "const" | "def" | "name" | "num" | "str" | "op" | "punc" | "bad";
 export interface GmTok { cls: GmTokCls; b: number; e: number }

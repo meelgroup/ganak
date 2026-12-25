@@ -1,0 +1,46 @@
+c c Proofs name the clauses by their place in the file: also after a tautology, repeated literals and an empty line,
+c c from a .gz and from stdin.
+c c REQUIRES: certify
+c c RUN: %solver --arjun 0 --verb 0 --compile %t.c --uncompressed --certify %t.p %s > %t.log
+c c RUN: %certify --verb 0 %s %t.c %t.p >> %t.log
+c c CHECK: ^c s exact arb int 3$
+c c CHECK: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 3$
+c c RUN: %bdnnf to-scpog --cnf %s --proof %t.p %t.c %t.scpog
+c c The first proof step has to come after all 6 clauses of the file:
+c c RUN: grep "^7 p " %t.scpog
+c c RUN: gzip -c %s > %t.gz
+c c RUN: %solver --arjun 0 --verb 0 --compile %t.c --uncompressed --certify %t.p %t.gz > /dev/null
+c c RUN: %certify --verb 0 %t.gz %t.c %t.p >> %t.log
+c c CHECK: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 3$
+c c RUN: %solver --arjun 0 --verb 0 --compile %t.c --uncompressed --certify %t.p < %s > /dev/null
+c c RUN: %certify --verb 0 %s %t.c %t.p >> %t.log
+c c CHECK: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 3$
+c c Not projected, and with an empty clause:
+c c RUN: grep -v "^c p show" %s > %t.all
+c c RUN: %solver --arjun 0 --verb 0 --compile %t.c --uncompressed --certify %t.p %t.all > /dev/null
+c c RUN: %certify --verb 0 %t.all %t.c %t.p >> %t.log
+c c CHECK: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 12$
+c c RUN: printf 'p cnf 2 3\n1 -1 0\n0\n1 2 0\n' > %t.empty
+c c RUN: %solver --arjun 0 --verb 0 --compile %t.c --uncompressed --certify %t.p %t.empty > /dev/null
+c c RUN: %certify --verb 0 %t.empty %t.c %t.p >> %t.log
+c c CHECK: ^s CERTIFIED$
+c c CHECK-NEXT: ^c s exact arb int 0$
+c c Without a circuit, from stdin:
+c c RUN: %solver --arjun 0 --verb 0 --certify %t.p < %t.empty > /dev/null
+c c RUN: %certify --count --verb 0 %t.empty %t.p >> %t.log
+c c CHECK: ^s CERTIFIED COUNT$
+c c CHECK-NEXT: ^c s exact arb int 0$
+c c RUN: %OutputCheck %s < %t.log
+p cnf 5 6
+3 -3 0
+1 2 0
+c p show 1 2 3 0
+2 2 -1 2 0
+4 5 -4 0
+
+-1 3 0
+4 -5 2 0

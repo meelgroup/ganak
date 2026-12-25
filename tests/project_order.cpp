@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Clause and literal order must change neither the answer nor the work of
 // the projected counters. Answers are checked against brute force.
-#include "src/project_canonical.hpp"
-#include "src/project_hamming.hpp"
-#include "src/project_threshold.hpp"
+#include "src/direct_count/project/project_canonical.hpp"
+#include "src/direct_count/project/project_hamming.hpp"
+#include "src/direct_count/project/project_threshold.hpp"
 
 #include <cstdlib>
 #include <iostream>

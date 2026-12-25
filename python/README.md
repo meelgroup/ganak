@@ -270,4 +270,12 @@ brew install gmp mpfr flint
 
 ## License
 
-MIT — see `LICENSE.txt` in the repository root.
+The wheels are under the GPLv3, because they contain
+[KaHyPar](https://github.com/meelgroup/kahypar). Ganak's own source code is MIT.
+To build a module without KaHyPar:
+
+```bash
+pip install . --config-settings=cmake.define.NOKAHYPAR=ON
+```
+
+See `LICENSE.txt` and `LICENSE-GPL-3.0.txt` in the repository root.

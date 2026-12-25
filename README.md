@@ -31,7 +31,8 @@ _strongly_ encouraged, as Ganak requires a specific set of libraries to be
 installed. Each release archive (Linux, Mac, Windows) contains three ready-to-run
 binaries: `ganak`, `bdnnf`, the query tool for circuits compiled with `ganak
 --compile` (see [below](#querying-the-circuit-bdnnf)), and `ganak-model` (see
-[below](#probabilistic-models-ganak-model)). The second best thing to use is Nix. Simply [install
+[below](#probabilistic-models-ganak-model)). They contain [KaHyPar](https://github.com/meelgroup/kahypar), so they
+are under the GPLv3, while Ganak's source code is MIT. The second best thing to use is Nix. Simply [install
 nix](https://nixos.org/download/) and then:
 ```bash
 nix shell github:meelgroup/ganak#ganak

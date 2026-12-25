@@ -41,8 +41,10 @@ one in this order:
 2. a sibling checkout next to `ganak/` (e.g. `../arjun`), built as part of Ganak;
 3. otherwise it is fetched from GitHub.
 
-KaHyPar (and Boost's program_options) is optional, for hyper-cut (`--hc`): it is
-used if `../../kahypar/build/lib` (or `-DKAHYPAR_DIR=...`) has the library.
+KaHyPar, for hyper-cut (`--hc`), works the same way, except that its checkout is
+looked for at `../../kahypar` (or `-DKAHYPAR_DIR=...`). It is under the GPL: a
+binary that contains it has to be distributed under the GPLv3, as the released
+ones are. `-DNOKAHYPAR=ON` leaves it out, which is the default for WebAssembly.
 
 So a plain build needs only the system libraries:
 

@@ -104,8 +104,7 @@ target_link_libraries(ganak
 )
 if(KAHYPAR_FOUND)
   target_compile_definitions(ganak PRIVATE KAHYPAR_ENABLED)
-  target_link_libraries(ganak PUBLIC ${kahypar} Boost::program_options)
-  target_include_directories(ganak PRIVATE ${KAHYPAR_DIR}/include)
+  target_link_libraries(ganak PRIVATE kahypar)
 endif()
 
 set_target_properties(ganak PROPERTIES

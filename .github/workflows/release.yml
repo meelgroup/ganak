@@ -196,7 +196,10 @@ jobs:
           bdnnf \
           ganak-model \
           lib \
-          include
+          include \
+          -C .. \
+          LICENSE.txt \
+          LICENSE-GPL-3.0.txt
         echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
 
     - name: Package artifacts (Windows)
@@ -209,7 +212,9 @@ jobs:
         ARCHIVE="ganak-${TAG}-windows-x86_64.zip"
         cd project/build
         zip -r "../../${ARCHIVE}" ganak.exe bdnnf.exe ganak-model.exe lib include
-        cd ../..
+        cd ..
+        zip "../${ARCHIVE}" LICENSE.txt LICENSE-GPL-3.0.txt
+        cd ..
         echo "ARCHIVE=${ARCHIVE}" >> $GITHUB_ENV
 
     - name: Check the archive's binaries run (non-Windows)

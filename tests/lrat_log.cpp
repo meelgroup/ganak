@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT
+
+// Unit test of lrat_log.cpp:
+// the exact proof steps that it writes for small, hand-made search states.
+
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "clauseallocator.hpp"
+#include "counter_config.hpp"
+#include "proof/lrat_log.hpp"
+#include "proof/proof_read.hpp"
+
+using namespace GanakInt;
+
+namespace {
+const char* const fname = "lrat_log_test.out";
+int failures = 0;
+
+Lit lit(int l) { return Lit((uint32_t)std::abs(l), l > 0); }
+
+// CNF of 4 vars: 1: 1 2 3, 2: -2 4, 3: -2 -4
+struct State {
+  CounterConfiguration conf;
+  std::unique_ptr<ClauseAllocator> alloc;
+  std::unique_ptr<LratLog> log;
+  std::vector<VarData> vars = std::vector<VarData>(5);
+  ClauseOfs c1 = 0;
+
+  State() {
+    conf.certify_fname = fname;
+    conf.lrat_num_input = 3;
+    conf.lrat_input_ids = {1, 2, 3};
+    conf.compile_nvars = 4;
+    conf.compile_lit_map = {{1}, {2}, {3}, {4}};
+    alloc = std::make_unique<ClauseAllocator>(conf);
+    log = std::make_unique<LratLog>(conf, *alloc, 4);
+    c1 = new_123();
+    alloc->ptr(c1)->set_proof_id(log->input({lit(1), lit(2), lit(3)}, {lit(1), lit(2), lit(3)}));
+    log->set_bin(lit(-2), lit(4), log->input({lit(-2), lit(4)}, {lit(-2), lit(4)}));
+    log->set_bin(lit(-2), lit(-4), log->input({lit(-2), lit(-4)}, {lit(-2), lit(-4)}));
+  }
+  ClauseOfs new_123() {
+    Clause* c = alloc->new_cl(false, 3);
+    for (int i = 0; i < 3; i++) (*c)[i] = lit(i + 1);
+    return alloc->get_offset(c);
+  }
+  void set(int l, int level, Antecedent ante = Antecedent()) {
+    auto& v = vars[std::abs(l)];
+    v.ante = ante;
+    v.decision_level = level;
+    v.last_polarity = l > 0;
+  }
+  // decisions -3 and -1, then 2 and 4, and clause 3 is false
+  void conflict_state() {
+    set(-3, 1);
+    set(-1, 2);
+    set(2, 2, Antecedent(c1));
+    set(4, 2, Antecedent(lit(-2)));
+  }
+  int64_t learn() { return log->learnt({lit(1), lit(3)}, Antecedent(lit(-4)), lit(-2), vars); }
+
+  void expect(const char* what, const std::string& want) {
+    log.reset();
+    std::ostringstream ss;
+    proof_to_text(fname, ss);
+    if (ss.str() == want) return;
+    failures++;
+    std::cerr << "FAILED: " << what << "\n--- wrote\n" << ss.str() << "--- expected\n" << want;
+  }
+};
+}  // namespace
+
+int main() {
+  {
+    State s;
+    s.conflict_state();
+    s.learn();
+    s.expect("learnt clause: reasons first, the conflict last", "4 1 3 0 1 2 3 0\n");
+  }
+  {
+    State s;
+    s.conflict_state();
+    s.set(-3, 0);
+    s.log->set_unit(lit(-3), 3);
+    s.log->learnt({lit(1)}, Antecedent(lit(-4)), lit(-2), s.vars);
+    s.expect("a level-0 literal is explained by its unit", "4 1 0 3 1 2 3 0\n");
+  }
+  {
+    State s;
+    s.log->set_unit(lit(-1), 2);
+    s.log->set_unit(lit(-3), 3);
+    s.log->unit_propagated(lit(2), Antecedent(s.c1));
+    s.log->unit_propagated(lit(2), Antecedent(s.c1));
+    s.log->unit_propagated(lit(4), Antecedent(lit(-2)));
+    s.expect("units propagated at level 0, once each", "4 2 0 2 3 1 0\n5 4 0 4 2 0\n");
+  }
+  {
+    State s;
+    const int64_t id = (1LL << 47) + 5;
+    s.alloc->ptr(s.c1)->set_proof_id(id);
+    if (s.log->ids_of({s.c1})[0] != id) {
+      failures++;
+      std::cerr << "FAILED: an ID of 48 bits\n";
+    }
+  }
+  {
+    // node 2: "1 free 4 ; -1 3", under decision 1 at level 2, with 2 false at level 1
+    State s;
+    s.set(-2, 1);
+    s.set(1, 2);
+    const auto left = s.log->close_branch(2, lit(1), {lit(1)}, {}, s.vars);
+    s.set(-1, 2);
+    s.set(3, 2, Antecedent(s.c1));
+    const auto right = s.log->close_branch(2, lit(-1), {lit(-1), lit(3)}, {}, s.vars);
+    const auto a = s.log->branch_lemma(2, left, {s.log->define(2, 0)});
+    const auto j = s.log->join(a, right, {s.log->define(2, 1)});
+    if (!left.lits.empty() || right.lits != std::vector<Lit>{lit(2)} || j.lits != right.lits || j.node != 2) {
+      failures++;
+      std::cerr << "FAILED: literals of the node lemma\n";
+    }
+    // its parent, node 3, is "-2" and node 2, at level 1
+    const auto up = s.log->close_branch(1, lit(-2), {lit(-2)}, {j}, s.vars);
+    s.log->branch_lemma(3, up, {s.log->define(3, 0)});
+    s.expect("node lemmas",
+        "4 n 2 0 0\n"
+        "5 -1 5 0 4 0\n"
+        "6 n 2 1 0\n"
+        "7 2 5 0 5 1 6 0\n"
+        "8 n 3 0 0\n"
+        "9 2 6 0 7 8 0\n");
+  }
+  {
+    State s;
+    s.log->root({2, 3, {}});
+    s.expect("the root", "4 r 0\n5 0 3 4 0\n");
+  }
+  std::remove(fname);
+  if (failures == 0) std::cout << "LRAT log OK\n";
+  return failures != 0;
+}

@@ -29,7 +29,12 @@ expect() {
   echo "OK: $1"
 }
 
-run "$dir/ganak$ext" --version
+version=$(run "$dir/ganak$ext" --version)
+echo "$version"
+[[ "$version" =~ KaHyPar\ SHA1:\ [0-9a-f]{40} ]] || { echo "ERROR: built without KaHyPar"; exit 1; }
+for l in LICENSE.txt LICENSE-GPL-3.0.txt; do
+  [[ -f "$dir/$l" ]] || { echo "ERROR: $l is not in the archive"; exit 1; }
+done
 expect "ganak --compile" "$(run "$dir/ganak$ext" --compile t.bdnnf t.cnf)" "c s exact arb int 4"
 expect "bdnnf verify" "$(run "$dir/bdnnf$ext" verify --cnf t.cnf t.bdnnf)" "bdnnf verify: OK (count=4"
 expect "bdnnf count" "$(run "$dir/bdnnf$ext" count t.bdnnf | grep -v '^c ')" "4"

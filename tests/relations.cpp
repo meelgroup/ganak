@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "src/relations/count.hpp"
+#include "src/direct_count/relations/count.hpp"
 
 #include <algorithm>
 #include <iostream>

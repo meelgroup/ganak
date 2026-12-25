@@ -6,7 +6,7 @@ format ([spec-bdnnf.md](spec-bdnnf.md)). Its query set follows
 Thüm and Schaefer [[1]](#references); see the [comparison](#comparison-with-ddnnife)
 below.
 
-```shell
+```bash
 ./ganak --compile out.bdnnf in.cnf
 ./bdnnf count out.bdnnf
 ./bdnnf sample out.bdnnf -n 100 --cnf in.cnf --assume 3,-5
@@ -24,6 +24,7 @@ below.
 - `--cache GB` (default 5): queries that make many passes (`batch`, `atomic`,
   `twise`, `sample`, `enum`, `stream`) keep the circuit in memory if the file is
   at most this many GB; `--cache 0` never does, and memory stays bounded.
+- `--verb 0`: print only the answer and errors.
 
 Models are printed as DIMACS lines over the projection variables (`--full`:
 all variables). Otherwise the tools stream the file, keeping a few values per node.
@@ -41,7 +42,9 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `twise [-t T] [--seed S] [-o out]` | samples covering every satisfiable t-tuple of literals |
 | `twise-check SAMPLES [-t T]` | check that samples (any tool's) cover every satisfiable t-tuple |
 | `stream` | a stream of the queries above from stdin, one per line, the circuit opened once |
-| `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims;  |
+| `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims, and that every model satisfies F |
+| `dump-proof [OUT]` | a binary proof as text, see [spec-proof.md](spec-proof.md) |
+| `to-scpog --cnf F --proof P [OUT]` | the circuit and its proof P (`ganak --certify`) as an SCPOG file, for [its checkers](https://github.com/rebryant/scpog) |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `stats` | the circuit's shape as `key value` lines: node kinds, arcs, literals, depth, shared and dead nodes, definitions, frames |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` |

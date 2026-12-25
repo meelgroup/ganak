@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Standalone differential tests of full solution-set and projection
 // preservation. Run without NDEBUG assumptions or a Ganak executable.
-#include "src/circuit/affine_recovery.hpp"
-#include "src/circuit/image.hpp"
-#include "src/circuit/methods.hpp"
+#include "src/direct_count/circuit/affine_recovery.hpp"
+#include "src/direct_count/circuit/image.hpp"
+#include "src/direct_count/circuit/methods.hpp"
 
 #include <algorithm>
 #include <cstdio>

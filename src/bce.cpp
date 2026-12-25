@@ -21,7 +21,7 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "bce.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 #include <algorithm>
 #include <cassert>
 

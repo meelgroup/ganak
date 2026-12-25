@@ -30,7 +30,7 @@ THE SOFTWARE.
 #include <gmpxx.h>
 #include "counter.hpp"
 #include "counter_config.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 #include "common.hpp"
 
 using std::cout;

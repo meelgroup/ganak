@@ -23,7 +23,7 @@ THE SOFTWARE.
 #include "statistics.hpp"
 #include "common.hpp"
 #include "counter.hpp"
-#include "time_mem.hpp"
+#include "utils/time_mem.hpp"
 
 #include <gmpxx.h>
 #include <iostream>

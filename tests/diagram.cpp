@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "src/elimination/diagram.hpp"
+#include "src/direct_count/elimination/diagram.hpp"
 #include <cstdlib>
 #include <random>
 

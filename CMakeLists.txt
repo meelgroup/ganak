@@ -18,7 +18,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.20 FATAL_ERROR)
 
 # CMP0104 (CUDA architectures default) was introduced in 3.18; guard needed
 if(POLICY CMP0104)
@@ -63,7 +63,7 @@ set(CMAKE_EXPORT_PACKAGE_REGISTRY OFF)
 project(ganak)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 99)
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 include(GenerateExportHeader)
 include(GNUInstallDirs)
@@ -436,30 +436,32 @@ set(BUILD_PYTHON_EXTENSION OFF)
 macro(declare_pinned_deps)
     FetchContent_Declare(cryptominisat5
         GIT_REPOSITORY https://github.com/msoos/cryptominisat
-        GIT_TAG        release/v5.19.0
+        GIT_TAG        release/v5.20.0
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(arjun
         GIT_REPOSITORY https://github.com/meelgroup/arjun.git
-        GIT_TAG        release/v2.12.0
+        GIT_TAG        release/v2.13.0
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(approxmc
         GIT_REPOSITORY https://github.com/meelgroup/ApproxMC.git
-        GIT_TAG        release/v4.4.4
+        GIT_TAG        release/v4.4.5
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(treedecomp
         GIT_REPOSITORY https://github.com/meelgroup/treedecomp.git
-        GIT_TAG        0495b40c220b0b97a0d7c8e8d86480b4060476a8)
+        GIT_TAG        release/v1.0.0
+        GIT_SHALLOW    TRUE)
     FetchContent_Declare(cadical
         GIT_REPOSITORY https://github.com/meelgroup/cadical
-        GIT_TAG        rel-3.0.1-meel.1
+        GIT_TAG        rel-3.0.1-meel.2
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(cadiback
         GIT_REPOSITORY https://github.com/meelgroup/cadiback
-        GIT_TAG        rel-0.3.0
+        GIT_TAG        rel-0.4.0
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(sbva
         GIT_REPOSITORY https://github.com/meelgroup/SBVA.git
-        GIT_TAG        306d037a4f4d787312f99d2a139b66be741344d5)
+        GIT_TAG        release/v1.3.0
+        GIT_SHALLOW    TRUE)
     FetchContent_Declare(EvalMaxSAT
         GIT_REPOSITORY https://github.com/meelgroup/EvalMaxSAT.git
         GIT_TAG        9587d6e215054bfc74d0c496c01a12afd7a92a6e)
@@ -668,6 +670,10 @@ if(ENABLE_TESTING)
   target_include_directories(selector-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(selector-count-test PRIVATE PkgConfig::GMP)
   add_test(NAME selector_counts COMMAND selector-count-test)
+  add_executable(fields-test tests/fields.cpp)
+  target_include_directories(fields-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(fields-test PRIVATE arjun PkgConfig::flint PkgConfig::MPFR PkgConfig::GMP)
+  add_test(NAME fields COMMAND fields-test)
   function(add_direct_test target test)
     add_executable(${target} tests/${test}.cpp)
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -696,13 +702,51 @@ if(ENABLE_TESTING)
     target_link_libraries(control-patterns-test PRIVATE cadical)
   endif()
   add_direct_test(labels-test labels)
+  add_direct_test(lrat-log-test lrat_log)
+  target_link_libraries(lrat-log-test PRIVATE ganak)
+  if(ZSTD_FOUND)
+    target_include_directories(lrat-log-test PRIVATE ${ZSTD_INCLUDE_DIRS})
+    target_link_libraries(lrat-log-test PRIVATE ${ZSTD_LIBRARY})
+  endif()
+  add_direct_test(comp-cache-test comp_cache)
+  target_link_libraries(comp-cache-test PRIVATE ganak arjun)
+  add_direct_test(comp-pack-test comp_pack)
+  target_link_libraries(comp-pack-test PRIVATE ganak arjun)
+  add_direct_test(comp-analyzer-test comp_analyzer)
+  target_link_libraries(comp-analyzer-test PRIVATE ganak arjun approxmc treedecomp)
+  # They change the layout of Counter
+  target_compile_definitions(comp-analyzer-test PRIVATE $<TARGET_PROPERTY:ganak,COMPILE_DEFINITIONS>)
+  target_include_directories(comp-analyzer-test PRIVATE $<TARGET_PROPERTY:ganak,INCLUDE_DIRECTORIES>)
   add_direct_test(relations-test relations)
   add_direct_test(affine-recovery-test affine_recovery)
+  add_direct_test(affine-proof-test affine_proof)
+  add_direct_test(gate-proof-test gate_proof)
+  add_direct_test(elim-proof-test elim_proof)
   add_direct_test(obligations-test obligations)
   add_direct_test(projected-extensions-test projected_extensions)
   add_direct_test(priced-test priced)
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
+  # Without Lean, certify_lean is reported as skipped
+  if(TARGET cadical AND NOT WIN32)
+    set(CERTIFY_LEAN ${CMAKE_CURRENT_SOURCE_DIR}/lean/.lake/build/bin/certify)
+    # certify_scpog too, without a checkout of https://github.com/rebryant/scpog
+    set(SCPOG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../scpog CACHE PATH "Checkout of SCPOG, for its checker")
+    set(SCPOG_SRC ${SCPOG_DIR}/cpog/checker)
+    if(EXISTS ${SCPOG_SRC}/cpog-check.c)
+      enable_language(C)
+      add_executable(scpog-check ${SCPOG_SRC}/cpog-check.c ${SCPOG_SRC}/q25.c)
+      target_compile_options(scpog-check PRIVATE -w)
+      set_target_properties(scpog-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+    endif()
+    foreach(mode tools lean arjun weights count scpog)
+      add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}
+        $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN}
+        ${PROJECT_BINARY_DIR}/scpog-check)
+      set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+  endif()
 
   if(BUILD_PYTHON_EXTENSION)
     find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)

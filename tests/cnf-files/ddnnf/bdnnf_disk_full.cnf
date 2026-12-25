@@ -1,0 +1,12 @@
+c c bdnnf reports when it cannot write all of its output.
+c c REQUIRES: dev-full
+c c RUN: %solver --arjun 0 --compile %t.c --certify %t.p %s
+c c RUN: not %bdnnf dump %t.c /dev/full
+c c RUN: not %bdnnf dot %t.c /dev/full
+c c RUN: not %bdnnf to-d4 %t.c /dev/full
+c c RUN: not %bdnnf compact %t.c /dev/full
+c c RUN: not %bdnnf to-scpog %t.c /dev/full --cnf %s --proof %t.p
+p cnf 5 3
+1 2 0
+-1 3 0
+4 -5 2 0

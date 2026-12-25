@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "src/control/word_order.hpp"
+#include "src/direct_count/control/word_order.hpp"
 #include <cstdlib>
 #include <numeric>
 #include <random>

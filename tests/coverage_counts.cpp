@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "src/coverage/count.hpp"
+#include "src/direct_count/coverage/count.hpp"
 #if defined(__SIZEOF_INT128__)
-#include "src/coverage/domains.hpp"
-#include "src/coverage/moments.hpp"
-#include "src/coverage/pivot.hpp"
+#include "src/direct_count/coverage/domains.hpp"
+#include "src/direct_count/coverage/moments.hpp"
+#include "src/direct_count/coverage/pivot.hpp"
 #include <iostream>
 
 #include <random>

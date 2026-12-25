@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Differential checks for hidden variables, overlapping affine images,
 // and equivalent encodings. Also run as a separate test without Ganak.
-#include "src/circuit/image.hpp"
-#include "src/circuit/inline.hpp"
+#include "src/direct_count/circuit/image.hpp"
+#include "src/direct_count/circuit/inline.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <numeric>
 #include <random>
 #include <set>

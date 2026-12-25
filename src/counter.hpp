@@ -29,6 +29,7 @@ THE SOFTWARE.
 #include <limits>
 #include <map>
 #include <memory>
+#include <random>
 #include <ranges>
 #include <set>
 #include <string>
@@ -36,13 +37,14 @@ THE SOFTWARE.
 #include "clauseallocator.hpp"
 #include "common.hpp"
 #include "counter_config.hpp"
-#include "comp_management.hpp"
+#include "components/comp_management.hpp"
 #include "compiler.hpp"
+#include "proof/lrat_log.hpp"
 #include "cryptominisat5/solvertypesmini.h"
 #include "statistics.hpp"
 #include <treedecomp/TreeDecomposition.hpp>
 #include "structures.hpp"
-#include "heap.hpp"
+#include "utils/heap.hpp"
 #ifdef BUDDY_ENABLED
 #include "bdd.h"
 #endif
@@ -200,7 +202,10 @@ public:
 private:
   // DDNNFCompiler reads private search state (trail, decisions, components).
   friend class DDNNFCompiler;
+  friend struct AnalyzerTest;  // tests/comp_analyzer.cpp
   std::unique_ptr<Compiler> compiler;
+  std::unique_ptr<LratLog> lrat;  // null without --certify
+  void lrat_set_id(const vector<Lit>& cl, Clause* long_cl, int64_t id);
 
   FG fg;
   bool is_weighted; // fg->weighted() is virtual, and set_lit() asks it on every assignment
@@ -209,7 +214,9 @@ private:
   DataAndStatistics stats;
   bool num_vars_set = false;
   std::mt19937_64 mtrand;
+  SatProof sat_proof;  // before sat_solver, which writes to it until it is gone
   std::unique_ptr<CMSat::SATSolver> sat_solver;
+  void refute();
   std::unique_ptr<CompManager> comp_manager;
   BCE* bce = nullptr; // owned by comp_manager's analyzer
   void collect_bce_stats();
@@ -377,6 +384,7 @@ public:
     double cpu = 0;
   } sweep_stats;
   int sweep_int_field = -1; // the field is FMpz
+  vector<int64_t> sweep_cl_ids; // --certify: the proof's IDs of the analyzer's clauses
   // The cost model for weighted comps, in calibrated cycle units per work counter (field op 600)
   static constexpr int sweep_nbuckets = 60;
   static int sweep_bucket_of(unsigned n, unsigned num_clauses) {

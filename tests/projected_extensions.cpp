@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "src/circuit/projected.hpp"
+#include "src/direct_count/circuit/projected.hpp"
 #include "projected_reference.hpp"
-#include "src/circuit/projected_separators.hpp"
+#include "src/direct_count/circuit/projected_separators.hpp"
 
 #include <algorithm>
 #include <cstdlib>

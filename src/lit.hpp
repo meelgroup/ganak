@@ -40,7 +40,6 @@ public:
   constexpr bool operator<(const Lit other) const { return value_ < other.value_; }
   constexpr bool operator>(const Lit other) const { return value_ > other.value_; }
   constexpr int to_visual_int() const { return ((int) value_ >> 1) * ((sign()) ? 1 : -1); }
-  constexpr void inc() {++value_;}
   constexpr static Lit toLit(uint32_t data) {
     Lit l;
     l.copyRaw(data);

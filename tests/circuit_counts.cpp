@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
-// Checks src/circuit/ against brute force: simplification, the parity
+// Checks src/direct_count/circuit/ against brute force: simplification, the parity
 // counter and the circuit counter, on random circuits in several CNF
 // encodings, random parity systems and random CNFs, each under a random
 // signed renaming and clause and literal shuffles. Small BDD limits force
 // the cut method. Every count must be exact, and enough inputs must be
 // counted by each method.
-#include "src/circuit/count.hpp"
-#include "src/circuit/and_tables.hpp"
-#include "src/circuit/forward.hpp"
-#include "src/circuit/quadratic.hpp"
-#include "src/circuit/methods.hpp"
-#include "src/circuit/simplify.hpp"
+#include "src/direct_count/circuit/count.hpp"
+#include "src/direct_count/circuit/and_tables.hpp"
+#include "src/direct_count/circuit/forward.hpp"
+#include "src/direct_count/circuit/quadratic.hpp"
+#include "src/direct_count/circuit/methods.hpp"
+#include "src/direct_count/circuit/simplify.hpp"
 
 #include <algorithm>
 #include <cstdio>

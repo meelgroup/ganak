@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "src/control/count.hpp"
-#include "src/control/fold.hpp"
+#include "src/direct_count/control/count.hpp"
+#include "src/direct_count/control/fold.hpp"
 
 #include <algorithm>
 #include <cstdlib>

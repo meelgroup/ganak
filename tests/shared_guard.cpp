@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "src/control/shared_guard.hpp"
+#include "src/direct_count/control/shared_guard.hpp"
 
 #include <cstdlib>
 #include <random>

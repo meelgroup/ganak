@@ -55,7 +55,7 @@ mispredictions but more instructions).
 | hyper-cut `--hc 2` (KaHyPar nested dissection when the TD does not guide) | `out-ganak-mccomp2324-3033240-*` | depth 2: +3/-0; depth 4/8: +3/-2 | default, depth 2 |
 | `--hc 4` (HC also on top of a guiding TD) | `out-ganak-mccomp2324-3033240-*` | 1195 vs 1223, x1.35 time | kept as an option, not default |
 | `--hcrecut`: re-cut flat components during the search | `out-ganak-mccomp2324-3035917-*` | 264 vs 263 in all 7 configs (noise); decides <= 2.3% of decisions | removed |
-| `--tdminfill 8`: randomized min-fill orders as extra TD candidates, used when 4% narrower | local, #168 corpus, see BRANCHING_NOTES | narrower TD on 31 of 125 inputs, 18 by 4% or more; +1 solve of 11 unsolved run, x47 and x2.8 fewer decisions on 2 solved; without the 4% gate one solved input timed out | default |
+| `--tdminfill 8`: randomized min-fill orders as extra TD candidates, used when 4% narrower | local, #168 corpus, see BRANCHING_NOTES | narrower TD on 32 of 150 inputs, 18 by 4% or more; +1 solve of 12 unsolved run, x47 and x2.8 fewer decisions on 2 solved; without the 4% gate one solved input timed out | default |
 | `--tiebreak`: break exactly equal scores by a static key | `out-ganak-mccomp2324-3055089-*` | 1226-1229 for all keys incl. hash/highest-var controls | removed: the order among equal scores does not matter |
 
 ## Restarts

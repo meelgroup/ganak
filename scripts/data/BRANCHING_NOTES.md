@@ -229,7 +229,7 @@ under 0.05 s.
 Corpus of issue #168, inputs that develop does not solve in 1 h or solves in 300-3600 s,
 local runs of one thread, 3.5 GiB:
 
-* Width: narrower than the TD of develop on 25 of 97 unsolved and 6 of 28 solved inputs
+* Width: narrower than the TD of develop on 25 of 97 unsolved and 7 of 53 solved inputs
   screened; at least 4% narrower on 16 and 2 (24 -> 16, 54 -> 43, 51 -> 42, 42 -> 35,
   41 -> 35, 31 -> 27).
 * More min-fill runs gain little: on a 2597-node graph 1 run gives 48, 8 runs 43, 32 runs 41
@@ -248,6 +248,6 @@ local runs of one thread, 3.5 GiB:
   A TD that is 1-3% narrower is a different TD of the same quality: the work moves by
   x0.85 to over x1.6 either way. Hence the 4% gate, below which the search is the one of
   develop.
-* Unsolved inputs with a gain of 4% or more: 1 of 11 run is solved (41 -> 35, 463 s);
-  the 8 run for a full hour stay unsolved (24 -> 16, 33 -> 29, 42 -> 35, 51 -> 42, 31 -> 28,
-  37 -> 33, 48 -> 42, 21 -> 19). Width is not what limits most of them.
+* Unsolved inputs with a gain of 4% or more: 1 of 12 run is solved (41 -> 35, 463 s);
+  the 10 run for a full hour stay unsolved (24 -> 16, 54 -> 43, 33 -> 29, 42 -> 35, 51 -> 42,
+  31 -> 28, 37 -> 33, 48 -> 42, 21 -> 19, 7 -> 6). Width is not what limits most of them.

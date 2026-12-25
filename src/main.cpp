@@ -313,6 +313,8 @@ void add_ganak_options()
     add_arg("--tdexpmult", conf.td_exp_mult, "TD exponential multiplier");
     add_arg("--tditers", conf.td_iters, "TD flowcutter iterations (restarts)");
     add_arg("--tdsteps", conf.td_steps, "TD flowcutter number of steps at most");
+    add_arg("--tdminfill", conf.td_minfill_runs, "TD: also try this many randomized min-fill elimination orders, and use the narrowest of them if it is narrower than the TD found otherwise. 0 = off. Negative: use it even if it is not narrower (for testing)");
+    add_arg("--tdminfillwork", conf.td_minfill_work, "TD: work limit for all the min-fill orders together, in word operations");
     add_arg("--tdbandpct", conf.td_band_pct, "TD: a candidate up to this % wider than the narrowest TD seen can still win, by splitting better");
     add_arg("--tdflatpct", conf.td_flat_pct, "TD: if the TD's width is at least this % of the graph's nodes, the graph is too dense for the TD to say anything, and it does not guide the branching. 0 = off");
     add_arg("--tdsepwpct", conf.td_sep_weight_pct, "TD: within one level of the TD, prefer vars that do more separating work (small adhesion in front of a large subtree). In % of one TD level. 0 = off");

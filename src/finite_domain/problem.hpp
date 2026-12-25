@@ -71,8 +71,6 @@ struct Problem {
     }
 };
 
-// Requires normalized, range-checked clauses.
-Result count_choices(unsigned n, const Clauses &cs, Budget &budget, std::string &detail);
 Problem lift(unsigned variables, const Clauses &clauses, Budget &budget, std::string &detail);
 mpz_class order_orbits(Problem &problem, Budget &budget, std::string &detail);
 mpz_class count_small_domains(const Problem &problem, Budget &budget, std::string &detail);

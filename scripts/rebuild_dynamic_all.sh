@@ -6,6 +6,14 @@ BASE_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 KAHYPAR_DIR="$(cd "$BASE_DIR/../kahypar" && pwd)"
 echo "Rebuilding all in $BASE_DIR"
 
+# First, as the tests of Arjun and Ganak use it
+export PATH="$PATH:$HOME/.elan/bin:$HOME/.elan/toolchains/stable/bin"
+if command -v lake > /dev/null; then
+  cd "$BASE_DIR/ganak/lean" && lake build
+else
+  echo "No lake found: the Lean checker of --certify is not built"
+fi
+
 cd "$BASE_DIR/cadical/build" || exit 1
 ./build_norm.sh
 
@@ -38,10 +46,3 @@ cd "$KAHYPAR_DIR/build" || exit 1
 
 cd "$BASE_DIR/ganak/build" || exit 1
 ./build_norm.sh
-
-export PATH="$PATH:$HOME/.elan/bin:$HOME/.elan/toolchains/stable/bin"
-if command -v lake > /dev/null; then
-  cd "$BASE_DIR/ganak/lean" && lake build
-else
-  echo "No lake found: the Lean checker of --certify is not built"
-fi

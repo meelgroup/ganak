@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "pyganak"
-version = "2.11.0"
+version = "2.12.0"
 description = "Bindings to Ganak, a high-performance exact model counter"
 keywords = ["sat", "model counting", "exact counting", "projected counting"]
 license = { text = "GPL-3.0-or-later" }  # with KaHyPar; our own code is MIT

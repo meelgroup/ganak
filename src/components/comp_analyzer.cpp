@@ -391,6 +391,7 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
       }
     }
 #endif
+    const uint32_t cls_before = archetype.num_long_cls;
     ClData* longs = holder.begin_long(v);
     ClData* longs_end = longs+holder.size_long(v);
     work += holder.size_long(v);
@@ -430,10 +431,31 @@ void CompAnalyzer::record_comp(const uint32_t var, const uint32_t sup_comp_long_
       }
       ++longs;
     }
+    if (!update) drop_dead(v, archetype.num_long_cls - cls_before);
   }
   stats.work_ana += work;
   debug_print(COLWHT "-> Went through all bin/tri/long and now comp_vars is "
       << comp_vars.size() << " long");
+}
+
+// Without `update` satisfied clauses stay on the lists, and with it they only leave that of the var that is first to
+// see them. If they are most of a list, drop them all: they stay satisfied until we go back below this level.
+// Doing this for every list costs more than it saves.
+void CompAnalyzer::drop_dead(const uint32_t v, const uint32_t num_new) {
+  uint32_t size = holder.size_long(v);
+  if (size < 16 || 4 * num_new > size) return;
+  ClData* const longs = holder.begin_long(v);
+  auto alive = [&](const ClData& d) {
+    return archetype.clause_visited(d.id) || (bce_st && (bce_st[d.id] & BCE::BLOCKED));
+  };
+  if (2 * std::count_if(longs, longs + size, alive) > size) return;
+  for (uint32_t i = 0; i < size;) {
+    if (alive(longs[i])) i++;
+    else std::swap(longs[i], longs[--size]);
+  }
+  holder.size_long(v) = size;
+  holder.set_tstamp(v, counter->get_tstamp());
+  holder.set_lev(v, counter->dec_level());
 }
 
 // There is exactly ONE of these

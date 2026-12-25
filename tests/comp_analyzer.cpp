@@ -57,12 +57,16 @@ struct AnalyzerTest {
     counter.init_decision_stack();
 
     std::vector<ClauseOfs> long_cls;
-    for (uint32_t i = pick(nvars / 2, nvars); i > 0; i--) {
+    const uint32_t hubs = seed % 2 ? 0 : std::min(3U, nvars / 5);
+    for (uint32_t i = pick(nvars / 2, nvars) + 25 * hubs; i > 0; i--) {
       std::set<uint32_t> vars;
-      const uint32_t size = pick(2, 5);
+      // In half of the CNFs some vars have long lists that a single literal satisfies, see drop_dead()
+      const uint32_t hub = (i - 1) / 25 < hubs ? 2 * ((i - 1) / 25) + 1 : 0;
+      if (hub) vars = {hub, hub + 1};
+      const uint32_t size = pick(hub ? 3 : 2, 5);
       while (vars.size() < size) vars.insert(pick(1, nvars));
       Cl cl;
-      for (const uint32_t v : vars) cl.emplace_back(v, pick(0, 1));
+      for (const uint32_t v : vars) cl.emplace_back(v, (hub && v == hub) || pick(0, 1));
       if (size == 2) {
         watches[cl[0]].add_bin(cl[1], false);
         watches[cl[1]].add_bin(cl[0], false);
@@ -171,7 +175,6 @@ struct AnalyzerTest {
       if (propagate(trail)) search(*c, depth - 1);
       for (const Lit l : trail) values[l] = values[l.neg()] = X_TRI;
       counter.decisions.pop_back();
-      counter.bump_stamp();
     }
   }
 

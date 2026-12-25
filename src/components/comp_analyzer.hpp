@@ -204,6 +204,8 @@ private:
   BCEStats init_bce(const LiteralIndexedVector<LitWatchList>& watches,
       const vector<vector<uint32_t>>& unif_occ_bin, BCE::Clauses& bce_cls);
 
+  void drop_dead(uint32_t v, uint32_t num_new);
+
   // An isolated variable leaves exactly one entry in comp_vars.
   void record_comp(const uint32_t var, const uint32_t sup_comp_cls, const uint32_t sup_comp_bin_cls);
 

@@ -3,6 +3,7 @@
 
 #include "../circuit/disjoint_sets.hpp"
 #include "../circuit/formula.hpp"
+#include "incidence.hpp"
 #include <array>
 #include <bit>
 #include <numeric>
@@ -34,18 +35,15 @@ struct Partition {
     }
     unsigned at(unsigned a, unsigned b) const { return id[key(a, b)]; }
 
-    bool read(const Clauses &input) {
+    // Reads the caller's clauses in place, including vectors of CMSat::Lit.
+    template <class Rows> bool read(const Rows &input) try {
         std::vector<std::pair<Row, bool>> rows;
         work.charge(input.size());
         rows.reserve(input.size());
         for (const auto &clause : input) {
             if (clause.size() != 4 && clause.size() != 2 && clause.size() != 1) return false;
             Row r{};
-            for (size_t j = 0; j < clause.size(); ++j) {
-                int x = clause[j];
-                if (!x || x < -int(n) || x > int(n)) return false;
-                r[j] = 2 * (circuit::var_of(x) - 1) + (x > 0);
-            }
+            for (size_t j = 0; j < clause.size(); ++j) r[j] = decoder::index(clause[j], n);
             if (clause.size() < 4) {
                 if (binary.size() == 4 * n) return false;
                 if (clause.size() == 1) r[1] = r[0];
@@ -120,6 +118,8 @@ struct Partition {
                 return false;
         }
         return true;
+    } catch (const decoder::Miss &) {
+        return false;
     }
 
     // Swap each pair with its reversed pair. This signed involution negates
@@ -369,8 +369,9 @@ template <unsigned Words> struct Search {
     }
 };
 
-inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, Budget &work, std::string &detail) {
-    if (n < 4 || n > 512 || rows.size() < 2 || rows.size() > 1'000'000) return {};
+template <class Rows>
+std::optional<mpz_class> count(unsigned n, const Rows &rows, Budget &work, std::string &detail) {
+    if (n < 4 || n > 512 || rows.size() < 2 || rows.size() > 4'000'000) return {};
     if (rows.front().size() == 3 || rows.front().size() > 4) return {};
     Partition p{n, work, {}, {}, {}};
     if (!p.read(rows)) return {};

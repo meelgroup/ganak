@@ -121,10 +121,16 @@ fixes the assignment. Otherwise the two signs are in bijection.
    assignment as soon as it gives a class both strict signs. Restore
    multiplicities at complete assignments and free variables at the end.
 
-This runs after the other label methods on ordinary unweighted inputs,
-including after a proved signed-alias substitution. It accepts up to 512
-variables and one million clauses, including up to four unit or binary
-clauses per declared variable in aggregate. It tries at most 160 candidate
+This runs first on the whole ordinary unweighted input, reading its
+clauses in place, so a complete system may exceed the row-copy limit
+of the other direct counters. Its own allowance, `--comparisonwork`,
+defaults to 600 billion units. Only a verified certificate reaches the
+search. For example, the 2,388,480 clauses over the nine-dimensional
+cube need 317 billion units, about 13 minutes. It runs again after the
+other label methods within `--labelwork`, on components and after a
+proved signed-alias substitution. It accepts up to 512 variables and four
+million clauses, including up to four unit or binary clauses per declared
+variable in aggregate. It tries at most 160 candidate
 reflections and up to 15 adjacent swaps. Without a verified reflection
 it proceeds only for up to 20 variables with a class of three or more
 pairs. This leaves uncompressed bit encodings to finite-domain tables.

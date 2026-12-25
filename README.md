@@ -152,6 +152,7 @@ unweighted, w = weighted, proj = projected):
 
 | Option | Input | Counts |
 | --- | --- | --- |
+| [`--comparisonwork`](src/labels/README.md#signed-comparisons) | unw | Complementary four-literal clauses with verified reflections |
 | [`--placementcnt`](src/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
 | [`--groupedsweep`](src/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
 | [`--relationwork`](src/relations/README.md) | unw | Set-valued choices, label symmetries |

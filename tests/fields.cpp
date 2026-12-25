@@ -17,7 +17,7 @@ using FF = std::unique_ptr<Field>;
 namespace {
 std::mt19937 rng(1);
 
-int64_t pick(int64_t lo, int64_t hi) { return std::uniform_int_distribution<int64_t>(lo, hi)(rng); }
+int pick(int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); }
 
 struct Kind {
   std::string name;

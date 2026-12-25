@@ -703,6 +703,7 @@ if(ENABLE_TESTING)
   add_direct_test(priced-test priced)
   add_direct_test(gauss-field-test gauss_field)
   target_link_libraries(gauss-field-test PRIVATE arjun)
+  add_dependencies(gauss-field-test ganak) # ganak waits for the copied Arjun headers
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
   add_test(NAME weight_scale_cli COMMAND ${Python3_EXECUTABLE}

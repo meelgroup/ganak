@@ -349,7 +349,7 @@ void add_ganak_options()
     add_arg("--cache", conf.do_use_cache, "Use (i.e. store and retrieve) cache");
     add_arg("--maxcache", conf.maximum_cache_size_MB, "Max cache size in MB, can be a fraction");
     add_arg("--cachetime", conf.cache_time_update, "2 = set to mid-point");
-    add_arg("--lru", conf.lru_eviction, "Cache eviction: 1 = LRU (evict oldest), 0 = reverse-LRU/default (evict newest)");
+    add_arg("--lru", conf.lru_eviction, "Cache eviction: 2 = LRU, where an entry lives longer the more work its count took, 1 = LRU (evict oldest), 0 = reverse-LRU (evict newest)");
 
     // Bounded table counters
     add_arg("--frontierstates", conf.frontier_states, "Count residual components of at most 62 independent vars with bounded table methods (word table, bucket elimination, clause-frontier sweep); the max states or table entries per step. 0 = off");

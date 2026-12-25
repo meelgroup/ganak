@@ -89,7 +89,9 @@ struct CounterConfiguration {
   bool disconnected_allowed = true; // allow disconnected components in the input CNF
                                     // normally a BAD idea, but on small instances, it's OK
   int cache_time_update = 2;
-  int lru_eviction = 0; // 0 = evict most-recently-used (old default), 1 = evict least-recently-used
+  // 0 = evict most-recently-used, 1 = evict least-recently-used,
+  // 2 = least-recently-used, but an entry lives longer the more stores its count took
+  int lru_eviction = 2;
 
   int decide = 0; // 0 = TD, 1 = ignore TD
   uint32_t rdb_cls_target = 15000;

@@ -178,6 +178,7 @@ struct CounterConfiguration {
   int td_iters = 900;
   int td_minfill_runs = 8; // extra TD candidates from randomized min-fill orders. 0 = off, < 0: always take the best of them (testing)
   int64_t td_minfill_work = 2000LL*1000LL*1000LL; // work limit for all of them, in word operations
+  int td_minfill_gain = 4; // they replace the TD only if at least this many percent narrower
   int td_band_pct = 10;
   int td_dense_pct = 100; // 100: the band never turns on, the narrowest TD wins. See BRANCHING_NOTES.md
   int td_split_weight_pct = 100;

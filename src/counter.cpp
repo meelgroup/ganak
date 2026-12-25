@@ -477,8 +477,9 @@ void Counter::dump_td_cnf(const std::string& base_fname) const {
 }
 
 // FlowCutter and the TD library's greedy orders can miss a narrower TD that a
-// min-fill order finds. Try a few, keep the narrowest if it beats `td`. The TD
-// only orders the branching, so this cannot change the count.
+// min-fill order finds. Try a few, keep the narrowest if it beats `td` by
+// td_minfill_gain percent: a TD that is 1-3% narrower is as often worse as
+// better. The TD only orders the branching, so this cannot change the count.
 void Counter::td_try_min_fill(const TWD::Graph& graph, TWD::TreeDecomposition& td) {
   const int nodes = graph.numNodes();
   // One bit per node pair: 32MB at the limit
@@ -486,6 +487,9 @@ void Counter::td_try_min_fill(const TWD::Graph& graph, TWD::TreeDecomposition& t
   const double my_time = cpu_time();
   const auto& adj = graph.get_adj_list();
   const int start_width = td.width();
+  // the widest min-fill TD that replaces `td`
+  const int gain = std::clamp(conf.td_minfill_gain, 0, 100);
+  const int max_width = std::min<int64_t>(start_width-1, (int64_t)start_width*(100-gain)/100);
   // Negative: for testing, the best min-fill TD replaces `td` whatever its width
   const bool always = conf.td_minfill_runs < 0;
   const int max_runs = std::abs(conf.td_minfill_runs);
@@ -493,8 +497,8 @@ void Counter::td_try_min_fill(const TWD::Graph& graph, TWD::TreeDecomposition& t
   int64_t work = 0;
   int runs = 0;
   for (; runs < max_runs && work <= conf.td_minfill_work; runs++) {
-    // td.width() is the largest bag minus one
-    const int first_bound = always ? std::numeric_limits<int>::max() : start_width+1;
+    // a run gives up at a bag of `bound` nodes; the width is the largest bag minus one
+    const int first_bound = always ? std::numeric_limits<int>::max() : max_width+2;
     const int bound = (best.bags.empty() ? first_bound : best.max_bag);
     minfill::TD cand;
     if (minfill::run(adj, runs+1, bound, conf.td_minfill_work, work, cand)) best = std::move(cand);

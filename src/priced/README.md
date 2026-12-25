@@ -60,8 +60,8 @@ FlowCutter computes a tree decomposition of the primal graph. Its bags,
 from the leaves up, give a second elimination order, subject to the same
 rule for hidden neighbors. The plan with fewer table cells is evaluated.
 
-`--simpelimwork` defaults to three trillion units of about 0.8 ns, which
-leaves a third of an hour to preprocessing. Zero switches this call off,
+`--simpelimwork` defaults to three trillion units. A unit took 0.8 to 1.7 ns
+in the measurements, more with few primes and large tables. Zero switches this call off,
 and so does the switch of the direct route of the same mode
 (`--pricedwork 0`, in mode 0 `--circuitwork 0`). The caps are 27 live
 neighbors and 2^31 cells in a plan.

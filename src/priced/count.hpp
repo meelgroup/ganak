@@ -20,7 +20,7 @@ struct Answer {
 inline constexpr unsigned max_variables = 32768, max_clauses = 120000;
 inline constexpr size_t max_literals = 500000;
 inline constexpr uint64_t default_work = 100'000'000;
-// About 0.8 ns per unit: 40 minutes of the hour for a plan that fits.
+// Measured 0.8 to 1.7 ns per unit on a loaded machine.
 inline constexpr uint64_t simplified_work = 3'000'000'000'000;
 
 // Caps of one elimination plan: live neighbors of a vertex, table cells

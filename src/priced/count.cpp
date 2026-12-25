@@ -573,7 +573,9 @@ class Elimination {
             unsigned factors = !(s.unit[0] && s.unit[1]);
             for (unsigned u : s.incoming)
                 factors += visible[u];
-            unit_cost += (2 * (s.complex ? 4 : 1) * uint64_t(factors)) << s.vars.size();
+            // Reading the factors costs as much as multiplying them, so a
+            // real factor is charged like a complex one.
+            unit_cost += (6 + 8 * uint64_t(factors)) << s.vars.size();
             if (v >= weights.pairs.size()) {
                 bound *= 2;
                 continue;

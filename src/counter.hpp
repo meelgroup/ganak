@@ -471,6 +471,12 @@ public:
   // the cost model measures how much branching a comp of this bucket costs
   int buddy_pending_bucket = -1;
   void buddy_cm_dpll_sample(const StackLevel& lev);
+public:
+  // All the work counters of the search in one deterministic number
+  uint64_t search_work() const {
+    return buddy_work_now() + 6*sweep_stats.int_units + 600*sweep_stats.field_ops;
+  }
+private:
   uint64_t buddy_work_now() const {
     const auto& w = conf.wc_full;
     const auto v = stats.work_vec();

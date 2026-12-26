@@ -102,7 +102,8 @@ test("compact: the page's command; the result verifies and answers the same", as
     const r = await bdnnf(cnf, args, {}, ["/cc.bdnnf"]);
     assert.equal(r.status, 0, r.stderr);
     const cc = r.files["/cc.bdnnf"];
-    assert.ok(cc && cc.length <= (await circuit(cnf)).length);
+    // compact adds the CLEAN property
+    assert.ok(cc && cc.length <= (await circuit(cnf)).length + " CLEAN".length);
     const on = (c: Uint8Array, a: string[]) => runTool("bdnnf", a, { "/c.bdnnf": c, "/in.cnf": cnf });
     assert.equal((await on(cc, ["verify", "/c.bdnnf", "-q"])).status, 0);
     for (const q of [["count", "/c.bdnnf", "--cnf", "/in.cnf"], ["lits", "/c.bdnnf"],
@@ -188,7 +189,7 @@ test("draw circuit writes a Graphviz graph", async () => {
 });
 
 test("circuit text names the format and the variables", async () => {
-  assert.match((await bdnnf(CAR, ["dump", "/c.bdnnf"])).stdout, /^bdnnf 1 nvars 12/);
+  assert.match((await bdnnf(CAR, ["dump", "/c.bdnnf"])).stdout, /^bdnnf 2 nvars 12/);
 });
 
 test("an unsatisfiable formula: count 0, sampling explains why it cannot", async () => {

@@ -53,6 +53,7 @@ THE SOFTWARE.
 #include "counter_config.hpp"
 #include "stack.hpp"
 #include "structures.hpp"
+#include "td_minfill.hpp"
 #include "utils/time_mem.hpp"
 #include <treedecomp/IFlowCutter.hpp>
 #include <treedecomp/graph.hpp>
@@ -475,6 +476,69 @@ void Counter::dump_td_cnf(const std::string& base_fname) const {
   cout << "c o [td] Wrote TD-input CNF to file: " << fname << endl;
 }
 
+// FlowCutter and the TD library's greedy orders can miss a narrower TD that a
+// min-fill order finds. Try a few, keep the narrowest if it beats `td` by
+// td_minfill_gain percent: a TD that is 1-3% narrower is as often worse as
+// better. The TD only orders the branching, so this cannot change the count.
+void Counter::td_try_min_fill(const TWD::Graph& graph, TWD::TreeDecomposition& td) {
+  const int nodes = graph.numNodes();
+  // One bit per node pair: 32MB at the limit
+  if (conf.td_minfill_runs == 0 || nodes < 3 || nodes > 16384 || td.width() <= 1) return;
+  const double my_time = cpu_time();
+  const auto& adj = graph.get_adj_list();
+  const int start_width = td.width();
+  // the widest min-fill TD that replaces `td`
+  const int gain = std::clamp(conf.td_minfill_gain, 0, 100);
+  const int max_width = std::min<int64_t>(start_width-1, (int64_t)start_width*(100-gain)/100);
+  // Negative: for testing, the best min-fill TD replaces `td` whatever its width
+  const bool always = conf.td_minfill_runs < 0;
+  const int max_runs = std::abs(conf.td_minfill_runs);
+  minfill::TD best;
+  int64_t work = 0;
+  int runs = 0;
+  for (; runs < max_runs && work <= conf.td_minfill_work; runs++) {
+    // a run gives up at a bag of `bound` nodes; the width is the largest bag minus one
+    const int first_bound = always ? std::numeric_limits<int>::max() : max_width+2;
+    const int bound = (best.bags.empty() ? first_bound : best.max_bag);
+    minfill::TD cand;
+    if (minfill::run(adj, runs+1, bound, conf.td_minfill_work, work, cand)) best = std::move(cand);
+  }
+  if (!best.bags.empty()) {
+    TWD::TreeDecomposition better;
+    better.init(best.bags.size());
+    better.setWidth(best.max_bag-1);
+    better.setNumGraphNodes(nodes);
+    better.initBags();
+    better.Bags() = best.bags;
+    for (const auto& [a, b]: best.edges) better.addEdge(a, b);
+
+    // As the TD library does: how much of the graph is left in one piece once
+    // the centroid bag is removed
+    vector<char> seen(nodes, 0);
+    for (int v: better.Bags()[better.centroid(0)]) seen[v] = 1;
+    int largest = 0;
+    vector<int> todo;
+    for (int s = 0; s < nodes; s++) {
+      if (seen[s]) continue;
+      seen[s] = 1;
+      todo.assign(1, s);
+      int size = 0;
+      while (!todo.empty()) {
+        const int x = todo.back();
+        todo.pop_back();
+        size++;
+        for (int y: adj[x]) if (!seen[y]) { seen[y] = 1; todo.push_back(y); }
+      }
+      largest = std::max(largest, size);
+    }
+    better.setSplitFrac((double)largest/nodes);
+    td = std::move(better);
+  }
+  verb_print(1, "[td] min-fill runs: " << runs << " work: " << work
+      << " tw " << start_width << " -> " << td.width() << " used: " << !best.bags.empty()
+      << " T: " << std::fixed << setprecision(3) << (cpu_time() - my_time));
+}
+
 bool Counter::td_decompose() {
   if (!conf.do_td) return false;
   double const my_time = cpu_time();
@@ -578,6 +642,7 @@ bool Counter::td_decompose() {
 
   // Notice that this graph returned is VERY different
   auto td = fc.constructTD(conf.td_steps, conf.td_iters, conf.td_band_pct, conf.td_dense_pct);
+  td_try_min_fill(*primal_alt, td);
 
   compute_td_score(td, conf.do_td_contract ? nodes : nVars(), true);
   verb_print(1, "[td] decompose time: " << cpu_time() - my_time);

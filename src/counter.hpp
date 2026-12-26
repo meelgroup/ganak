@@ -422,6 +422,7 @@ public:
   void compute_td_score_using_raw(const uint32_t nodes,
       const std::vector<int>& dists, const int max_dist);
   void read_td_from_file(const std::string& fname);
+  void td_try_min_fill(const TWD::Graph& graph, TWD::TreeDecomposition& td);
   bool td_decompose();
   void dump_td_cnf(const std::string& fname) const;
   int td_width = 10000;

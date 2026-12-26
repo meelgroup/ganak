@@ -1,0 +1,28 @@
+c c At most two of four, as a totalizer that only has the direction
+c c inputs -> outputs: 5 6 count {1,2}, 7 8 count {3,4}, 9..12 count all,
+c c and -11 forbids three. 1 + 4 + 6 = 11 projected models. The completion
+c c makes the eight outputs functions of the projection; the count stays.
+c c RUN: %solver --prob 0 --finitework 0 --circuitwork 0 --placementcnt 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --groupedsweep 0 --labelwork 0 --controlwork 0 --elimwork 0 --defcompletejoin 0 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --finitework 0 --circuitwork 0 --placementcnt 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --groupedsweep 0 --labelwork 0 --controlwork 0 --elimwork 0 --defcompletejoin 0 --puura 0 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --defcomplete 0 %s | %OutputCheck %s --check-prefix=BASE
+c c CHECK: ^c o \[defcomplete\] candidates: 8 completed: 8 sign: 1 .* applied: 1
+c c CHECK: ^c s exact arb int 11$
+c c BASE: ^c s exact arb int 11$
+p cnf 12 15
+c t pmc
+c p show 1 2 3 4 0
+-1 5 0
+-2 5 0
+-1 -2 6 0
+-3 7 0
+-4 7 0
+-3 -4 8 0
+-5 9 0
+-6 10 0
+-7 9 0
+-8 10 0
+-5 -7 10 0
+-5 -8 11 0
+-6 -7 11 0
+-6 -8 12 0
+-11 0

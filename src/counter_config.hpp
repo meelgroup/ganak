@@ -33,6 +33,9 @@ namespace GanakInt {
 enum class PolarType : int { standard = 0, cache = 1, forced_false = 2, forced_true = 3 };
 enum class DecideType : int { td = 0, ignore_td = 1 };
 
+// Thrown by a count that reaches CounterConfiguration::work_limit
+struct WorkLimitReached {};
+
 struct CounterConfiguration {
   int verb = 1;
 
@@ -68,6 +71,9 @@ struct CounterConfiguration {
   uint64_t compile_frame = 128 * 1024;  // bytes of node records per BDNNF frame
 
   int do_restart = 0;
+  // The search gives up with WorkLimitReached after this many of its work
+  // units (Counter::search_work, about a CPU cycle each). 0 = no limit
+  uint64_t work_limit = 0;
   uint64_t rst_sat_confl = 20000; // budget of the SAT call that guards the kept cache at a restart
   int rst_min_tw = 20; // no restarts below this TD width
   int bj_defer = 1; // backjump: keep the target level's finished comps, drop them if it turns out UNSAT

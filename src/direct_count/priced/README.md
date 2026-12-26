@@ -35,6 +35,52 @@ polarities. The existing circuit counter counts each disjoint restriction,
 projecting hidden variables if needed. Even a zero-weight branch must be
 checked for feasibility. Any incomplete branch causes a decline.
 
+## After preprocessing
+
+`root::count_simplified` calls the same elimination a second time on the
+formula that Arjun returns, with its weights already scaled to coprime
+integers, in modes 0, 1 and 2. Optional sampling variables are functions
+of the sampling set, so they count as visible and may carry weights. The
+remaining variables stay existential. A decline hands the formula to the
+general counter unchanged.
+
+Plans here may be wide and their numbers long, so this call evaluates the
+tables modulo primes below 2^62 instead of with exact integers. A cell
+then takes eight bytes per prime and coordinate. Each coordinate of the
+scaled total is bounded by the product, over the visible variables, of the
+summed absolute coordinates of both weights. Primes whose product exceeds
+twice that bound determine the total by the Chinese remainder theorem. Up
+to 16 primes share one pass over the tables, fewer if the live tables
+would exceed 1.5 GiB. The number of primes, the memory and the work follow
+from the plan alone, so a plan beyond a limit is declined before any table
+is filled.
+
+The greedy order is tried first with a small allowance. If it declines,
+the min-degree orders of FlowCutter give a tree decomposition of the primal
+graph at next to no cost. Its bags, from the leaves up, give a second
+elimination order, subject to the same rule for hidden neighbors. The plan
+with fewer table cells is taken. Only if that plan is declined or costs more
+than `--simpelimfirst`, and the decomposition has width 36 or less,
+FlowCutter also computes cuts, with a ninth of the counter's iterations. A
+graph that the counter would not decompose (`--tdmaxdensity`,
+`--tdmaxedgeratio`) is not decomposed here either.
+
+A plan of up to `--simpelimfirst` units (30 billion) is evaluated at once.
+A more expensive one waits: the general counter runs first, limited to as
+many of its own work units as the plan has, at most `--simpelimhead` (a
+trillion). Its unit is about one CPU cycle (`Counter::search_work`), so the
+head start takes a quarter to three quarters of the time of the plan, and
+at most about five minutes. Many formulas with an expensive plan are counted
+within seconds by the search. If the counter reaches the limit it stops with
+`WorkLimitReached`, and the plan is evaluated. With several threads or
+`--appmct` there is no head start, and the elimination goes first.
+
+`--simpelimwork` defaults to three trillion units. A unit took 0.4 to 1.7 ns
+in the measurements, more with few primes and large tables. Zero switches this call off,
+and so does the switch of the direct route of the same mode
+(`--pricedwork 0`, in mode 0 `--circuitwork 0`). The caps are 27 live
+neighbors and 2^31 cells in a plan.
+
 ## Limits and checks
 
 `--pricedwork` defaults to 100 million deterministic work units. Set it to

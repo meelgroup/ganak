@@ -24,6 +24,10 @@ struct Options {
     uint64_t condition_work = 180'000'000'000;
     uint64_t compose_work = composition::default_work;
     uint64_t priced_work = priced::default_work;
+    uint64_t simplified_work = priced::simplified_work;
+    uint64_t simplified_quick = priced::simplified_quick;
+    uint64_t simplified_first = priced::simplified_first;
+    uint64_t simplified_head = priced::simplified_head;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;
     uint64_t placement_max_domain = 200'000;
@@ -41,6 +45,21 @@ struct Answer {
 // sampling set. A decline leaves an equivalent CNF and multiplier.
 std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
                             const CounterConfiguration &conf);
+
+// After preprocessing: exact elimination on the simplified formula if its
+// width is small. The total includes the multiplier of the formula.
+// With `later`, a plan over `options.simplified_first` units is not evaluated
+// but kept there with its work, for count_postponed.
+struct SimplifiedPlan {
+    circuit::Clauses rows;
+    circuit::Projection visible;
+    std::optional<std::vector<unsigned>> order;
+    uint64_t estimate = 0; // of a postponed plan, otherwise 0
+};
+std::optional<Answer> count_simplified(const ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
+                                       const CounterConfiguration &conf, SimplifiedPlan *later = nullptr);
+std::optional<Answer> count_postponed(const ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
+                                      const CounterConfiguration &conf, SimplifiedPlan &plan);
 
 // Counts the clauses exactly as given and proves the count. A decline is reported at verbosity 1.
 // `visible`: null if all variables are.

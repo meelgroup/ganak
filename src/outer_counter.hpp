@@ -59,6 +59,7 @@ public:
   void print_indep_distrib() const;
   uint64_t get_num_cache_lookups() const { return num_cache_lookups; }
   uint64_t get_max_cache_elems() const { return max_cache_elems; }
+  uint64_t get_search_work() const { return search_work; }
   bool get_is_approximate() const { return count_is_approximate; }
 
 private:
@@ -81,6 +82,7 @@ private:
   bool count_is_approximate = false;
   std::atomic<uint64_t> num_cache_lookups = 0;
   uint64_t max_cache_elems = 0;
+  uint64_t search_work = 0; // of count_regular
 };
 
 }

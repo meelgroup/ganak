@@ -419,6 +419,10 @@ void add_ganak_options()
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
+    add_arg("--simpelimquick", direct.simplified_quick, "Part of --simpelimwork for the greedy elimination order alone; over it, the order of a tree decomposition is tried as well");
+    add_arg("--simpelimfirst", direct.simplified_first, "An elimination after Arjun estimated above this many units waits until the counter has had a head start of as many of its own work units (about a CPU cycle each)");
+    add_arg("--simpelimhead", direct.simplified_head, "Cap of that head start. 0 = the elimination always goes first");
+    add_arg("--simpelimwork", direct.simplified_work, "Work limit for exact elimination on the formula after Arjun (modes 0, 1, 2), about 1 ns per unit, 0 = off; also off with --pricedwork 0 (--circuitwork 0 in mode 0)");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
@@ -1503,25 +1507,63 @@ int main(int argc, char *argv[]) try {
     && conf.compile_fname.empty() && debug_arjun_cnf.empty();
   if (scale) unscale = scale_weights_to_integers(cnf);
   if (unscale) verb_print(1, "[weight-scale] weights scaled to coprime integers");
+  // Short integer weights also keep the tables of the elimination small.
+  // An expensive plan waits until the counter has had a head start of as
+  // many work units, at most --simpelimhead: the counter may be done in seconds.
+  root::SimplifiedPlan plan;
+  const bool head_start = direct.simplified_head && num_threads == 1 && !debug_threads && conf.appmc_timeout <= 0;
+  auto print_direct = [&](root::Answer& result) {
+    if (unscale) *result.total *= *unscale;
+    print_count(result.total, result.total->is_zero() ? zero_status.decide() : "SATISFIABLE",
+                cnf.get_projected(), start_time);
+    mpfr_free_cache();
+  };
+  if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+    if (auto result = root::count_simplified(cnf, mode, direct, conf, head_start ? &plan : nullptr)) {
+      print_direct(*result);
+      return 0;
+    }
+  }
   // Integer complex weights are counted over FGauss, the CNF stays over FComplex
   const bool gauss = mode == 2 && scale && complex_weights_are_integers(cnf);
-  std::unique_ptr<CMSat::FieldGen> count_fg = gauss ? std::make_unique<FGenGauss>() : fg->dup();
-  Ganak counter(conf, count_fg);
-  if (gauss) {
-    GaussWeights to_gauss{counter};
-    setup_ganak(cnf, to_gauss);
-  } else setup_ganak(cnf, counter);
-  FF total = cnf.get_multiplier_weight()->dup();
-  // Compilation must still write a circuit for a zero multiplier.
-  if (!total->is_zero() || !conf.compile_fname.empty()) {
-    FF cnt = counter.count(bits_jobs, num_threads, debug_threads);
-    if (gauss) cnt = std::make_unique<ArjunNS::FComplex>(static_cast<const FGauss&>(*cnt).to_complex());
-    *total *= *cnt;
+  // False if the counter stopped at the work limit
+  auto count_general = [&](const uint64_t work_limit) {
+    conf.work_limit = work_limit;
+    std::unique_ptr<CMSat::FieldGen> count_fg = gauss ? std::make_unique<FGenGauss>() : fg->dup();
+    Ganak counter(conf, count_fg);
+    if (gauss) {
+      GaussWeights to_gauss{counter};
+      setup_ganak(cnf, to_gauss);
+    } else setup_ganak(cnf, counter);
+    FF total = cnf.get_multiplier_weight()->dup();
+    // Compilation must still write a circuit for a zero multiplier.
+    if (!total->is_zero() || !conf.compile_fname.empty()) {
+      FF cnt;
+      try {
+        cnt = counter.count(bits_jobs, num_threads, debug_threads);
+      } catch (const GanakInt::WorkLimitReached&) {
+        return false;
+      }
+      if (gauss) cnt = std::make_unique<ArjunNS::FComplex>(static_cast<const FGauss&>(*cnt).to_complex());
+      *total *= *cnt;
+    }
+    if (unscale) *total *= *unscale;
+    print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
+                cnf.get_projected(), start_time, &counter);
+    mpfr_free_cache();
+    return true;
+  };
+  if (plan.estimate) {
+    const uint64_t head = std::min(plan.estimate, direct.simplified_head);
+    verb_print(1, "[priced] the counter goes first, for " << head << " work units");
+    if (count_general(head)) return 0;
+    verb_print(1, "[priced] the counter stopped at its work limit T: " << (cpu_time() - start_time));
+    if (auto result = root::count_postponed(cnf, mode, direct, conf, plan)) {
+      print_direct(*result);
+      return 0;
+    }
   }
-  if (unscale) *total *= *unscale;
-  print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
-              cnf.get_projected(), start_time, &counter);
-  mpfr_free_cache();
+  count_general(0);
   return 0;
 } catch (const std::bad_alloc&) {
   std::fputs("ERROR: Ganak ran out of memory.\n", stderr);

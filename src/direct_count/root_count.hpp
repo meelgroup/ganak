@@ -23,6 +23,11 @@ struct Options {
     };
     uint64_t condition_work = 180'000'000'000;
     uint64_t compose_work = composition::default_work;
+    uint64_t project_work = 0;
+    // On a formula without the structure, the Hamming counter stops after
+    // its copy and the threshold counter within its limit, about a second.
+    uint64_t hamming_work = 20'000'000'000;
+    uint64_t threshold_work = 100'000'000;
     uint64_t priced_work = priced::default_work;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;

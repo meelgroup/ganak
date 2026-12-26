@@ -1,0 +1,16 @@
+c c Two witnesses of weight 1/3 and one of weight -2/3 sum to zero.
+c c RUN: %solver --mode 1 --prob 0 --thresholdwork 10000000 %s | %OutputCheck %s
+c c CHECK: ^c o \[threshold\] counted 3 models
+c c CHECK: ^s SATISFIABLE$
+c c CHECK: ^c s exact arb frac 0$
+p cnf 6 6
+c t pwmc
+c p show 2 1 0
+c p weight 1 1/3 0
+c p weight -1 -2/3 0
+-1 5 0
+-2 5 0
+-5 3 0
+1 2 6 0
+-6 -3 0
+3 0

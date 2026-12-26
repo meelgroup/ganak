@@ -123,6 +123,7 @@ int64_t pre_backbone_max_confl = 20000;
 int do_probe_based = 1;
 int arjun_simp_level = 2;
 int arjun_backw_maxc = 20000;
+uint32_t arjun_skip_dup_min_vars = 0;
 ArjunNS::Arjun::ElimToFileConf etof_conf;
 ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
@@ -242,7 +243,7 @@ void add_ganak_options()
     add_arg("--arjun", do_arjun, "Use arjun");
     add_arg("--arjunverb", arjun_verb, "Arjun verb");
     add_arg("--arjungates", arjun_gates, "Use arjun's gate detection");
-    add_arg("--arjunextend", etof_conf.do_extend_indep, "Extend indep via Arjun's extend system");
+    add_arg("--arjunextend", etof_conf.do_extend_indep, "Extend the independent support with Arjun. An explicit setting overrides --skipdupminvars for extension");
     add_arg("--coverdrop", etof_conf.cover_drop_mticks, "After Puura, remove the clauses of non-sampling vars that every allowed sampling assignment can satisfy, checked by model covering (2QBF). Its budget in millions of SAT solver ticks, 0 = off");
     add_arg("--coverdropcubes", etof_conf.cover_drop_max_cubes, "With --coverdrop, also replace the clauses by at most this many clauses over the sampling vars that rule out the assignments with no model of them. 0 = only remove");
     add_arg("--coverdropw", etof_conf.cover_drop_weighted_as_x, "With --coverdrop, take the weighted defined vars as sampling ones, so that the parts with them can also be removed or replaced");
@@ -262,6 +263,7 @@ void add_ganak_options()
     add_arg("--arjunprobe", do_probe_based, "Probe based arjun");
     add_arg("--arjunsimplev", arjun_simp_level, "Arjun simp level");
     add_arg("--arjunbackwmaxc", arjun_backw_maxc, "Arjun backw max confl");
+    add_arg("--skipdupminvars", arjun_skip_dup_min_vars, "Skip Arjun support minimization and automatic extension at or above this variable count in modes 0 and 1 with 1 to 256 projected variables (0 = off)");
     add_arg("--arjunoraclefindbins", arjun_oracle_find_bins, "Arjun's oracle should find bins or not");
     add_arg("--arjunoraclemult", simp_conf.oracle_mult, "Multiplier for Arjun's oracle timeout when it is called from Puura");
     add_arg("--arjunoraclemult2", simp_conf.oracle_mult_pass2, "Extra multiplier for Arjun's oracle timeout in Puura's second pass (after cover-drop)");
@@ -406,7 +408,6 @@ void add_ganak_options()
     // Opt independent set options
     add_arg("--allindep", etof_conf.all_indep, "All variables can be made part of the indepedent support. Indep support is given ONLY to help the solver.");
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
-    add_arg("--arjunextend", etof_conf.do_extend_indep, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
@@ -418,6 +419,9 @@ void add_ganak_options()
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
+    add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
     add_arg("--placementcnt", direct.placement, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
     add_arg("--placementbudget", direct.placement_budget, "Work budget of the placement counter, in placement comparisons. Over budget: fall back to normal counting");
@@ -584,6 +588,18 @@ static void shuffle_vars(ArjunNS::SimplifiedCNF& cnf, uint32_t seed) {
   verb_print(1, "[shuffle] renumbered " << nv << " vars and shuffled clauses, seed " << seed);
 }
 
+// A projection is already a support for its own assignments. Minimizing it
+// and extending it can each duplicate the entire formula before SAT budgets
+// take effect. Keep Puura's simplification and weight accounting in place.
+static bool skip_support_search(const ArjunNS::SimplifiedCNF& cnf) {
+  const auto& show = cnf.get_sampl_vars();
+  return arjun_skip_dup_min_vars && cnf.nVars() >= arjun_skip_dup_min_vars &&
+         (mode == 0 || mode == 1) && !etof_conf.all_indep &&
+         !show.empty() && show.size() <= 256 && show.size() < cnf.nVars() &&
+         show == cnf.get_opt_sampl_vars() && !cnf.get_num_no_touch() &&
+         !cnf.get_num_quant_blocks() && cnf.get_red_clauses().empty();
+}
+
 void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   double const my_time = cpu_time();
   uint64_t lits_before = 0;
@@ -606,11 +622,18 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_cms_sweep(arjun_cms_sweep);
   configure_oracle_dump(arjun);
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
-  arjun.standalone_minimize_indep(cnf, iconf, etof_conf.all_indep);
+  auto elim = etof_conf;
+  if (skip_support_search(cnf)) {
+    if (!program.is_used("--arjunextend")) elim.do_extend_indep = false;
+    verb_print(1, "[arjun] keeping projection of " << cnf.get_sampl_vars().size()
+                  << " out of " << cnf.nVars() << " variables");
+  } else {
+    arjun.standalone_minimize_indep(cnf, iconf, elim.all_indep);
+  }
   arjun.set_extend_ccnr(arjun_extend_ccnr);
   if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {
     simp_conf.backbone_lucky = conf.backbone_lucky;
-    arjun.standalone_elim_to_file(cnf, etof_conf, simp_conf, iconf);
+    arjun.standalone_elim_to_file(cnf, elim, simp_conf, iconf);
   } else {
     disconnected_allowed = true;
     verb_print(1, "WARNING. Not performing puura.  "

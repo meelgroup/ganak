@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EXAMPLES, QUERIES, parseCnf, fracDecimal, parseModels } from "../app.js";
+import { EXAMPLES, QUERIES, parseCnf, fracDecimal, parseModels, twiseNote, compactNote } from "../app.js";
 import { runTool } from "./tools.mjs";
 
 const example = (prefix: string) => {
@@ -181,6 +181,11 @@ test("t-wise: samples cover every satisfiable pair (twise-check)", async () => {
   const chk = await bdnnf(CAR, ["twise-check", "/c.bdnnf", "/tw.txt", "-t", "2"],
     { "/tw.txt": new TextDecoder().decode(r.files["/tw.txt"]) });
   assert.equal(chk.status, 0, chk.stdout);
+});
+
+test("compact and t-wise: the page finds bdnnf's summary line", async () => {
+  assert.match(compactNote((await bdnnf(CAR, pageArgs("compact").args)).stderr), /^\d+ nodes, from \d+/);
+  assert.match(twiseNote((await bdnnf(CAR, pageArgs("twise").args)).stderr), /^\d+ samples cover every/);
 });
 
 test("draw circuit writes a Graphviz graph", async () => {

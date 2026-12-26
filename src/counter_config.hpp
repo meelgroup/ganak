@@ -91,6 +91,7 @@ struct CounterConfiguration {
   int cache_time_update = 2;
   // 0 = evict most-recently-used, 1 = evict least-recently-used,
   // 2 = least-recently-used, but an entry lives longer the more stores its count took
+  //     and the more hits it had
   int lru_eviction = 2;
 
   int decide = 0; // 0 = TD, 1 = ignore TD

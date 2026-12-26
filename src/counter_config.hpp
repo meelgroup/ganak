@@ -68,6 +68,10 @@ struct CounterConfiguration {
   uint64_t compile_frame = 128 * 1024;  // bytes of node records per BDNNF frame
 
   int do_restart = 0;
+  int sat_guide = 1; // SAT check of a freshly opened branch before it is counted: 0 off, 1 while it pays, 2 always
+  uint64_t guard_confl = 2000; // conflict budget of one such check
+  uint64_t guard_window = 4096; // --satguide 1: counting decisions per measuring window
+  uint64_t guard_on_pct = 50; // --satguide 1: on when at least this % of a window's decisions were in UNSAT branches
   uint64_t rst_sat_confl = 20000; // budget of the SAT call that guards the kept cache at a restart
   int rst_min_tw = 20; // no restarts below this TD width
   int bj_defer = 1; // backjump: keep the target level's finished comps, drop them if it turns out UNSAT

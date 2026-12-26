@@ -86,6 +86,12 @@ public:
   uint64_t rst_levels_undone = 0;
   double rst_time = 0;
   uint64_t bj_deferred = 0;
+  uint64_t guard_calls = 0, guard_sat = 0, guard_undef = 0, guard_confl = 0, guard_dec = 0;
+  uint64_t guard_on_windows = 0, guard_windows = 0, guard_switch_on = 0;
+  // Decisions of the counting search (those of the SAT search are not in it),
+  // and how many of them were made inside a branch later found UNSAT: the work
+  // a SAT check of the branch would have saved. See Counter::guard_adapt()
+  uint64_t count_dec = 0, unsat_dec = 0;
 
   // Vivification
   uint64_t vivif_tried = 0;

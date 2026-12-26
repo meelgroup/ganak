@@ -1604,6 +1604,7 @@ void Counter::print_progress(const double t) const {
 }
 
 bool Counter::chrono_check() {
+  guide_fresh = false;
   debug_print("--- CHRONO CHECK ----");
   VERBOSE_DEBUG_DO(print_trail());
   auto data = find_conflict_level(confl_lit);
@@ -1951,7 +1952,7 @@ void Counter::count_loop() {
       // --compile must still compile these comps: the circuit can't depend on weights.
       if (decisions.top().branch_is_zero() && !compiler->active()) {
         is_indep = false;
-        if (run_sat_solver(state, true)) continue;
+        if (run_sat_solver(state, 1)) continue;
         goto start11;
       }
       if ((compiler->active() || conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
@@ -1966,7 +1967,7 @@ void Counter::count_loop() {
       }
       decide_lit();
       if (!is_indep) {
-        if (run_sat_solver(state, false)) goto backtrack;
+        if (run_sat_solver(state, 0)) goto backtrack;
         else goto start11;
       }
 
@@ -1986,6 +1987,10 @@ void Counter::count_loop() {
         const RstRet r = restart_if_needed();
         if (r == RstRet::end) goto end;
         if (r == RstRet::backtrack) goto backtrack;
+        if (guide_due() && !run_sat_solver(state, 2)) {
+          if (state == BACKTRACK) goto backtrack;
+          continue;
+        }
       }
 
       if (state != PROCESS_COMPONENT && state != RESOLVED) {
@@ -2016,6 +2021,7 @@ void Counter::count_loop() {
       }
     }
     assert(state != GO_AGAIN);
+    if (guide_due() && !run_sat_solver(state, 2) && state == BACKTRACK) goto backtrack;
 
     if (conf.do_vivify) {
       vivify_all();
@@ -2125,11 +2131,15 @@ void Counter::decide_lit() {
     buddy_pending_bucket = -1;
   }
 
-  Lit const lit = Lit(v, get_polarity(v));
+  Lit const lit = Lit(v, guide_valid ? (bool)guide_model[v] : get_polarity(v));
   debug_print(COLYEL "decide_lit() is deciding: " << lit << " dec level: "
       << dec_level());
   set_lit(lit, dec_level());
   stats.decisions++;
+  branch_opened();
+  stats.count_dec++;
+  if (conf.sat_guide == 1 && stats.count_dec >= guard_ad.next) guard_adapt();
+  guide_fresh = true;
   vsads_readjust();
   compiler->new_decision_level();
   assert( decisions.top().remaining_comps_ofs() <= comp_manager->comp_stack_size());
@@ -2837,6 +2847,7 @@ RetState Counter::backtrack() {
     // unweighted, zero == UNSAT
     if (!weighted() && decisions.top().branch_is_zero()) decisions.top().mark_branch_unsat();
     if (decisions.top().branch_found_unsat()) {
+      branch_unsat();
       comp_manager->remove_cache_pollutions_of(decisions.top());
     } else if (decisions.top().another_comp_possible()) {
       debug_print("[backtrack] Processing another comp at dec lev "
@@ -2867,6 +2878,8 @@ RetState Counter::backtrack() {
       compiler->save_left_lits();
       reactivate_comps_and_backtrack_trail(false);
       decisions.top().change_to_right_branch();
+      branch_opened();
+      guide_fresh = true;
       bool const ret = propagate(true);
       assert(ret);
       debug_print("[backtrack] Flipping lit to: " << lit.neg() << " val is: " << val_to_str(val(lit)));
@@ -3045,6 +3058,7 @@ void Counter::go_back_to(int32_t backj, bool may_keep) {
     VERBOSE_DEBUG_DO(print_comp_stack_info());
     decisions.top().mark_branch_unsat();
     if (!sat_mode()) {
+      branch_unsat();
       comp_manager->remove_cache_pollutions_of(decisions.top());
     }
     reactivate_comps_and_backtrack_trail(false);
@@ -3186,6 +3200,7 @@ void Counter::reduce_db_if_needed() {
 
 ///out-ganak-7178163.pbs101-2/mc2023_track3_152.cnf.gz.out_d4
 RetState Counter::resolve_conflict() {
+  guide_fresh = false;
   VERBOSE_DEBUG_DO(cout << "******" << __FUNCTION__<< " START" << endl);
   VERBOSE_DEBUG_DO(print_trail());
 
@@ -3269,6 +3284,7 @@ RetState Counter::resolve_conflict() {
   decisions.top().zero_out_branch_sol();
   decisions.top().mark_branch_unsat();
   if (!sat_mode()) {
+    branch_unsat();
     comp_manager->remove_cache_pollutions_of(decisions.top());
     decisions.top().reset_remain_comps();
   }
@@ -3295,6 +3311,7 @@ RetState Counter::resolve_conflict() {
 
   reactivate_comps_and_backtrack_trail(false);
   decisions.top().change_to_right_branch();
+  if (!sat_mode()) branch_opened();
   set_lit(uip_clause[0], lev_to_set, ant);
 
 #ifdef VERBOSE_DEBUG
@@ -5015,13 +5032,28 @@ void Counter::vsads_readjust() {
 // At this point, the problem is either SAT or UNSAT, we only care about 1 or 0,
 // because ONLY non-independent variables remain, or (sat_check) the count is
 // already known to be zero
-bool Counter::run_sat_solver(RetState& state, const bool sat_check) {
+// sat_check 2 is the SAT guard: the comp is the one the top level branches in,
+// with the branch just opened (nothing counted in it yet). A model shows the
+// branch is not UNSAT, and its values become the polarities of the decisions
+// below, so the left branches there need no check. No model: the conflict
+// that shows it is resolved as any other, before any counting work was spent in
+// the branch. Returns false then, and also when the conflict budget ran out
+// (state is RESOLVED and nothing changed).
+bool Counter::run_sat_solver(RetState& state, const int sat_check) {
+  const bool guard = sat_check == 2;
+  if (guard) {
+    guide_fresh = false;
+    is_indep = false;
+    stats.guard_calls++;
+    if (guide_model.size() != nVars()+1) guide_model.assign(nVars()+1, 0);
+  }
   assert(!is_indep);
   assert(order_heap.empty());
   assert(!decisions.empty());
   assert(!sat_mode());
-  stats.sat_called++;
+  if (!guard) stats.sat_called++;
   auto conflicts_before = stats.conflicts;
+  const uint64_t guard_dec_before = stats.decisions;
 
   debug_print("before SAT mode. cnt dec: " << *decisions.top().total_model_count()
       << " left: " << *decisions.top().left_model_count()
@@ -5029,7 +5061,7 @@ bool Counter::run_sat_solver(RetState& state, const bool sat_check) {
   debug_print("Entering SAT mode. Declev: " << dec_level() << " trail follows.");
   VERBOSE_DEBUG_DO(print_trail());
   bool sat = false;
-  decisions.push_back(StackLevel(decisions.top().curr_remain_comp(),
+  decisions.push_back(StackLevel(guard ? decisions.top().super_comp() : decisions.top().curr_remain_comp(),
         comp_manager->comp_stack_size(), true, tstamp, fg));
   sat_start_dec_level = dec_level();
 
@@ -5070,7 +5102,8 @@ bool Counter::run_sat_solver(RetState& state, const bool sat_check) {
     vsads_readjust();
     assert(val(d) == X_TRI);
     Lit l;
-    if (conf.do_sat_polar_cache) l = Lit(d, var(d).last_polarity);
+    if (guide_valid || guard) l = Lit(d, (bool)guide_model[d]);
+    else if (conf.do_sat_polar_cache) l = Lit(d, var(d).last_polarity);
     else l = Lit(d, get_polarity(d));
     if (decisions.top().var != 0) decisions.push_back(StackLevel(1,2,is_indep,tstamp,fg));
     decisions.back().var = l.var();
@@ -5087,6 +5120,15 @@ bool Counter::run_sat_solver(RetState& state, const bool sat_check) {
     state = RESOLVED;
     if (dec_level() < sat_start_dec_level) { goto end; }
     const auto sat_confl = stats.conflicts -orig_confl;
+    if (guard && sat_confl > conf.guard_confl) {
+      // Out of budget: undo the SAT level, the search goes on unguarded
+      go_back_to(sat_start_dec_level);
+      decisions.top().reset();
+      if (!propagate()) goto start1;
+      stats.guard_undef++;
+      guard_undo(old_sublev);
+      goto end;
+    }
     if (conf.do_sat_restart && sat_confl-last_restart >= luby(2, num_rst)*conf.sat_restart_mult) {
       debug_print("SAT restarting!");
       last_restart = sat_confl;
@@ -5099,6 +5141,15 @@ bool Counter::run_sat_solver(RetState& state, const bool sat_check) {
     }
   }
 
+  if (guard) {
+    all_vars_in_comp(comp_manager->get_super_comp(decisions.at(sat_start_dec_level)), it)
+      if (val(*it) != X_TRI) guide_model[*it] = val(*it) == T_TRI;
+    guide_valid = true;
+    state = RESOLVED;
+    go_back_to(sat_start_dec_level);
+    guard_undo(old_sublev);
+    goto end;
+  }
   if (sat_check) {
     // Only the model's existence mattered. Undo our level while still in SAT
     // mode, so unset_lit() does no weight bookkeeping
@@ -5161,13 +5212,19 @@ end:
   debug_print("Exiting SAT mode. Declev: " << dec_level() << " sat: " << (int)sat
       << " trail below.");
   VERBOSE_DEBUG_DO(print_trail());
-  if (sat) stats.sat_found_sat++;
-  else stats.sat_found_unsat++;
-  if (sat_check) {
-    stats.zero_sat_checks++;
-    stats.zero_sat_unsat += !sat;
+  if (guard) {
+    stats.guard_sat += sat;
+    stats.guard_confl += stats.conflicts-conflicts_before;
+    stats.guard_dec += stats.decisions-guard_dec_before;
+  } else {
+    if (sat) stats.sat_found_sat++;
+    else stats.sat_found_unsat++;
+    if (sat_check) {
+      stats.zero_sat_checks++;
+      stats.zero_sat_unsat += !sat;
+    }
+    stats.sat_conflicts += stats.conflicts-conflicts_before;
   }
-  stats.sat_conflicts += stats.conflicts-conflicts_before;
 
   debug_print("after SAT mode. cnt dec: " << *decisions.top().total_model_count()
       << " left: " << *decisions.top().left_model_count()
@@ -5180,6 +5237,58 @@ end:
       assert(is_indep);
   }
   return sat;
+}
+
+// --satguide 1: the guard is on while it pays. Off, we measure in windows of
+// counting decisions how many of them were made in branches later found UNSAT;
+// when that is most of them, the guard goes on for a number of windows, then
+// off for one to measure again, and the on phase doubles each time it is
+// confirmed. A guard that mostly runs out of budget is switched off for a
+// growing number of windows. Only counters decide, so runs are reproducible.
+void Counter::guard_adapt() {
+  auto& g = guard_ad;
+  const uint64_t d_dec = stats.count_dec - g.dec_start;
+  const uint64_t d_unsat = stats.unsat_dec - g.unsat_start;
+  const uint64_t d_calls = stats.guard_calls - g.calls_start;
+  const uint64_t d_undef = stats.guard_undef - g.undef_start;
+  if (d_dec > 0) {
+    stats.guard_windows++;
+    if (guide_on) {
+      stats.guard_on_windows++;
+      if (2*d_undef > d_calls) {
+        // the SAT checks are too hard here
+        guide_on = false;
+        g.on_left = g.on_len = 0;
+        g.off_len = std::min<uint32_t>(std::max<uint32_t>(2*g.off_len, 16), 1U << 20);
+        g.off_left = g.off_len;
+      } else if (--g.on_left == 0) guide_on = false; // measure again
+    } else if (g.off_left > 0) g.off_left--;
+    else if (100*d_unsat >= conf.guard_on_pct*d_dec) {
+      guide_on = true;
+      g.on_len = std::min<uint32_t>(std::max<uint32_t>(2*g.on_len, 8), 1024);
+      g.on_left = g.on_len;
+      stats.guard_switch_on++;
+    } else g.on_len = 0;
+  }
+  if (!guide_on) guide_valid = false;
+  g.dec_start = stats.count_dec;
+  g.unsat_start = stats.unsat_dec;
+  g.calls_start = stats.guard_calls;
+  g.undef_start = stats.guard_undef;
+  g.next = stats.count_dec + conf.guard_window;
+}
+
+// Undo the guard's SAT level (we are at it, still in SAT mode, so unset_lit()
+// does no weight bookkeeping). The level below is as it was, plus what the
+// learnt clauses now propagate.
+void Counter::guard_undo(const uint32_t old_sublev) {
+  assert(dec_level() == sat_start_dec_level);
+  decisions.top().var = 0;
+  var(0).sublevel = old_sublev;
+  reactivate_comps_and_backtrack_trail(false);
+  decisions.pop_back();
+  bool const ret = propagate();
+  assert(ret);
 }
 
 void Counter::check_sat_solution() const {
@@ -6150,6 +6259,7 @@ void Counter::set_lit(const Lit lit, int32_t dec_lev, Antecedent ant) {
   else debug_print("-> lit propagated: " << lit << " trail pos will be: " << trail.size() << " cur dec lev: " << dec_level());
 
   debug_print("setting lit: " << lit << " to lev: " << dec_lev << " cur val: " << lit_val_str(lit) << " ante: " << ant << " sublev: " << trail.size());
+  if (guide_valid && (bool)guide_model[lit.var()] != lit.sign()) guide_valid = false;
   var(lit).decision_level = dec_lev;
   var(lit).ante = ant;
   if (lrat && dec_lev == 0 && ant.isAnt()) [[unlikely]] lrat->unit_propagated(lit, ant);

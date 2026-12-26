@@ -65,6 +65,46 @@ cache. What paid was the backjump cache pollution fix, `--bjdefer 1` (default), 
 decisions. `--restart 1` now only restarts when a progress estimate says hopeless.
 Details: `RESTART_NOTES.md`.
 
+## Counting inside branches that have no model (`--satguide`, 2026-12-26)
+
+New stat `count dec K/in UNSAT branch %`: the share of counting decisions made inside a
+branch that later turns out to have no model (components counted and cached there are
+thrown away). On most inputs it is under 15%, on some it is most of the search: 86%
+(d4565c38 of the 3,160-input corpus), 91-98% on projected inputs whose non-projected part
+is hard (06b96391, 082a2e43, c33f2297, e4173d52).
+
+`--satguide`: before a freshly opened branch is counted, the counter's own SAT search
+(the one of the leaf SAT calls) looks for a model of the branch's component. None: the
+conflict is resolved as usual, before any counting. A model: its values are the polarities
+below, so left branches follow it unchecked and the leaf SAT calls there are conflict-free.
+The count cannot change (only ordinary learnt clauses and polarities).
+
+* Always on (`--satguide 2`): one check per branch costs 2-20 SAT decisions; on inputs with
+  few UNSAT branches that is x1.3-2 time (53cb665b 27 -> 53 s, d87327b1 130 -> 214 s).
+* While it pays (`--satguide 1`, default): off, the share above is measured per 4096
+  counting decisions; at >= 50% the check goes on for 8 windows (doubling each time it is
+  confirmed, max 1024), then off for one window to measure again; mostly out of budget
+  (2000 conflicts per check) -> off for 16, 32, ... windows. Only counters decide.
+  Local, 1 thread, same counts everywhere, post-Arjun CNFs, seconds off -> on:
+  e4173d52 257 -> 34, c33f2297 135 -> 41, 082a2e43 316 -> 163, 06b96391 29 -> 13,
+  43369a9e 18 -> 12, efa884fd 39 -> 23, d4565c38 79 -> 48 (decisions 642K -> 129K counting);
+  58b88262 (32%: never on) 101 -> 97. Five inputs under 15%: decisions and conflicts
+  identical to develop.
+* Inputs develop does not solve in 1 h (44-47M conflicts, 11-12M leaf SAT calls, 86-99% of
+  them UNSAT), local, full pipeline: 448a7b25 516 s, 26045ac8 1158 s, 2c9d928e 1187 s,
+  2c0022c0 1188 s, 59df0ece 1988 s (2-4M leaf SAT calls, 5% UNSAT). Same machine without
+  the check: 448a7b25 unfinished after 3000 s of search (443 s with it). The same counts
+  with `--satguide 2 --td 0`. Not solved in 1 h: 5cd86e35, 5d701e92, dd091a07.
+* Open: the switch counts decisions, not work. 58b88262 has 32% of its decisions but most
+  of its time (UNSAT leaf SAT calls) in UNSAT branches, and stays off.
+* Dropped on the way: CryptoMiniSat or the sspp oracle as the checker (0.5-0.9 ms per call,
+  slower than the counter's own SAT search), plain enumeration of projected models with
+  blocking clauses (16K models in 115 s where the count is in the millions), giving hard
+  leaf SAT calls to CryptoMiniSat (slower than the internal search), and switching by
+  progress per work unit (biased towards the check).
+* 8 unsolved inputs (7a158258, 29eb0e72 and their weighted twins, ...) are plain SAT-hard:
+  CryptoMiniSat needs ~30 s per model of the non-projected part. Nothing here helps them.
+
 ## Component cache
 
 `9829f337` halved bytes per entry (~111 -> ~46 B). Run `out-ganak-mccomp2324-2872197-*`: 1218 -> 1219, memory

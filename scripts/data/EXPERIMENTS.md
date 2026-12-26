@@ -137,3 +137,24 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   work (`rot-work`) is not charged to the oracle budget; on big CNFs where sparsify is
   budget-bound it grew ~10x (mc2024_track1_176, 387K cls: 3.9G -> 40.7G, 42 s -> 180 s,
   same oracle work, same result). To fix: charge rot-work to the budget.
+* **Definition completion** (`--defcomplete`, `src/defcomplete.hpp`, 2026-12-26, local
+  A/B only so far, one thread, times noisy): one-sided (Plaisted-Greenbaum, totalizer)
+  auxiliaries of a projected formula get their missing direction (Clark completion of
+  acyclic single-head rules), which keeps the projected count and makes them functions
+  of the projection, so they join the optional sampling set instead of being eliminated.
+  Without it Arjun turns one big pseudo-Boolean constraint into a clique over the
+  projection (knapsack: 23 vars / 43.7K clauses, no TD; with it 75 vars / 349 clauses,
+  tw 19-24). Results, counts equal everywhere (73 solved inputs compared):
+  one knapsack pwmc input that times out at 3600 s is counted in 9-18 s (tw 18-20, 3K
+  decisions); 14 solved knapsack inputs 522 s -> 239 s in total (best 105 s -> 3.4 s,
+  worst 12.7 s -> 23.6 s); 3 random-graph-coloring 32 s -> 0.8 s; 5 auction 76 s -> 102 s
+  (one 10.7 s -> 37 s). Unsolved knapsack inputs with hundreds of projection variables
+  get tw 270-1160 and stay unsolved. Gates, each from a measured loss: one connected
+  group of the completed variables must touch >= 50% of the projection (else the
+  baseline TD is fine and the completed one is worse: auction tw 37 -> 319); completed
+  >= 2x projection variables; new variables <= 1.5x completed (algebra-structures has
+  DNF-like definitions, 2-7 new variables each: x1.5-x4 slower, one 100 s -> 405 s).
+  Cover-drop is off when it applies (it would re-eliminate the completed variables).
+  Fuzzer `scripts/fuzz_defcomplete.py` also checks on the `--arjundebugcnf` dump that
+  every optional sampling variable is a function of the sampling set: comparing counts
+  alone did not catch a mutant without the acyclicity check.

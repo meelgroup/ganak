@@ -337,8 +337,44 @@ public:
   std::unique_ptr<ClauseAllocator> alloc;
   vector<ClauseOfs> long_irred_cls;
   vector<ClauseOfs> long_red_cls;
-  bool run_sat_solver(RetState& state, bool sat_check);
+  bool run_sat_solver(RetState& state, int sat_check);
   int32_t sat_start_dec_level = -1;
+  // SAT guard, see run_sat_solver()
+  vector<char> guide_model; // polarities from the guard's last models
+  bool guide_valid = false; // every lit set since the last model agrees with guide_model
+  bool guide_fresh = false; // the top level's branch was just opened: nothing counted in it yet
+  bool guide_on = false;
+  bool guide_due() const {
+    return (guide_on || conf.sat_guide == 2) && guide_fresh && !guide_valid && dec_level() > 0
+      && !sat_mode() && !compiler->active();
+  }
+  void guard_undo(uint32_t old_sublev);
+  // stats.count_dec and stats.unsat_dec when the current branch of each level was opened
+  vector<uint64_t> br_dec_start, br_unsat_start;
+  void branch_opened() {
+    const auto lev = (size_t)dec_level();
+    if (br_dec_start.size() <= lev) { br_dec_start.resize(lev+100); br_unsat_start.resize(lev+100); }
+    br_dec_start[lev] = stats.count_dec;
+    br_unsat_start[lev] = stats.unsat_dec;
+  }
+  // The top level's branch is UNSAT: every decision made in it was for nothing.
+  // What its sub-branches added is replaced, not added to.
+  void branch_unsat() {
+    const auto lev = dec_level();
+    if (lev <= 0 || (size_t)lev >= br_dec_start.size()) return;
+    stats.unsat_dec = br_unsat_start[lev] + (stats.count_dec - br_dec_start[lev]);
+    br_dec_start[lev] = stats.count_dec;
+    br_unsat_start[lev] = stats.unsat_dec;
+  }
+  struct GuardAd {
+    uint64_t dec_start = 0, unsat_start = 0, calls_start = 0, undef_start = 0;
+    uint64_t next = 0;     // stats.count_dec at which the window ends
+    uint32_t on_left = 0;  // windows the guard stays on
+    uint32_t on_len = 0;   // length of the last on phase, in windows
+    uint32_t off_left = 0; // windows it must stay off (after it did not pay)
+    uint32_t off_len = 0;
+  } guard_ad;
+  void guard_adapt();
   inline bool sat_mode() const {
     return sat_start_dec_level != -1 && dec_level() >= sat_start_dec_level;
   }

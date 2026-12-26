@@ -58,6 +58,7 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/direct_count/placement/` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/direct_count/{frontier,selector}/`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
 | `src/direct_count/{labels,control,elimination}/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
+| `--satguide`, `Counter::run_sat_solver`, `guard_adapt` | `scripts/fuzz_satguide.py build/ganak --num 500` | `fuzz-satguide-out/` |
 | `src/bdnnf/bdnnf_to_scpog.cpp`, `src/proof/`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
 | `src/direct_count/**/*proof.*`, `src/direct_count/count_proof/`, `lean/Certify/Tree.lean` and what it uses | `scripts/fuzz_count_proof.py --num 700` | `fuzz-count-proof-out/` |
 | `python/`, or the API it uses (`ganak.hpp`, Arjun's `SimplifiedCNF`) | `python/tests/fuzz_vs_cli.py --module build-python/lib -n 1000` (build with `-DBUILD_PYTHON_EXTENSION=ON -DBUILD_SHARED_LIBS=ON`) | `build/fuzz-python/` |

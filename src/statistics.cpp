@@ -224,6 +224,10 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
   stat_line("rst unsat/skip/levs undone/T   ", << rst_unsat << " / " << rst_skip_sat
       << " / " << rst_levels_undone << " / " << std::fixed << std::setprecision(2) << rst_time);
   stat_line("bj deferred                    ", << setw(5) << bj_deferred);
+  stat_line("guard call/sat/undef/confl/dec ", << guard_calls << " / " << guard_sat << " / " << guard_undef << " / " << guard_confl << " / " << guard_dec);
+  stat_line("guard windows/on/switched on   ", << guard_windows << " / " << guard_on_windows << " / " << guard_switch_on);
+  stat_line("count dec K/in UNSAT branch %  ", << count_dec/1000 << " / " << std::fixed << std::setprecision(2)
+      << (count_dec ? 100.0*(double)unsat_dec/(double)count_dec : 0.0));
 
   stat_head("components and branching");
   stat_line("comp sortsK/avg sz             ",

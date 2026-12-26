@@ -90,6 +90,13 @@ The count cannot change (only ordinary learnt clauses and polarities).
   43369a9e 18 -> 12, efa884fd 39 -> 23, d4565c38 79 -> 48 (decisions 642K -> 129K counting);
   58b88262 (32%: never on) 101 -> 97. Five inputs under 15%: decisions and conflicts
   identical to develop.
+* Inputs develop does not solve in 1 h (44-47M conflicts, 11-12M leaf SAT calls, 86-99% of
+  them UNSAT), local, full pipeline: 448a7b25 516 s, 26045ac8 1158 s, 2c9d928e 1187 s,
+  2c0022c0 1188 s, 59df0ece 1988 s (2-4M leaf SAT calls, 5% UNSAT). Same machine without
+  the check: 448a7b25 unfinished after 3000 s of search (443 s with it). The same counts
+  with `--satguide 2 --td 0`. Not solved in 1 h: 5cd86e35, 5d701e92, dd091a07.
+* Open: the switch counts decisions, not work. 58b88262 has 32% of its decisions but most
+  of its time (UNSAT leaf SAT calls) in UNSAT branches, and stays off.
 * Dropped on the way: CryptoMiniSat or the sspp oracle as the checker (0.5-0.9 ms per call,
   slower than the counter's own SAT search), plain enumeration of projected models with
   blocking clauses (16K models in 115 s where the count is in the millions), giving hard

@@ -29,6 +29,7 @@ struct Options {
     uint64_t hamming_work = 20'000'000'000;
     uint64_t threshold_work = 100'000'000;
     uint64_t priced_work = priced::default_work;
+    uint64_t comparison_work = 600'000'000'000;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;
     uint64_t placement_max_domain = 200'000;

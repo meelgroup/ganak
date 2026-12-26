@@ -68,7 +68,7 @@ struct Limits {
     // ... and only if Y is at least this many times the sampling variables in
     // use: few auxiliaries are eliminated cheaply, and completing them only
     // adds clauses.
-    uint32_t min_ratio = 8;
+    uint32_t min_ratio = 2;
 };
 
 namespace detail {

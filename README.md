@@ -24,7 +24,7 @@ Note that Ganak employs many ideas by many people. See AUTHORS for a list.
 
 ## Getting Ganak
 You can use Ganak online, straight [from your
-browser](https://www.msoos.org/ganak/)
+browser](https://meelgroup.github.io/ganak/)
 
 Use of the [release binaries](https://github.com/meelgroup/ganak/releases) is
 _strongly_ encouraged, as Ganak requires a specific set of libraries to be

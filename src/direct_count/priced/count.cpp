@@ -21,6 +21,10 @@ using circuit::var_of;
 using Scope = std::vector<unsigned>;
 
 struct Unsupported {};
+// A plan that fits every limit but is left for later, with its work.
+struct Postponed {
+    uint64_t estimate;
+};
 void require(bool condition) {
     if (!condition)
         throw Unsupported{};
@@ -595,6 +599,8 @@ class Elimination {
         require(lookups + peak(steps, batch) <= limits.bytes);
         estimate = unit_cost <= UINT64_MAX / count ? unit_cost * count : UINT64_MAX;
         require(unit_cost <= budget.remaining() / count);
+        if (estimate > limits.start)
+            throw Postponed{estimate};
         budget.charge(unit_cost * count + 4096 * count + count * count / 8);
         moduli = count;
 
@@ -889,7 +895,7 @@ Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights
 
 std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &visible, const Prices &prices,
                             Budget &budget, std::string &detail, const Limits &limits,
-                            const std::vector<unsigned> *hint) {
+                            const std::vector<unsigned> *hint, uint64_t *postponed) {
     detail.clear();
     std::string note;
     if (n > max_variables || input.size() > max_clauses || visible.size() != n + 1 || visible[0] ||
@@ -904,13 +910,20 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
             detail = "priced contradiction";
             return Answer{{0, 0}, false};
         }
+        auto run = [&](Elimination &plan) {
+            try {
+                auto answer = plan.run(f.clauses, detail);
+                note = plan.summary();
+                return answer;
+            } catch (const Postponed &) {
+                note = plan.summary();
+                throw;
+            }
+        };
         auto eliminate = [&](const Projection &mask) -> std::optional<Answer> {
             Elimination greedy(budget, weights, mask, limits);
-            if (!hint || hint->size() != n + 1) {
-                auto answer = greedy.run(f.clauses, detail);
-                note = greedy.summary();
-                return answer;
-            }
+            if (!hint || hint->size() != n + 1)
+                return run(greedy);
             // Plan both orders and evaluate the one with fewer cells, on a
             // tie the given one.
             Elimination given(budget, weights, mask, limits, hint);
@@ -918,8 +931,7 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
             if (!a && !b)
                 return {};
             const bool second = b && (!a || *b <= *a);
-            auto answer = (second ? given : greedy).run(f.clauses, detail);
-            note = (second ? given : greedy).summary();
+            auto answer = run(second ? given : greedy);
             if (answer && second)
                 detail += " given order";
             return answer;
@@ -936,6 +948,10 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         return condition(f.clauses, visible, weights, budget, detail);
     } catch (const Unsupported &) {
         detail = "priced unsupported" + note;
+    } catch (const Postponed &plan) {
+        detail = "priced plan postponed" + note;
+        if (postponed)
+            *postponed = plan.estimate;
     } catch (const circuit::OutOfBudget &) {
         detail = "priced work limit" + note;
     } catch (const std::bad_alloc &) {

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <functional>
 #include <numeric>
+#include "utils/time_mem.hpp"
 #include <treedecomp/IFlowCutter.hpp>
 #include <treedecomp/graph.hpp>
 #include <sstream>
@@ -116,7 +117,8 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
                                            std::string &detail, const priced::Limits *limits = nullptr,
-                                           const std::vector<unsigned> *hint = nullptr) {
+                                           const std::vector<unsigned> *hint = nullptr,
+                                           uint64_t *postponed = nullptr) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -136,7 +138,8 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail, limits ? *limits : priced::Limits{}, hint);
+    return priced::count(f.nVars(), rows, visible, prices, budget, detail, limits ? *limits : priced::Limits{}, hint,
+                         postponed);
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -163,9 +166,13 @@ Result placements(const SimplifiedCNF &f, const Options &options, const CounterC
 
 // Elimination order of a tree decomposition of the primal graph: bags
 // from the leaves up, each removing the variables absent from its parent.
-// Then every variable meets only live neighbors from its own bag.
+// Then every variable meets only live neighbors from its own bag. Without
+// `cuts` the decomposition is the best of the min-degree orders, which costs
+// next to nothing. With them FlowCutter also runs a ninth of the counter's
+// iterations: in the measurements the later ones gained one unit of width
+// on 2 of 130 formulas and took nine tenths of the time.
 std::optional<std::vector<unsigned>> decomposition_order(unsigned n, const circuit::Clauses &rows,
-                                                         const CounterConfiguration &conf) {
+                                                         const CounterConfiguration &conf, bool cuts, int &width) {
     if (n < 2) return {};
     TWD::Graph primal(n);
     uint64_t pairs = 0;
@@ -176,10 +183,18 @@ std::optional<std::vector<unsigned>> decomposition_order(unsigned n, const circu
                 if (circuit::var_of(x) < circuit::var_of(y))
                     primal.addEdge(circuit::var_of(x) - 1, circuit::var_of(y) - 1);
     }
-    if (!primal.numEdges() || (int64_t)primal.numEdges() > conf.td_max_edges) return {};
+    // Not the graphs that the counter does not decompose either
+    const double edges = primal.numEdges();
+    if (!primal.numEdges() || (int64_t)primal.numEdges() > conf.td_max_edges ||
+        edges > conf.td_max_density * n * n || edges > double(conf.td_max_edge_var_ratio) * n)
+        return {};
     TWD::IFlowCutter cutter(primal.numNodes(), primal.numEdges(), 0);
     cutter.importGraph(primal);
-    auto td = cutter.constructTD(conf.td_steps, conf.td_iters, conf.td_band_pct, conf.td_dense_pct);
+    const double start = cpu_time();
+    auto td = cutter.constructTD(conf.td_steps, cuts ? conf.td_iters / 9 : 0, conf.td_band_pct, conf.td_dense_pct);
+    width = td.width();
+    verb_print(2, "[priced] order of a decomposition " << (cuts ? "with" : "without") << " cuts: width " << width
+                  << " T: " << cpu_time() - start);
     const auto &bags = td.Bags();
     const auto &tree = td.get_adj_list();
     if (bags.empty() || tree.size() != bags.size()) return {};
@@ -401,8 +416,75 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     }
     return {};
 }
+// The elimination with a prepared plan. Without a ceiling the plan is evaluated
+// in any case, otherwise one above it is left to the caller with its work.
+static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const Options &options,
+                                       const CounterConfiguration &conf, SimplifiedPlan &plan, bool quick,
+                                       uint64_t ceiling) {
+    auto limits = priced::simplified_limits;
+    limits.start = ceiling;
+    plan.estimate = 0;
+    std::string detail;
+    circuit::Budget budget(options.simplified_work);
+    std::optional<priced::Answer> mass;
+    auto attempt = [&](uint64_t start) {
+        limits.start = start;
+        plan.estimate = 0;
+        mass = count_prices(f, mode, plan.rows, plan.visible, budget, detail, &limits,
+                            plan.order ? &*plan.order : nullptr, &plan.estimate);
+    };
+    if (!quick) {
+        attempt(ceiling);
+    } else {
+        // The greedy order alone if that costs next to nothing.
+        limits.start = ceiling;
+        mass = budget.limited(options.simplified_quick, [&](circuit::Budget &trial) {
+            return count_prices(f, mode, plan.rows, plan.visible, trial, detail, &limits, nullptr, &plan.estimate);
+        });
+        if (!mass && !plan.estimate) {
+            // Otherwise also the order of a tree decomposition, and the
+            // cheaper of both: first of a decomposition that costs next to
+            // nothing. FlowCutter's cuts are worth their time only if that
+            // plan is expensive or declined, and its width near the cap.
+            int width = 0;
+            plan.order = decomposition_order(f.nVars(), plan.rows, conf, false, width);
+            attempt(std::min(ceiling, options.simplified_first));
+            if (!mass) {
+                bool again = plan.estimate && ceiling > options.simplified_first;
+                if (plan.order && width <= int(priced::cut_width))
+                    if (auto better = decomposition_order(f.nVars(), plan.rows, conf, true, width)) {
+                        plan.order = std::move(better);
+                        again = true;
+                    }
+                if (again) attempt(ceiling);
+            }
+        }
+    }
+    verb_print((mass || plan.estimate ? 1 : 2), "[priced] simplified formula " << (mass ? "counted " : "declined ")
+                                                               << detail << " | work " << budget.used());
+    if (!mass) return {};
+    auto total = f.get_multiplier_weight()->dup();
+    if (mode == 0) {
+        if (mass->total.real.get_den() != 1) return {};
+        *total *= ArjunNS::FMpz(mass->total.real.get_num());
+    } else if (mode == 1)
+        *total *= ArjunNS::FMpq(mass->total.real);
+    else
+        *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
+    return Answer{std::move(total), mass->feasible};
+}
+
+std::optional<Answer> count_postponed(const SimplifiedCNF &f, int mode, const Options &options,
+                                      const CounterConfiguration &conf, SimplifiedPlan &plan) {
+    try {
+        return eliminate(f, mode, options, conf, plan, false, UINT64_MAX);
+    } catch (const std::bad_alloc &) {
+        return {};
+    }
+}
+
 std::optional<Answer> count_simplified(const SimplifiedCNF &f, int mode, const Options &options,
-                                       const CounterConfiguration &conf) {
+                                       const CounterConfiguration &conf, SimplifiedPlan *later) {
     const unsigned n = f.nVars();
     // The switch of the direct route of the same mode also applies here.
     if (mode < 0 || mode > 2 || !options.simplified_work || (mode == 0 && f.get_weighted()) ||
@@ -414,8 +496,13 @@ std::optional<Answer> count_simplified(const SimplifiedCNF &f, int mode, const O
         // set, so each counted assignment extends to them in one way and
         // they may carry weights. One absent from every clause would be
         // free instead, which the general counter has to decide.
-        circuit::Projection visible(n + 1), used(n + 1);
-        circuit::Clauses rows;
+        SimplifiedPlan local;
+        auto &plan = later ? *later : local;
+        auto &visible = plan.visible;
+        auto &rows = plan.rows;
+        visible.assign(n + 1, 0);
+        circuit::Projection used(n + 1);
+        rows.clear();
         rows.reserve(f.get_clauses().size());
         for (const auto &clause : f.get_clauses()) {
             auto &row = rows.emplace_back();
@@ -435,31 +522,9 @@ std::optional<Answer> count_simplified(const SimplifiedCNF &f, int mode, const O
                 if (v >= n || (!visible[v + 1] && !used[v + 1])) return {};
                 visible[v + 1] = 1;
             }
-        // The greedy order alone if that costs next to nothing. Otherwise
-        // also the order of a tree decomposition, and the cheaper of both.
-        std::string detail;
-        circuit::Budget budget(options.simplified_work);
-        auto mass = budget.limited(options.simplified_quick, [&](circuit::Budget &trial) {
-            return count_prices(f, mode, rows, visible, trial, detail, &priced::simplified_limits);
-        });
-        if (!mass) {
-            const auto order = decomposition_order(n, rows, conf);
-            mass = count_prices(f, mode, rows, visible, budget, detail, &priced::simplified_limits,
-                                order ? &*order : nullptr);
-        }
-        verb_print((mass ? 1 : 2), "[priced] simplified formula " << (mass ? "counted " : "declined ")
-                                                                   << detail << " | work " << budget.used());
-        if (!mass) return {};
-        auto total = f.get_multiplier_weight()->dup();
-        if (mode == 0) {
-            if (mass->total.real.get_den() != 1) return {};
-            *total *= ArjunNS::FMpz(mass->total.real.get_num());
-        } else if (mode == 1)
-            *total *= ArjunNS::FMpq(mass->total.real);
-        else
-            *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
-        return Answer{std::move(total), mass->feasible};
+        return eliminate(f, mode, options, conf, plan, true, later ? options.simplified_first : UINT64_MAX);
     } catch (const std::bad_alloc &) {
+        if (later) later->estimate = 0;
         return {};
     }
 }

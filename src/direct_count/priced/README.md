@@ -56,11 +56,26 @@ from the plan alone, so a plan beyond a limit is declined before any table
 is filled.
 
 The greedy order is tried first with a small allowance. If it declines,
-FlowCutter computes a tree decomposition of the primal graph. Its bags,
-from the leaves up, give a second elimination order, subject to the same
-rule for hidden neighbors. The plan with fewer table cells is evaluated.
+the min-degree orders of FlowCutter give a tree decomposition of the primal
+graph at next to no cost. Its bags, from the leaves up, give a second
+elimination order, subject to the same rule for hidden neighbors. The plan
+with fewer table cells is taken. Only if that plan is declined or costs more
+than `--simpelimfirst`, and the decomposition has width 36 or less,
+FlowCutter also computes cuts, with a ninth of the counter's iterations. A
+graph that the counter would not decompose (`--tdmaxdensity`,
+`--tdmaxedgeratio`) is not decomposed here either.
 
-`--simpelimwork` defaults to three trillion units. A unit took 0.8 to 1.7 ns
+A plan of up to `--simpelimfirst` units (30 billion) is evaluated at once.
+A more expensive one waits: the general counter runs first, limited to as
+many of its own work units as the plan has, at most `--simpelimhead` (a
+trillion). Its unit is about one CPU cycle (`Counter::search_work`), so the
+head start takes a quarter to three quarters of the time of the plan, and
+at most about five minutes. Many formulas with an expensive plan are counted
+within seconds by the search. If the counter reaches the limit it stops with
+`WorkLimitReached`, and the plan is evaluated. With several threads or
+`--appmct` there is no head start, and the elimination goes first.
+
+`--simpelimwork` defaults to three trillion units. A unit took 0.4 to 1.7 ns
 in the measurements, more with few primes and large tables. Zero switches this call off,
 and so does the switch of the direct route of the same mode
 (`--pricedwork 0`, in mode 0 `--circuitwork 0`). The caps are 27 live

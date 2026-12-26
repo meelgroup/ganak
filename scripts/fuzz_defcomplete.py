@@ -101,6 +101,11 @@ def gen(rng):
     mp = lambda l: m[abs(l)] * (1 if l > 0 else -1)
     cls = [sorted(set(mp(l) for l in c), key=abs) for c in cls]
     cls = [c for c in cls if not any(-l in c for l in c)]
+    if rng.random() < 0.3 and len(xs) >= 4:
+        # two auxiliaries that support each other: only acyclic rules may be completed
+        a, b = new(), new()
+        x = rng.sample(xs, 4)
+        cls += [[a, -b, -x[0]], [b, -a, -x[1]], [-a, x[2]], [-b, x[3]]]
     rng.shuffle(cls)
     return nv, cls, sorted(m[v] for v in show), {m[v]: w for v, w in weights.items()}
 
@@ -132,8 +137,29 @@ def run(ganak, path, weighted, opts):
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     m = re.search(r"^c s exact arb (?:int|frac) (\S+)", r.stdout, re.M)
     if not m: return None, r.stdout[-2000:] + r.stderr[-2000:]
-    done = re.search(r"\[defcomplete\].* completed: (\d+)", r.stdout)
+    done = re.search(r"\[defcomplete\].* completed: (\d+) .* applied: 1", r.stdout)
     return Fraction(m.group(1)), int(done.group(1)) if done else 0
+
+def undetermined(path):
+    """Does the CNF that ganak counts (--arjundebugcnf) have two models that
+    agree on 'c p show' and differ on a 'c p optshow' variable? The counter
+    branches on the optional variables, so they must be functions of the rest."""
+    nv, cls, show, opt = 0, [], [], []
+    for l in open(path):
+        if l.startswith("p cnf"): nv = int(l.split()[2])
+        elif l.startswith("c p show"): show = [int(x) for x in l.split()[3:-1]]
+        elif l.startswith("c p optshow"): opt = [int(x) for x in l.split()[3:-1]]
+        elif l[0] not in "cp" and l.strip(): cls.append([int(x) for x in l.split()[:-1]])
+    used = sorted(set(abs(l) for c in cls for l in c) | set(show) | set(opt))
+    if len(used) > 22: return False
+    idx = {v: i for i, v in enumerate(used)}
+    seen = {}
+    for bits in itertools.product([False, True], repeat=len(used)):
+        if all(any(bits[idx[abs(l)]] == (l > 0) for l in c) for c in cls):
+            key = tuple(bits[idx[v]] for v in show)
+            val = tuple(bits[idx[v]] for v in opt)
+            if seen.setdefault(key, val) != val: return True
+    return False
 
 def one(args):
     seed, ganak, outdir = args
@@ -144,7 +170,13 @@ def one(args):
     path = os.path.join(outdir, f"dc-{seed}.cnf")
     write(path, nv, cls, show, weights)
     extra = rng.choice([[], [], ["--arjun", "1", "--puura", "0"], ["--td", "0"], ["--arjunextend", "0"]])
-    got, done = run(ganak, path, bool(weights), ["--defcomplete", "1"] + extra)
+    extra = extra + rng.choice([[], ["--defcompletejoin", "0"], ["--defcompletejoin", "0"]])
+    dump = path + ".arjun"
+    got, done = run(ganak, path, bool(weights), ["--defcomplete", "1", "--arjundebugcnf", dump] + extra)
+    if os.path.exists(dump):
+        if undetermined(dump):
+            return seed, f"UNDETERMINED optional variable ({path}, {dump}, opts {extra})", 0
+        os.remove(dump)
     off, _ = run(ganak, path, bool(weights), ["--defcomplete", "0"])
     if got != want or off != want:
         return seed, f"MISMATCH brute {want} on {got} off {off} ({path}, opts {extra}, {done})", 0

@@ -126,6 +126,7 @@ int arjun_simp_level = 2;
 int arjun_backw_maxc = 20000;
 uint32_t arjun_skip_dup_min_vars = 0;
 int do_def_complete = 1;
+uint32_t def_complete_min_joined = 50;
 ArjunNS::Arjun::ElimToFileConf etof_conf;
 ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
@@ -266,6 +267,7 @@ void add_ganak_options()
     add_arg("--arjunsimplev", arjun_simp_level, "Arjun simp level");
     add_arg("--arjunbackwmaxc", arjun_backw_maxc, "Arjun backw max confl");
     add_arg("--defcomplete", do_def_complete, "Projected counting: complete one-sided definitions of non-projection vars (body -> y without y -> body, as in totalizers) so that they become functions of the projection (0 = off)");
+    add_arg("--defcompletejoin", def_complete_min_joined, "Complete only if one connected group of the one-sided vars touches at least this percent of the projection, i.e. the tree decomposition of the projection cannot guide (0 = always)");
     add_arg("--skipdupminvars", arjun_skip_dup_min_vars, "Skip Arjun support minimization and automatic extension at or above this variable count in modes 0 and 1 with 1 to 256 projected variables (0 = off)");
     add_arg("--arjunoraclefindbins", arjun_oracle_find_bins, "Arjun's oracle should find bins or not");
     add_arg("--arjunoraclemult", simp_conf.oracle_mult, "Multiplier for Arjun's oracle timeout when it is called from Puura");
@@ -626,8 +628,22 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   configure_oracle_dump(arjun);
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   auto elim = etof_conf;
-  const vector<uint32_t> input_show = cnf.get_sampl_vars();
-  const uint32_t input_nvars = cnf.nVars();
+  defcomplete::Stats dc;
+  if (do_def_complete && (mode == 0 || mode == 1 || mode == 2) && !etof_conf.all_indep &&
+      !cnf.get_num_no_touch() && !cnf.get_num_quant_blocks() &&
+      cnf.get_sampl_vars() == cnf.get_opt_sampl_vars()) {
+    const double dc_time = cpu_time();
+    defcomplete::Limits dc_lim;
+    dc_lim.min_joined_pct = def_complete_min_joined;
+    dc = defcomplete::run(cnf, dc_lim);
+    verb_print(1, "[defcomplete] candidates: " << dc.candidates << " completed: " << dc.completed
+        << " sign: " << dc.sign << " new vars: " << dc.new_vars << " new cls: " << dc.new_clauses
+        << " new lits: " << dc.new_lits
+        << " show next to one group: " << dc.show_joined << " of " << dc.show_used << " applied: " << dc.applied
+        << " T: " << (cpu_time() - dc_time));
+    if (dc.applied) lits_before += dc.new_lits;
+  }
+  const uint32_t dc_nvars = cnf.nVars();
   if (skip_support_search(cnf)) {
     if (!program.is_used("--arjunextend")) elim.do_extend_indep = false;
     verb_print(1, "[arjun] keeping projection of " << cnf.get_sampl_vars().size()
@@ -635,21 +651,13 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   } else {
     arjun.standalone_minimize_indep(cnf, iconf, elim.all_indep);
   }
-  if (do_def_complete && (mode == 0 || mode == 1 || mode == 2) && !etof_conf.all_indep &&
-      !cnf.get_num_no_touch() && !cnf.get_num_quant_blocks() && cnf.nVars() == input_nvars) {
-    const double dc_time = cpu_time();
-    const auto st = defcomplete::run(cnf, input_show);
-    verb_print(1, "[defcomplete] candidates: " << st.candidates << " completed: " << st.completed
-        << " sign: " << st.sign << " new vars: " << st.new_vars << " new cls: " << st.new_clauses
-        << " new lits: " << st.new_lits << " applied: " << st.applied
-        << " T: " << (cpu_time() - dc_time));
-    if (st.applied) {
-      lits_before += st.new_lits;
-      // Cover drop would replace the completed variables, which are not
-      // syntactic gates, by a cover over the sampling set: the blow-up that
-      // the completion is there to avoid.
-      elim.cover_drop_mticks = 0;
-    }
+  if (dc.applied && cnf.nVars() == dc_nvars) {
+    const uint32_t n = defcomplete::register_defined(cnf, dc);
+    verb_print(1, "[defcomplete] optional sampling vars added: " << n);
+    // Cover drop would replace the completed variables, which are not
+    // syntactic gates, by a cover over the sampling set: the blow-up that
+    // the completion is there to avoid.
+    elim.cover_drop_mticks = 0;
   }
   arjun.set_extend_ccnr(arjun_extend_ccnr);
   if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {

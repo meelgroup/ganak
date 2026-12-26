@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <vector>
 
 namespace GanakInt::defcomplete {
@@ -43,7 +44,13 @@ struct Stats {
     uint64_t new_clauses = 0;
     uint64_t new_lits = 0;
     int sign = 0;              // 1: head literals are positive, -1: negative
+    uint32_t show_used = 0;    // sampling variables that occur in a clause
+    uint32_t show_joined = 0;  // most of them next to one connected group of Y
     bool applied = false;
+    // Y and the new variables: functions of the sampling set from now on
+    std::vector<uint32_t> defined;
+    // per entry of `defined`: the variables of its rule bodies
+    std::vector<std::vector<uint32_t>> deps;
 };
 
 struct Limits {
@@ -52,6 +59,11 @@ struct Limits {
     // added literals may be at most mult * (literals of the formula) + add
     uint64_t max_lits_mult = 4;
     uint64_t max_lits_add = 1000;
+    // Complete only if one connected group of Y touches at least this percent
+    // of the sampling variables: contracting that group, as the tree
+    // decomposition of a projected formula does, joins them into a clique, so
+    // the decomposition cannot guide the search. 0 = always.
+    uint32_t min_joined_pct = 50;
 };
 
 namespace detail {
@@ -133,13 +145,13 @@ inline bool select(const vector<vector<Lit>>& cls, const uint32_t nvars,
 
 } // namespace detail
 
-// Completes what it can and extends the optional sampling set. The sampling
-// set itself is unchanged. Returns the statistics; applied is false when
-// nothing was changed.
-// `defined`: variables known to be functions of the sampling set (for example
-// the projection variables that the independent-support minimization removed).
-inline Stats run(ArjunNS::SimplifiedCNF& cnf, const std::vector<uint32_t>& defined = {},
-                 const Limits& lim = Limits()) {
+// Completes what it can: adds the clauses (*) and one new variable per rule
+// body of two or more literals. Call it on the input formula, where the
+// sampling set is the projection. Sampling and optional sampling set are left
+// alone: once the independent support is minimized, register() adds
+// Stats::defined to the optional sampling set. applied is false when nothing
+// was changed.
+inline Stats run(ArjunNS::SimplifiedCNF& cnf, const Limits& lim = Limits()) {
     using CMSat::Lit;
     using std::vector;
     Stats st;
@@ -151,7 +163,6 @@ inline Stats run(ArjunNS::SimplifiedCNF& cnf, const std::vector<uint32_t>& defin
     vector<char> param(nvars, 0), used(nvars, 0);
     for (const auto& v : cnf.get_sampl_vars()) param[v] = 1;
     for (const auto& v : cnf.get_opt_sampl_vars()) param[v] = 1;
-    for (const auto& v : defined) if (v < nvars) param[v] = 1;
     uint64_t lits = 0;
     for (const auto& cl : cls) {
         lits += cl.size();
@@ -179,6 +190,44 @@ inline Stats run(ArjunNS::SimplifiedCNF& cnf, const std::vector<uint32_t>& defin
         }
     }
     if (best_n < std::max<uint32_t>(lim.min_completed, 1)) return st;
+
+    st.sign = best_neg ? -1 : 1;
+    st.completed = best_n;
+    // The largest set of sampling variables next to one connected group of Y
+    {
+        vector<uint32_t> parent(nvars);
+        for (uint32_t v = 0; v < nvars; v++) parent[v] = v;
+        const auto find = [&](uint32_t v) {
+            while (parent[v] != v) v = parent[v] = parent[parent[v]];
+            return v;
+        };
+        for (const auto& cl : cls) {
+            uint32_t first = UINT32_MAX;
+            for (const auto& l : cl) if (best[l.var()]) {
+                if (first == UINT32_MAX) first = find(l.var());
+                else parent[find(l.var())] = first;
+            }
+        }
+        vector<char> is_show(nvars, 0);
+        for (const auto& v : cnf.get_sampl_vars()) if (used[v]) {
+            is_show[v] = 1;
+            st.show_used++;
+        }
+        vector<std::pair<uint32_t, uint32_t>> next_to; // (group, sampling variable)
+        for (const auto& cl : cls) {
+            uint32_t group = UINT32_MAX;
+            for (const auto& l : cl) if (best[l.var()]) { group = find(l.var()); break; }
+            if (group == UINT32_MAX) continue;
+            for (const auto& l : cl) if (is_show[l.var()]) next_to.emplace_back(group, l.var());
+        }
+        std::sort(next_to.begin(), next_to.end());
+        next_to.erase(std::unique(next_to.begin(), next_to.end()), next_to.end());
+        for (size_t i = 0, j = 0; i < next_to.size(); i = j) {
+            while (j < next_to.size() && next_to[j].first == next_to[i].first) j++;
+            st.show_joined = std::max<uint32_t>(st.show_joined, j - i);
+        }
+        if ((uint64_t)st.show_joined * 100 < (uint64_t)lim.min_joined_pct * st.show_used) return st;
+    }
 
     // Rule bodies per head, as the negated other literals of the clause
     vector<vector<uint32_t>> rules(nvars); // clause indices
@@ -236,23 +285,82 @@ inline Stats run(ArjunNS::SimplifiedCNF& cnf, const std::vector<uint32_t>& defin
         if (add_lits > max_lits) return st;
     }
 
-    st.sign = best_neg ? -1 : 1;
-    st.completed = best_n;
     st.new_vars = body_var.size();
     st.new_clauses = add.size();
     st.new_lits = add_lits;
     st.applied = true;
 
-    vector<uint32_t> opt(cnf.get_opt_sampl_vars().begin(), cnf.get_opt_sampl_vars().end());
-    for (const auto& v : defined) if (v < nvars) opt.push_back(v);
-    for (uint32_t v = 0; v < nvars; v++) if (best[v]) opt.push_back(v);
+    for (uint32_t v = 0; v < nvars; v++) if (best[v]) {
+        st.defined.push_back(v);
+        st.deps.emplace_back();
+        for (const auto& i : rules[v])
+            for (const auto& l : cls[i]) if (l.var() != v) st.deps.back().push_back(l.var());
+    }
+    st.deps.resize(st.defined.size() + body_var.size());
+    for (const auto& [b, i] : body_var) {
+        auto& d = st.deps[st.defined.size() + i];
+        for (const auto& l : b) d.push_back(l.var());
+    }
     for (uint32_t i = 0; i < st.new_vars; i++) {
         cnf.new_var();
-        opt.push_back(nvars + i);
+        st.defined.push_back(nvars + i);
     }
     for (const auto& cl : add) cnf.add_clause(cl);
-    cnf.set_opt_sampl_vars(opt);
     return st;
+}
+
+// After the independent support was minimized: adds the completed variables
+// to the optional sampling set. Arjun drops projection variables that are
+// free once the others are quantified (the count is multiplied instead). A
+// completed variable whose rules reach such a variable is not a function of
+// the support, so only those are added whose rules, transitively, use the
+// support, the optional sampling set and variables fixed by a unit clause.
+// Returns how many were added.
+inline uint32_t register_defined(ArjunNS::SimplifiedCNF& cnf, const Stats& st) {
+    using std::vector;
+    const uint32_t nvars = cnf.nVars();
+    // 0: not usable, 1: usable, 2: completed and not yet known unusable
+    vector<char> state(nvars, 0), used(nvars, 0);
+    for (const auto& v : cnf.get_sampl_vars()) state[v] = 1;
+    for (const auto& v : cnf.get_opt_sampl_vars()) state[v] = 1;
+    for (const auto& cl : cnf.get_clauses()) {
+        if (cl.size() == 1) state[cl[0].var()] = 1;
+        for (const auto& l : cl) used[l.var()] = 1;
+    }
+    vector<uint32_t> index(nvars, UINT32_MAX);
+    for (uint32_t i = 0; i < st.defined.size(); i++) {
+        const uint32_t v = st.defined[i];
+        if (v >= nvars) return 0;
+        index[v] = i;
+        if (!state[v]) state[v] = 2;
+    }
+    // users[v]: the completed variables with v in a rule body
+    vector<vector<uint32_t>> users(nvars);
+    vector<uint32_t> todo;
+    for (uint32_t i = 0; i < st.defined.size(); i++) {
+        const uint32_t v = st.defined[i];
+        if (state[v] != 2) continue;
+        for (const auto& d : st.deps[i]) {
+            if (d >= nvars || !state[d]) { state[v] = 0; todo.push_back(v); break; }
+            users[d].push_back(v);
+        }
+    }
+    while (!todo.empty()) {
+        const uint32_t v = todo.back();
+        todo.pop_back();
+        for (const auto& u : users[v]) if (state[u] == 2) {
+            state[u] = 0;
+            todo.push_back(u);
+        }
+    }
+    vector<uint32_t> opt(cnf.get_opt_sampl_vars().begin(), cnf.get_opt_sampl_vars().end());
+    uint32_t n = 0;
+    for (const auto& v : st.defined) if (state[v] == 2 && used[v]) {
+        opt.push_back(v);
+        n++;
+    }
+    cnf.set_opt_sampl_vars(opt);
+    return n;
 }
 
 } // namespace GanakInt::defcomplete

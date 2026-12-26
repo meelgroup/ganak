@@ -15,7 +15,8 @@ jobs:
     - name: Setup emsdk
       uses: mymindstorm/setup-emsdk@v14
       with:
-        emscripten-version: latest
+        # newer ones support shared libraries, which arjun then builds: the page cannot load them
+        version: 5.0.2
 
     - name: Set EMINSTALL
       run: |

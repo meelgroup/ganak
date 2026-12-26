@@ -34,7 +34,8 @@ jobs:
 
     - name: Build GMP for wasm
       run: |
-        wget https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+        wget -nv -T 20 -t 2 https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz ||
+          wget -nv -T 20 -t 5 https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
         tar xf gmp-6.3.0.tar.xz
         cd gmp-6.3.0
         emconfigure ./configure --disable-assembly --host wasm32 --enable-cxx --prefix=$EMINSTALL CFLAGS="-fPIC" CXXFLAGS="-fPIC"
@@ -45,7 +46,8 @@ jobs:
 
     - name: Build MPFR for wasm
       run: |
-        wget https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.1.tar.xz
+        wget -nv -T 20 -t 2 https://www.mpfr.org/mpfr-4.2.1/mpfr-4.2.1.tar.xz ||
+          wget -nv -T 20 -t 5 https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.1.tar.xz
         tar xf mpfr-4.2.1.tar.xz
         cd mpfr-4.2.1
         emconfigure ./configure --host wasm32 --with-gmp=$EMINSTALL --prefix=$EMINSTALL CFLAGS="-fPIC" CXXFLAGS="-fPIC"

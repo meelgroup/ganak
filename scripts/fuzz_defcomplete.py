@@ -171,6 +171,8 @@ def one(args):
     write(path, nv, cls, show, weights)
     extra = rng.choice([[], [], ["--arjun", "1", "--puura", "0"], ["--td", "0"], ["--arjunextend", "0"]])
     extra = extra + rng.choice([[], ["--defcompletejoin", "0"], ["--defcompletejoin", "0"]])
+    # under 10 sampling variables ganak skips Puura: force it half of the time
+    extra = extra + rng.choice([[], ["--arjunsamplcutoff", "0"]])
     dump = path + ".arjun"
     got, done = run(ganak, path, bool(weights), ["--defcomplete", "1", "--arjundebugcnf", dump] + extra)
     if os.path.exists(dump):

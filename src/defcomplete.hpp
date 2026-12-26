@@ -62,8 +62,13 @@ struct Limits {
     // Complete only if one connected group of Y touches at least this percent
     // of the sampling variables: contracting that group, as the tree
     // decomposition of a projected formula does, joins them into a clique, so
-    // the decomposition cannot guide the search. 0 = always.
+    // the decomposition cannot guide the search. 0 = always (also turns off
+    // min_ratio).
     uint32_t min_joined_pct = 50;
+    // ... and only if Y is at least this many times the sampling variables in
+    // use: few auxiliaries are eliminated cheaply, and completing them only
+    // adds clauses.
+    uint32_t min_ratio = 8;
 };
 
 namespace detail {
@@ -227,6 +232,7 @@ inline Stats run(ArjunNS::SimplifiedCNF& cnf, const Limits& lim = Limits()) {
             st.show_joined = std::max<uint32_t>(st.show_joined, j - i);
         }
         if ((uint64_t)st.show_joined * 100 < (uint64_t)lim.min_joined_pct * st.show_used) return st;
+        if (lim.min_joined_pct && (uint64_t)best_n < (uint64_t)lim.min_ratio * st.show_used) return st;
     }
 
     // Rule bodies per head, as the negated other literals of the clause
@@ -315,14 +321,20 @@ inline Stats run(ArjunNS::SimplifiedCNF& cnf, const Limits& lim = Limits()) {
 // completed variable whose rules reach such a variable is not a function of
 // the support, so only those are added whose rules, transitively, use the
 // support, the optional sampling set and variables fixed by a unit clause.
+// `projection`: the sampling set that run() saw. Give it only if the
+// minimization dropped no free variable (the multiplier of an unweighted
+// count is unchanged): every projection variable is then a function of the
+// support, fixed, equivalent to another or dependent, and may be used too.
 // Returns how many were added.
-inline uint32_t register_defined(ArjunNS::SimplifiedCNF& cnf, const Stats& st) {
+inline uint32_t register_defined(ArjunNS::SimplifiedCNF& cnf, const Stats& st,
+                                 const std::vector<uint32_t>& projection = {}) {
     using std::vector;
     const uint32_t nvars = cnf.nVars();
     // 0: not usable, 1: usable, 2: completed and not yet known unusable
     vector<char> state(nvars, 0), used(nvars, 0);
     for (const auto& v : cnf.get_sampl_vars()) state[v] = 1;
     for (const auto& v : cnf.get_opt_sampl_vars()) state[v] = 1;
+    for (const auto& v : projection) if (v < nvars) state[v] = 1;
     for (const auto& cl : cnf.get_clauses()) {
         if (cl.size() == 1) state[cl[0].var()] = 1;
         for (const auto& l : cl) used[l.var()] = 1;

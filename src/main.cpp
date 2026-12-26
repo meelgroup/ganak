@@ -644,6 +644,8 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
     if (dc.applied) lits_before += dc.new_lits;
   }
   const uint32_t dc_nvars = cnf.nVars();
+  const vector<uint32_t> dc_projection = cnf.get_sampl_vars();
+  const auto dc_multiplier = cnf.get_multiplier_weight()->dup();
   if (skip_support_search(cnf)) {
     if (!program.is_used("--arjunextend")) elim.do_extend_indep = false;
     verb_print(1, "[arjun] keeping projection of " << cnf.get_sampl_vars().size()
@@ -652,7 +654,9 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
     arjun.standalone_minimize_indep(cnf, iconf, elim.all_indep);
   }
   if (dc.applied && cnf.nVars() == dc_nvars) {
-    const uint32_t n = defcomplete::register_defined(cnf, dc);
+    // An unweighted count is doubled for every free projection var dropped
+    const bool none_free = mode == 0 && !cnf.get_weighted() && *dc_multiplier == *cnf.get_multiplier_weight();
+    const uint32_t n = defcomplete::register_defined(cnf, dc, none_free ? dc_projection : vector<uint32_t>());
     verb_print(1, "[defcomplete] optional sampling vars added: " << n);
     // Cover drop would replace the completed variables, which are not
     // syntactic gates, by a cover over the sampling set: the blow-up that

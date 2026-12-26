@@ -118,6 +118,7 @@ int arjun_verb = 1;
 int do_arjun = 1;
 int arjun_gates = 1;
 int arjun_extend_max_confl = 30000;
+int arjun_extend_ladder = 1;
 int do_pre_backbone = 0;
 int64_t pre_backbone_max_confl = 20000;
 int do_probe_based = 1;
@@ -408,6 +409,7 @@ void add_ganak_options()
     // Opt independent set options
     add_arg("--allindep", etof_conf.all_indep, "All variables can be made part of the indepedent support. Indep support is given ONLY to help the solver.");
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
+    add_arg("--arjunextendladder", arjun_extend_ladder, "Extend the independent support in rounds with 1/100, 1/10 and all of --arjunextendmaxconfl conflicts per test, and stop after a round that adds no var. 0 = one round with the full limit, 2 = all rounds, never stop early");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
@@ -600,6 +602,37 @@ static bool skip_support_search(const ArjunNS::SimplifiedCNF& cnf) {
          !cnf.get_num_quant_blocks() && cnf.get_red_clauses().empty();
 }
 
+// Arjun's extend tests every var outside the support with one SAT call, and a
+// test that runs out of conflicts costs the whole limit: 263 such tests take
+// 1300 s on a 294-var CNF and add nothing. So test with a small limit first
+// and only go on to the next limit while a round still adds vars. Vars a round
+// adds are part of the support for the next one, which makes later tests easier.
+static void extend_ladder(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf,
+    const ArjunNS::Arjun::InterpConf& iconf) {
+  const double my_time = cpu_time();
+  const size_t start = cnf.get_opt_sampl_vars().size();
+  std::vector<int> limits;
+  for (const int div : {100, 10, 1}) {
+    const int l = std::max(arjun_extend_max_confl / div, 1);
+    if (limits.empty() || limits.back() < l) limits.push_back(l);
+  }
+  for (size_t i = 0; i < limits.size(); i++) {
+    const size_t before = cnf.get_opt_sampl_vars().size();
+    if (before == cnf.nVars()) break;
+    const double round_time = cpu_time();
+    arjun.set_extend_max_confl(limits[i]);
+    arjun.standalone_extend_sampl_set(cnf, iconf);
+    const size_t added = cnf.get_opt_sampl_vars().size() - before;
+    verb_print(1, "[extend-ladder] round " << i << " max confl: " << limits[i]
+        << " added: " << added << " support: " << cnf.get_opt_sampl_vars().size()
+        << " of " << cnf.nVars() << " T: " << (cpu_time() - round_time));
+    if (added == 0 && arjun_extend_ladder == 1) break;
+  }
+  arjun.set_extend_max_confl(arjun_extend_max_confl);
+  verb_print(1, "[extend-ladder] done. added: " << (cnf.get_opt_sampl_vars().size() - start)
+      << " T: " << (cpu_time() - my_time));
+}
+
 void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   double const my_time = cpu_time();
   uint64_t lits_before = 0;
@@ -633,7 +666,15 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_extend_ccnr(arjun_extend_ccnr);
   if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {
     simp_conf.backbone_lucky = conf.backbone_lucky;
+    // Extend is the last step of elim_to_file before the renumbering: take both out and run them here
+    const bool ladder = arjun_extend_ladder && elim.do_extend_indep && !elim.all_indep && elim.do_renumber;
+    if (ladder) elim.do_extend_indep = elim.do_renumber = false;
     arjun.standalone_elim_to_file(cnf, elim, simp_conf, iconf);
+    if (ladder) {
+      extend_ladder(arjun, cnf, iconf);
+      cnf.remove_equiv_weights();
+      cnf.renumber_sampling_vars_for_ganak();
+    }
   } else {
     disconnected_allowed = true;
     verb_print(1, "WARNING. Not performing puura.  "

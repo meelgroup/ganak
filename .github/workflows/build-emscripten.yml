@@ -5,6 +5,7 @@ on:
     branches: [ "master" ]
   pull_request:
     branches: [ "*" ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -282,3 +283,37 @@ jobs:
           arjun/build/arjun.wasm
           cryptominisat/build/cryptominisat5.js
           cryptominisat/build/cryptominisat5.wasm
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Build and test the web page
+      run: |
+        cd project
+        for t in ganak bdnnf ganak-model; do cp build/$t.js build/$t.wasm html/; done
+        echo "$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M%S)" > html/version.txt
+        cd html
+        npm ci
+        npm test
+        mkdir $GITHUB_WORKSPACE/site
+        cp *.js *.wasm index.html version.txt $GITHUB_WORKSPACE/site/
+
+    - uses: actions/upload-pages-artifact@v4
+      with:
+        path: site
+
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v4

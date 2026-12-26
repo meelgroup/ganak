@@ -409,7 +409,7 @@ void add_ganak_options()
     // Opt independent set options
     add_arg("--allindep", etof_conf.all_indep, "All variables can be made part of the indepedent support. Indep support is given ONLY to help the solver.");
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
-    add_arg("--arjunextendladder", arjun_extend_ladder, "Extend the independent support in rounds with 1/100, 1/10 and all of --arjunextendmaxconfl conflicts per test, and stop after a round that adds no var. 0 = one round with the full limit, 2 = all rounds, never stop early");
+    add_arg("--arjunextendladder", arjun_extend_ladder, "With at most 800 vars outside the independent support, extend it in rounds with 1/100, 1/10 and all of --arjunextendmaxconfl conflicts per test, and stop after a round that adds no var. 0 = always one round with the full limit, 2 = always all rounds, never stop early");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
@@ -607,12 +607,22 @@ static bool skip_support_search(const ArjunNS::SimplifiedCNF& cnf) {
 // 1300 s on a 294-var CNF and add nothing. So test with a small limit first
 // and only go on to the next limit while a round still adds vars. Vars a round
 // adds are part of the support for the next one, which makes later tests easier.
+//
+// Only with at most 800 vars outside the support. With more, extend lowers its
+// own limit as it goes (after 100 tests with over 700 left), down to 1/1152:
+// the small limits of the first rounds then become 0 conflicts, a round that
+// adds nothing says nothing about the next one, and every round pays for a
+// pass over thousands of vars.
+static constexpr size_t extend_ladder_max_outside = 800;
 static void extend_ladder(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf,
     const ArjunNS::Arjun::InterpConf& iconf) {
   const double my_time = cpu_time();
   const size_t start = cnf.get_opt_sampl_vars().size();
+  const size_t outside = cnf.nVars() - start;
   std::vector<int> limits;
-  for (const int div : {100, 10, 1}) {
+  if (arjun_extend_ladder == 1 && outside > extend_ladder_max_outside) {
+    limits.push_back(arjun_extend_max_confl);
+  } else for (const int div : {100, 10, 1}) {
     const int l = std::max(arjun_extend_max_confl / div, 1);
     if (limits.empty() || limits.back() < l) limits.push_back(l);
   }

@@ -155,6 +155,22 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   >= 2x projection variables; new variables <= 1.5x completed (algebra-structures has
   DNF-like definitions, 2-7 new variables each: x1.5-x4 slower, one 100 s -> 405 s).
   Cover-drop is off when it applies (it would re-eliminate the completed variables).
+  First server run (139 inputs where the gate fires, 3600 s, against older develop): +1
+  (the knapsack pwmc input, 14 s), -2 (auction 1229 s and knapsack 863 s -> timeout),
+  two auction inputs x3-x6 slower; 0 count differences in 84 pairs. All four keep
+  thousands of completed variables after Arjun (optional/sampling 64-198, vars about as
+  many as without completion), and counting over them costs 3-30x the decisions; the
+  wins have a ratio <= 13 and a formula several times smaller. Keeping the completion
+  clauses but not the optional variables is also slower (3x fewer decisions/s). Hence
+  `--defcompletemaxopt 20`: if the optional set is more than 20x the sampling set after
+  preprocessing, preprocessing starts again from the formula without completion. That
+  wastes the first pass (locally 150-1130 s on the four) but the count then runs as on
+  develop: the two losses are solved again (971 s vs 686 s off; auction 767 s vs 383 s
+  off instead of 2177 s on the server). The algebra-structures and nn-verification
+  differences of that run are not from this change (completion declined, resp. base).
+  With #187 (polarity counter, runs before Arjun on the same shape, unweighted only)
+  merged locally both work: #187 counts the pmc inputs first, this applies to what it
+  declines and to pwmc.
   Fuzzer `scripts/fuzz_defcomplete.py` also checks on the `--arjundebugcnf` dump that
   every optional sampling variable is a function of the sampling set: comparing counts
   alone did not catch a mutant without the acyclicity check.

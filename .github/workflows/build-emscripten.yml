@@ -5,6 +5,7 @@ on:
     branches: [ "master" ]
   pull_request:
     branches: [ "*" ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -14,7 +15,8 @@ jobs:
     - name: Setup emsdk
       uses: mymindstorm/setup-emsdk@v14
       with:
-        emscripten-version: latest
+        # newer ones support shared libraries, which arjun then builds: the page cannot load them
+        version: 5.0.2
 
     - name: Set EMINSTALL
       run: |
@@ -32,7 +34,8 @@ jobs:
 
     - name: Build GMP for wasm
       run: |
-        wget https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+        wget -nv -T 20 -t 2 https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz ||
+          wget -nv -T 20 -t 5 https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
         tar xf gmp-6.3.0.tar.xz
         cd gmp-6.3.0
         emconfigure ./configure --disable-assembly --host wasm32 --enable-cxx --prefix=$EMINSTALL CFLAGS="-fPIC" CXXFLAGS="-fPIC"
@@ -43,7 +46,8 @@ jobs:
 
     - name: Build MPFR for wasm
       run: |
-        wget https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.1.tar.xz
+        wget -nv -T 20 -t 2 https://www.mpfr.org/mpfr-4.2.1/mpfr-4.2.1.tar.xz ||
+          wget -nv -T 20 -t 5 https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.1.tar.xz
         tar xf mpfr-4.2.1.tar.xz
         cd mpfr-4.2.1
         emconfigure ./configure --host wasm32 --with-gmp=$EMINSTALL --prefix=$EMINSTALL CFLAGS="-fPIC" CXXFLAGS="-fPIC"
@@ -282,3 +286,37 @@ jobs:
           arjun/build/arjun.wasm
           cryptominisat/build/cryptominisat5.js
           cryptominisat/build/cryptominisat5.wasm
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Build and test the web page
+      run: |
+        cd project
+        for t in ganak bdnnf ganak-model; do cp build/$t.js build/$t.wasm html/; done
+        echo "$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M%S)" > html/version.txt
+        cd html
+        npm ci
+        npm test
+        mkdir $GITHUB_WORKSPACE/site
+        cp *.js *.wasm index.html version.txt $GITHUB_WORKSPACE/site/
+
+    - uses: actions/upload-pages-artifact@v4
+      with:
+        path: site
+
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v4

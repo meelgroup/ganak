@@ -137,3 +137,15 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   work (`rot-work`) is not charged to the oracle budget; on big CNFs where sparsify is
   budget-bound it grew ~10x (mc2024_track1_176, 387K cls: 3.9G -> 40.7G, 42 s -> 180 s,
   same oracle work, same result). To fix: charge rot-work to the budget.
+* **Extend ladder** (`--arjunextendladder`, default 1, 2026-12-26): Arjun's extend runs
+  as rounds with 1/100, 1/10 and all of `--arjunextendmaxconfl`, and stops after a round
+  that adds no var. Why: one SAT call per var outside the support, and a call that stays
+  undefined costs the whole limit; on the 168-instance-set logs extend is 25% of Arjun's
+  time on the 241 unsolved inputs with Arjun > 600 s (28 of them gain nothing from
+  it). Local, CPU s, per round "added vars / time": zero-gain inputs stop after the 1/100
+  round (2.5 s instead of 1318 s on the server for 7a158258); 723314fb gets its 554 vars
+  in 127 s (server: 2918 s); f5332a36 gets all 1684 in 40 s where one round leaves 46
+  undefined. A round with no gain was followed by rounds with no gain on all 6 inputs
+  where `--arjunextendladder 2` (never stop) ran. Solved inputs, ladder vs
+  `--arjunextendladder 0`, same counts and decisions: 149 vs 281 s, 402 vs 569 s, 299 vs
+  451 s, 193 vs 269 s. Fuzzer: `scripts/fuzz_extend_ladder.py`.

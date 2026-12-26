@@ -69,6 +69,12 @@ struct Limits {
     // use: few auxiliaries are eliminated cheaply, and completing them only
     // adds clauses.
     uint32_t min_ratio = 2;
+    // ... and only if the new variables (one per rule body of two or more
+    // literals) are at most max_new_vars_x2 / 2 times the completed ones:
+    // definitions with many long bodies each (DNF-like, as opposed to the
+    // merge networks of cardinality and pseudo-Boolean constraints) grow the
+    // formula more than they help. Off when min_joined_pct is 0.
+    uint32_t max_new_vars_x2 = 3;
 };
 
 namespace detail {
@@ -294,6 +300,7 @@ inline Stats run(ArjunNS::SimplifiedCNF& cnf, const Limits& lim = Limits()) {
     st.new_vars = body_var.size();
     st.new_clauses = add.size();
     st.new_lits = add_lits;
+    if (lim.min_joined_pct && (uint64_t)st.new_vars * 2 > (uint64_t)lim.max_new_vars_x2 * best_n) return st;
     st.applied = true;
 
     for (uint32_t v = 0; v < nvars; v++) if (best[v]) {

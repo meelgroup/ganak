@@ -167,12 +167,14 @@ void costly_stays() {
   t.finish(open->id(), 0, 1, true);
   t.stack.pop_back();
   for (uint32_t i = 65; i < num; i++) t.add(i, 1);
+  for (int k = 0; k < 3; k++) check(t.find(66, 0) != 0, "found before the eviction");
   t.stats.max_cache_size_bytes = t.stats.cache_bytes_memory_usage() - t.stats.cache_bytes_memory_usage() / 100;
   t.add(num, 1);
   t.stats.max_cache_size_bytes = 1ULL << 30;
   check(t.stats.num_cache_dels > 0, "something was evicted");
   check(t.find(0, 0) != 0, "the costly entry stays");
   check(t.find(65, 0) == 0, "the cheap entry of its age is evicted");
+  check(t.find(66, 0) != 0, "but not the one that had hits");
   check(t.find(num - 1, 0) != 0, "a recent cheap entry stays");
 }
 

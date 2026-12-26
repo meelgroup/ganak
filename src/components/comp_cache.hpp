@@ -127,10 +127,11 @@ private:
   void compute_size_allocated();
   // What eviction orders the entries by, in cache stores. With --lru 2 an entry
   // counts as used later by 1/16 of the cache per bit of its cost: recomputing a
-  // comp that took 65,000 stores costs far more than one that took 2
+  // comp that took 65,000 stores costs far more than one that took 2. And by 1/4
+  // of the cache per hit it had: such an entry is needed again twice as often
   [[nodiscard]] uint64_t evict_score(const T& e) const {
     if (conf.lru_eviction != 2) return e.last_used_time();
-    return e.last_used_time() + e.cost_lg() * (entry_base.size() / 16);
+    return e.last_used_time() + (e.cost_lg() + 4 * e.hits()) * (entry_base.size() / 16);
   }
   [[nodiscard]] bool calc_cutoff(uint64_t& cutoff) const;
   bool delete_some_entries();
@@ -203,6 +204,7 @@ bool CompCache<T>::find_probe_and_incorporate_cnt(StackLevel &top, const uint32_
   if (!id) return false;
   stats.incorporate_cache_hit(nvars);
   update_entry_time(id);
+  entry(id).add_hit();
   debug_print(COLYEL2 << "Cache hit. cache ID: " << id);
   top.include_solution(entry(id).model_count(*scratch));
   if (out_node != nullptr) *out_node = (id < compile_nodes.size()) ? compile_nodes[id] : -1;

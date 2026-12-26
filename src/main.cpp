@@ -410,6 +410,7 @@ void add_ganak_options()
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
     add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
+    add_arg("--comparisonwork", direct.comparison_work, "Work limit for signed comparison classes read from the whole input, 0 = off");
     add_arg("--controlwork", direct.limits.control, "Work limit for guarded counting, 0 = off");
     add_arg("--conditionwork", direct.condition_work, "Extra work for shared guards, control prefixes and residual diagrams, 0 = off");
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");

@@ -11,6 +11,7 @@
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
+#include "labels/comparisons.hpp"
 #include "labels/decode.hpp"
 #include "count_proof/hide.hpp"
 #include "count_proof/problem.hpp"
@@ -268,6 +269,21 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
+        // A complete system of signed comparisons can exceed the row-copy
+        // limit and the label allowance. Read the immutable literals in
+        // place. Only a verified certificate reaches the long search.
+        if (ordinary && options.comparison_work) {
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(options.comparison_work, detail, &used, [&](circuit::Budget &work) {
+                return labels::comparisons::count(n, f.get_clauses(), work, detail);
+            });
+            if (z || used)
+                verb_print((z ? 1 : 2), "[comparisons] " << (z ? "counted " : "declined ")
+                                                         << (detail.empty() ? "no verified classes" : detail)
+                                                         << " | work " << used);
+            if (z) return integer_answer(*z);
+        }
         // Huge exclusion matrices exceed the signed-row copy limit. Stream
         // the original immutable literals directly into the certificate.
         if (ordinary && !retain && limits.labels) {

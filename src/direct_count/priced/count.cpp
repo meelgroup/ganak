@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "count.hpp"
 #include "../circuit/gates.hpp"
+#include "../circuit/simplify.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -55,6 +56,16 @@ struct Gaussian {
     }
 };
 
+struct IntegerAnswer {
+    Gaussian total;
+    bool feasible = false;
+};
+
+void pay_product(Gaussian &a, const Gaussian &b, Budget &budget) {
+    budget.charge(1 + 4 * words(a.length()) * words(b.length()));
+    a.multiply(b);
+}
+
 // The two coordinates and both polarities of one variable share a
 // denominator. Every visible tuple pays that denominator exactly once.
 // A hidden tuple never contributes a price or a multiplicity.
@@ -99,7 +110,17 @@ struct Scaled {
         }
     }
 
-    Answer finish(const Gaussian &z, bool feasible) const {
+    // Components work only with integer numerators. The root divides once.
+    Scaled(const Scaled &parent, const Scope &source, Budget &budget) : pairs(source.size()) {
+        for (size_t v = 1; v < source.size(); ++v) {
+            const auto &pair = parent.pairs[source[v]];
+            budget.charge(4 + 2 * (words(pair[0].length()) + words(pair[1].length())));
+            pairs[v] = pair;
+        }
+    }
+
+    Answer finish(const IntegerAnswer &answer) const {
+        const auto &[z, feasible] = answer;
         Answer a{{mpq_class(z.real, divisor), mpq_class(z.imag, divisor)}, feasible};
         a.total.real.canonicalize();
         a.total.imag.canonicalize();
@@ -340,7 +361,7 @@ class Elimination {
             out.mass.resize(cells);
     }
 
-    Answer evaluate() {
+    IntegerAnswer evaluate() {
         std::vector<Bucket> buckets(visible.size());
         for (auto &row : clauses) {
             int x = *std::min_element(row.begin(), row.end(), [&](int a, int b) {
@@ -411,14 +432,14 @@ class Elimination {
                 buckets[next].incoming.push_back(std::move(out));
             }
         }
-        return weights.finish(answer, true);
+        return {std::move(answer), true};
     }
 
 public:
     Elimination(Budget &work, const Scaled &weights_, const Projection &mask)
         : budget(work), weights(weights_), visible(mask), neighbors(mask.size()) {}
 
-    std::optional<Answer> run(const Clauses &rows, std::string &detail) try {
+    std::optional<IntegerAnswer> run(const Clauses &rows, std::string &detail) try {
         encode(rows);
         plan();
         auto result = evaluate();
@@ -432,7 +453,11 @@ public:
 
 // These are optional retries. Cap each circuit call as well as the
 // total work, including any failed attempts.
+constexpr unsigned max_pins = 4;
 constexpr uint64_t circuit_work = 8'000'000;
+// Most inputs that reach the recursive search are declined by it, and a
+// unit of its propagation takes far longer than a unit of table work.
+constexpr uint64_t conditioning_work = 12'000'000;
 
 // A chain of existential gate definitions can put all the primary inputs
 // into a single bucket. Recover exact definitions in topological order.
@@ -464,13 +489,9 @@ std::optional<Projection> functional(const Formula &f, const Projection &visible
 // table. Distinct pin assignments are disjoint in the projection. Every
 // equal pair contributes its common factor once to every visible tuple.
 // Count even zero-price branches since they can be the only SAT witness.
-Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights, Budget &budget,
-                 std::string &detail) {
+IntegerAnswer condition(Clauses &rows, const Projection &visible, const Scaled &weights, Budget &budget,
+                        std::string &detail) {
     const unsigned n = unsigned(visible.size() - 1);
-    auto pay_product = [&](Gaussian &a, const Gaussian &b) {
-        budget.charge(1 + 4 * words(a.length()) * words(b.length()));
-        a.multiply(b);
-    };
     Gaussian common{1, 0};
     Scope pins;
     bool projected = false;
@@ -480,9 +501,9 @@ Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights
         if (!visible[v]) {
             projected = true;
         } else if (pair[0] == pair[1]) {
-            pay_product(common, pair[0]);
+            pay_product(common, pair[0], budget);
         } else {
-            require(pins.size() < 4);
+            require(pins.size() < max_pins);
             pins.push_back(v);
         }
     }
@@ -496,7 +517,7 @@ Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights
         for (unsigned j = 0; j < pins.size(); ++j) {
             unsigned v = pins[j], b = (m >> j) & 1u;
             rows.push_back({b ? int(v) : -int(v)});
-            pay_product(value, weights.pairs[v][b]);
+            pay_product(value, weights.pairs[v][b], budget);
         }
         std::string method;
         auto count = budget.limited(circuit_work, [&](Budget &trial) {
@@ -504,14 +525,135 @@ Answer condition(Clauses &rows, const Projection &visible, const Scaled &weights
         });
         require(count.has_value());
         if (*count != 0) {
-            pay_product(value, {*count, 0});
+            pay_product(value, {*count, 0}, budget);
             feasible = true;
             total.add(value);
         }
     }
     detail = "priced asymmetric pins=" + std::to_string(pins.size());
-    return weights.finish(total, feasible);
+    return {std::move(total), feasible};
 }
+
+bool sparse(const Scaled &weights, Budget &budget) {
+    unsigned pins = 0;
+    for (size_t v = 1; v < weights.pairs.size(); ++v) {
+        const auto &p = weights.pairs[v];
+        budget.charge(1 + words(p[0].length()) + words(p[1].length()));
+        if (p[0] != p[1] && ++pins > max_pins)
+            return false;
+    }
+    return true;
+}
+
+// Recompute components after each decision. Hidden variables participate
+// in connectivity but can never be decisions: their branches may overlap
+// after projection. A zero mass is still a feasible child.
+struct Conditioning {
+    Budget &budget;
+    unsigned branches = 0;
+
+    IntegerAnswer solve(Clauses rows, const Projection &visible, const Scaled &weights, unsigned depth) {
+        const unsigned n = unsigned(visible.size() - 1);
+        if (depth && !propagate(n, rows, budget))
+            return {};
+        budget.charge(3 * n + rows.size());
+        std::vector<int> fixed(n + 1);
+        std::erase_if(rows, [&](const Clause &row) {
+            if (row.size() != 1)
+                return false;
+            fixed[var_of(row.front())] = row.front();
+            return true;
+        });
+
+        unsigned unused;
+        circuit::ComponentSources sources;
+        auto parts = circuit::partition(n, rows, unused, budget, {}, &sources);
+        Clauses{}.swap(rows);
+        Gaussian product{1, 0};
+        std::vector<bool> active(n + 1);
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto &source = sources[i];
+            Projection mask(source.size());
+            for (size_t v = 1; v < source.size(); ++v) {
+                active[source[v]] = true;
+                mask[v] = visible[source[v]];
+            }
+            Scaled local(weights, source, budget);
+            auto result = component(parts[i], mask, local, depth, depth || parts[i].n != n);
+            if (!result.feasible)
+                return {};
+            pay_product(product, result.total, budget);
+        }
+        // Every variable outside the blocks is fixed or genuinely free.
+        // An absent hidden witness contributes neither price nor multiplicity.
+        for (unsigned v = 1; v <= n; ++v) {
+            if (!visible[v] || active[v])
+                continue;
+            const auto &pair = weights.pairs[v];
+            if (fixed[v]) {
+                pay_product(product, pair[fixed[v] > 0], budget);
+            } else {
+                budget.charge(2 * (words(pair[0].length()) + words(pair[1].length())));
+                Gaussian sum = pair[0];
+                sum.add(pair[1]);
+                pay_product(product, sum, budget);
+            }
+        }
+        return {std::move(product), true};
+    }
+
+    IntegerAnswer component(Formula &part, const Projection &visible, const Scaled &weights,
+                            unsigned depth, bool changed) {
+        std::string method;
+        // A wide component can coexist with arbitrarily many narrow ones.
+        // Try tables again on reduced problems, never on the unchanged root.
+        if (changed) {
+            if (auto result = Elimination(budget, weights, visible).run(part.clauses, method))
+                return std::move(*result);
+        }
+        if (sparse(weights, budget))
+            return condition(part.clauses, visible, weights, budget, method);
+
+        require(depth < 24 && ++branches <= 4096);
+        Scope frequency(part.n + 1);
+        uint64_t copy = part.clauses.size();
+        for (const auto &row : part.clauses) {
+            copy += row.size();
+            budget.charge(1 + row.size());
+            for (int x : row)
+                ++frequency[var_of(x)];
+        }
+        // A common-price selector can separate many weighted blocks.
+        // Prefer a high occurrence count, breaking ties in favor of a pin.
+        unsigned pivot = 0;
+        std::pair<unsigned, bool> best{};
+        for (unsigned v = 1; v <= part.n; ++v) {
+            if (!visible[v])
+                continue;
+            const auto &p = weights.pairs[v];
+            budget.charge(1 + words(p[0].length()) + words(p[1].length()));
+            const std::pair score{frequency[v], p[0] != p[1]};
+            if (score > best) {
+                best = score;
+                pivot = v;
+            }
+        }
+        require(pivot != 0);
+        IntegerAnswer sum;
+        for (int x : {-int(pivot), int(pivot)}) {
+            budget.charge(copy + 1);
+            auto rows = x < 0 ? part.clauses : std::move(part.clauses);
+            rows.push_back({x});
+            auto child = solve(std::move(rows), visible, weights, depth + 1);
+            if (child.feasible) {
+                budget.charge(2 * (words(sum.total.length()) + words(child.total.length())));
+                sum.total.add(child.total);
+                sum.feasible = true;
+            }
+        }
+        return sum;
+    }
+};
 } // namespace
 
 std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &visible, const Prices &prices,
@@ -533,15 +675,22 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
             return Elimination(budget, weights, mask).run(f.clauses, detail);
         };
         if (auto answer = eliminate(visible))
-            return answer;
+            return weights.finish(*answer);
         require(n && n <= 8192 && f.clauses.size() <= 50000);
         if (auto extended = functional(f, visible, budget)) {
             if (auto answer = eliminate(*extended)) {
                 detail += " functional extension";
-                return answer;
+                return weights.finish(*answer);
             }
         }
-        return condition(f.clauses, visible, weights, budget, detail);
+        if (sparse(weights, budget))
+            return weights.finish(condition(f.clauses, visible, weights, budget, detail));
+        return budget.limited(conditioning_work, [&](Budget &trial) {
+            Conditioning search{trial};
+            auto result = search.solve(std::move(f.clauses), visible, weights, 0);
+            detail = "priced conditioning branches=" + std::to_string(search.branches);
+            return weights.finish(result);
+        });
     } catch (const Unsupported &) {
         detail = "priced unsupported";
     } catch (const circuit::OutOfBudget &) {

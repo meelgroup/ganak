@@ -53,3 +53,4 @@ lean/.lake/
 .claude
 /scripts/__pycache__
 /todo-nix-release.md
+fuzz-polarity-out/

@@ -156,6 +156,7 @@ unweighted, w = weighted, proj = projected):
 | [`--hammingwork`](src/direct_count/project/project_hamming.hpp) | unw, w, proj | Projections confined to a certified Hamming-distance range |
 | [`--thresholdwork`](src/direct_count/project/project_threshold.hpp) | unw, w, proj | Projections that reach the rest of the CNF through a few threshold outputs |
 | [`--projectwork`](src/direct_count/project/project_enum.hpp) | unw, w, proj | At most 8192 projected models, by enumeration (off by default) |
+| [`--polaritywork`](src/direct_count/polarity/count.hpp) | unw, proj | Hidden variables that clauses force one way only: encodings of pseudo-Boolean constraints (knapsack, auctions) |
 | [`--comparisonwork`](src/direct_count/labels/README.md#signed-comparisons) | unw | Complementary four-literal clauses with verified reflections |
 | [`--placementcnt`](src/direct_count/placement/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
 | [`--groupedsweep`](src/direct_count/frontier/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |

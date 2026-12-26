@@ -125,6 +125,7 @@ endif()
 # stand-alone exhaustive tests. They depend on GMP, not on solver state.
 add_library(ganak-direct STATIC
     direct_count/composition/count.cpp
+    direct_count/polarity/count.cpp
     direct_count/elimination/count.cpp
     direct_count/control/count.cpp
     direct_count/labels/count.cpp

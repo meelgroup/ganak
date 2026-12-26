@@ -28,6 +28,9 @@ struct Options {
     // its copy and the threshold counter within its limit, about a second.
     uint64_t hamming_work = 20'000'000'000;
     uint64_t threshold_work = 100'000'000;
+    // Projected polarity encodings (pseudo-Boolean constraints): BDD steps and
+    // sweep states. A formula of another shape costs one pass over its clauses.
+    uint64_t polarity_work = 20'000'000'000;
     uint64_t priced_work = priced::default_work;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;

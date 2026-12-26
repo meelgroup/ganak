@@ -3,6 +3,7 @@
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
+#include "polarity/count.hpp"
 #include "frontier/grouped_sweep.hpp"
 #include "placement/placement_count.hpp"
 #include "placement/placement_proof.hpp"
@@ -107,6 +108,38 @@ std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit
     else
         *total *= ArjunNS::FMpq(result->mass);
     return Answer{std::move(total), result->models != 0};
+} catch (const std::bad_alloc &) {
+    return {};
+}
+
+// Hidden variables forced one way only: see polarity/count.hpp.
+std::optional<Answer> polarity_route(const SimplifiedCNF &f, uint64_t limit, const CounterConfiguration &conf) try {
+    const uint32_t n = f.nVars();
+    const auto &input = f.get_clauses();
+    if (f.get_sampl_vars().size() >= n || input.size() > 20'000'000) return {};
+    std::vector<char> visible(n + 1, 0);
+    for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
+    std::vector<std::vector<int>> rows;
+    rows.reserve(input.size());
+    for (const auto &clause : input) {
+        auto &row = rows.emplace_back();
+        row.reserve(clause.size());
+        for (auto l : clause) row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+    }
+    polarity::Stats stats;
+    std::string detail;
+    const auto z = polarity::count(n, rows, visible, limit, stats, detail);
+    if (!z) {
+        verb_print(2, "[polarity] declined " << detail << " | work " << stats.work);
+        return {};
+    }
+    verb_print(1, "[polarity] counted functions " << stats.functions << " gates " << stats.gates << " variables "
+                                                   << stats.visible << " nodes " << stats.nodes << " peak states "
+                                                   << stats.peak << " states " << stats.states << " | work "
+                                                   << stats.work);
+    auto total = f.get_multiplier_weight()->dup();
+    *total *= ArjunNS::FMpz(*z);
+    return Answer{std::move(total), *z != 0};
 } catch (const std::bad_alloc &) {
     return {};
 }
@@ -324,6 +357,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         if (options.project_work) {
             if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
                 return z;
+        }
+        if (mode == 0 && options.polarity_work) {
+            if (auto z = polarity_route(f, options.polarity_work, conf)) return z;
         }
     }
     circuit::Budget extra(options.compose_work);

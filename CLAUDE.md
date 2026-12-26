@@ -114,6 +114,8 @@ Config in `counter_config.hpp`, stats in `statistics.hpp`, components in
 
 Arithmetic is polymorphic over `CMSat::Field`/`FieldGen` (`FF`/`FG` are
 `unique_ptr`s); complex fields in arjun's `arjun.h`, `src/modes/`.
+In modes 1 and 2 the counter runs on weights scaled to integers (`src/modes/weight_scale.hpp`),
+in mode 2 over `src/modes/mgauss.hpp`; Arjun and the printed count keep the original field.
 
 | `--mode` | Field |
 |---|---|

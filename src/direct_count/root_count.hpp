@@ -33,7 +33,7 @@ struct Options {
     // The first attempt is short, so that a formula the search counts in
     // seconds stays there. The long one runs only after the search has made
     // polarity_decisions decisions without finishing.
-    uint64_t polarity_work = 1'100'000'000;
+    uint64_t polarity_work = 2'500'000'000;
     uint64_t polarity_later_work = 10'000'000'000;
     uint64_t polarity_decisions = 200'000;
     uint64_t priced_work = priced::default_work;

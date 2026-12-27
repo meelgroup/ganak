@@ -2,6 +2,7 @@
 #pragma once
 
 #include "project_packed.hpp"
+#include "project_reorder.hpp"
 #include "projection_domain.hpp"
 #include <bit>
 
@@ -14,27 +15,6 @@ struct HammingStats {
 };
 
 namespace hamming {
-constexpr uint64_t max_candidates = 10'000'000;
-
-// Check the domain size before allocating a network or enumerating any
-// points. The factors are bounded by max_show and the partial result is
-// checked after every multiplication and division.
-inline bool fits(unsigned width, unsigned lo, unsigned hi) {
-    uint64_t remaining = max_candidates;
-    for (unsigned distance = lo; distance <= hi; ++distance) {
-        uint64_t ways = 1;
-        for (unsigned i = 1; i <= std::min(distance, width - distance); ++i) {
-            ways = ways * (width - i + 1) / i;
-            if (ways > remaining)
-                return false;
-        }
-        if (ways > remaining)
-            return false;
-        remaining -= ways;
-    }
-    return true;
-}
-
 // The compressed and original show lists have identical positions, but
 // different variable IDs. Only the original CNF is used for scalar search.
 template <class Formula> class Enumerator {
@@ -142,11 +122,16 @@ std::optional<Result> count_hamming(const Formula &f, const std::vector<Price> &
         return {};
     work.charge(ball->work);
     if (ball->center.size() != show.size() || ball->lo > ball->hi || ball->hi > show.size() ||
-        !hamming::fits(show.size(), ball->lo, ball->hi))
+        !domain::fits(show.size(), ball->lo, ball->hi))
         return {};
     stats.lo = ball->lo;
     stats.hi = ball->hi;
-    const auto net = reduction::reduce(rows, f.nVars(), show, work);
+    auto net = reduction::reduce(rows, f.nVars(), show, work);
+    if ((!net || net->n > 8192) && f.nVars() > 8192) {
+        auto other = reduction::retry(rows, f.nVars(), show, work);
+        if (other && (!net || other->n < net->n))
+            net = std::move(other);
+    }
     const std::vector<Threshold> empty;
     stats.thresholds = net ? net->rules.size() : 0;
     stats.variables = net ? net->n : f.nVars();

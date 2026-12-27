@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "project_reduce.hpp"
+#include "project_reorder.hpp"
 #include <array>
+#include <bit>
 #include <set>
 
 namespace GanakInt::project_enum::threshold {
@@ -50,9 +51,54 @@ inline Names aliases(const Network &net) {
     return names;
 }
 
-inline Cut split(const Network &net, circuit::Budget &budget, Stats &stats) {
+inline void check_size(const Network &net) {
     if (net.n > 65536 || net.rows.size() > 65536 || net.rules.size() > 8192)
         throw Decline{};
+}
+
+// A different numbering can expose one direction of a small gate in
+// the hidden circuit, or leave clauses already satisfied by units.
+// Restore each short implication as a conjunction of ordinary clauses.
+// At least k hits implies head iff every k-subset implies head.
+inline void restore_hidden_rules(Network &net, circuit::Budget &budget) {
+    check_size(net);
+    budget.charge(4ULL * net.n + 20ULL * net.rows.size());
+    const auto names = aliases(net);
+    std::vector<std::optional<bool>> units(net.n);
+    for (const auto &row : net.rows)
+        if (row.size() == 1)
+            units[row[0].var()] = !row[0].sign();
+    std::erase_if(net.rules, [&](const Threshold &r) {
+        const auto n = r.inputs.size();
+        budget.charge(n + 1);
+        if (n > 8 || std::all_of(r.inputs.begin(), r.inputs.end(), [&](auto l) {
+            return names[l / 2] || units[l / 2];
+        }))
+            return false;
+        budget.charge((1U << n) * (n + 2));
+        for (unsigned subset = 0; subset < (1U << n); ++subset) {
+            if (unsigned(std::popcount(subset)) != r.k)
+                continue;
+            if (net.rows.size() >= 65536)
+                throw Decline{};
+            auto &row = net.rows.emplace_back();
+            row.push_back(Lit::toLit(r.target));
+            for (unsigned i = 0; i < n; ++i)
+                if (subset & (1U << i))
+                    row.push_back(~Lit::toLit(r.inputs[i]));
+        }
+        return true;
+    });
+    std::erase_if(net.rows, [&](const auto &row) {
+        budget.charge(row.size() + 1);
+        return row.size() > 1 && std::any_of(row.begin(), row.end(), [&](auto l) {
+            return units[l.var()] && *units[l.var()] != l.sign();
+        });
+    });
+}
+
+inline Cut split(const Network &net, circuit::Budget &budget, Stats &stats) {
+    check_size(net);
     budget.charge(net.n + 8 * net.rows.size());
     const auto names = aliases(net);
     Cut cut;
@@ -208,8 +254,14 @@ std::optional<Result> count(const Formula &f, const std::vector<Price> &prices, 
     if (!eligible_network(f))
         return {};
     auto network = reduction::reduce(f.get_clauses(), f.nVars(), show, budget);
-    if (!network)
-        return {};
+    if (!network) {
+        // With a small cut, a useful boundary can have modest fanout.
+        // The retry shares the budget and keeps the original show positions.
+        network = reduction::retry(f.get_clauses(), f.nVars(), show, budget, 12);
+        if (!network)
+            return {};
+        restore_hidden_rules(*network, budget);
+    }
     return count_cut(*network, ScaledPrices(show, prices), budget, stats);
 } catch (const circuit::OutOfBudget &) {
     return {};

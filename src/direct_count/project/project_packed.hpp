@@ -237,6 +237,48 @@ class Packed {
         return live;
     }
 
+    // A witness can fail when an unconstrained auxiliary is guessed
+    // before its uses. Look for pure literals separately in each lane.
+    // In a threshold implication, the head occurs positively and the
+    // inputs negatively. A failed guess here can never prove UNSAT.
+    // Always check the full witness and leave other lanes to fallback.
+    Mask pure_witness(Mask live) {
+        std::vector<Mask> polarity(forced.size());
+        for (unsigned pass = 0; pass < 64 && live; pass++) {
+            work.charge(4 * witness_cost + 2 * repeat_cost + forced.size());
+            std::fill(polarity.begin(), polarity.end(), 0);
+            for (const auto &c : rows) {
+                Mask need = live;
+                for (auto l : c)
+                    need &= ~forced[l.toInt()];
+                if (need)
+                    for (auto l : c)
+                        polarity[l.toInt()] |= need;
+            }
+            for (auto step : repeat) {
+                const auto &g = rules[step.rule];
+                auto need = live & ~forced[g.target];
+                if (need)
+                    need &= fires(g, [&](auto x) { return ~forced[x ^ 1]; });
+                if (need) {
+                    polarity[g.target] |= need;
+                    for (auto l : g.inputs)
+                        polarity[l ^ 1] |= need;
+                }
+            }
+            Mask changed = 0;
+            for (unsigned l = 0; l < forced.size(); l++) {
+                auto add = polarity[l] & ~(forced[l] | forced[l ^ 1] | polarity[l ^ 1]);
+                forced[l] |= add;
+                changed |= add;
+            }
+            if (!changed)
+                break;
+            live &= ~sweep(pass & 1);
+        }
+        return witness(live);
+    }
+
   public:
     Packed(const Rows &input, uint32_t n, circuit::Budget &budget, const std::vector<Threshold> &gates)
         : rows(input), rules(gates), work(budget) {
@@ -317,6 +359,8 @@ class Packed {
             if (auto pending = live & ~(sat | bad))
                 sat |= witness(pending);
         }
+        if (auto pending = live & ~(sat | bad); pending && !rules.empty() && forced.size() <= 16384)
+            sat |= pure_witness(pending);
         return {sat, live & bad};
     }
 };

@@ -22,6 +22,26 @@ struct Ball {
     uint64_t work;
 };
 
+constexpr uint64_t max_candidates = 10'000'000;
+
+// Check the domain size before allocating a network or enumerating any
+// points. The factors are bounded by max_show and the partial result is
+// checked after every multiplication and division.
+inline bool fits(unsigned width, unsigned lo, unsigned hi, uint64_t remaining = max_candidates) {
+    for (unsigned distance = lo; distance <= hi; ++distance) {
+        uint64_t ways = 1;
+        for (unsigned i = 1; i <= std::min(distance, width - distance); ++i) {
+            ways = ways * (width - i + 1) / i;
+            if (ways > remaining)
+                return false;
+        }
+        if (ways > remaining)
+            return false;
+        remaining -= ways;
+    }
+    return true;
+}
+
 namespace detail {
 
 struct Decline {};
@@ -151,6 +171,71 @@ inline int horn_bound(const Component &part, int n, int sign, Budget &budget) {
         return forced[v] = result;
     };
     return bdd.upper_bound(derive(derive, 0, 0));
+}
+
+// Look backwards from a conflict clause. If all its literals are false,
+// the opposite literals must be true. Follow possible reasons for each
+// of those literals until reaching an alias. A cone may describe either
+// side of a distance interval, so use a shared leaf to align its signs.
+//
+// This is only a way to suggest a change of vocabulary.
+// Even an inconsistent suggestion is safe: we negate variables everywhere
+// in the component, adjust the center, then prove both bounds from scratch.
+inline void orient(Component &part, std::vector<uint8_t> &center, Budget &budget) {
+    const int n = static_cast<int>(center.size());
+    const int vars = part.variables;
+    budget.charge(6ULL * (vars + 1) + part.rows.size());
+    std::vector<std::vector<unsigned>> uses(2 * (vars + 1));
+    std::vector<unsigned> roots;
+    auto index = [](int l) { return 2 * std::abs(l) + (l < 0); };
+    for (unsigned i = 0; i < part.rows.size(); ++i) {
+        const auto &row = part.rows[i];
+        budget.charge(3 * row.size());
+        bool leaves = true;
+        for (int l : row)
+            if (std::abs(l) > n) {
+                uses[index(l)].push_back(i);
+                leaves = false;
+            }
+        if (row.size() == 1 || leaves)
+            roots.push_back(i);
+    }
+
+    std::vector<int8_t> sign(vars + 1);
+    std::vector<int> pending;
+    for (auto root : roots) {
+        pending.clear();
+        int align = 0;
+        auto visit = [&](int lit) {
+            const int v = std::abs(lit);
+            const int s = lit > 0 ? 1 : -1;
+            if (!sign[v]) {
+                pending.push_back(lit);
+                sign[v] = 2; // local to this traversal
+            } else if (sign[v] != 2 && !align) {
+                align = s * sign[v];
+            }
+        };
+        for (int l : part.rows[root])
+            visit(-l);
+        for (size_t j = 0; j < pending.size(); ++j) {
+            const int head = pending[j];
+            for (auto i : uses[index(head)]) {
+                budget.charge(1 + part.rows[i].size());
+                for (int l : part.rows[i])
+                    if (l != head)
+                        visit(-l);
+            }
+        }
+        for (int l : pending)
+            sign[std::abs(l)] = (l > 0 ? 1 : -1) * (align ? align : 1);
+    }
+    for (int v = 1; v <= n; ++v)
+        center[v - 1] ^= sign[v] < 0;
+    for (auto &row : part.rows)
+        for (auto &l : row)
+            if (sign[std::abs(l)] < 0)
+                l = -l;
 }
 
 // A pair of complementary binary clauses after substituting units proves
@@ -291,6 +376,187 @@ Component isolate(const Clauses &clauses, const std::vector<unsigned> &aliases, 
     }
     return part;
 }
+
+// Some encoders constrain the projection directly or provide several
+// copies of each input. A missing or ambiguous alias is not a reason to
+// guess an equivalence. Instead, remove the projected and unit variables
+// when forming components and retain a bounded set of small components
+// touching the projection. Every retained row follows by substituting
+// explicit units in an original clause. Dropping whole clauses only
+// weakens the necessary condition proved by the domain counter.
+template <class Clauses>
+Component boundary(const Clauses &clauses, std::vector<int> &position, int width, Budget &budget) {
+    budget.charge(4ULL * position.size() + 3ULL * clauses.size());
+    std::vector<int8_t> fixed(position.size());
+    for (const auto &c : clauses)
+        if (c.size() == 1 && !position[c.front().var()])
+            fixed[c.front().var()] = c.front().sign() ? -1 : 1;
+
+    Components sets(position.size());
+    std::vector<uint8_t> touches(position.size());
+    for (const auto &c : clauses) {
+        budget.charge(4ULL * c.size());
+        int hidden = -1;
+        bool shown = false;
+        for (auto lit : c) {
+            const int v = lit.var();
+            if (position[v])
+                shown = true;
+            else if (!fixed[v]) {
+                if (hidden >= 0)
+                    sets.join(hidden, v);
+                hidden = v;
+            }
+        }
+        if (shown && hidden >= 0)
+            touches[hidden] = true;
+    }
+
+    // Prefer small components but never use their size as evidence
+    // that a particular bound holds.
+    std::vector<std::pair<int, int>> candidates;
+    const int variables = static_cast<int>(position.size());
+    for (int v = 0; v < variables; ++v)
+        if (touches[v])
+            touches[sets.root(v)] = true;
+    for (int v = 0; v < variables; ++v) {
+        if (touches[v] && sets.root(v) == v && sets.size(v) <= 8192 - width) {
+            if (candidates.size() == 65'536)
+                throw Decline{};
+            candidates.emplace_back(sets.size(v), v);
+        }
+    }
+    budget.charge(16ULL * candidates.size());
+    std::sort(candidates.begin(), candidates.end());
+    int capacity = 8192 - width;
+    for (auto [size, root] : candidates) {
+        if (size > capacity)
+            break;
+        capacity -= size;
+        touches[root] = 2;
+    }
+
+    Component part{width, {}};
+    std::vector<int> row;
+    size_t volume = 0;
+    for (const auto &c : clauses) {
+        budget.charge(3ULL * c.size());
+        if (c.size() > 1'000'000)
+            continue;
+        row.clear();
+        bool skip = false, shown = false;
+        int terminal = -1;
+        for (auto lit : c) {
+            const int v = lit.var(), sign = lit.sign() ? -1 : 1;
+            if (fixed[v]) {
+                if (fixed[v] == sign) {
+                    skip = true;
+                    break;
+                }
+                terminal = v;
+                continue;
+            }
+            if (!position[v]) {
+                if (touches[sets.root(v)] != 2) {
+                    skip = true;
+                    break;
+                }
+                position[v] = ++part.variables;
+            }
+            shown |= position[v] <= width;
+            row.push_back(sign * position[v]);
+        }
+        if (skip)
+            continue;
+        // Retain a unit root on hidden conflict clauses so that an
+        // orientation pass can still follow its incoming implications.
+        if (!shown && !row.empty() && terminal >= 0) {
+            if (!position[terminal] && capacity > 0) {
+                --capacity;
+                position[terminal] = ++part.variables;
+                part.rows.push_back({fixed[terminal] * part.variables});
+                ++volume;
+            }
+            if (position[terminal])
+                row.push_back(-fixed[terminal] * position[terminal]);
+        }
+        volume += row.size();
+        if (part.variables > 8192 || part.rows.size() >= 32'768 || volume > 1'000'000)
+            throw Decline{};
+        part.rows.push_back(row);
+    }
+    return part;
+}
+
+// Fold only literal equalities witnessed by complementary binary clauses.
+// A signed substitution maps each reachable hidden name to the projected
+// bit it must equal (possibly inverted). Distinct projected positions
+// remain distinct even if the formula forces them to agree.
+inline void fold_copies(Component &part, std::vector<uint8_t> &center, Budget &budget) {
+    const int width = static_cast<int>(center.size());
+    budget.charge(6ULL * part.variables + 32ULL * part.rows.size());
+    std::map<std::pair<int, int>, unsigned> pairs;
+    Rows links(part.variables + 1);
+    std::vector<int> uses(part.variables + 1);
+    for (const auto &row : part.rows) {
+        budget.charge(2ULL * row.size());
+        for (auto lit : row)
+            ++uses[std::abs(lit)];
+        if (row.size() != 2 || std::abs(row[0]) == std::abs(row[1]))
+            continue;
+        int a = row[0], b = row[1];
+        if (std::abs(a) > std::abs(b))
+            std::swap(a, b);
+        // The clauses (a or b) and (!a or !b) imply a = !b.
+        const int v = std::abs(a), w = a < 0 ? b : -b;
+        auto &seen = pairs[{v, w}];
+        if (seen == 3)
+            continue;
+        seen |= a < 0 ? 1 : 2;
+        if (seen == 3) {
+            links[v].push_back(w);
+            links[std::abs(w)].push_back(w < 0 ? -v : v);
+        }
+    }
+
+    std::vector<int> name(part.variables + 1), queue;
+    for (int i = 1; i <= width; ++i) {
+        queue.clear();
+        queue.push_back(i);
+        name[i] = i;
+        int best = 0;
+        for (size_t j = 0; j < queue.size(); ++j) {
+            const int v = queue[j];
+            for (int link : links[v]) {
+                const int w = std::abs(link);
+                if (w <= width || name[w])
+                    continue;
+                name[w] = link < 0 ? -name[v] : name[v];
+                queue.push_back(w);
+                if (uses[w] > uses[best])
+                    best = w;
+            }
+        }
+        // The most used spelling is a heuristic choice of orientation.
+        // Apply the same complement to its input and the returned center.
+        if (best && name[best] < 0) {
+            center[i - 1] ^= 1;
+            for (auto v : queue)
+                name[v] = -name[v];
+        }
+    }
+
+    size_t kept = 0;
+    for (auto &row : part.rows) {
+        for (int &lit : row)
+            if (const int replacement = name[std::abs(lit)])
+                lit = lit < 0 ? -replacement : replacement;
+        if (row.size() == 2 && row[0] == -row[1])
+            continue;
+        part.rows[kept++].swap(row);
+    }
+    part.rows.resize(kept);
+}
 } // namespace detail
 
 template <class Formula> std::optional<Ball> recognize(const Formula &f, uint64_t limit) try {
@@ -308,11 +574,45 @@ template <class Formula> std::optional<Ball> recognize(const Formula &f, uint64_
             return {};
         position[show[i]] = i + 1;
     }
-    auto aliases = detail::find_aliases(clauses, position, width, budget);
-    const auto part = detail::isolate(clauses, aliases.variables, position, budget);
-    const int hi = detail::horn_bound(part, width, 1, budget);
-    const int lo = width - detail::horn_bound(part, width, -1, budget);
-    if (lo > hi || hi == width)
+    detail::Aliases aliases;
+    detail::Component part;
+    bool fallback = false;
+    try {
+        aliases = detail::find_aliases(clauses, position, width, budget);
+        part = detail::isolate(clauses, aliases.variables, position, budget);
+    } catch (const detail::Decline &) {
+        // Leave tiny formulas without a complete alias component to the
+        // ordinary counters. Even the full space has at most 65,536 points.
+        if (vars <= 16)
+            return {};
+        fallback = true;
+        std::fill(position.begin(), position.end(), 0);
+        for (int i = 0; i < width; ++i)
+            position[show[i]] = i + 1;
+        aliases.center.assign(width, 0);
+        part = detail::boundary(clauses, position, width, budget);
+        detail::fold_copies(part, aliases.center, budget);
+    }
+    int hi = detail::horn_bound(part, width, 1, budget);
+    int lo = width - detail::horn_bound(part, width, -1, budget);
+    if (lo > hi)
+        return {};
+    if (hi == width || !fits(width, lo, hi)) {
+        // A unique direct alias can be followed by more signed copies.
+        // Collapse those paths before tracing conflict cones.
+        if (!fallback)
+            detail::fold_copies(part, aliases.center, budget);
+        fallback = true;
+        detail::orient(part, aliases.center, budget);
+        hi = detail::horn_bound(part, width, 1, budget);
+        lo = width - detail::horn_bound(part, width, -1, budget);
+    }
+    // A single short clause can exclude just one corner of an otherwise
+    // unrestricted cube. Only use the broader recognizer if its certificate
+    // eliminates at least half the cube, as well as meeting the normal cap.
+    const auto cap = fallback && width < 64 ? std::min(max_candidates, uint64_t(1) << (width - 1))
+                                            : max_candidates;
+    if (lo > hi || !fits(width, lo, hi, cap))
         return {};
     return Ball{std::move(aliases.center), static_cast<unsigned>(lo), static_cast<unsigned>(hi),
                 limit - budget.left};

@@ -197,40 +197,72 @@ different hidden witnesses in the same block would accept incompatible
 choices. The projected counter also caps partition attempts and work on
 these retries.
 
-### Certificates for full projections
+### Projected bucket sweep
 
-After the other unweighted projected circuit attempts decline, CLI builds
-with CaDiCaL can prove that every visible tuple has a witness. This spends
-at most 12 million additional charged operations from the unused circuit
-allowance. It applies to at most 8,192 variables, 32,768 clauses, 128
-literals per clause and 256 occurrences per variable.
+For at most 8,192 variables, 32,768 clauses and 24 literals per clause,
+try a hidden split after simplifying the formula. Choose a control by
+maximizing the smaller binary implication reach of its two signs. On
+both sides of the split, repeat simplification and restore all visible
+coordinates, including their original signs, pins and aliases.
 
-* Delete clauses blocked on hidden pivots. A model of the residual after
-  erasing the visible literals handles every visible assignment. Restore
-  deleted clauses in reverse by flipping a hidden pivot when needed.
-* Otherwise, recover total acyclic gates on the original rows, with every
-  visible variable an input. Give each other input a constant or a
-  two-entry table indexed by a neighbouring visible bit. A SAT instance
-  looks for a violated residual clause, enforcing all gate definitions.
-  Each counterexample adds a new copy of the input constraints to a
-  second solver, sharing only the table entries. At most 16 such examples
-  are used. Only UNSAT of the violation check proves totality.
+To find a narrow order, omit conjunction trees from the ordering graph
+and compare breadth-first orders from opposite peripheral vertices.
+Place omitted gates near the last of their inputs. Evaluate every clause,
+including the ones omitted from the ordering graph. Bucket BDD factors
+by the first hidden level in their support. Join a bucket before ORing
+the two cofactors at its level. This eliminates each hidden variable
+after all its occurrences have been processed. The reverse visible
+order lets successive factors reuse suffixes.
 
-Failure of either sufficient condition carries no information about the
-count. The caller resumes its existing search on the untouched input.
+Translate both projected relations into a common BDD on the visible
+coordinates. Count their union to avoid double counting tuples admitted
+by both signs of the cut. Allow 4 million nodes per branch, 2 million
+in the union and 32 million work units from the shared circuit allowance.
 
 ### Grouped visible order
 
-A final circuit retry handles a single projected factor with at most
+A further circuit retry handles a single projected factor with at most
 eight hidden roots and 96 visible bits. It requires two or more
 nontrivial connected components of the visible co-occurrence graph
 and at least one isolated bit. These groups only choose the BDD order.
 Hidden variables can couple the groups, so no independence is assumed.
 
-Place the hidden roots first, then isolated bits and the other visible
-components by increasing size. Order each component by decreasing
+Place the hidden roots first. Attach an isolated visible bit to the
+front of a component if it reaches just that component via a hidden
+neighbour. Put the remaining isolated bits before the other components.
+Sort components by increasing size and their members by decreasing
 occurrence count. Compile the complete relation, then repeatedly OR the
 low and high cofactors while a prefix level remains. Divide the resulting
 BDD count by the number of assignments to the now-unused prefix, and
-restore any free visible bits. This retry uses up to 15 million nodes
-and 64 million work units from the shared circuit allowance.
+restore any free visible bits. This retry uses up to 12 million nodes
+and 64 million work units. Both BDD retries limit their ITE caches to
+2^20 entries.
+
+### SAT certificates for projected counts
+
+After the other unweighted projected circuit attempts decline, CLI
+builds with CaDiCaL can try a certificate. This spends at most 64 million
+charged operations from the unused circuit allowance. It applies to at
+most 20,000 variables, 65,536 clauses, 128 literals per clause and 512
+occurrences per variable.
+
+* Delete clauses blocked on hidden pivots. A model of the residual after
+  erasing the visible literals handles every visible assignment. Restore
+  deleted clauses in reverse by flipping a hidden pivot when needed.
+* Otherwise, recover total acyclic gates on the original rows, with every
+  visible variable an input. For several residual tests, try up to 32
+  fixed assignments to the hidden inputs. One solver looks for a visible
+  tuple missed by all assignments. A second solver either extends that
+  tuple to a new witness or proves a cube of rejected inputs from failed
+  assumptions. If the first solver proves that no missed tuple remains
+  outside that cube, subtract its size from the full count. This retry
+  declines if a second rejected cube is needed.
+* Try a constant or a two-entry table indexed by a neighbouring visible
+  bit for each hidden input. A SAT instance looks for a violated residual
+  clause, enforcing all gate definitions. Each counterexample adds a new
+  copy of the input constraints to a second solver, sharing only the
+  table entries. At most 32 such examples are used. Only UNSAT of the
+  violation check proves totality.
+
+Failure of these sufficient conditions carries no information about the
+count. The caller resumes its existing search on the untouched input.

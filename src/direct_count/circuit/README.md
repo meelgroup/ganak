@@ -242,13 +242,29 @@ and 64 million work units. Both BDD retries limit their ITE caches to
 
 After the other unweighted projected circuit attempts decline, CLI
 builds with CaDiCaL can try a certificate. This spends at most 64 million
-charged operations from the unused circuit allowance. It applies to at
-most 20,000 variables, 65,536 clauses, 128 literals per clause and 512
-occurrences per variable.
+charged operations from the unused circuit allowance. The main search
+applies to at most 20,000 variables, 65,536 clauses, 128 literals per
+clause and 512 occurrences per variable. Beyond the variable or clause
+limit only the binary link test below is tried, on at most 65,536
+variables, 262,144 clauses, 1,048,576 literals and 4,096 literals per
+clause.
 
 * Delete clauses blocked on hidden pivots. A model of the residual after
   erasing the visible literals handles every visible assignment. Restore
   deleted clauses in reverse by flipping a hidden pivot when needed.
+* Look for a single binary link whose two variables do not occur together
+  in any other row. Delete the link and prove total projection by removing
+  hidden variables whose cross-resolvents are all tautological. Restore
+  in reverse, since no assignment to the other variables can require both
+  polarities at once. Every excluded visible tuple must now have a witness
+  falsifying the link in the relaxed formula. Set either link literal
+  false and derive necessary visible constraints by propagation and
+  projection-preserving simplification. Only UNSAT of those constraints
+  together with the original formula proves they describe exactly the
+  excluded tuples. Count them by ordinary simplification and subtract
+  from the full domain. Decline if residual clauses remain. On the main
+  search this test uses at most eight million units and a quarter of the
+  remaining budget.
 * Otherwise, recover total acyclic gates on the original rows, with every
   visible variable an input. For several residual tests, try up to 32
   fixed assignments to the hidden inputs. One solver looks for a visible

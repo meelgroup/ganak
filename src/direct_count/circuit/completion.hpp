@@ -4,6 +4,7 @@
 // Sufficient conditions for exact coverage. A failed witness search says
 // nothing about the count, so this pass never returns a partial answer.
 #include "copy_witness.hpp"
+#include "link_witness.hpp"
 #include "simplify.hpp"
 
 #include <cadical.hpp>
@@ -619,21 +620,24 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Projection &visible, Budget &b,
                                       std::string &detail) {
     detail = "input size or projection";
-    if (!n || n > 20000 || rows.size() > 65536 || visible.size() != n + 1 || visible[0]) return {};
+    if (!n || n > 65536 || rows.size() > 262144 || visible.size() != n + 1 || visible[0]) return {};
+    const bool large = n > 20000 || rows.size() > 65536;
+    size_t literals = 0;
     b.charge(n);
     const auto shown = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
     if (!shown || shown == n) return {};
     count_proof::Problem p;
     std::vector<int> marks(n + 1), occurrences(n + 1);
     for (auto &row : rows) {
-        if (row.size() > 128) {
+        if (large && (literals += row.size()) > 1'048'576) return {};
+        if (row.size() > (large ? 4096u : 128u)) {
             detail = "wide clause";
             return {};
         }
         b.charge(1 + 8 * row.size());
         Clause c = row;
         for (int l : c)
-            if (!l || l < -int(n) || l > int(n) || ++occurrences[var_of(l)] > 512) {
+            if (!l || l < -int(n) || l > int(n) || (!large && ++occurrences[var_of(l)] > 512)) {
                 detail = "literal range or high occurrence";
                 return {};
             }
@@ -646,17 +650,31 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
     }
     Search s{b};
     std::optional<mpz_class> covered;
-    if (uniform(int(n), p.rows, visible, s))
+    auto try_link = [&](Budget &work) {
+        return link::count(int(n), p.rows, visible, work, detail, [&](auto &solver) { return s.solve(solver); });
+    };
+    if (large) {
+        covered = try_link(b);
+        if (!covered) return {};
+    } else if (uniform(int(n), p.rows, visible, s))
         detail = "uniform after hidden blocking";
     else {
-        p.vars.resize(n);
-        std::iota(p.vars.begin(), p.vars.end(), 1);
+        // Leave most of the allowance for the circuit certificates.
         try {
-            covered = synthesize(int(n), p, visible, s, detail);
-            if (!covered) return {};
-        } catch (const forward::Decline &) {
-            detail = "gate limit";
-            return {};
+            covered = b.limited(std::min<uint64_t>(8'000'000, b.remaining() / 4), try_link);
+        } catch (const OutOfBudget &) {
+            // Only the link sublimit was exhausted. Continue with the remaining work.
+        }
+        if (!covered) {
+            p.vars.resize(n);
+            std::iota(p.vars.begin(), p.vars.end(), 1);
+            try {
+                covered = synthesize(int(n), p, visible, s, detail);
+                if (!covered) return {};
+            } catch (const forward::Decline &) {
+                detail = "gate limit";
+                return {};
+            }
         }
     }
     detail += ", SAT decisions " + std::to_string(s.decisions) + " conflicts " + std::to_string(s.conflicts);

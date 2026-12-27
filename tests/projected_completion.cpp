@@ -347,6 +347,55 @@ int main() {
         }
     }
 
+    // The binary link can exclude a cube subject to signed equivalences.
+    // A compatible hidden choice, or another user of a hidden variable,
+    // can invalidate either inclusion. Test all cases against enumeration.
+    unsigned links = 0;
+    for (unsigned trial = 0; trial < 240; ++trial) {
+        Clauses cs{{-6, 7}, {6, -1, -2, 8}, {-6, 1}, {-6, 2}, {-6, -8}};
+        for (auto row : parity(3, 4, 8)) cs.push_back(row);
+        if (trial % 3 != 1) cs.push_back({-7});
+        if (trial % 3 == 2) {
+            for (unsigned j = 1 + rng() % 6; j; --j) {
+                Clause row;
+                for (int x = 1; x <= 8; ++x)
+                    if (rng() % 3 == 0) row.push_back(rng() & 1 ? x : -x);
+                if (!row.empty()) cs.push_back(row);
+            }
+        }
+        Projection show{0, 1, 1, 1, 1, 1, 0, 0, 0};
+        scramble(cs, show, rng);
+        std::vector<int> marks(9);
+        for (auto &row : cs) require(normalize_clause(row, marks), "Unexpected tautology");
+        Budget b(1'000'000);
+        completion::Search search{b};
+        std::string label;
+        auto z = completion::link::count(8, cs, show, b, label, [&](auto &sat) { return search.solve(sat); });
+        if (trial % 3 == 0) require(bool(z), "Missed binary link");
+        if (z) {
+            require(*z == brute(cs, show), "Wrong projected link count");
+            ++links;
+        }
+    }
+    require(links >= 80, "Too few binary links");
+    {
+        // Check the public size dispatch and exact budget boundary.
+        Clauses cs{{-6, 7}, {-7}, {6, -1, -2}, {-6, 1}, {-6, 2}};
+        Projection show(20002);
+        show[1] = 1;
+        show[2] = 255; // Any nonzero mask entry is visible.
+        std::string label;
+        auto run = [&](uint64_t limit, uint64_t &work) {
+            return with_budget(limit, label, &work, [&](Budget &b) {
+                return completion::count(20001, cs, show, b, label);
+            });
+        };
+        uint64_t work = 0, used = 0;
+        auto z = run(3'000'000, work);
+        require(z && *z == 3 && label.find("binary link") != std::string::npos, "Missed large link");
+        require(run(work, used) == z && used == work && !run(work - 1, used), "Link budget changed");
+    }
+
     // Every success must cover exactly the set of visible tuples from
     // exhaustive enumeration. A decline is allowed even on a full set.
     for (unsigned trial = 0; trial < 1200; ++trial) {

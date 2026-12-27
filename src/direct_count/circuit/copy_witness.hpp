@@ -233,7 +233,7 @@ struct Components {
         if (!result) return false;
         const auto &order = *result;
         unsigned shown = 0;
-        for (int l : order) shown += visible[var_of(l)];
+        for (int l : order) shown += visible[var_of(l)] != 0;
         auto &seen = verified[{shown, rows}];
         if (seen.empty() && !total(rows, unsigned(order.size()), shown, b)) return false;
         Clause pins(order.begin(), order.begin() + shown);

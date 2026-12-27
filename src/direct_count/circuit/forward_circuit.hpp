@@ -93,7 +93,7 @@ struct Circuit {
 
     // When requested, prefer seeds that are neither directed outputs
     // nor endpoints of an equivalence. The choice only affects coverage.
-    void orient(bool prefer_sources = false) {
+    void orient(bool prefer_sources = false, bool allow_tables = true) {
         std::vector<std::vector<unsigned>> use(size);
         std::vector<int> missing, unknown;
         std::vector<char> known(size), candidate(size), covered(p.rows.size());
@@ -122,10 +122,11 @@ struct Circuit {
         };
         for (int x : p.vars)
             if (inputs ? (*inputs)[size_t(x)] != 0 : !candidate[x]) leaf(x);
-        std::vector<std::vector<unsigned>> rows(inputs ? size : 0);
+        const bool tables = inputs && allow_tables;
+        std::vector<std::vector<unsigned>> rows(tables ? size : 0);
         std::vector<unsigned> open(p.rows.size()); // variables that are not known
         std::vector<int> changed; // they may have a definition now
-        if (inputs)
+        if (tables)
             for (unsigned i = 0; i < p.rows.size(); ++i)
                 for (int l : p.rows[i]) {
                     rows[var_of(l)].push_back(i);
@@ -133,7 +134,7 @@ struct Circuit {
                 }
         for (size_t head = 0; queue.size() < p.vars.size() || head < queue.size();) {
             if (head == queue.size()) {
-                if (table_gates(rows, open, known, changed, covered, queue)) continue;
+                if (tables && table_gates(rows, open, known, changed, covered, queue)) continue;
                 int best = 0;
                 for (int x : p.vars) {
                     if (known[x]) continue;
@@ -146,7 +147,7 @@ struct Circuit {
             }
             const int x = queue[head++];
             budget.charge(use[x].size() + 1);
-            if (inputs)
+            if (tables)
                 for (unsigned i : rows[x])
                     if (--open[i] == 1)
                         for (int l : p.rows[i])

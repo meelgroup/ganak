@@ -245,9 +245,9 @@ builds with CaDiCaL can try a certificate. This spends at most 64 million
 charged operations from the unused circuit allowance. The main search
 applies to at most 20,000 variables, 65,536 clauses, 128 literals per
 clause and 512 occurrences per variable. Beyond the variable or clause
-limit only the binary link test below is tried, on at most 65,536
-variables, 262,144 clauses, 1,048,576 literals and 4,096 literals per
-clause.
+limit the binary link test can run on up to 65,536 variables, 262,144
+clauses, 1,048,576 literals and 4,096 literals per clause. Wider inputs
+have a separate, restricted attempt as described below.
 
 * Delete clauses blocked on hidden pivots. A model of the residual after
   erasing the visible literals handles every visible assignment. Restore
@@ -324,6 +324,26 @@ clause.
   rows and the exact signed shared inputs. Equality for any branch
   suffices for full coverage. Any gate-side assignment then gives a
   shared tuple admitted by that restricted residual.
+
+* For widths above the applicable limit, try a circuit with unit
+  tests. This attempt handles up to 131,072 variables, 524,288 clauses,
+  1,048,576 literals, 8,192 literals per clause and 64 units. It requires
+  a width above 128, or above 4,096 where the binary link limit applies.
+  Find signed aliases and conjunctions by checking their defining
+  clauses. Orient them from visible and other inputs. Decline unless all
+  remaining tests are units. Build a shared AND graph with signed edges
+  and at most 262,144 nodes for these tests.
+
+  A conjunction containing complementary implications can suggest
+  functions for hidden inputs. For example, `(!x | !f) & (x | f)`
+  suggests setting `x` to `!f`. Make all substitutions simultaneously
+  using the original expressions. Treat any hidden inputs they read
+  as fresh parameters, even for cyclic guesses. Enumerate at most five
+  parameters and refute joint failure of all choices by SAT. If joint
+  failure requires two wide conjunctions to fail, learn easy units on
+  the larger one. Then consider a false input of the smaller one at a
+  time. Each case must be UNSAT. This suffices since a failed
+  conjunction has at least one false input.
 
 Failure of these sufficient conditions carries no information about the
 count. The caller resumes its existing search on the untouched input.

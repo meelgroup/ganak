@@ -3,7 +3,7 @@
 
 // Sufficient conditions for exact coverage. A failed witness search says
 // nothing about the count, so this pass never returns a partial answer.
-#include "copy_witness.hpp"
+#include "cofactor_witness.hpp"
 #include "link_witness.hpp"
 #include "simplify.hpp"
 
@@ -18,9 +18,10 @@ struct Search {
     Budget &budget;
     int64_t decisions = 0, conflicts = 0;
 
-    int solve(CaDiCaL::Solver &s) {
+    int solve(CaDiCaL::Solver &s, int max_conflicts = 5000) {
         const auto cap = int(std::min<uint64_t>(1'000'000, budget.remaining()));
-        if (cap < 16 || !s.limit("decisions", cap) || !s.limit("conflicts", std::min(5000, cap / 16)))
+        if (cap < 16 || !s.limit("decisions", cap) ||
+            !s.limit("conflicts", std::min(max_conflicts, cap / 16)))
             return 0;
         const auto before = s.get_statistic_value("ticks");
         const auto dec = s.get_statistic_value("decisions"), con = s.get_statistic_value("conflicts");
@@ -620,24 +621,32 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Projection &visible, Budget &b,
                                       std::string &detail) {
     detail = "input size or projection";
-    if (!n || n > 65536 || rows.size() > 262144 || visible.size() != n + 1 || visible[0]) return {};
+    if (!n || n > 131072 || rows.size() > 524288 || visible.size() != n + 1 || visible[0]) return {};
     const bool large = n > 20000 || rows.size() > 65536;
-    size_t literals = 0;
-    b.charge(n);
+    const bool oversized = n > 65536 || rows.size() > 262144;
+    b.charge(n + rows.size());
+    size_t width = 0, literals = 0, units = 0;
+    for (const auto &row : rows) {
+        width = std::max(width, row.size());
+        units += row.size() == 1;
+        literals += row.size();
+    }
+    const bool wide = width > (large && !oversized ? 4096u : 128u);
+    if (oversized && !wide) return {};
+    if ((wide || large) && literals > 1'048'576) return {};
+    if (wide && (width > 8192 || !units || units > 64)) {
+        detail = "wide clause or unit count";
+        return {};
+    }
     const auto shown = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
     if (!shown || shown == n) return {};
     count_proof::Problem p;
     std::vector<int> marks(n + 1), occurrences(n + 1);
     for (auto &row : rows) {
-        if (large && (literals += row.size()) > 1'048'576) return {};
-        if (row.size() > (large ? 4096u : 128u)) {
-            detail = "wide clause";
-            return {};
-        }
         b.charge(1 + 8 * row.size());
         Clause c = row;
         for (int l : c)
-            if (!l || l < -int(n) || l > int(n) || (!large && ++occurrences[var_of(l)] > 512)) {
+            if (!l || l < -int(n) || l > int(n) || (!large && !wide && ++occurrences[var_of(l)] > 512)) {
                 detail = "literal range or high occurrence";
                 return {};
             }
@@ -653,7 +662,12 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
     auto try_link = [&](Budget &work) {
         return link::count(int(n), p.rows, visible, work, detail, [&](auto &solver) { return s.solve(solver); });
     };
-    if (large) {
+    if (wide) {
+        p.vars.resize(n);
+        std::iota(p.vars.begin(), p.vars.end(), 1);
+        auto solve = [&](auto &solver, int limit) { return s.solve(solver, limit); };
+        if (!cofactor::prove(int(n), p, visible, b, detail, solve)) return {};
+    } else if (large) {
         covered = try_link(b);
         if (!covered) return {};
     } else if (uniform(int(n), p.rows, visible, s))

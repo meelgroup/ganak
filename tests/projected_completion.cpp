@@ -396,6 +396,91 @@ int main() {
         require(run(work, used) == z && used == work && !run(work - 1, used), "Link budget changed");
     }
 
+    // Build small circuits from signed conjunctions. The two implication
+    // pairs suggest simultaneous substitutions, possibly cyclic. Trust
+    // them only if all visible tuples extend in the original CNF.
+    auto conjunction = [](Clauses &rows, int out, const Clause &args) {
+        Clause back{out};
+        for (int l : args) {
+            rows.push_back({-out, l});
+            back.push_back(-l);
+        }
+        rows.push_back(std::move(back));
+    };
+    unsigned cofactors = 0, misses = 0;
+    for (unsigned trial = 0; trial < 180; ++trial) {
+        Clauses cs;
+        conjunction(cs, 6, {1, trial % 4 ? -2 : -5});
+        conjunction(cs, 7, {3, trial % 3 ? 2 : 4});
+        conjunction(cs, -8, {4, -6});
+        conjunction(cs, -9, {-4, 6});
+        conjunction(cs, -10, {5, -7});
+        conjunction(cs, -11, {-5, 7});
+        conjunction(cs, 12, {8, 9, 10, 11});
+        cs.push_back({12});
+        if (trial % 2) cs.push_back({trial % 5 ? 4 : -5});
+        if (trial % 7 == 0) cs.push_back({-12});
+        Projection show(13);
+        show[1] = show[2] = show[3] = 1;
+        scramble(cs, show, rng);
+        GanakInt::count_proof::Problem p;
+        p.vars.resize(12);
+        std::iota(p.vars.begin(), p.vars.end(), 1);
+        p.rows = cs;
+        Clause marks(13);
+        for (auto &row : p.rows) require(normalize_clause(row, marks), "Unexpected tautology");
+        Budget b(1'000'000);
+        completion::Search search{b};
+        auto solve = [&](auto &sat, int limit) { return search.solve(sat, limit); };
+        std::string label;
+        bool ok = completion::cofactor::prove(12, p, show, b, label, solve);
+        const auto count = brute(cs, show);
+        if (ok) {
+            require(count == 8, "Invalid cofactor cover");
+            ++cofactors;
+        } else if (count < 8) ++misses;
+    }
+    require(cofactors > 20 && misses > 20, "Missing cofactor cases");
+
+    // Failing both wide conjunctions is impossible when one selector
+    // forces the first and its complement forces the second. Dropping
+    // either last implication makes the joint failure satisfiable.
+    for (unsigned omit : {0, 130, 258}) {
+        Budget b(2'000'000);
+        completion::Search search{b};
+        completion::cofactor::Graph g(259, b);
+        Clause a, d, goals;
+        for (int x = 1; x <= 258; ++x) {
+            (x <= 130 ? a : d).push_back(x);
+            if (unsigned(x) != omit) goals.push_back(g.land({x <= 130 ? 259 : -259, -x}));
+        }
+        goals.push_back(-g.land({-g.land(a), -g.land(d)}));
+        auto solve = [&](auto &sat, int limit) { return search.solve(sat, limit); };
+        require(g.covered(goals, solve) == (omit == 0), "Wrong conjunct split");
+    }
+
+    // Exercise the size dispatch and a wide cover without parameters.
+    for (unsigned i = 0; i < 3; ++i) {
+        Clauses cs;
+        Clause links;
+        Projection show(522);
+        for (int x = 1; x <= 130; ++x) {
+            show[x] = 1;
+            const int y = x + 130, u = x + 260, v = x + 390;
+            conjunction(cs, -u, {y, -x});
+            conjunction(cs, -v, {-y, x});
+            links.insert(links.end(), {u, v});
+        }
+        conjunction(cs, 521, links);
+        cs.push_back({521});
+        scramble(cs, show, rng);
+        Budget b(2'000'000);
+        std::string label;
+        auto z = completion::count(521, cs, show, b, label);
+        require(z && *z == mpz_class(1) << 130 && label.find("cofactor cover") != std::string::npos,
+                "Missing wide cofactor count");
+    }
+
     // Every success must cover exactly the set of visible tuples from
     // exhaustive enumeration. A decline is allowed even on a full set.
     for (unsigned trial = 0; trial < 1200; ++trial) {

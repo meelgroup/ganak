@@ -64,7 +64,7 @@ struct Limits {
     // decomposition of a projected formula does, joins them into a clique, so
     // the decomposition cannot guide the search. 0 = always (also turns off
     // min_ratio).
-    uint32_t min_joined_pct = 50;
+    uint32_t min_joined_pct = 100;
     // ... and only if Y is at least this many times the sampling variables in
     // use: few auxiliaries are eliminated cheaply, and completing them only
     // adds clauses.

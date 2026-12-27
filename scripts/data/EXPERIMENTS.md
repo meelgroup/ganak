@@ -150,7 +150,7 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   worst 12.7 s -> 23.6 s); 3 random-graph-coloring 32 s -> 0.8 s; 5 auction 76 s -> 102 s
   (one 10.7 s -> 37 s). Unsolved knapsack inputs with hundreds of projection variables
   get tw 270-1160 and stay unsolved. Gates, each from a measured loss: one connected
-  group of the completed variables must touch >= 50% of the projection (else the
+  group of the completed variables must touch the whole projection (first 50%; else the
   baseline TD is fine and the completed one is worse: auction tw 37 -> 319); completed
   >= 2x projection variables; new variables <= 1.5x completed (algebra-structures has
   DNF-like definitions, 2-7 new variables each: x1.5-x4 slower, one 100 s -> 405 s).
@@ -182,6 +182,14 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   kept inputs except one (64x, x3 faster with completion, now at develop's time), and
   24x for the input lost at ratio 6.1, which the test after preprocessing still catches.
   Locally: auction 251 s (was 767 s with the late test alone), knapsack 413 s (was 972 s).
+  Third server run (probe 30, 50 inputs): +1, -0; solved auction 4558 -> 5424 s (was
+  6900 s), but solved knapsack 5976 -> 5222 s (was 4337 s): the probe repeats the first
+  iteration on kept inputs and rejects one that was x3 faster. Then seen in the first
+  run's data: on every auction input that got slower or was lost the completed group
+  touches only 55-93% of the projection, on every faster knapsack input but one (80%,
+  104 -> 23 s) all of it. So `--defcompletejoin` is now 100 (was 50) and the probe is off
+  (`--defcompleteprobe 0`): of the 24 auction inputs only one trivial one (5 s) is still
+  completed, the others run as on develop from the start.
   With #187 (polarity counter, runs before Arjun on the same shape, unweighted only)
   merged locally both work: #187 counts the pmc inputs first, this applies to what it
   declines and to pwmc.

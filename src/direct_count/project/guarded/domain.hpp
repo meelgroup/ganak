@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "common.hpp"
+
+namespace GanakInt::guarded::detail {
+// Signed union-find. Each equivalence class containing any sampled
+// variable contributes one Boolean choice, unless fixed to a constant.
+struct Aliases {
+    Row link;
+    explicit Aliases(int n) : link(n + 1) { std::iota(link.begin(), link.end(), 0); }
+    int get(int x) {
+        int v = abs(x), s = sign(x);
+        while (link[v] != v) {
+            link[v] = sign(link[v]) * link[abs(link[v])];
+            s *= sign(link[v]);
+            v = abs(link[v]);
+        }
+        return s * v;
+    }
+    void join(int x, int y) {
+        x = get(x);
+        y = get(y);
+        require(x != -y);
+        if (abs(x) > abs(y)) std::swap(x, y);
+        link[abs(x)] = sign(x) * y;
+    }
+};
+
+struct Formula {
+    int n;
+    std::set<Row> rows;
+    std::vector<bool> shown;
+    explicit Formula(const ArjunNS::SimplifiedCNF &f) : n(int(f.nVars())), shown(n + 1) {
+        Clauses todo;
+        uint64_t work = 0;
+        for (const auto &cl : f.get_clauses()) {
+            work += cl.size() + 1;
+            require(cl.size() <= 256 && work <= 1'000'000);
+            todo.emplace_back();
+            for (auto x : cl) todo.back().push_back((x.sign() ? -1 : 1) * int(x.var() + 1));
+        }
+        Aliases a(n + 1);
+        simplify(a, todo, work);
+        const int one = n + 1;
+        for (auto v : f.get_sampl_vars()) {
+            int k = abs(a.get(int(v + 1)));
+            if (k != one) shown[k] = true;
+        }
+    }
+    Formula(int vars, Clauses todo, Aliases &a) : n(vars), shown(n + 1) {
+        simplify(a, todo, 0);
+    }
+    void simplify(Aliases &a, Clauses &todo, uint64_t work) {
+        const int one = n + 1;
+        for (;;) {
+            bool again = false;
+            for (auto &c : todo) {
+                work += 1 + c.size();
+                require(work <= 4'000'000);
+                for (int &x : c) x = a.get(x);
+                std::sort(c.begin(), c.end());
+                c.erase(std::unique(c.begin(), c.end()), c.end());
+                if (std::any_of(c.begin(), c.end(), [&](int x) {
+                        return x == one || std::binary_search(c.begin(), c.end(), -x);
+                    })) continue;
+                if (!c.empty() && c.front() == -one) c.erase(c.begin());
+                require(!c.empty());
+                if (c.size() == 1) {
+                    a.join(c.front(), one);
+                    again = true;
+                } else if (c.size() == 2 && rows.contains({-c[1], -c[0]})) {
+                    a.join(c[0], -c[1]);
+                    again = true;
+                } else rows.insert(c);
+            }
+            if (!again) break;
+            todo.assign(rows.begin(), rows.end());
+            rows.clear();
+        }
+    }
+};
+
+// A cut may pass through a *defined* wire. Remove only entire Boolean
+// equivalences, then evaluate these wires wherever else they occur.
+struct Cut {
+    Formula &f;
+    Clauses expr;
+    Row orient;
+    std::vector<bool> parity;
+    bool known(int x) const { return f.shown[abs(x)] || orient[abs(x)]; }
+    explicit Cut(Formula &formula) : f(formula), expr(f.n + 1), orient(f.n + 1), parity(f.n + 1) {
+        std::set<Row> used;
+        for (const auto &c : f.rows) {
+            if (c.size() != 3) continue;
+            int v = 0, missing = 0;
+            Row args;
+            for (int x : c) {
+                if (f.shown[abs(x)]) args.push_back(abs(x));
+                else { ++missing; v = abs(x); }
+            }
+            if (missing != 1 || known(v)) continue;
+            Clauses def{c};
+            for (int i = 0; i < 3; ++i) {
+                Row alt = c;
+                for (int j = 0; j < 3; ++j) if (j != i) alt[j] *= -1;
+                std::sort(alt.begin(), alt.end());
+                if (f.rows.contains(alt)) def.push_back(alt);
+            }
+            if (def.size() != 4) continue;
+            used.insert(def.begin(), def.end());
+            expr[v] = std::move(args);
+            orient[v] = -sign(c[0]) * sign(c[1]) * sign(c[2]);
+            parity[v] = true;
+        }
+        for (const auto &c : f.rows) {
+            if (c.size() < 3) continue;
+            int head = 0, missing = 0;
+            Row args;
+            for (int x : c) {
+                if (f.shown[abs(x)] || parity[abs(x)]) args.push_back(x);
+                else { ++missing; head = x; }
+            }
+            if (missing != 1 || known(head)) continue;
+            Clauses def;
+            for (int x : args) {
+                Row bin{std::min(-head, -x), std::max(-head, -x)};
+                if (f.rows.contains(bin)) def.push_back(bin);
+            }
+            if (def.size() != args.size()) continue;
+            used.insert(c);
+            used.insert(def.begin(), def.end());
+            expr[abs(head)] = std::move(args);
+            orient[abs(head)] = -sign(head);
+        }
+        for (const auto &c : used) f.rows.erase(c);
+    }
+    void dependencies(int x, std::set<int> &s) const {
+        int v = abs(x);
+        if (f.shown[v]) s.insert(v);
+        else for (int y : expr[v]) dependencies(y, s);
+    }
+    int value(int x, const Row &val) const {
+        int v = abs(x);
+        if (!orient[v]) return sign(x) * val[v];
+        bool yes = false;
+        for (int y : expr[v]) {
+            bool bit = value(y, val) > 0;
+            yes = parity[v] ? yes != bit : yes || bit;
+        }
+        return sign(x) * orient[v] * (yes ? 1 : -1);
+    }
+};
+
+struct Pair {
+    std::vector<Domain> allow;
+    std::vector<std::vector<Mask>> guards;
+    bool constrained = false;
+    bool guarded = false;
+};
+
+struct CSP {
+    std::vector<Row> words;
+    std::vector<Domain> domain;
+    std::vector<std::vector<Mask>> unary;
+    std::vector<std::vector<Pair>> pairs;
+    Row assumptions;
+    Clauses residual;
+    int size(int i) const { return 1 << words[i].size(); }
+    int n() const { return int(words.size()); }
+
+    // Components share only evaluated wires. A small component is
+    // tabulated only if propagation decides every entry conclusively.
+    uint64_t work = 0;
+    bool local(const Clauses &cs, const Cut &cut, Row &val) {
+        Row trail;
+        bool conflict = false, change = true, open = false;
+        while (change && !conflict) {
+            change = open = false;
+            for (const auto &c : cs) {
+                int unit = 0, free = 0;
+                bool sat = false;
+                for (int x : c) {
+                    work += 1 + cut.expr[abs(x)].size();
+                    require(work < 20'000'000);
+                    int v = cut.value(x, val);
+                    if (v > 0) { sat = true; break; }
+                    if (!v) { ++free; unit = x; }
+                }
+                if (sat) continue;
+                if (!free) { conflict = true; break; }
+                if (free == 1) {
+                    require(!cut.known(unit));
+                    val[abs(unit)] = sign(unit);
+                    trail.push_back(abs(unit));
+                    change = true;
+                } else open = true;
+            }
+        }
+        require(conflict || !open);
+        for (int v : trail) val[v] = 0;
+        return !conflict;
+    }
+
+    CSP() = default;
+    explicit CSP(const Cut &cut) {
+        // Split on the cut. In the large component every mixed clause
+        // must be (visible expression OR one residual literal). Thus a
+        // tuple has a witness iff the residual under its mask is SAT.
+        const auto &f = cut.f;
+        Aliases parts(f.n);
+        for (const auto &c : f.rows) {
+            int first = 0;
+            for (int x : c) if (!cut.known(x)) {
+                if (first) parts.join(first, abs(x));
+                else first = abs(x);
+            }
+        }
+        std::map<int, Clauses> groups;
+        int next = 0, big = 0;
+        size_t largest = 0;
+        for (const auto &c : f.rows) {
+            int id = 0;
+            for (int x : c) if (!cut.known(x)) { id = parts.get(abs(x)); break; }
+            auto &cs = groups[id ? id : --next];
+            cs.push_back(c);
+            if (id && cs.size() > largest) { largest = cs.size(); big = id; }
+        }
+        require(big != 0);
+        std::vector<Row> incidence(f.n + 1);
+        Clauses guards;
+        Row trigger;
+        for (const auto &c : groups.at(big)) {
+            Row tests;
+            int hidden = 0, hidden_count = 0;
+            for (int x : c) {
+                if (cut.known(x)) tests.push_back(x);
+                else { hidden = x; ++hidden_count; }
+            }
+            if (tests.empty()) { residual.push_back(c); continue; }
+            require(hidden_count == 1 && guards.size() < 1024);
+            std::set<int> deps;
+            for (int t : tests) cut.dependencies(t, deps);
+            for (int v : deps) incidence[v].push_back(int(guards.size()));
+            guards.push_back(std::move(tests));
+            // Different guards can activate the same signed consequence.
+            // Keep their incidence separate, but share the query bit.
+            auto it = std::find(assumptions.begin(), assumptions.end(), hidden);
+            trigger.push_back(int(it - assumptions.begin()));
+            if (it == assumptions.end()) assumptions.push_back(hidden);
+            require(assumptions.size() <= Mask{}.size());
+        }
+        groups.erase(big);
+        require(!guards.empty());
+
+        // Bits with identical incidence form a small domain. This is
+        // a grouping heuristic only; no word semantics are assumed.
+        std::map<Row, Row> rows;
+        for (int v = 1; v <= f.n; ++v) if (f.shown[v]) {
+            require(!incidence[v].empty());
+            rows[incidence[v]].push_back(v);
+        }
+        require(!rows.empty() && rows.size() <= 24);
+        Row word(f.n + 1, -1), val(f.n + 1);
+        for (const auto &[sig, vars] : rows) {
+            require(vars.size() <= 5);
+            for (int v : vars) word[v] = n();
+            words.push_back(vars);
+        }
+        pairs.resize(n());
+        for (int i = 0; i < n(); ++i) {
+            domain.push_back(~Domain(0) >> (32 - size(i)));
+            unary.emplace_back(size(i));
+            pairs[i].resize(n());
+        }
+        for (int i = 0; i < n(); ++i)
+            for (int j = 0; j < n(); ++j) pairs[i][j].allow.assign(size(i), domain[j]);
+
+        auto assign = [&](int i, int a) {
+            for (int v : words[i]) { val[v] = (a & 1) ? 1 : -1; a >>= 1; }
+        };
+        auto tabulate = [&](const Clauses &cs, int g) {
+            std::set<int> deps, scope;
+            for (const auto &c : cs)
+                for (int x : c) cut.dependencies(x, deps);
+            for (int v : deps) scope.insert(word[v]);
+            require(scope.size() <= 2);
+            if (scope.empty()) {
+                require(g < 0 && local(cs, cut, val));
+                return;
+            }
+            int i = *scope.begin(), j = *scope.rbegin();
+            if (i != j && g >= 0) {
+                for (auto [x, y] : {std::pair{i,j}, std::pair{j,i}}) {
+                    auto &p = pairs[x][y];
+                    if (!p.guarded) p.guards.assign(size(x), std::vector<Mask>(size(y)));
+                    p.guarded = true;
+                }
+            }
+            for (int a = 0; a < size(i); ++a) {
+                assign(i, a);
+                for (int b = 0; b < (i == j ? 1 : size(j)); ++b) {
+                    if (i != j) assign(j, b);
+                    if (g >= 0) {
+                        if (std::any_of(guards[g].begin(), guards[g].end(), [&](int x) {
+                                work += 1 + cut.expr[abs(x)].size();
+                                require(work < 40'000'000);
+                                return cut.value(x,val) > 0;
+                            })) continue;
+                        if (i == j) unary[i][a].set(trigger[g]);
+                        else {
+                            pairs[i][j].guards[a][b].set(trigger[g]);
+                            pairs[j][i].guards[b][a].set(trigger[g]);
+                        }
+                    } else if (!local(cs, cut, val)) {
+                        if (i == j) domain[i] &= ~(Domain(1) << a);
+                        else {
+                            pairs[i][j].constrained = pairs[j][i].constrained = true;
+                            pairs[i][j].allow[a] &= ~(Domain(1) << b);
+                            pairs[j][i].allow[b] &= ~(Domain(1) << a);
+                        }
+                    }
+                }
+            }
+        };
+        for (const auto &[id, cs] : groups) tabulate(cs, -1);
+        for (int g = 0; g < int(guards.size()); ++g) tabulate({guards[g]}, g);
+    }
+};
+
+// Activation variables A occur only negatively. For each distinct
+// assumption h, add (!A or h) and leave A free unless queried. Existential
+// resolution on any other variable preserves the set of feasible masks.
+// Keeping at most one activation per clause lets us recover all activations
+// supported by the same model by testing their clauses independently.
+struct Residual {
+    Clauses pool;
+    std::vector<std::set<int>> occ;
+    int n;
+    uint64_t work = 0;
+    auto &list(int x) { return occ[2 * abs(x) + (x < 0)]; }
+    void add(const Row &cl) {
+        for (int x : cl) list(x).insert(int(pool.size()));
+        pool.push_back(cl);
+    }
+    void eliminate(int v, bool tautologies_only = false) {
+        const auto &pos = list(v), &neg = list(-v);
+        size_t count = pos.size() + neg.size();
+        if (!count || count > 128 || pos.size() * neg.size() > 128) return;
+        std::set<Row> resolvents;
+        for (int a : pos) for (int b : neg) {
+            const Row &p = pool[a], &q = pool[b];
+            work += 1 + p.size() + q.size();
+            if (work > 8'000'000) return;
+            Row r;
+            std::set_union(p.begin(), p.end(), q.begin(), q.end(), std::back_inserter(r));
+            r.erase(std::remove_if(r.begin(), r.end(), [v](int x) { return abs(x) == v; }), r.end());
+            if (std::any_of(r.begin(), r.end(), [&](int x) {
+                    return x < 0 && std::binary_search(r.begin(), r.end(), -x);
+                })) continue;
+            if (tautologies_only || r.empty() || r.size() > 5 || (r.size() > 1 && r[1] < -n)) return;
+            resolvents.insert(std::move(r));
+            if (resolvents.size() > count) return;
+        }
+        // No non-tautological resolvent was skipped. In particular,
+        // zero resolvents includes the pure-literal case.
+        for (int x : {v, -v}) while (!list(x).empty()) {
+            int id = *list(x).begin();
+            for (int y : pool[id]) list(y).erase(id);
+            pool[id].clear();
+        }
+        for (const auto &cl : resolvents) add(cl);
+    }
+    Residual(const CSP &c, int vars, bool preserve_circuit = false) : occ(2 * (vars + c.assumptions.size() + 1)), n(vars) {
+        for (const auto &cl : c.residual) add(cl);
+        int a = vars;
+        for (int h : c.assumptions) add({-++a, h});
+        if (preserve_circuit) {
+            // Expose simple equality checks while retaining definitions
+            // that will be interpreted by the symbolic circuit checker.
+            for (int h : c.assumptions) eliminate(abs(h));
+            for (int pass = 0; pass < 3; ++pass) {
+                for (int v = n; v && work < 8'000'000; --v) {
+                    const auto &p = list(v), &q = list(-v);
+                    auto guarded = [&](int id) { return pool[id].front() < -n; };
+                    bool touches = std::any_of(p.begin(), p.end(), guarded) ||
+                                   std::any_of(q.begin(), q.end(), guarded);
+                    if (!touches) eliminate(v, true);
+                    else if (p.size() + q.size() <= 5) eliminate(v);
+                }
+            }
+        } else {
+            for (int pass = 0; pass < 2; ++pass)
+                for (int i = n; i && work < 8'000'000; --i) eliminate(i);
+        }
+    }
+};
+} // namespace GanakInt::guarded::detail

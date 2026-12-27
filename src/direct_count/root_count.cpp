@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "project/guarded.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -348,6 +349,14 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         bool feasible = !total->is_zero();
         return Answer{std::move(total), feasible};
     };
+    if (projected && mode == 0 && options.guarded) {
+        std::string detail;
+        // With --td 0 reverse domain enumeration or operator order.
+        if (auto z = guarded::count(f, !conf.do_td, detail)) {
+            verb_print(1, "[guarded] " << detail);
+            return integer_answer(mpz_class(std::to_string(*z)));
+        }
+    }
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;

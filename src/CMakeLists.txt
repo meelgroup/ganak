@@ -124,6 +124,7 @@ endif()
 # Keep one implementation of the direct methods for the CLI and the
 # stand-alone exhaustive tests. They depend on GMP, not on solver state.
 add_library(ganak-direct STATIC
+    direct_count/cliques/count.cpp
     direct_count/composition/count.cpp
     direct_count/elimination/count.cpp
     direct_count/control/count.cpp

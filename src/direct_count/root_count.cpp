@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "cliques/count.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -400,6 +401,15 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                                               << detail << " | work " << used);
         };
         if (ordinary) {
+            if (options.clique_work) {
+                std::string detail;
+                uint64_t used = 0;
+                auto z = circuit::with_budget(options.clique_work, detail, &used, [&](circuit::Budget &work) {
+                    return cliques::count(n, rows, work, detail);
+                });
+                if (z || used) report("cliques", bool(z), detail, used);
+                if (z) return integer_answer(*z);
+            }
             if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
                 return integer_answer(*z);
             if (limits.control && options.condition_work) {

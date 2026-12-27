@@ -278,8 +278,8 @@ occurrences per variable.
   hidden witness only if the corresponding signed visible inputs also
   agree. Try identifying matching gates in the remaining circuit. Recheck
   this restriction by hidden blocking with all component variables fixed.
-  Finally require an UNSAT proof that these remaining clauses imply the
-  single linking test. This proves a full projection.
+  Finally require UNSAT of the remaining clauses together with a
+  violation of the single linking test. This proves a full projection.
 * For more than 64 residual clauses, skip the fixed-assignment and
   table searches.
   There and after failed witness synthesis, try a single guard. Keep only
@@ -299,6 +299,15 @@ occurrences per variable.
   accounted for by a power of two. Rejected tuples are disjoint. Only
   UNSAT of the enumeration solver closes the cover. Limits are 4,096
   tuples, 256 rejected tuples and 512 levels and 262,144 nodes per BDD.
+
+  If the 512-level bound precludes this enumeration, try to match the
+  projections onto their shared visible bits directly. On the gate side
+  force the guard false. On the residual side try at most 16 comparison
+  branches, one at a time. Simplify while preserving the shared inputs,
+  delete clauses blocked on the other variables, then compare all renamed
+  rows and the exact signed shared inputs. Equality for any branch
+  suffices for full coverage. Any gate-side assignment then gives a
+  shared tuple admitted by that restricted residual.
 
 Failure of these sufficient conditions carries no information about the
 count. The caller resumes its existing search on the untouched input.

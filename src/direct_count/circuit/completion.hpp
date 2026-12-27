@@ -4,6 +4,7 @@
 // Sufficient conditions for exact coverage. A failed witness search says
 // nothing about the count, so this pass never returns a partial answer.
 #include "copy_witness.hpp"
+#include "simplify.hpp"
 
 #include <cadical.hpp>
 
@@ -37,15 +38,14 @@ struct Search {
 // A blocked clause with hidden pivot l can be restored by flipping l
 // when the clause is false. Every live clause containing -l then has
 // another true literal. Undo deletions in reverse, never flipping a
-// visible bit. The residual is strengthened by dropping every visible
-// literal: any one model of that stronger CNF works for every projection.
-inline bool uniform(int n, const Clauses &rows, const Projection &visible, Search &s) {
+// visible bit.
+inline std::vector<bool> unblocked(int n, const Clauses &rows, const Projection &visible, Budget &b) {
     std::vector<std::vector<unsigned>> occurrence(2 * n + 1);
     std::vector<bool> live(rows.size(), true), queued(rows.size(), true);
     std::vector<int> marks(n + 1);
     std::vector<unsigned> pending;
     for (unsigned i = 0; i < rows.size(); ++i) {
-        s.budget.charge(1 + rows[i].size());
+        b.charge(1 + rows[i].size());
         for (int l : rows[i])
             if (!visible[var_of(l)]) occurrence[n + l].push_back(i);
         pending.push_back(i);
@@ -55,15 +55,15 @@ inline bool uniform(int n, const Clauses &rows, const Projection &visible, Searc
         pending.pop_back();
         queued[i] = false;
         const auto &c = rows[i];
-        s.budget.charge(1 + 3 * c.size());
+        b.charge(1 + 3 * c.size());
         for (int x : c) marks[var_of(x)] = x;
         for (int x : c) {
             if (visible[var_of(x)]) continue;
             bool blocked = true;
             for (unsigned j : occurrence[n - x]) {
-                s.budget.charge();
+                b.charge();
                 if (!live[j]) continue;
-                s.budget.charge(rows[j].size());
+                b.charge(rows[j].size());
                 if (std::none_of(rows[j].begin(), rows[j].end(),
                                  [&](int y) { return y != -x && marks[var_of(y)] == -y; })) {
                     blocked = false;
@@ -74,7 +74,7 @@ inline bool uniform(int n, const Clauses &rows, const Projection &visible, Searc
             live[i] = false;
             for (int y : c)
                 for (unsigned j : occurrence[n - y]) {
-                    s.budget.charge();
+                    b.charge();
                     if (live[j] && !queued[j]) {
                         pending.push_back(j);
                         queued[j] = true;
@@ -85,6 +85,13 @@ inline bool uniform(int n, const Clauses &rows, const Projection &visible, Searc
         for (int x : c) marks[var_of(x)] = 0;
     }
 
+    return live;
+}
+
+// Strengthen the residual by dropping every visible literal. Any one
+// model of that stronger CNF works for every projection.
+inline bool uniform(int n, const Clauses &rows, const Projection &visible, Search &s) {
+    auto live = unblocked(n, rows, visible, s.budget);
     CaDiCaL::Solver sat;
     sat.set("quiet", 1);
     for (unsigned i = 0; i < rows.size(); ++i)
@@ -359,6 +366,61 @@ inline std::optional<mpz_class> multiplicity(const forward::Circuit &c, int guar
     return d.count(target);
 }
 
+// Simplify both sides of a guard while preserving exactly the bits they
+// share. The returned signed names and rows, not their colours, certify
+// equality of the projected relations.
+using Relation = std::pair<Clause, Clauses>;
+inline std::optional<Relation> relation(Clauses rows, const Projection &shared, Budget &b) {
+    const auto n = unsigned(shared.size() - 1);
+    b.charge(6 * n + rows.size());
+    auto f = simplify_preserving_projection(n, std::move(rows), shared, b);
+    if (f.unsatisfiable) return {};
+    auto &source = f.formula.clauses;
+    auto live = unblocked(int(n), source, shared, b);
+    Clauses kept;
+    for (unsigned i = 0; i < source.size(); ++i)
+        if (live[i]) kept.push_back(std::move(source[i]));
+    copies::Components components(shared, b);
+    auto order = components.canonical(kept, true);
+    if (!order) return {};
+    order->erase(std::remove_if(order->begin(), order->end(), [&](int l) { return !shared[var_of(l)]; }),
+                 order->end());
+    return Relation{std::move(*order), std::move(kept)};
+}
+
+// Restrict the residual to a comparison branch. If it realizes the same
+// shared tuples as the active guard, every such tuple has a witness.
+inline bool matches(const forward::Circuit &c, const Projection &visible, const Projection &shared,
+                    const std::vector<bool> &covered, int guard) {
+    const auto choices = copies::suggest(c, visible).tests;
+    if (choices.empty() || choices.size() > 16) return false;
+    auto &b = c.budget;
+    Clauses left{{-guard}}, right;
+    size_t cost = 0;
+    for (unsigned i = 0; i < c.p.rows.size(); ++i) {
+        const auto &row = c.p.rows[i];
+        b.charge(1 + row.size());
+        if (covered[i])
+            left.push_back(row);
+        else {
+            auto &out = right.emplace_back();
+            for (int l : row)
+                if (l != guard) out.push_back(l);
+            cost += 1 + out.size();
+        }
+    }
+    const auto target = relation(std::move(left), shared, b);
+    if (!target) return false;
+    for (int l : choices) {
+        b.charge(cost);
+        right.push_back({l});
+        auto candidate = relation(right, shared, b);
+        right.pop_back();
+        if (candidate == target) return true;
+    }
+    return false;
+}
+
 // Look for a single literal g, defined by a total circuit on the visible
 // bits, between that circuit and the remaining existential formula R.
 // Prove R(g=true) is total, then count the exceptions with g=false.
@@ -368,7 +430,8 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
     const auto &rows = c.p.rows;
     b.charge(6 * n + 2 * rows.size());
     Projection known = visible;
-    std::vector<bool> covered(rows.size()), shared(n + 1);
+    std::vector<bool> covered(rows.size());
+    Projection shared(n + 1);
     for (auto [x, j] : c.order) {
         const auto &g = c.gates[j];
         b.charge(1 + g.args.size() + g.help.size());
@@ -437,6 +500,10 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
             ++free;
     }
     if (local.size() > 512) {
+        if (matches(c, visible, shared, covered, guard)) {
+            detail = "matching projections across guard";
+            return mpz_class(1) << (split.size() + local.size() + free);
+        }
         detail = "wide guard BDD, local bits " + std::to_string(local.size());
         return {};
     }
@@ -523,7 +590,7 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
     s.budget.charge(p.rows.size());
     Clause image;
     if (std::count_if(p.rows.begin(), p.rows.end(), [](const auto &r) { return r.size() == 1; }) > max_tests)
-        image = copies::suggest(c, visible);
+        image = copies::suggest(c, visible).aliases(c.size);
     Projection seeds;
     if (!image.empty()) {
         seeds = visible;

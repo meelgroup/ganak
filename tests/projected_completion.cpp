@@ -238,6 +238,48 @@ int main() {
     }
     require(copied > 20 && declined > 20, "Missing witness copy cases");
 
+    // Equality of reduced rows and signed endpoints must preserve each
+    // individual projected tuple, including fixed and aliased endpoints.
+    unsigned matched = 0;
+    for (unsigned trial = 0; trial < 240; ++trial) {
+        const int n = 2 + int(rng() % 6), k = 1 + int(rng() % (n - 1));
+        Projection show(n + 1);
+        Clause image(n + 1);
+        std::iota(image.begin(), image.end(), 0);
+        std::shuffle(image.begin() + k + 1, image.end(), rng);
+        for (int x = 1; x <= n; ++x) {
+            show[x] = x <= k;
+            if (x > k && (rng() & 1)) image[x] = -image[x];
+        }
+        Clauses left, right;
+        for (unsigned i = 1 + rng() % 12; i; --i) {
+            Clause row;
+            for (int x = 1; x <= n; ++x)
+                if (rng() & 1) row.push_back(rng() & 1 ? x : -x);
+            if (row.empty()) continue;
+            left.push_back(row);
+            for (int &l : row) l = completion::copies::rename(l, image);
+            std::shuffle(row.begin(), row.end(), rng);
+            right.push_back(row);
+        }
+        if (trial % 3 == 0) right.push_back({1});
+        Budget b(1'000'000);
+        auto a = completion::relation(left, show, b);
+        auto z = completion::relation(right, show, b);
+        if (!a || a != z) continue;
+        ++matched;
+        for (int mask = 0; mask < (1 << k); ++mask) {
+            Clauses l = left, r = right;
+            for (int x = 1; x <= k; ++x) {
+                Clause pin{mask & (1 << (x - 1)) ? x : -x};
+                l.push_back(pin);
+                r.push_back(pin);
+            }
+            require(brute(l, show) == brute(r, show), "Mismatched projected endpoints");
+        }
+    }
+    require(matched > 40, "Too few matching projections");
+
     // Two equality comparators read the same visible word. Pin two
     // independent gates and require that one comparator succeeds.
     {
@@ -255,6 +297,35 @@ int main() {
             gate(z + 1, -v - 2, -v - 3);
             gate(z + 2, z, z + 1);
         }
+        // Add a wide guard. When the guard is active, bit 1 must be
+        // true. This is exactly the shared relation of the first
+        // comparator with its hidden input pinned true.
+        {
+            GanakInt::count_proof::Problem p;
+            p.rows.assign(cs.begin() + 1, cs.end());
+            Projection show(1053);
+            for (int x = 1; x <= 4; ++x) show[x] = 1;
+            int previous = 1;
+            for (int x = 27; x <= 539; ++x) {
+                show[x] = 1;
+                const int z = x + 513;
+                p.rows.push_back({z, -x, -previous});
+                p.rows.push_back({-z, x});
+                p.rows.push_back({-z, previous});
+                previous = z;
+            }
+            for (int j = 0; j < 65; ++j) p.rows.push_back({-previous, 23});
+            p.rows.push_back({-previous, 5});
+            p.vars.resize(1052);
+            std::iota(p.vars.begin(), p.vars.end(), 1);
+            Budget b(3'000'000);
+            completion::Search search{b};
+            std::string label;
+            auto z = completion::synthesize(1052, p, show, search, label);
+            require(z && *z == (mpz_class(1) << 517) && label.find("matching projections") != std::string::npos,
+                    "Missed matching projection");
+        }
+
         for (int x : {27, 29}) {
             for (auto row : parity(1, x, x + 1)) cs.push_back(row);
             for (int i = 0; i < 33; ++i) cs.push_back({-x - 1});

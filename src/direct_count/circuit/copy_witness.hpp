@@ -30,10 +30,26 @@ namespace copies {
 
 inline int rename(int l, const Clause &image) { return l > 0 ? image[l] : -image[-l]; }
 
+struct Proposal {
+    Clause tests;
+    std::vector<std::pair<int, int>> matches;
+
+    Clause aliases(size_t size) const {
+        if (matches.empty()) return {};
+        Clause image(size);
+        std::iota(image.begin(), image.end(), 0);
+        for (auto [x, y] : matches) {
+            if (image[y] != y && image[y] != x) return {};
+            image[y] = x;
+        }
+        return image;
+    }
+};
+
 // Look for repeated comparisons with a common tuple of visible bits.
 // Recognize two layers of conjunctions over parity tests. The resulting
 // signed aliases only propose a restriction of the hidden leaves.
-inline Clause suggest(const forward::Circuit &c, const Projection &visible) {
+inline Proposal suggest(const forward::Circuit &c, const Projection &visible) {
     using Match = std::pair<int, int>;
     auto &b = c.budget;
     const int n = int(c.size) - 1;
@@ -63,7 +79,7 @@ inline Clause suggest(const forward::Circuit &c, const Projection &visible) {
         }
         if (word.size() == g.args.size()) words[n + g.out] = std::move(word);
     }
-    std::map<Clause, std::vector<Match>> groups;
+    std::map<Clause, Proposal> groups;
     size_t entries = 0;
     for (const auto &g : c.gates) {
         if (!g.out || g.args.size() < 2 || !g.cubes.empty()) continue;
@@ -82,26 +98,20 @@ inline Clause suggest(const forward::Circuit &c, const Projection &visible) {
         b.charge(24 * key.size());
         std::sort(key.begin(), key.end());
         auto &group = groups[key];
+        group.tests.push_back(g.out);
         for (int l : g.args) {
             const auto &part = words[n + l];
-            group.insert(group.end(), part.begin(), part.end());
+            group.matches.insert(group.matches.end(), part.begin(), part.end());
         }
     }
-    const std::vector<Match> *best = nullptr;
+    Proposal best;
     size_t width = 0;
-    for (const auto &[key, group] : groups)
-        if (key.size() > width && group.size() > key.size()) {
+    for (auto &[key, group] : groups)
+        if (key.size() > width && group.tests.size() > 1) {
             width = key.size();
-            best = &group;
+            best = std::move(group);
         }
-    if (!best) return {};
-    Clause image(c.size);
-    std::iota(image.begin(), image.end(), 0);
-    for (auto [x, y] : *best) {
-        if (image[y] != y && image[y] != x) return {};
-        image[y] = x;
-    }
-    return image;
+    return best;
 }
 
 // Re-prove one component of pinned gate definitions, independently of
@@ -163,7 +173,9 @@ struct Components {
     Components(const Projection &v, Budget &budget)
         : visible(v), b(budget), index(v.size()), color(2 * v.size()), next(2 * v.size()) {}
 
-    bool prove(Clauses &rows, Clause &image) {
+    // For projected-relation comparisons, distinguish the original
+    // endpoints when refining colours and compare their exact signed names.
+    std::optional<Clause> canonical(Clauses &rows, bool distinguish) {
         const int n = int(visible.size()) - 1;
         Clause order;
         for (const auto &row : rows)
@@ -173,9 +185,14 @@ struct Components {
                 index[x] = 1;
                 order.push_back(x);
                 color[n + x] = color[n - x] = visible[x];
+                if (distinguish && visible[x]) {
+                    color[n + x] = 2 * x;
+                    color[n - x] = 2 * x + 1;
+                }
             }
-        if (order.size() > 1024 || rows.size() > 4096) return false;
-        for (unsigned pass = 0; pass < 6; ++pass) {
+        if (order.size() > 1024 || rows.size() > 4096) return {};
+        const unsigned passes = distinguish ? 12 : 6;
+        for (unsigned pass = 0; pass < passes; ++pass) {
             b.charge(6 * order.size());
             for (int x : order)
                 for (int l : {x, -x}) next[n + l] = color[n + l];
@@ -196,12 +213,10 @@ struct Components {
             if (visible[var_of(x)] != visible[var_of(y)]) return visible[var_of(x)] > visible[var_of(y)];
             return std::tie(color[n + x], color[n - x], x) < std::tie(color[n + y], color[n - y], y);
         });
-        unsigned shown = 0;
         int size = 0;
         for (int l : order) {
             ++size;
             index[var_of(l)] = l > 0 ? size : -size;
-            shown += visible[var_of(l)];
         }
         for (auto &row : rows) {
             b.charge(1 + 24 * row.size());
@@ -210,8 +225,17 @@ struct Components {
         }
         for (int l : order) index[var_of(l)] = 0;
         std::sort(rows.begin(), rows.end());
+        return order;
+    }
+
+    bool prove(Clauses &rows, Clause &image) {
+        auto result = canonical(rows, false);
+        if (!result) return false;
+        const auto &order = *result;
+        unsigned shown = 0;
+        for (int l : order) shown += visible[var_of(l)];
         auto &seen = verified[{shown, rows}];
-        if (seen.empty() && !total(rows, unsigned(size), shown, b)) return false;
+        if (seen.empty() && !total(rows, unsigned(order.size()), shown, b)) return false;
         Clause pins(order.begin(), order.begin() + shown);
         auto [it, added] = seen.emplace(pins, order);
         if (!added)

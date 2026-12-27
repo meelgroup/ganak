@@ -419,7 +419,9 @@ void add_ganak_options()
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
-    add_arg("--polaritywork", direct.polarity_work, "Deterministic work limit for projected counting of hidden variables that clauses force one way only, as in encodings of pseudo-Boolean constraints (mode 0), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--polaritywork", direct.polarity_work, "Deterministic work limit for the first, short attempt at projected counting of hidden variables that clauses force one way only, as in encodings of pseudo-Boolean constraints (mode 0), 0 = off. Over the limit: normal counting");
+    add_arg("--polaritylaterwork", direct.polarity_later_work, "Work limit for the long attempt of the same counter, made if the search passes --polaritydec decisions without finishing. Over the limit: the search starts again, without the decision limit. At or below --polaritywork: no long attempt");
+    add_arg("--polaritydec", direct.polarity_decisions, "Decisions of the search before the long attempt of the polarity counter, 0 = no long attempt");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
@@ -1447,9 +1449,12 @@ int main(int argc, char *argv[]) try {
     return 0;
   }
 
+  // Set if the short attempt of the polarity counter did not finish: the long
+  // one runs if the search makes --polaritydec decisions without finishing.
+  std::unique_ptr<root::Later> polarity_later;
   // Compilation and debug exports require every original variable identity.
   if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
-    if (auto result = root::count(cnf, mode, direct, conf)) {
+    if (auto result = root::count(cnf, mode, direct, conf, &polarity_later)) {
       print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
                   cnf.get_projected(), start_time);
       mpfr_free_cache();
@@ -1514,14 +1519,39 @@ int main(int argc, char *argv[]) try {
       if (compile_check_thorough) run_compile_check_thorough(compile_orig_cls, fp, pdef);
     }
   }
-  Ganak counter(conf, fg);
-  setup_ganak(cnf, counter);
+  // The search cannot be left from several threads, or towards ApproxMC.
+  if (num_threads != 1 || debug_threads || conf.appmc_timeout >= 0 || !conf.compile_fname.empty())
+    polarity_later.reset();
+  if (polarity_later) conf.give_up_decisions = direct.polarity_decisions;
+  auto counter = std::make_unique<Ganak>(conf, fg);
+  setup_ganak(cnf, *counter);
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
-  if (!total->is_zero() || !conf.compile_fname.empty())
-    *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (!total->is_zero() || !conf.compile_fname.empty()) {
+    FF found;
+    try {
+      found = counter->count(bits_jobs, num_threads, debug_threads);
+    } catch (const GanakInt::GaveUp&) {
+      // Free the search before the long attempt, which needs the memory.
+      counter.reset();
+      if (conf.verb) cout << "c o [polarity] the search passed " << conf.give_up_decisions
+        << " decisions, trying the long attempt" << endl;
+      if (auto result = root::count_later(*polarity_later, direct, conf)) {
+        print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
+                    cnf.get_projected(), start_time);
+        mpfr_free_cache();
+        return 0;
+      }
+      polarity_later.reset();
+      conf.give_up_decisions = 0;
+      counter = std::make_unique<Ganak>(conf, fg);
+      setup_ganak(cnf, *counter);
+      found = counter->count(bits_jobs, num_threads, debug_threads);
+    }
+    *total *= *found;
+  }
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
-              cnf.get_projected(), start_time, &counter);
+              cnf.get_projected(), start_time, counter.get());
   mpfr_free_cache();
   return 0;
 } catch (const std::bad_alloc&) {

@@ -201,6 +201,12 @@ struct CounterConfiguration {
 
   double appmc_timeout = -1;
   double appmc_epsilon = 0.8;
+
+  // Over this many decisions the search throws GaveUp, 0 = never. For a
+  // caller that has another way to count and will otherwise start again.
+  uint64_t give_up_decisions = 0;
 };
+
+struct GaveUp {};
 
 }

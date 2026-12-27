@@ -193,7 +193,7 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail) {
+                                           std::string &detail, const Options &options, bool projected) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -212,7 +212,16 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    auto answer = priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    if (answer || projected || !options.placement || !options.placement_budget ||
+        !options.placement_max_domain || f.nVars() > 2048) return answer;
+    auto placements = placement::decode(f.nVars(), f.get_clauses());
+    if (!placements) return {};
+    circuit::Budget join(options.placement_budget);
+    std::string info;
+    answer = priced::count_placements(*placements, visible, prices, options.placement_max_domain, join, info);
+    detail = "weighted placements " + info + " | placement work " + std::to_string(join.used());
+    return answer;
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -440,17 +449,16 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                         detail, &used, [&](circuit::Budget &work) {
                             return project_enum::color_witness(n, rows, visible, work);
                         });
-                    if (witness) {
-                        report("color witness", true, "verified row choices", used);
-                        return integer_answer(*witness);
-                    }
+                    if (witness || used)
+                        report("color witness", bool(witness), witness ? "verified row choices" : detail, used);
+                    if (witness) return integer_answer(*witness);
                 }
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
             } else {
                 circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
+                auto mass = count_prices(f, mode, rows, visible, budget, detail, options, projected);
                 report("priced", bool(mass), detail, budget.used());
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();

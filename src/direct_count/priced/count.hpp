@@ -4,6 +4,8 @@
 #include "../circuit/formula.hpp"
 #include <array>
 
+namespace GanakInt::placement { struct Structure; }
+
 namespace GanakInt::priced {
 
 struct Price {
@@ -27,5 +29,11 @@ inline constexpr uint64_t default_work = 100'000'000;
 // assignments. The caller retains its external multiplier.
 std::optional<Answer> count(unsigned n, const circuit::Clauses &rows, const circuit::Projection &visible,
                             const Prices &prices, circuit::Budget &budget, std::string &detail);
+
+// Full visibility only. Structure comes from placement::decode on the
+// very same variables, with a zero-based back-map to the input literals.
+std::optional<Answer> count_placements(const placement::Structure &s, const circuit::Projection &visible,
+                                       const Prices &prices, uint64_t max_domain,
+                                       circuit::Budget &budget, std::string &detail);
 
 } // namespace GanakInt::priced

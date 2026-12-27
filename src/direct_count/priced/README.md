@@ -75,3 +75,29 @@ equality graphs, cancellation, contradictions and deterministic exhaustion.
 To exercise conditioning, it expands small oracle inputs with unique signed
 copies that force a wide graph. A connected 253-variable case checks that a
 single selector can release twelve independent weighted components.
+
+## Weighted label placements
+
+After the general weighted methods decline, modes 1 and 2 can use the
+placement decoder on fully visible inputs. The decoder proves the
+exactly-one constraints, either by checking all exclusions or by counting
+incidences against disjoint cliques. The weighted join requires all k
+labels to share the same scopes of k cells. It enumerates each label's
+placements once. A label that can take every cell without a given can
+be saved for last. The other k−1 labels cover k−1 distinct cells in
+every scope, so their complement is its unique placement.
+
+Record a bit for each variable whose price differs across polarities
+and which is true in some placements of its label and false in others.
+A placement flips its selected bits on and the last label's bits in
+those cells off. Disjointness guarantees that each bit flips at most
+once. Each complete join contributes to one histogram bin. Only then
+multiply the frequencies by the scaled integer prices. In particular,
+a vanishing sum cannot mask the existence of solutions.
+
+The extra attempt requires both `--pricedwork` and `--placementcnt`.
+It uses `--placementbudget` for arithmetic, enumeration nodes, mask
+operations and histogram entries. It supports up to 16 labels, 128 cells
+and 20 nonconstant bits. Each domain is limited by `--placementdomain`
+and a storage cap of 16,384 placements, reduced to 2,048 for all domains
+except the one saved for last. Over-limit cases return no partial count.

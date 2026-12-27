@@ -62,6 +62,8 @@ struct Structure {
   std::vector<std::vector<std::vector<uint32_t>>> scopes;
   // Per label and cell: the label may take the cell / a unit forces it there.
   std::vector<std::vector<uint8_t>> allowed, required;
+  // Back-map for literal prices. Indexed by zero-based input variable.
+  std::vector<uint32_t> label, cell;
   bool contradictory = false;
   const char* certificate = "";
 };
@@ -99,7 +101,8 @@ inline std::optional<Structure> build(uint32_t n, const std::vector<Scope>& fami
   for (const auto& g : rest) for (auto v : g) { labels.join(v, g.front()); constrained[v] = 1; }
   // A variable in no other constraint would let its label take any cell set
   if (std::count(constrained.begin(), constrained.end(), 0)) return {};
-  std::vector<int32_t> id(n, -1), label(n);
+  std::vector<int32_t> id(n, -1);
+  std::vector<uint32_t> label(n);
   uint32_t k = 0;
   for (uint32_t v = 0; v < n; v++) {
     auto r = labels.find(v);
@@ -133,6 +136,8 @@ inline std::optional<Structure> build(uint32_t n, const std::vector<Scope>& fami
   }
   for (uint32_t l = 0; l < k; l++) for (uint32_t c = 0; c < s.cells; c++)
     if (s.required[l][c] && !s.allowed[l][c]) s.contradictory = true;
+  s.label = std::move(label);
+  s.cell.assign(owner.begin(), owner.end());
   return s;
 }
 
@@ -414,6 +419,8 @@ class Counter {
     }
   };
 
+public:
+  // Shared with the weighted join, which uses the same certified domains.
   bool enumerate(uint32_t l, std::vector<C>& out, uint64_t max_out) {
     Enum e;
     const auto& sc = s.scopes[l];
@@ -437,6 +444,7 @@ class Counter {
     return !e.fail;
   }
 
+private:
   // Join: choose placements label by label, always for the label with the
   // fewest placements left after removing those that overlap the cells taken
   // so far (forward checking). A branch dies as soon as some label has none.
@@ -601,7 +609,6 @@ class Counter {
 
   bool uniform() const {
     const uint32_t k = s.scopes.size();
-    if (k < 5) return false;
     auto norm = [](std::vector<std::vector<uint32_t>> v){ std::sort(v.begin(), v.end()); return v; };
     const auto first = norm(s.scopes[0]);
     if (first.empty()) return false;
@@ -614,6 +621,23 @@ class Counter {
   }
 
 public:
+  // The unfilled cells automatically form a valid placement for a
+  // free label. Every scope has k cells and the other k-1 labels take
+  // one each. Required cells are unavailable to every other label.
+  std::vector<uint8_t> free_labels() const {
+    std::vector<uint8_t> result(s.scopes.size());
+    if (!uniform()) return result;
+    std::vector<uint8_t> forced(s.cells);
+    for (const auto& required : s.required)
+      for (uint32_t c = 0; c < s.cells; ++c) forced[c] |= required[c];
+    for (uint32_t l = 0; l < result.size(); ++l) {
+      result[l] = 1;
+      for (uint32_t c = 0; c < s.cells; ++c)
+        if (!forced[c] && !s.allowed[l][c]) result[l] = 0;
+    }
+    return result;
+  }
+
   Counter(const Structure& _s, uint64_t _budget, Stats& _st) : s(_s), budget(_budget), st(_st) {}
 
   std::optional<mpz_class> count(uint64_t max_domain) {
@@ -626,19 +650,8 @@ public:
       if (base[l].empty()) return mpz_class(0);
     }
     member.resize(k);
-    free_ok.assign(k, 0);
-    if (uniform()) {
-      // Only cells not forced by a unit can be left for another label.
-      // Contradictory units were ruled out before enumeration.
-      std::vector<uint8_t> forced(s.cells);
-      for (const auto& required : s.required)
-        for (uint32_t c = 0; c < s.cells; ++c) forced[c] |= required[c];
-      for (uint32_t l = 0; l < k; ++l) {
-        free_ok[l] = 1;
-        for (uint32_t c = 0; c < s.cells; ++c)
-          if (!forced[c] && !s.allowed[l][c]) free_ok[l] = 0;
-      }
-    }
+    if (k >= 5) free_ok = free_labels();
+    else free_ok.assign(k, 0);
     st.fast_join = std::count(free_ok.begin(), free_ok.end(), 1) != 0;
     std::vector<Live> root;
     for (uint32_t l = 0; l < k; l++) root.push_back({l, &base[l]});

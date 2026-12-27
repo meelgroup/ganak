@@ -52,21 +52,27 @@ struct Layout {
         auto producer = [&](int i) {
             return std::find(producers.begin(), producers.end(), i) != producers.end();
         };
-        auto complete = [&](int i) { return std::popcount(p.domain[i]) == n; };
-        auto it = std::find_if(producers.begin(), producers.end(), complete);
+        // A source has no operands and hence every selector can link
+        // to it. Use one complete selector as the common reference
+        // even when a unary table excludes the source from the last slot.
+        auto it = std::find_if(producers.begin(), producers.end(), [&](int i) {
+            return degree[i] == inputs();
+        });
         require(it != producers.end());
-        int root = *it;
-        std::vector<Row> order(p.n());
-        order[root] = values(p.domain[root]);
+        int root = *it, anchor = operands.front();
         Row active = producers;
         active.insert(active.end(), operands.begin(), operands.end());
-        for (int i : active) if (i != root) {
+        std::vector<Row> order(p.n());
+        order[anchor] = values(p.domain[anchor]);
+        require(int(order[anchor].size()) == n);
+        auto align = [&](int ref, int i) {
             Domain used = 0;
-            for (int a : order[root]) {
+            bool distinct = producer(ref) && producer(i);
+            for (int a : order[ref]) {
                 int match = -1;
                 for (int b = 0; b < p.size(i); ++b) {
                     if (!producer(i) && !(p.domain[i] & (Domain(1) << b))) continue;
-                    bool eq = producer(i) ? !allowed(root,i,a,b) : mask(root,i,a,b).any();
+                    bool eq = distinct ? !allowed(ref,i,a,b) : mask(ref,i,a,b).any();
                     if (eq) { require(match < 0); match = b; }
                 }
                 require(match >= 0);
@@ -74,8 +80,16 @@ struct Layout {
                 order[i].push_back(match);
             }
             require(std::popcount(used) == n);
-            require((used & p.domain[i]) == p.domain[i]);
-        }
+            // Extra domain values must lack support in a hard relation.
+            for (int b : values(p.domain[i] & ~used)) {
+                bool impossible = false;
+                for (int j : active) if (i != j)
+                    impossible |= !(p.pairs[i][j].allow[b] & p.domain[j]);
+                require(impossible);
+            }
+        };
+        align(anchor, root);
+        for (int i : active) if (i != root && i != anchor) align(root, i);
         // A possible extra selector may have a single private slot.
         // Every other value must conflict with whichever instruction
         // occupies a particular position of the permutation.
@@ -115,14 +129,20 @@ struct Layout {
                 for (int a = 0; a < n; ++a) for (int b = 0; b < n; ++b) {
                     int x = order[i][a], y = order[j][b];
                     auto g = mask(i,j,x,y);
-                    if (a == b) {
+                    if (a != b) require(g.none());
+                    else if (allowed(i,j,x,y)) {
+                        // A selector's link to its own instruction
+                        // can disappear, since that slot is never earlier.
                         if (guard < 0) guard = index(g);
                         else require(guard == index(g));
-                    } else require(g.none());
+                    }
                     sizes[b] += allowed(i,j,x,y);
                 }
                 links[i][j] = guard;
-                if (std::all_of(sizes.begin(), sizes.end(), [n](int k) { return k == n; })) continue;
+                if (std::all_of(sizes.begin(), sizes.end(), [n](int k) { return k == n; })) {
+                    require(guard >= 0);
+                    continue;
+                }
                 require(producer(j) && src < 0);
                 src = int(std::find(producers.begin(), producers.end(), j) - producers.begin());
                 if (rank.empty()) {
@@ -209,6 +229,38 @@ struct Circuit {
                 int j = ids[-cl.front()-n-1];
                 test[j].emplace_back(cl.begin()+1, cl.end());
             } else base.push_back(cl);
+        }
+        expand_parities(metrics);
+    }
+
+    // Some equality tests share an XOR in opposite polarities. That
+    // XOR survives resolution. Under the complete four-clause equation,
+    // a test for -x in a clause (x or a or b) is exactly a != b.
+    // Replace just the test. The defining equation remains in base.
+    void expand_parities(Metrics &metrics) {
+        std::set<Row> rows(base.begin(), base.end());
+        Row count(n+1);
+        for (const auto &cl : rows) {
+            metrics.wiring += cl.size()+1;
+            for (int x : cl) ++count[abs(x)];
+        }
+        for (const auto &cs : test) for (const auto &cl : cs) if (cl.size() > 1)
+            for (int x : cl) ++count[abs(x)];
+        std::map<int,Row> expand;
+        for (const auto &cl : rows) if (cl.size() == 3 && parity_definition(rows, cl)) {
+            for (int i = 0; i < 3; ++i) if (count[abs(cl[i])] == 4)
+                expand[-cl[i]] = {cl[(i+1)%3], cl[(i+2)%3]};
+        }
+        for (auto &cs : test) {
+            size_t len = cs.size();
+            for (size_t j = 0; j < len; ++j) if (cs[j].size() == 1) {
+                auto it = expand.find(cs[j][0]);
+                if (it == expand.end()) continue;
+                auto pair = it->second;
+                std::sort(pair.begin(), pair.end());
+                cs[j] = pair;
+                cs.push_back({-pair[1],-pair[0]});
+            }
         }
     }
 };

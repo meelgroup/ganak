@@ -9,7 +9,7 @@ import tempfile
 from fuzz_guarded import pad, run
 
 
-def generate(tables, width, defect, samples, target, ordinary=False):
+def generate(tables, width, defect, samples, target, ordinary=False, condensed=False):
     """Small programs with bitwise operators and carry propagation."""
     clauses = []
     used = 0
@@ -37,6 +37,8 @@ def generate(tables, width, defect, samples, target, ordinary=False):
             clauses.extend([[-a, -b, -x], [a, b, -x], [-a, b, x], [a, -b, x]])
         return disjunction(*d)
 
+    parity = {}
+
     def link(guard, left, right, broken=False):
         # Constant outputs can make a particular final slot impossible
         # or discharge the guard altogether.
@@ -57,8 +59,14 @@ def generate(tables, width, defect, samples, target, ordinary=False):
                     clauses.append([guard])
                     return
                 elif a != b:
-                    d = fresh()
-                    clauses.extend([[-a, -b, -d], [a, b, -d], [-a, b, d], [a, -b, d]])
+                    key = tuple(sorted([abs(a), abs(b)]))
+                    sign = -1 if a*b < 0 else 1
+                    if condensed and key in parity:
+                        d = sign * parity[key]
+                    else:
+                        d = fresh()
+                        parity[key] = sign*d
+                        clauses.extend([[-a, -b, -d], [a, b, -d], [-a, b, d], [a, -b, d]])
                     errors.append(d)
             clauses.append([guard, -disjunction(*errors)])
             return
@@ -112,6 +120,8 @@ def generate(tables, width, defect, samples, target, ordinary=False):
             for b in range(a+1):
                 clauses.append(forbid(sel, a) + forbid(owner, b))
         for j, slot in enumerate(slots):
+            if condensed and owner == slot:
+                continue  # strict precedence already excludes equality
             links.append((differs(sel, slot), n+i, j))
         for j, other in enumerate(selectors[:i]):
             links.append((differs(sel, other), n+i, n+j))
@@ -121,6 +131,11 @@ def generate(tables, width, defect, samples, target, ordinary=False):
         x = word(width) if symbolic else constant(example[0])
         if defect == 3:
             clauses.append([x[0], fresh()])
+        elif symbolic and condensed:
+            # Whichever value the input takes, both wires are true.
+            # The order in which the implications fire depends on x.
+            p, q = fresh(), fresh()
+            clauses.extend([[x[0], p], [-x[0], q], [x[0], -p, q], [-x[0], -q, p]])
         if defect == 1:
             # Invalidate the assumption that all latent inputs are possible.
             clauses.append(x)
@@ -241,7 +256,7 @@ if __name__ == '__main__':
                             y ^= 1
                         samples.append((x, y))
             spec = (tables, width, defect, samples, target, args.ordinary)
-            problem = generate(*spec)
+            problem = generate(*spec, condensed=args.ordinary and i % 2 == 1)
             expected = brute(*spec)
             if i % 3 == 0:
                 free = rng.choice([0, 1, 2, 65, 193])

@@ -34,7 +34,7 @@ inline void guess_controls(Formula &f, Metrics &m) {
             m.proof += cl.size();
             for (int x : cl) if (x != head) {
                 if (inputs[abs(x)].first <= 0) return;
-                if (head && !f.rows.contains({std::min(-head,-x), std::max(-head,-x)})) return;
+                if (head && cl.size() < 4 && !f.rows.contains({std::min(-head,-x), std::max(-head,-x)})) return;
             }
             for (int x : cl) if (x != head) {
                 auto [a,b] = inputs[abs(x)];
@@ -42,13 +42,15 @@ inline void guess_controls(Formula &f, Metrics &m) {
                 ++uses[b];
             }
         };
-        // Include hard inequalities as well as defined disjunctions.
+        // A hard comparison uses only XORs. An implication can use a
+        // single other literal even without a defined disjunction.
         if (cl.size() <= 5) inspect(0);
-        if (cl.size() >= 3) for (int head : cl) inspect(head);
+        if (cl.size() >= 3)
+            for (int head : cl) if (inputs[abs(head)].first <= 0) inspect(head);
     }
     // Dense selector comparisons have high incidence. Discard sparse
     // arithmetic patterns with accidentally similar XORs.
-    int threshold = std::max(3, *std::max_element(uses.begin(), uses.end()) / 2);
+    int threshold = std::max(2, (*std::max_element(uses.begin(), uses.end()) - 1) / 2);
     unsigned count = 0;
     for (int v = 1; v <= f.n; ++v) {
         f.shown[v] = uses[v] >= threshold;

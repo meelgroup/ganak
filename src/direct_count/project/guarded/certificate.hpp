@@ -86,6 +86,40 @@ struct Certificate : BDD {
         }
         return same;
     }
+    // A gate can be forced by different short implications in disjoint
+    // input regions. Keep sound sufficient regions for both polarities
+    // even before their union covers every input. An implication fires
+    // only where every other literal is already known false.
+    void propagate_regions() {
+        std::vector<const Row *> pending;
+        for (const auto &cl : r.c.base)
+            if (std::any_of(cl.begin(),cl.end(),[&](int x) { return val[abs(x)] < 0; }))
+                pending.push_back(&cl);
+        if (pending.empty()) return;
+        Row pos(r.c.n+1), negs(r.c.n+1);
+        for (int round = 0; round < 128; ++round) {
+            bool changed = false;
+            for (auto cl : pending) {
+                work += cl->size()+1;
+                require(work <= 30'000'000, "bdd-propagation-limit");
+                for (int x : *cl) if (val[abs(x)] < 0) {
+                    int region = 1;
+                    for (int y : *cl) if (y != x) {
+                        int v = abs(y);
+                        region = both(region, val[v] >= 0 ? read(-y) : (y > 0 ? negs : pos)[v]);
+                        if (!region) break;
+                    }
+                    auto &part = (x > 0 ? pos : negs)[abs(x)];
+                    int updated = either(region,part);
+                    changed |= updated != part;
+                    part = updated;
+                }
+            }
+            if (!changed) break;
+        }
+        for (int v = 1; v <= r.c.n; ++v)
+            if (val[v] < 0 && inverse[pos[v]] == negs[v]) val[v] = pos[v];
+    }
     Certificate(const Wiring &wiring, Metrics &m) : BDD(m), r(wiring), val(r.c.n+2,-1) {
         const auto &c = r.c;
         auto input = [&](int x) {
@@ -122,6 +156,7 @@ struct Certificate : BDD {
             }
             if (!changed) break;
         }
+        propagate_regions();
         require(formula(c.base) == 1);
         if (m.count_all) {
             // Also cover inactive tests, including impossible self-links.

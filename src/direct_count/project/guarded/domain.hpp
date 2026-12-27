@@ -222,7 +222,7 @@ struct CSP {
 
     // Components share only evaluated wires. A small component is
     // tabulated only if propagation decides every entry conclusively.
-    bool local(const Clauses &cs, const Cut &cut, Row &val, Metrics &m) {
+    bool local(const Clauses &cs, const Cut &cut, Row &val, Metrics &m, bool reachable = true) {
         auto &work = m.table;
         Row trail;
         bool conflict = false, change = true, open = false;
@@ -251,7 +251,7 @@ struct CSP {
         require(conflict || !open, "incomplete-propagation");
         // For ordinary counting the local hidden assignment itself
         // must be forced by the table entry.
-        if (m.count_all && !conflict) {
+        if (m.count_all && reachable && !conflict) {
             for (const auto &cl : cs) for (int x : cl) {
                 ++m.proof;
                 require(cut.known(x) || val[abs(x)], "nonunique-local");
@@ -329,6 +329,26 @@ struct CSP {
             require(!incidence[v].empty(), "unlinked-projection");
             rows[incidence[v]].push_back(v);
         }
+        // Simplification can drop one bit from a single guard. If
+        // the first partition is too wide, propose a merge only when
+        // there is a unique enclosing signature one guard larger.
+        // Every table below is still derived from the exact formulas.
+        if (rows.size() > max_words && rows.size() <= 2*max_words) {
+            for (auto it = rows.begin(); it != rows.end(); ) {
+                auto match = rows.end();
+                const auto &sig = it->first;
+                for (auto j = rows.begin(); j != rows.end(); ++j) {
+                    const auto &other = j->first;
+                    if (other.size() != sig.size()+1 || j->second.size()+it->second.size() > 5) continue;
+                    if (!std::includes(other.begin(), other.end(), sig.begin(), sig.end())) continue;
+                    if (match != rows.end()) { match = rows.end(); break; }
+                    match = j;
+                }
+                if (match == rows.end()) { ++it; continue; }
+                match->second.insert(match->second.end(),it->second.begin(),it->second.end());
+                it = rows.erase(it);
+            }
+        }
         require(!rows.empty(), "no-active-projection");
         require(rows.size() <= max_words, "word-count-limit");
         Row word(f.n + 1, -1), val(f.n + 1);
@@ -390,7 +410,12 @@ struct CSP {
                             target.pairs[i][j].guards[a][b].set(g);
                             target.pairs[j][i].guards[b][a].set(g);
                         }
-                    } else if (!local(cs, cut, val, m)) {
+                    } else {
+                        // An excluded entry cannot contribute a model.
+                        // Still compute its hard relation for alignment.
+                        bool reachable = ((domain[i] >> a) & 1) &&
+                                         (i == j || ((domain[j] >> b) & 1));
+                        if (local(cs, cut, val, m, reachable)) continue;
                         if (i == j) domain[i] &= ~(Domain(1) << a);
                         else {
                             pairs[i][j].constrained = pairs[j][i].constrained = true;

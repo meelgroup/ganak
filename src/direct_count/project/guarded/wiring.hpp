@@ -154,7 +154,7 @@ struct Circuit {
     Clauses base;
     std::vector<Clauses> test;
     int n;
-    Circuit(const Layout &layout, const CSP &c, int vars)
+    Circuit(const Layout &layout, const CSP &c, int vars, Metrics &metrics)
         : l(layout), test(c.assumptions.size()), n(vars) {
         Aliases a(n + 1);
         auto raw = c.residual;
@@ -171,6 +171,7 @@ struct Circuit {
             tmp.assumptions.push_back(x);
         }
         Residual r(tmp, n, true);
+        metrics.resolution += r.work;
         for (const auto &cl : r.pool) if (!cl.empty()) {
             if (cl.front() < -n) {
                 int j = ids[-cl.front()-n-1];

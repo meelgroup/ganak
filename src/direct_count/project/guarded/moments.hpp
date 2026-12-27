@@ -70,9 +70,11 @@ struct Moments {
     std::vector<Memo> memo;
     std::vector<int8_t> answer;
     uint64_t work = 0, misses = 0, live = 0, peak = 0, accepted = 0, candidates = 0;
-    Moments(const std::vector<Op> &o, const Op &target, unsigned bits)
+    Metrics &metrics;
+    ~Moments() { metrics.transitions += work; }
+    Moments(const std::vector<Op> &o, const Op &target, unsigned bits, Metrics &m)
         : ops(o), goal(target), width(bits), full((1u << o.size()) - 1),
-          dp(full + 1), need(full + 1), memo(1u << 20) {
+          dp(full + 1), need(full + 1), memo(1u << 20), metrics(m) {
         for (unsigned k = 0; k < ops.size(); ++k) commutative[k] = ops[k].symmetric();
         fn.emplace_back(); // constant zero, also the ignored operand
         intern[fn[0]] = 0;

@@ -13,6 +13,9 @@ struct BDD {
     Row inverse{1,0};
     std::unordered_map<uint64_t,int> unique, cache;
     uint64_t work = 0;
+    Metrics &metrics;
+    explicit BDD(Metrics &m) : metrics(m) {}
+    ~BDD() { metrics.bdd += work; }
     int make(int v, int lo, int hi) {
         if (lo == hi) return lo;
         uint64_t key = (uint64_t(v)<<40) | (uint64_t(lo)<<20) | hi;
@@ -82,7 +85,7 @@ struct Certificate : BDD {
         }
         return same;
     }
-    explicit Certificate(const Wiring &wiring) : r(wiring), val(r.c.n+2,-1) {
+    Certificate(const Wiring &wiring, Metrics &m) : BDD(m), r(wiring), val(r.c.n+2,-1) {
         const auto &c = r.c;
         auto input = [&](int x) {
             require(val[abs(x)] == -1);

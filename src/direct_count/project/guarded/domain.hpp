@@ -21,7 +21,7 @@ struct Aliases {
     void join(int x, int y) {
         x = get(x);
         y = get(y);
-        require(x != -y);
+        require(x != -y, "inconsistent-alias");
         if (abs(x) > abs(y)) std::swap(x, y);
         link[abs(x)] = sign(x) * y;
     }
@@ -31,33 +31,70 @@ struct Formula {
     int n;
     std::set<Row> rows;
     std::vector<bool> shown;
-    explicit Formula(const ArjunNS::SimplifiedCNF &f) : n(int(f.nVars())), shown(n + 1) {
-        Clauses todo;
-        uint64_t work = 0;
+    uint32_t free_shown = 0;
+    Formula(const ArjunNS::SimplifiedCNF &f, Metrics &m) {
+        // Root compaction has a size and density threshold. Make this
+        // recognition independent of both thresholds and of variable IDs.
+        // Sort the support so adding gaps preserves all downstream orders.
+        std::vector<uint32_t> support;
         for (const auto &cl : f.get_clauses()) {
-            work += cl.size() + 1;
-            require(cl.size() <= 256 && work <= 1'000'000);
+            m.scan += 1 + cl.size();
+            require(cl.size() <= 256, "clause-width");
+            require(m.scan <= 1'000'000, "literal-limit");
+            for (auto x : cl) support.push_back(x.var());
+        }
+        std::sort(support.begin(), support.end());
+        support.erase(std::unique(support.begin(), support.end()), support.end());
+        require(support.size() <= 16'384, "active-variable-limit");
+        n = int(support.size());
+        shown.resize(n + 1);
+        auto id = [&](uint32_t v) {
+            auto pos = std::lower_bound(support.begin(), support.end(), v);
+            return pos == support.end() || *pos != v ? 0 : int(pos - support.begin()) + 1;
+        };
+        Row active;
+        for (auto v : f.get_sampl_vars()) {
+            ++m.scan;
+            int k = id(v);
+            if (!k) ++free_shown;
+            else active.push_back(k);
+            require(active.size() <= 192, "active-projection-limit");
+        }
+        Clauses todo;
+        todo.reserve(f.get_clauses().size());
+        for (const auto &cl : f.get_clauses()) {
             todo.emplace_back();
-            for (auto x : cl) todo.back().push_back((x.sign() ? -1 : 1) * int(x.var() + 1));
+            todo.back().reserve(cl.size());
+            m.scan += 1 + cl.size();
+            for (auto x : cl) todo.back().push_back(x.sign() ? -id(x.var()) : id(x.var()));
         }
         Aliases a(n + 1);
-        simplify(a, todo, work);
-        const int one = n + 1;
-        for (auto v : f.get_sampl_vars()) {
-            int k = abs(a.get(int(v + 1)));
-            if (k != one) shown[k] = true;
+        simplify(a, todo, m.simplify);
+        // An entire sampled equivalence class can also disappear when
+        // its last clause is simplified. Count a free class only once.
+        std::vector<bool> live(n + 1);
+        for (const auto &cl : rows)
+            for (int x : cl) live[abs(x)] = true;
+        for (int v : active) {
+            int k = abs(a.get(v));
+            if (k != n + 1) shown[k] = true;
+        }
+        for (int v = 1; v <= n; ++v) if (shown[v] && !live[v]) {
+            ++free_shown;
+            shown[v] = false;
         }
     }
     Formula(int vars, Clauses todo, Aliases &a) : n(vars), shown(n + 1) {
-        simplify(a, todo, 0);
+        uint64_t work = 0;
+        simplify(a, todo, work);
     }
-    void simplify(Aliases &a, Clauses &todo, uint64_t work) {
+    void simplify(Aliases &a, Clauses &todo, uint64_t &work) {
         const int one = n + 1;
         for (;;) {
             bool again = false;
             for (auto &c : todo) {
                 work += 1 + c.size();
-                require(work <= 4'000'000);
+                require(work <= 4'000'000, "simplification-limit");
                 for (int &x : c) x = a.get(x);
                 std::sort(c.begin(), c.end());
                 c.erase(std::unique(c.begin(), c.end()), c.end());
@@ -65,7 +102,7 @@ struct Formula {
                         return x == one || std::binary_search(c.begin(), c.end(), -x);
                     })) continue;
                 if (!c.empty() && c.front() == -one) c.erase(c.begin());
-                require(!c.empty());
+                require(!c.empty(), "empty-clause");
                 if (c.size() == 1) {
                     a.join(c.front(), one);
                     again = true;
@@ -89,9 +126,10 @@ struct Cut {
     Row orient;
     std::vector<bool> parity;
     bool known(int x) const { return f.shown[abs(x)] || orient[abs(x)]; }
-    explicit Cut(Formula &formula) : f(formula), expr(f.n + 1), orient(f.n + 1), parity(f.n + 1) {
+    Cut(Formula &formula, Metrics &m) : f(formula), expr(f.n + 1), orient(f.n + 1), parity(f.n + 1) {
         std::set<Row> used;
         for (const auto &c : f.rows) {
+            m.cut += 1 + c.size();
             if (c.size() != 3) continue;
             int v = 0, missing = 0;
             Row args;
@@ -114,6 +152,7 @@ struct Cut {
             parity[v] = true;
         }
         for (const auto &c : f.rows) {
+            m.cut += 1 + c.size();
             if (c.size() < 3) continue;
             int head = 0, missing = 0;
             Row args;
@@ -171,8 +210,7 @@ struct CSP {
 
     // Components share only evaluated wires. A small component is
     // tabulated only if propagation decides every entry conclusively.
-    uint64_t work = 0;
-    bool local(const Clauses &cs, const Cut &cut, Row &val) {
+    bool local(const Clauses &cs, const Cut &cut, Row &val, uint64_t &work) {
         Row trail;
         bool conflict = false, change = true, open = false;
         while (change && !conflict) {
@@ -182,7 +220,7 @@ struct CSP {
                 bool sat = false;
                 for (int x : c) {
                     work += 1 + cut.expr[abs(x)].size();
-                    require(work < 20'000'000);
+                    require(work < 20'000'000, "local-work-limit");
                     int v = cut.value(x, val);
                     if (v > 0) { sat = true; break; }
                     if (!v) { ++free; unit = x; }
@@ -197,19 +235,21 @@ struct CSP {
                 } else open = true;
             }
         }
-        require(conflict || !open);
+        require(conflict || !open, "incomplete-propagation");
         for (int v : trail) val[v] = 0;
         return !conflict;
     }
 
     CSP() = default;
-    explicit CSP(const Cut &cut) {
+    CSP(const Cut &cut, Metrics &m) {
+        auto &work = m.table;
         // Split on the cut. In the large component every mixed clause
         // must be (visible expression OR one residual literal). Thus a
         // tuple has a witness iff the residual under its mask is SAT.
         const auto &f = cut.f;
         Aliases parts(f.n);
         for (const auto &c : f.rows) {
+            m.cut += 1 + c.size();
             int first = 0;
             for (int x : c) if (!cut.known(x)) {
                 if (first) parts.join(first, abs(x));
@@ -220,13 +260,14 @@ struct CSP {
         int next = 0, big = 0;
         size_t largest = 0;
         for (const auto &c : f.rows) {
+            m.cut += 1 + c.size();
             int id = 0;
             for (int x : c) if (!cut.known(x)) { id = parts.get(abs(x)); break; }
             auto &cs = groups[id ? id : --next];
             cs.push_back(c);
             if (id && cs.size() > largest) { largest = cs.size(); big = id; }
         }
-        require(big != 0);
+        require(big != 0, "no-hidden-component");
         std::vector<Row> incidence(f.n + 1);
         Clauses guards;
         Row trigger;
@@ -238,7 +279,8 @@ struct CSP {
                 else { hidden = x; ++hidden_count; }
             }
             if (tests.empty()) { residual.push_back(c); continue; }
-            require(hidden_count == 1 && guards.size() < 1024);
+            require(hidden_count == 1, "multi-literal-link");
+            require(guards.size() < 1024, "guard-limit");
             std::set<int> deps;
             for (int t : tests) cut.dependencies(t, deps);
             for (int v : deps) incidence[v].push_back(int(guards.size()));
@@ -248,22 +290,23 @@ struct CSP {
             auto it = std::find(assumptions.begin(), assumptions.end(), hidden);
             trigger.push_back(int(it - assumptions.begin()));
             if (it == assumptions.end()) assumptions.push_back(hidden);
-            require(assumptions.size() <= Mask{}.size());
+            require(assumptions.size() <= Mask{}.size(), "activation-limit");
         }
         groups.erase(big);
-        require(!guards.empty());
+        require(!guards.empty(), "no-guards");
 
         // Bits with identical incidence form a small domain. This is
         // a grouping heuristic only; no word semantics are assumed.
         std::map<Row, Row> rows;
         for (int v = 1; v <= f.n; ++v) if (f.shown[v]) {
-            require(!incidence[v].empty());
+            require(!incidence[v].empty(), "unlinked-projection");
             rows[incidence[v]].push_back(v);
         }
-        require(!rows.empty() && rows.size() <= 24);
+        require(!rows.empty(), "no-active-projection");
+        require(rows.size() <= 24, "word-count-limit");
         Row word(f.n + 1, -1), val(f.n + 1);
         for (const auto &[sig, vars] : rows) {
-            require(vars.size() <= 5);
+            require(vars.size() <= 5, "word-width-limit");
             for (int v : vars) word[v] = n();
             words.push_back(vars);
         }
@@ -284,9 +327,9 @@ struct CSP {
             for (const auto &c : cs)
                 for (int x : c) cut.dependencies(x, deps);
             for (int v : deps) scope.insert(word[v]);
-            require(scope.size() <= 2);
+            require(scope.size() <= 2, "nonbinary-scope");
             if (scope.empty()) {
-                require(g < 0 && local(cs, cut, val));
+                require(g < 0 && local(cs, cut, val, work), "infeasible-local-component");
                 return;
             }
             int i = *scope.begin(), j = *scope.rbegin();
@@ -304,7 +347,7 @@ struct CSP {
                     if (g >= 0) {
                         if (std::any_of(guards[g].begin(), guards[g].end(), [&](int x) {
                                 work += 1 + cut.expr[abs(x)].size();
-                                require(work < 40'000'000);
+                                require(work < 40'000'000, "table-work-limit");
                                 return cut.value(x,val) > 0;
                             })) continue;
                         if (i == j) unary[i][a].set(trigger[g]);
@@ -312,7 +355,7 @@ struct CSP {
                             pairs[i][j].guards[a][b].set(trigger[g]);
                             pairs[j][i].guards[b][a].set(trigger[g]);
                         }
-                    } else if (!local(cs, cut, val)) {
+                    } else if (!local(cs, cut, val, work)) {
                         if (i == j) domain[i] &= ~(Domain(1) << a);
                         else {
                             pairs[i][j].constrained = pairs[j][i].constrained = true;

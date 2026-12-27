@@ -354,8 +354,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         // With --td 0 reverse domain enumeration or operator order.
         if (auto z = guarded::count(f, !conf.do_td, detail)) {
             verb_print(1, "[guarded] " << detail);
-            return integer_answer(mpz_class(std::to_string(*z)));
+            return integer_answer(*z);
         }
+        verb_print(1, "[guarded] " << detail);
     }
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;

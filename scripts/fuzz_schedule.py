@@ -6,7 +6,7 @@ import itertools
 from pathlib import Path
 import random
 import tempfile
-from fuzz_guarded import run
+from fuzz_guarded import pad, run
 
 
 def generate(tables, width, defect):
@@ -154,6 +154,10 @@ if __name__ == '__main__':
             spec = (tables, width, [0, 0, 1, 2][i % 4])
             problem = generate(*spec)
             expected = brute(*spec)
+            if i % 3 == 0:
+                free = rng.choice([0, 1, 2, 65, 193])
+                problem = pad(problem, free, rng.randrange(1, 30))
+                expected <<= free
             for td in [0, 1]:
                 got = run(args.binary, rng, path, *problem, td,
                           marker='[guarded] words' if spec[-1] else '[guarded] schedule')

@@ -92,7 +92,15 @@ def network(rng, size):
     return (last, shown, clauses), count
 
 
-def run(binary, rng, path, n, shown, clauses, td, marker='[guarded]'):
+def pad(problem, projected, hidden):
+    # The signed permutation in run() scatters these holes across
+    # the variable numbering, including before the first active bit.
+    n, shown, clauses = problem
+    free = list(range(n + 1, n + 1 + projected))
+    return n + projected + hidden, shown + free, clauses
+
+
+def run(binary, rng, path, n, shown, clauses, td, marker='[guarded] words'):
     ids = list(range(1, n + 1))
     rng.shuffle(ids)
     ids = [0] + [rng.choice([x, -x]) for x in ids]
@@ -132,6 +140,10 @@ if __name__ == '__main__':
                 expected = brute(*problem)
             else:
                 problem, expected = network(rng, rng.randint(3, 5))
+            if i % 3 == 0:
+                free = rng.choice([0, 1, 2, 65, 193])
+                problem = pad(problem, free, rng.randrange(1, 30))
+                expected <<= free
             for td in [0, 1]:
                 got = run(args.binary, rng, path, *problem, td)
                 if got != expected:

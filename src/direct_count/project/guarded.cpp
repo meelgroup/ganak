@@ -6,17 +6,17 @@ namespace GanakInt::guarded {
 namespace {
 using namespace detail;
 
-std::optional<uint64_t> schedule_count(const CSP &p, int n, bool reverse, std::string &detail) try {
+std::optional<uint64_t> schedule_count(const CSP &p, int n, bool reverse, std::string &detail, Metrics &metrics) try {
     using namespace detail::schedule;
     Layout layout(p);
-    Circuit c(layout,p,n);
+    Circuit c(layout,p,n,metrics);
     std::vector<Op> ops;
     Op target;
     unsigned width = 0;
-    uint64_t work = 0;
+    auto &work = metrics.wiring;
     for (int k = 0; k < layout.count(); ++k) if (layout.ports[k].empty()) try {
         Wiring r(c,k,work);
-        Certificate check(r);
+        Certificate check(r,metrics);
         ops.clear();
         for (int i = 0; i < layout.count(); ++i)
             ops.push_back(check.infer(r.output[i],layout.ports[i]));
@@ -27,7 +27,7 @@ std::optional<uint64_t> schedule_count(const CSP &p, int n, bool reverse, std::s
     } catch (const Decline &) {}
     require(width > 0);
     if (reverse) std::reverse(ops.begin(),ops.end());
-    Moments m(ops,target,width);
+    Moments m(ops,target,width,metrics);
     auto result = m.run();
     std::ostringstream s;
     s << "schedule " << ops.size() << " width " << width << " candidates " << m.candidates
@@ -48,7 +48,13 @@ struct Oracle {
     std::array<Mask, 16> recent{};
     size_t cursor = 0;
     uint64_t probes = 0, calls = 0, model_cost = 0;
-    Oracle(const CSP &c, int n) : conditions(c.assumptions.size()) {
+    Metrics &metrics;
+    ~Oracle() {
+        metrics.queries += calls;
+        metrics.probes += probes;
+        metrics.propagations += solver.get_sum_propagations();
+    }
+    Oracle(const CSP &c, int n, Metrics &m) : conditions(c.assumptions.size()), metrics(m) {
         for (int h : c.assumptions) {
             auto it = std::find(c.assumptions.begin(), c.assumptions.end(), -h);
             opposite.push_back(it == c.assumptions.end() ? -1 : int(it - c.assumptions.begin()));
@@ -56,6 +62,7 @@ struct Oracle {
         solver.set_no_simplify();
         solver.set_default_polarity(false);
         Residual f(c, n);
+        metrics.resolution += f.work;
         Row id(n + 1);
         int count = 0;
         for (const auto &cl : f.pool)
@@ -97,7 +104,7 @@ struct Oracle {
                 if (opposite[i] >= 0 && a[opposite[i]]) return false;
                 active[len++] = i;
             }
-        require(probes < 80'000'000'000ULL);
+        require(probes < 80'000'000'000ULL, "probe-limit");
         for (size_t j = 0; j < index.size(); ++j) {
             const auto &block = index[j];
             uint64_t hits = ~uint64_t(0);
@@ -114,7 +121,7 @@ struct Oracle {
             if ((core & ~a).none()) return false;
         }
         require(++calls <= 200'000 && solver.get_sum_conflicts() < 5'000'000 &&
-                solver.get_sum_propagations() < 10'000'000'000ULL);
+                solver.get_sum_propagations() < 10'000'000'000ULL, "sat-work-limit");
         std::vector<CMSat::Lit> query;
         for (int i = 0; i < len; ++i) query.push_back(lit(assumptions[active[i]]));
         solver.set_max_confl(50'000);
@@ -129,7 +136,7 @@ struct Oracle {
             cores.push_back(core);
             return false;
         }
-        require(result == CMSat::l_True);
+        require(result == CMSat::l_True, "sat-inconclusive");
         const auto &model = solver.get_model();
         if (models.size() % 64 == 0) index.emplace_back();
         Mask witness;
@@ -163,8 +170,10 @@ struct Search {
 
     // Greedy vertex cover of the hard binary constraints. Beyond it,
     // the domains form a Cartesian product; count it *before* search.
-    Search(CSP &problem, bool backwards) : c(problem), chosen(c.n()), earlier(c.n()),
-                                            effects(c.unary), reverse(backwards) {
+    Metrics &metrics;
+    ~Search() { metrics.prefix += nodes; }
+    Search(CSP &problem, bool backwards, Metrics &m)
+        : c(problem), chosen(c.n()), earlier(c.n()), effects(c.unary), reverse(backwards), metrics(m) {
         Row left(c.n());
         std::iota(left.begin(), left.end(), 0);
         if (reverse) std::reverse(left.begin(), left.end());
@@ -205,16 +214,16 @@ struct Search {
     // A second pass uses exactly the same cover and domains. The
     // preflight gives a small bound on every count accumulated below.
     void prefix(int depth) {
-        require(++nodes <= 2'000'000);
+        require(++nodes <= 2'000'000, "prefix-limit");
         if (depth == pivot) {
             uint64_t product = 1;
             for (int j = pivot; j < c.n(); ++j) {
                 product *= std::popcount(c.domain[order[j]]);
-                require(product <= 500'000'000);
+                require(product <= 500'000'000, "candidate-limit");
             }
             if (!oracle) {
                 candidates += product;
-                require(candidates <= 500'000'000);
+                require(candidates <= 500'000'000, "candidate-limit");
                 return;
             }
             Mask base;
@@ -252,25 +261,22 @@ struct Search {
         }
     }
 };
-} // namespace
 
-std::optional<uint64_t> count(const ArjunNS::SimplifiedCNF &f, bool reverse, std::string &detail) try {
-    if (f.get_sampl_vars().empty() || f.get_sampl_vars().size() > 192 ||
-        f.nVars() > 16'384 || f.get_clauses().size() > 65'536 || !f.get_weights().empty()) return {};
-    Formula formula(f);
-    Cut cut(formula);
-    CSP problem(cut);
+uint64_t active_count(Formula &formula, bool reverse, std::string &detail, Metrics &m) {
+    Cut cut(formula, m);
+    CSP problem(cut, m);
     if (std::any_of(problem.domain.begin(), problem.domain.end(), [](Domain d) { return !d; })) {
         detail = "empty domain";
         return 0;
     }
     if (problem.n() >= 4) {
-        if (auto result = schedule_count(problem, formula.n, reverse, detail)) return result;
+        if (auto result = schedule_count(problem, formula.n, reverse, detail, m)) return *result;
     }
-    Search search(problem, reverse);
+    Search search(problem, reverse, m);
     search.prefix(0);
+    m.prefix += search.nodes;
     search.nodes = 0;
-    search.oracle = std::make_unique<Oracle>(problem, formula.n);
+    search.oracle = std::make_unique<Oracle>(problem, formula.n, m);
     search.prefix(0);
     auto &sat = *search.oracle;
     std::ostringstream s;
@@ -279,9 +285,29 @@ std::optional<uint64_t> count(const ArjunNS::SimplifiedCNF &f, bool reverse, std
       << " decisions " << sat.solver.get_sum_decisions() << " conflicts " << sat.solver.get_sum_conflicts();
     detail = s.str();
     return search.total;
-} catch (const Decline &) {
-    return {};
-} catch (const std::bad_alloc &) {
+}
+} // namespace
+
+std::optional<mpz_class> count(const ArjunNS::SimplifiedCNF &f, bool reverse, std::string &detail) {
+    Metrics m;
+    try {
+        require(!f.get_sampl_vars().empty(), "empty-projection");
+        require(f.get_weights().empty(), "weights");
+        require(f.get_clauses().size() <= 65'536, "clause-limit");
+        Formula formula(f, m);
+        auto result = active_count(formula, reverse, detail, m);
+        if (formula.free_shown)
+            detail += " free " + std::to_string(formula.free_shown);
+        // Only variables still present in the incoming show set contribute.
+        // Ganak applies any existing multiplier outside this route.
+        mpz_class answer(std::to_string(result));
+        answer <<= formula.free_shown;
+        return answer;
+    } catch (const Decline &e) {
+        detail = m.decline(e.reason);
+    } catch (const std::bad_alloc &) {
+        detail = "decline reason=allocation";
+    }
     return {};
 }
 } // namespace GanakInt::guarded

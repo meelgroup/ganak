@@ -349,10 +349,10 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         bool feasible = !total->is_zero();
         return Answer{std::move(total), feasible};
     };
-    if (projected && mode == 0 && options.guarded) {
+    if (mode == 0 && options.guarded) {
         std::string detail;
         // With --td 0 reverse domain enumeration or operator order.
-        if (auto z = guarded::count(f, !conf.do_td, detail)) {
+        if (auto z = guarded::count(f, projected, !conf.do_td, detail)) {
             verb_print(1, "[guarded] " << detail);
             return integer_answer(*z);
         }

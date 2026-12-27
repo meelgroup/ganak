@@ -21,7 +21,7 @@ struct BDD {
         uint64_t key = (uint64_t(v)<<40) | (uint64_t(lo)<<20) | hi;
         auto [it, fresh] = unique.emplace(key, int(nodes.size()));
         if (fresh) {
-            require(nodes.size() < 800'000);
+            require(nodes.size() < 800'000, "bdd-nodes");
             nodes.push_back({v,lo,hi});
             inverse.push_back(-1);
         }
@@ -36,7 +36,7 @@ struct BDD {
         return b;
     }
     int both(int a, int b) {
-        require(++work <= 30'000'000);
+        require(++work <= 30'000'000, "bdd-work-limit");
         if (a > b) std::swap(a,b);
         if (a == 0 || a == b || inverse[a] == b) return a == b ? a : 0;
         if (a == 1) return b;
@@ -46,7 +46,7 @@ struct BDD {
         int v = std::min(x.var,y.var);
         int lo = both(x.var==v ? x.lo:a, y.var==v ? y.lo:b);
         int hi = both(x.var==v ? x.hi:a, y.var==v ? y.hi:b);
-        require(cache.size() < 2'000'000);
+        require(cache.size() < 2'000'000, "bdd-cache-limit");
         return cache[key] = make(v,lo,hi);
     }
     int either(int a, int b) { return neg(both(neg(a),neg(b))); }
@@ -123,6 +123,11 @@ struct Certificate : BDD {
             if (!changed) break;
         }
         require(formula(c.base) == 1);
+        if (m.count_all) {
+            // Also cover inactive tests, including impossible self-links.
+            for (const auto &cs : c.test) for (const auto &cl : cs)
+                for (int x : cl) require(val[abs(x)] >= 0, "unforced-wire");
+        }
     }
     void check_links() {
         const auto &c = r.c;

@@ -58,7 +58,7 @@ struct Formula {
             int k = id(v);
             if (!k) ++free_shown;
             else active.push_back(k);
-            require(active.size() <= 192, "active-projection-limit");
+            require(m.count_all || active.size() <= 192, "active-projection-limit");
         }
         Clauses todo;
         todo.reserve(f.get_clauses().size());
@@ -84,17 +84,17 @@ struct Formula {
             shown[v] = false;
         }
     }
-    Formula(int vars, Clauses todo, Aliases &a) : n(vars), shown(n + 1) {
-        uint64_t work = 0;
-        simplify(a, todo, work);
+    Formula(int vars, Clauses todo, Aliases &a, Metrics &m) : n(vars), shown(n + 1) {
+        simplify(a, todo, m.simplify);
     }
     void simplify(Aliases &a, Clauses &todo, uint64_t &work) {
+        const auto start = work;
         const int one = n + 1;
         for (;;) {
             bool again = false;
             for (auto &c : todo) {
                 work += 1 + c.size();
-                require(work <= 8'000'000, "simplification-limit");
+                require(work - start <= 16'000'000, "simplification-limit");
                 for (int &x : c) x = a.get(x);
                 std::sort(c.begin(), c.end());
                 c.erase(std::unique(c.begin(), c.end()), c.end());
@@ -118,6 +118,26 @@ struct Formula {
     }
 };
 
+// A ternary parity constraint consists of all four clauses obtained
+// by flipping an even number of signs. Detection and cut construction
+// must use the same test.
+inline bool parity_definition(const std::set<Row> &rows, const Row &cl, std::set<Row> *used = nullptr) {
+    if (cl.size() != 3) return false;
+    std::array<Row, 3> other;
+    for (int i = 0; i < 3; ++i) {
+        auto &alt = other[i];
+        alt = cl;
+        for (int j = 0; j < 3; ++j) if (j != i) alt[j] *= -1;
+        std::sort(alt.begin(), alt.end());
+        if (!rows.contains(alt)) return false;
+    }
+    if (used) {
+        used->insert(cl);
+        used->insert(other.begin(), other.end());
+    }
+    return true;
+}
+
 // A cut may pass through a *defined* wire. Remove only entire Boolean
 // equivalences, then evaluate these wires wherever else they occur.
 struct Cut {
@@ -138,15 +158,7 @@ struct Cut {
                 else { ++missing; v = abs(x); }
             }
             if (missing != 1 || known(v)) continue;
-            Clauses def{c};
-            for (int i = 0; i < 3; ++i) {
-                Row alt = c;
-                for (int j = 0; j < 3; ++j) if (j != i) alt[j] *= -1;
-                std::sort(alt.begin(), alt.end());
-                if (f.rows.contains(alt)) def.push_back(alt);
-            }
-            if (def.size() != 4) continue;
-            used.insert(def.begin(), def.end());
+            if (!parity_definition(f.rows, c, &used)) continue;
             expr[v] = std::move(args);
             orient[v] = -sign(c[0]) * sign(c[1]) * sign(c[2]);
             parity[v] = true;
@@ -210,7 +222,8 @@ struct CSP {
 
     // Components share only evaluated wires. A small component is
     // tabulated only if propagation decides every entry conclusively.
-    bool local(const Clauses &cs, const Cut &cut, Row &val, uint64_t &work) {
+    bool local(const Clauses &cs, const Cut &cut, Row &val, Metrics &m) {
+        auto &work = m.table;
         Row trail;
         bool conflict = false, change = true, open = false;
         while (change && !conflict) {
@@ -236,6 +249,14 @@ struct CSP {
             }
         }
         require(conflict || !open, "incomplete-propagation");
+        // For ordinary counting the local hidden assignment itself
+        // must be forced by the table entry.
+        if (m.count_all && !conflict) {
+            for (const auto &cl : cs) for (int x : cl) {
+                ++m.proof;
+                require(cut.known(x) || val[abs(x)], "nonunique-local");
+            }
+        }
         for (int v : trail) val[v] = 0;
         return !conflict;
     }
@@ -343,7 +364,7 @@ struct CSP {
             }
             require(scope.size() <= 2, "nonbinary-scope");
             if (scope.empty()) {
-                require(g < 0 && local(cs, cut, val, work), "infeasible-local-component");
+                require(g < 0 && local(cs, cut, val, m), "infeasible-local-component");
                 return;
             }
             int i = *scope.begin(), j = *scope.rbegin();
@@ -369,7 +390,7 @@ struct CSP {
                             target.pairs[i][j].guards[a][b].set(g);
                             target.pairs[j][i].guards[b][a].set(g);
                         }
-                    } else if (!local(cs, cut, val, work)) {
+                    } else if (!local(cs, cut, val, m)) {
                         if (i == j) domain[i] &= ~(Domain(1) << a);
                         else {
                             pairs[i][j].constrained = pairs[j][i].constrained = true;
@@ -403,12 +424,59 @@ struct Residual {
     Clauses pool;
     std::vector<std::set<int>> occ;
     int n;
-    uint64_t work = 0;
+    Metrics &metrics;
+    uint64_t &work;
+    const uint64_t limit;
     auto &list(int x) { return occ[2 * abs(x) + (x < 0)]; }
     void add(const Row &cl) {
         for (int x : cl) list(x).insert(int(pool.size()));
         pool.push_back(cl);
     }
+    // Two extensions of the same assignment differing on v would
+    // have to satisfy every clause containing v even after deleting
+    // both polarities of v. Refuting that conjunction proves uniqueness.
+    // Ignore activated clauses to make the proof hold for every mask.
+    bool refute(const Clauses &cs, Row &val, int depth) {
+        for (;;) {
+            bool changed = false;
+            int split = 0;
+            for (const auto &cl : cs) {
+                metrics.proof += cl.size() + 1;
+                require(metrics.proof <= 20'000'000, "uniqueness-limit");
+                int unit = 0, free = 0;
+                bool sat = false;
+                for (int x : cl) {
+                    if (val[abs(x)] == sign(x)) { sat = true; break; }
+                    if (!val[abs(x)]) { unit = x; ++free; }
+                }
+                if (sat) continue;
+                if (!free) return true;
+                if (free == 1) { val[abs(unit)] = sign(unit); changed = true; }
+                else split = unit;
+            }
+            if (changed) continue;
+            if (!split || !depth) return false;
+            auto other = val;
+            val[abs(split)] = 1;
+            other[abs(split)] = -1;
+            return refute(cs,val,depth-1) && refute(cs,other,depth-1);
+        }
+    }
+    void unique_extension(int v) {
+        Clauses cs;
+        std::map<int,int> vars;
+        for (int lit : {v,-v}) for (int id : list(lit)) {
+            if (pool[id].front() < -n) continue;
+            cs.emplace_back();
+            for (int x : pool[id]) if (abs(x) != v) {
+                auto k = vars.emplace(abs(x), int(vars.size()+1)).first->second;
+                cs.back().push_back(sign(x)*k);
+            }
+        }
+        Row val(vars.size()+1);
+        require(refute(cs,val,5), "unproved-elimination");
+    }
+    std::vector<bool> eliminated;
     void eliminate(int v, bool tautologies_only = false) {
         const auto &pos = list(v), &neg = list(-v);
         size_t count = pos.size() + neg.size();
@@ -417,7 +485,7 @@ struct Residual {
         for (int a : pos) for (int b : neg) {
             const Row &p = pool[a], &q = pool[b];
             work += 1 + p.size() + q.size();
-            if (work > 8'000'000) return;
+            if (work > limit) return;
             Row r;
             std::set_union(p.begin(), p.end(), q.begin(), q.end(), std::back_inserter(r));
             r.erase(std::remove_if(r.begin(), r.end(), [v](int x) { return abs(x) == v; }), r.end());
@@ -428,6 +496,10 @@ struct Residual {
             resolvents.insert(std::move(r));
             if (resolvents.size() > count) return;
         }
+        if (metrics.count_all) {
+            unique_extension(v);
+            eliminated[v] = true;
+        }
         // No non-tautological resolvent was skipped. In particular,
         // zero resolvents includes the pure-literal case.
         for (int x : {v, -v}) while (!list(x).empty()) {
@@ -437,7 +509,10 @@ struct Residual {
         }
         for (const auto &cl : resolvents) add(cl);
     }
-    Residual(const CSP &c, int vars, bool preserve_circuit = false) : occ(2 * (vars + c.assumptions.size() + 1)), n(vars) {
+    Residual(const CSP &c, int vars, Metrics &m, bool preserve_circuit = false)
+        : occ(2*(vars + c.assumptions.size()+1)), n(vars), metrics(m),
+          work(m.resolution), limit(work + 8'000'000) {
+        if (metrics.count_all) eliminated.resize(n+1);
         for (const auto &cl : c.residual) add(cl);
         int a = vars;
         for (int h : c.assumptions) add({-++a, h});
@@ -446,7 +521,7 @@ struct Residual {
             // that will be interpreted by the symbolic circuit checker.
             for (int h : c.assumptions) eliminate(abs(h));
             for (int pass = 0; pass < 3; ++pass) {
-                for (int v = n; v && work < 8'000'000; --v) {
+                for (int v = n; v && work < limit; --v) {
                     const auto &p = list(v), &q = list(-v);
                     auto guarded = [&](int id) { return pool[id].front() < -n; };
                     bool touches = std::any_of(p.begin(), p.end(), guarded) ||
@@ -457,7 +532,7 @@ struct Residual {
             }
         } else {
             for (int pass = 0; pass < 2; ++pass)
-                for (int i = n; i && work < 8'000'000; --i) eliminate(i);
+                for (int i = n; i && work < limit; --i) eliminate(i);
         }
     }
 };

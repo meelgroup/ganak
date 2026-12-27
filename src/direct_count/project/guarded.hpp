@@ -8,5 +8,5 @@
 
 namespace GanakInt::guarded {
 // Counts distinct assignments of all visible variables. No input mutation.
-std::optional<mpz_class> count(const ArjunNS::SimplifiedCNF &, bool reverse, std::string &detail);
+std::optional<mpz_class> count(const ArjunNS::SimplifiedCNF &, bool projected, bool reverse, std::string &detail);
 }

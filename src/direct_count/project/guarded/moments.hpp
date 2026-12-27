@@ -95,6 +95,7 @@ struct Moments {
     std::vector<Memo> memo;
     std::vector<int8_t> answer;
     Function expected{};
+    std::vector<uint64_t> frequency;
     uint64_t work = 0, misses = 0, live = 0, peak = 0, accepted = 0, candidates = 0;
     Metrics &metrics;
     ~Moments() { metrics.transitions += work; }
@@ -117,13 +118,13 @@ struct Moments {
     uint32_t apply(unsigned k, unsigned a, unsigned b) {
         auto &hit = memo[Hash{}(std::array{k,a,b}) % memo.size()];
         if (hit.op == k && hit.a == a && hit.b == b) return hit.id;
-        require(++misses <= 50'000'000);
+        require(++misses <= 50'000'000, "function-work-limit");
         const auto &op = ops[k];
         const auto &x = fn[a], &y = fn[b];
         Function canonical = goal.concrete_only ? evaluate(op, x, y) : compose(op, x, y);
         auto [it, fresh] = intern.emplace(canonical, unsigned(fn.size()));
         if (fresh) {
-            require(fn.size() < 3'000'000);
+            require(fn.size() < 3'000'000, "function-count-limit");
             fn.push_back(canonical);
             answer.push_back(-1);
         }
@@ -163,7 +164,7 @@ struct Moments {
                 unsigned out = op.step[carry[j]][in];
                 auto &id = state[(u>>1) + 16*(v>>1) + 256*(out>>1)];
                 if (!id) {
-                    require(n < 16);
+                    require(n < 16, "machine-state-limit");
                     left[n] = u>>1;
                     right[n] = v>>1;
                     carry[n] = out>>1;
@@ -197,20 +198,25 @@ struct Moments {
         return canonical;
     }
 
-    // Is there one common input word for which the two outputs match?
-    bool feasible(unsigned id) {
-        if (goal.concrete_only) return fn[id] == expected;
-        if (answer[id] >= 0) return answer[id] != 0;
+    bool matches_examples(unsigned id) const {
         for (auto [input, output] : goal.examples) {
             unsigned state = 0;
             for (unsigned i = 0; i < width; ++i) {
                 unsigned next = fn[id][2*state + ((input>>i)&1)];
-                if ((next&1) != ((output>>i)&1)) {
-                    answer[id] = 0;
-                    return false;
-                }
+                if ((next&1) != ((output>>i)&1)) return false;
                 state = next >> 1;
             }
+        }
+        return true;
+    }
+
+    // Is there one common input word for which the two outputs match?
+    bool feasible(unsigned id) {
+        if (goal.concrete_only) return fn[id] == expected;
+        if (answer[id] >= 0) return answer[id] != 0;
+        if (!matches_examples(id)) {
+            answer[id] = 0;
+            return false;
         }
         uint64_t current = 1;
         for (unsigned i = 0; i < width && current; ++i) {
@@ -230,12 +236,32 @@ struct Moments {
         return current != 0;
     }
 
+    // An ordinary schedule counts all accepting inputs, rather than a
+    // Boolean existence flag. Each path fixes all latent bits, and the
+    // uniqueness proof guarantees exactly one complete extension.
+    uint64_t multiplicity(unsigned id) const {
+        std::array<uint64_t,64> current{};
+        current[0] = 1;
+        for (unsigned i = 0; i < width; ++i) {
+            std::array<uint64_t,64> next{};
+            for (unsigned j = 0; j < current.size(); ++j) if (current[j]) {
+                for (unsigned bit : {0u,1u}) {
+                    unsigned out = fn[id][2*(j>>2)+bit];
+                    unsigned t = goal.steps[i][j&3][2*bit+(out&1)];
+                    if (t != Goal::reject) next[4*(out>>1) + t] += current[j];
+                }
+            }
+            current = next;
+        }
+        return std::accumulate(current.begin(),current.end(),uint64_t(0));
+    }
+
     // The kth moment sums over k distinct sampled positions. For a new
     // sampled position the previous sample is exactly the union of the
     // retained positions and the distinct operands. Mark only needed sizes.
     void mark(unsigned set, int k) {
         if (k < 0 || k > std::popcount(set)) return;
-        require(k <= 6);
+        require(k <= 6, "sample-size-limit");
         if (need[set] & (1u<<k)) return;
         need[set] |= 1u<<k;
         for (unsigned x = set; x; x &= x-1) {
@@ -248,7 +274,7 @@ struct Moments {
     void add(Layer &dst, const Sample &key, uint64_t weight) {
         if (weight && dst.add(key, weight)) {
             peak = std::max(peak, ++live);
-            require(live <= 15'000'000);
+            require(live <= 15'000'000, "sample-count-limit");
         }
     }
     void extend(unsigned set, unsigned w, const Layer::Entry &e) {
@@ -279,13 +305,16 @@ struct Moments {
                     // Drop any subset of the operand positions. Dropping
                     // a nonoperand would count the same outcome twice.
                     for (unsigned drop = operands;;drop = (drop-1)&operands) {
-                        require(++work <= 1'500'000'000);
+                        require(++work <= 1'500'000'000, "transition-limit");
                         unsigned l = w + 1 - std::popcount(drop);
                         if (wanted & (1u<<l)) {
                             if (next == full) {
                                 require(candidates <= UINT64_MAX - weight);
                                 candidates += weight;
-                                if (feasible(v)) accepted += weight;
+                                if (metrics.count_all) {
+                                    if (v >= frequency.size()) frequency.resize(v+1);
+                                    frequency[v] += weight;
+                                } else if (feasible(v)) accepted += weight;
                             } else {
                                 Sample out{};
                                 unsigned t = 0;
@@ -301,7 +330,10 @@ struct Moments {
                 }
         }
     }
-    uint64_t run() {
+    mpz_class run() {
+        // For each function, multiplicity is bounded by 2^width. For each
+        // bucket, frequency is bounded by the checked sum of candidates.
+        if (metrics.count_all) require(width < 64 && !goal.concrete_only);
         for (unsigned k = 0; k < ops.size(); ++k) if (ops[k].final_allowed)
             for (unsigned w = ops[k].arity ? 1 : 0; w <= ops[k].arity; ++w)
                 mark(full ^ (1u<<k), int(w));
@@ -317,7 +349,12 @@ struct Moments {
                 }
             }
         }
-        return accepted;
+        mpz_class result(std::to_string(accepted));
+        for (unsigned i = 0; i < frequency.size(); ++i) if (frequency[i] && matches_examples(i)) {
+            mpz_class paths(std::to_string(multiplicity(i)));
+            result += paths * mpz_class(std::to_string(frequency[i]));
+        }
+        return result;
     }
 };
 } // namespace GanakInt::guarded::detail::schedule

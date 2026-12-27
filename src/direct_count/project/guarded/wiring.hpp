@@ -177,7 +177,7 @@ struct Circuit {
         auto raw = c.residual;
         for (size_t j = 0; j < test.size(); ++j)
             if (l.always[j]) raw.push_back({c.assumptions[j]});
-        Formula fixed(n, std::move(raw), a);
+        Formula fixed(n, std::move(raw), a, metrics);
         CSP tmp;
         tmp.residual.assign(fixed.rows.begin(), fixed.rows.end());
         Row ids;
@@ -190,8 +190,20 @@ struct Circuit {
             ids.push_back(int(j));
             tmp.assumptions.push_back(x);
         }
-        Residual r(tmp, n, true);
-        metrics.resolution += r.work;
+        Residual r(tmp, n, metrics, true);
+        if (metrics.count_all) {
+            // Alias substitution and resolution can leave an entire
+            // unconstrained class. No original wire may silently vanish.
+            std::vector<bool> represented = r.eliminated;
+            for (const auto &cl : r.pool)
+                for (int x : cl) if (abs(x) <= n) represented[abs(x)] = true;
+            auto check = [&](int x) {
+                int v = abs(a.get(x));
+                require(v == n+1 || represented[v], "unrepresented-wire");
+            };
+            for (int x : c.assumptions) check(x);
+            for (const auto &cl : c.residual) for (int x : cl) check(x);
+        }
         for (const auto &cl : r.pool) if (!cl.empty()) {
             if (cl.front() < -n) {
                 int j = ids[-cl.front()-n-1];
@@ -298,7 +310,7 @@ struct Wiring {
                     int x = queue[head];
                     auto &list = watch[bucket(x)];
                     work += list.size();
-                    require(work <= 200'000'000);
+                    require(work <= 200'000'000, "wiring-limit");
                     for (int id : list) {
                         auto &cl = pending[id];
                         cl.parity ^= -x;

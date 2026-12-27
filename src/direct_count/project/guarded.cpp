@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "guarded.hpp"
+#include "guarded/controls.hpp"
 #include "guarded/certificate.hpp"
 
 namespace GanakInt::guarded {
 namespace {
 using namespace detail;
 
-std::optional<uint64_t> schedule_count(const CSP &p, const std::vector<CSP> &peers, int n, bool reverse, std::string &detail, Metrics &metrics) try {
+mpz_class schedule_count(const CSP &p, const std::vector<CSP> &peers, int n, bool reverse,
+                         std::string &detail, Metrics &metrics) {
     using namespace detail::schedule;
     Layout layout(p);
     Circuit c(layout,p,n,metrics);
@@ -14,6 +16,7 @@ std::optional<uint64_t> schedule_count(const CSP &p, const std::vector<CSP> &pee
     Goal target;
     std::vector<std::pair<uint64_t,uint64_t>> examples;
     unsigned width = 0;
+    const char *failure = "unproved-wiring";
     auto &work = metrics.wiring;
     for (int k = 0; k < layout.count(); ++k) if (layout.ports[k].empty()) try {
         Wiring r(c,k,work);
@@ -50,7 +53,9 @@ std::optional<uint64_t> schedule_count(const CSP &p, const std::vector<CSP> &pee
             }
             examples.emplace_back(input,verify.constant(fixed.goal));
         }
-        bool concrete = examples.size() * r.w <= 8 * Function{}.size() &&
+        // An ordinary count still depends on the number of latent
+        // witnesses, even if a fixed example supplies one of them.
+        bool concrete = !metrics.count_all && examples.size() * r.w <= 8 * Function{}.size() &&
             std::any_of(examples.begin(), examples.end(), [&](auto sample) {
                 return check.witnesses(sample.first, sample.second);
             });
@@ -59,8 +64,10 @@ std::optional<uint64_t> schedule_count(const CSP &p, const std::vector<CSP> &pee
         target.concrete_only = concrete;
         width = r.w;
         break;
-    } catch (const Decline &) {}
-    require(width > 0);
+    } catch (const Decline &e) {
+        if (e.reason) failure = e.reason;
+    }
+    require(width > 0, failure);
     if (reverse) std::reverse(ops.begin(),ops.end());
     Moments m(ops,target,width,metrics);
     auto result = m.run();
@@ -69,7 +76,7 @@ std::optional<uint64_t> schedule_count(const CSP &p, const std::vector<CSP> &pee
       << " examples " << examples.size() << " concrete " << target.concrete_only << " peak " << m.peak << " functions " << m.fn.size() << " transitions " << m.work;
     detail = s.str();
     return result;
-} catch (const Decline &) { return {}; }
+}
 
 // A model witnesses every subset of the assumptions it satisfies. An
 // assumption conflict rules out every superset. Store full masks, never
@@ -96,8 +103,7 @@ struct Oracle {
         }
         solver.set_no_simplify();
         solver.set_default_polarity(false);
-        Residual f(c, n);
-        metrics.resolution += f.work;
+        Residual f(c, n, metrics);
         Row id(n + 1);
         int count = 0;
         for (const auto &cl : f.pool)
@@ -297,7 +303,8 @@ struct Search {
     }
 };
 
-uint64_t active_count(Formula &formula, bool reverse, std::string &detail, Metrics &m) {
+mpz_class active_count(Formula &formula, bool reverse, std::string &detail, Metrics &m) {
+    if (m.count_all) guess_controls(formula,m);
     Cut cut(formula, m);
     std::vector<CSP> peers;
     CSP problem(cut, m, peers);
@@ -305,10 +312,14 @@ uint64_t active_count(Formula &formula, bool reverse, std::string &detail, Metri
         detail = "empty domain";
         return 0;
     }
-    if (problem.n() >= 4) {
-        if (auto result = schedule_count(problem, peers, formula.n, reverse, detail, m)) return *result;
+    if (problem.n() >= 4) try {
+        return schedule_count(problem, peers, formula.n, reverse, detail, m);
+    } catch (const Decline &e) {
+        // Only a single projected residual can use the SAT fallback.
+        if (m.count_all || !peers.empty())
+            throw Decline{e.reason ? e.reason : "unproved-schedule"};
     }
-    require(peers.empty(), "unproved-components");
+    require(!m.count_all && peers.empty(), "no-schedule");
     Search search(problem, reverse, m);
     search.prefix(0);
     m.prefix += search.nodes;
@@ -321,25 +332,29 @@ uint64_t active_count(Formula &formula, bool reverse, std::string &detail, Metri
       << " candidates " << search.candidates << " calls " << sat.calls
       << " decisions " << sat.solver.get_sum_decisions() << " conflicts " << sat.solver.get_sum_conflicts();
     detail = s.str();
-    return search.total;
+    return mpz_class(std::to_string(search.total));
 }
 } // namespace
 
-std::optional<mpz_class> count(const ArjunNS::SimplifiedCNF &f, bool reverse, std::string &detail) {
+std::optional<mpz_class> count(const ArjunNS::SimplifiedCNF &f, bool projected, bool reverse, std::string &detail) {
     Metrics m;
+    m.count_all = !projected;
     try {
+        if (!projected) {
+            require(f.get_sampl_vars().size() == f.nVars(), "incomplete-counting-set");
+            require(f.get_clauses().size() >= 96, "mc-size");
+        }
         require(!f.get_sampl_vars().empty(), "empty-projection");
         require(f.get_weights().empty(), "weights");
-        require(f.get_clauses().size() <= 262'144, "clause-limit");
+        require(f.get_clauses().size() <= 524'288, "clause-limit");
         Formula formula(f, m);
         auto result = active_count(formula, reverse, detail, m);
         if (formula.free_shown)
             detail += " free " + std::to_string(formula.free_shown);
         // Only variables still present in the incoming show set contribute.
         // Ganak applies any existing multiplier outside this route.
-        mpz_class answer(std::to_string(result));
-        answer <<= formula.free_shown;
-        return answer;
+        result <<= formula.free_shown;
+        return result;
     } catch (const Decline &e) {
         detail = m.decline(e.reason);
     } catch (const std::bad_alloc &) {

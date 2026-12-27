@@ -20,6 +20,7 @@
 namespace GanakInt::guarded::detail {
 using Row = std::vector<int>;
 using Clauses = std::vector<Row>;
+constexpr size_t max_words = 24;
 using Mask = std::bitset<256>;
 using Domain = uint32_t;
 struct Decline { const char *reason = "unverified"; };

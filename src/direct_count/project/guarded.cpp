@@ -6,22 +6,57 @@ namespace GanakInt::guarded {
 namespace {
 using namespace detail;
 
-std::optional<uint64_t> schedule_count(const CSP &p, int n, bool reverse, std::string &detail, Metrics &metrics) try {
+std::optional<uint64_t> schedule_count(const CSP &p, const std::vector<CSP> &peers, int n, bool reverse, std::string &detail, Metrics &metrics) try {
     using namespace detail::schedule;
     Layout layout(p);
     Circuit c(layout,p,n,metrics);
     std::vector<Op> ops;
-    Op target;
+    Goal target;
+    std::vector<std::pair<uint64_t,uint64_t>> examples;
     unsigned width = 0;
     auto &work = metrics.wiring;
     for (int k = 0; k < layout.count(); ++k) if (layout.ports[k].empty()) try {
         Wiring r(c,k,work);
+        require(!r.latent.empty());
         Certificate check(r,metrics);
         ops.clear();
         for (int i = 0; i < layout.count(); ++i)
             ops.push_back(check.infer(r.output[i],layout.ports[i]));
-        target = check.infer(r.goal,{});
+
         check.check_links();
+        examples.clear();
+        for (int i = 0; i < layout.count(); ++i)
+            ops[i].final_allowed = layout.output[i] != Layout::forbidden;
+        // A separate hidden component can bind the shared program to a
+        // fixed input and output. It must use exactly the same selector
+        // interpretation, operand order, and instruction semantics.
+        for (const auto &other : peers) {
+            Layout copy(other);
+            require(layout.aligned(copy));
+            Circuit circuit(copy,other,n,metrics);
+            Wiring fixed(circuit,k,work);
+            require(fixed.latent.empty() && fixed.w == r.w);
+            Certificate verify(fixed,metrics);
+            verify.check_links();
+            uint64_t input = verify.constant(fixed.output[r.source]);
+            for (int i = 0; i < copy.count(); ++i) {
+                if (copy.ports[i].empty()) {
+                    require(verify.constant(fixed.output[i]) == ops[i].generate(input, r.w));
+                } else {
+                    auto op = verify.infer(fixed.output[i],copy.ports[i]);
+                    require(ops[i].same_steps(op));
+                }
+                require(ops[i].final_allowed == (copy.output[i] != Layout::forbidden));
+            }
+            examples.emplace_back(input,verify.constant(fixed.goal));
+        }
+        bool concrete = examples.size() * r.w <= 8 * Function{}.size() &&
+            std::any_of(examples.begin(), examples.end(), [&](auto sample) {
+                return check.witnesses(sample.first, sample.second);
+            });
+        target = concrete ? Goal{} : check.goal_relation();
+        target.examples = examples;
+        target.concrete_only = concrete;
         width = r.w;
         break;
     } catch (const Decline &) {}
@@ -31,7 +66,7 @@ std::optional<uint64_t> schedule_count(const CSP &p, int n, bool reverse, std::s
     auto result = m.run();
     std::ostringstream s;
     s << "schedule " << ops.size() << " width " << width << " candidates " << m.candidates
-      << " peak " << m.peak << " functions " << m.fn.size() << " transitions " << m.work;
+      << " examples " << examples.size() << " concrete " << target.concrete_only << " peak " << m.peak << " functions " << m.fn.size() << " transitions " << m.work;
     detail = s.str();
     return result;
 } catch (const Decline &) { return {}; }
@@ -44,7 +79,7 @@ struct Oracle {
     Row assumptions, opposite;
     std::vector<Clauses> conditions;
     std::vector<Mask> models, cores;
-    std::vector<std::array<uint64_t, 256>> index;
+    std::vector<std::array<uint64_t, Mask{}.size()>> index;
     std::array<Mask, 16> recent{};
     size_t cursor = 0;
     uint64_t probes = 0, calls = 0, model_cost = 0;
@@ -97,7 +132,7 @@ struct Oracle {
         if (!models.empty()) {
             for (const auto &m : recent) if ((a & ~m).none()) return true;
         }
-        std::array<int, 256> active;
+        std::array<int, Mask{}.size()> active;
         int len = 0;
         for (int i = 0; i < int(assumptions.size()); ++i)
             if (a[i]) {
@@ -248,7 +283,7 @@ struct Search {
         int i = order[depth];
         for (Domain d = c.domain[i]; d;) {
             int a = chosen[i] = take(d);
-            std::array<Domain, 24> saved;
+            std::array<Domain, max_words> saved;
             bool ok = true;
             for (int j = depth + 1; j < c.n(); ++j) {
                 int k = order[j];
@@ -264,14 +299,16 @@ struct Search {
 
 uint64_t active_count(Formula &formula, bool reverse, std::string &detail, Metrics &m) {
     Cut cut(formula, m);
-    CSP problem(cut, m);
+    std::vector<CSP> peers;
+    CSP problem(cut, m, peers);
     if (std::any_of(problem.domain.begin(), problem.domain.end(), [](Domain d) { return !d; })) {
         detail = "empty domain";
         return 0;
     }
     if (problem.n() >= 4) {
-        if (auto result = schedule_count(problem, formula.n, reverse, detail, m)) return *result;
+        if (auto result = schedule_count(problem, peers, formula.n, reverse, detail, m)) return *result;
     }
+    require(peers.empty(), "unproved-components");
     Search search(problem, reverse, m);
     search.prefix(0);
     m.prefix += search.nodes;
@@ -293,7 +330,7 @@ std::optional<mpz_class> count(const ArjunNS::SimplifiedCNF &f, bool reverse, st
     try {
         require(!f.get_sampl_vars().empty(), "empty-projection");
         require(f.get_weights().empty(), "weights");
-        require(f.get_clauses().size() <= 65'536, "clause-limit");
+        require(f.get_clauses().size() <= 262'144, "clause-limit");
         Formula formula(f, m);
         auto result = active_count(formula, reverse, detail, m);
         if (formula.free_shown)

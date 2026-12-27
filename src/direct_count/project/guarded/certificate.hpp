@@ -63,6 +63,7 @@ struct Certificate : BDD {
     const Wiring &r;
     Row val;
     int vars = 0;
+    Row results;
     int read(int x) {
         int a = val[abs(x)];
         require(a >= 0);
@@ -94,7 +95,10 @@ struct Certificate : BDD {
         };
         val[c.n+1] = 1;
         for (int i = 0; i < r.w; ++i) {
-            input(r.latent[i]);
+            if (!r.latent.empty()) {
+                input(r.latent[i]);
+                results.push_back(make(vars++,0,1));
+            }
             for (const auto &a : r.input) input(a[i]);
         }
         // Each one-unknown clause forces a polarity on the region where
@@ -124,6 +128,11 @@ struct Certificate : BDD {
         const auto &c = r.c;
         const auto &l = c.l;
         auto verify = [&](int g,const Row &a,const Row &b) {
+            if (g == Layout::forbidden) return;
+            if (g == Layout::unconditional) {
+                require(equal(a,b) == 1);
+                return;
+            }
             require(!l.always[g]);
             // Avoid constructing a large BDD if the bit equalities are
             // already present literally, including aliases and constants.
@@ -154,13 +163,80 @@ struct Certificate : BDD {
             verify(l.output[k], r.output[k], r.goal);
     }
 
+    // Verify that fixing this particular latent input forces every goal
+    // bit. Refuse the shortcut if any other wire still occurs on the path.
+    bool witnesses(uint64_t input, uint64_t output) {
+        Row values(vars, -1);
+        for (int i = 0; i < r.w; ++i)
+            values[nodes[read(r.latent[i])].var] = (input>>i) & 1;
+        for (int i = 0; i < r.w; ++i) {
+            int u = read(r.goal[i]);
+            while (u >= 2) {
+                const auto &x = nodes[u];
+                if (values[x.var] < 0) return false;
+                u = values[x.var] ? x.hi : x.lo;
+            }
+            if (unsigned(u) != ((output>>i)&1)) return false;
+        }
+        return true;
+    }
+
+    // Build the exact target relation. Order fresh output variables
+    // immediately after the associated input bit. When advancing a
+    // layer, any dependency on operand wires makes the check fail.
+    Goal goal_relation() {
+        require(!r.latent.empty());
+        int eq = 1;
+        for (int i = 0; i < r.w; ++i) {
+            int x = results[i], y = read(r.goal[i]);
+            eq = both(eq, either(both(x,y),both(neg(x),neg(y))));
+        }
+        auto restrict_bit = [&](int f, int variable, bool bit) {
+            const auto &node = nodes[f];
+            require(node.var >= variable);
+            if (node.var > variable) return f;
+            return bit ? node.hi : node.lo;
+        };
+        Goal goal;
+        Row current{eq};
+        for (int i = 0; i < r.w; ++i) {
+            auto &layer = goal.steps.emplace_back();
+            int a = nodes[read(r.latent[i])].var;
+            int b = nodes[results[i]].var;
+            Row next;
+            for (size_t j = 0; j < current.size(); ++j) {
+                for (int pair = 0; pair < 4; ++pair) {
+                    int residual = restrict_bit(current[j],a,pair & 2);
+                    residual = restrict_bit(residual,b,pair & 1);
+                    auto &dest = layer[j][pair];
+                    if (residual == 0) { dest = Goal::reject; continue; }
+                    auto it = std::find(next.begin(),next.end(),residual);
+                    dest = uint8_t(it - next.begin());
+                    if (it == next.end()) next.push_back(residual);
+                    require(next.size() <= layer.size());
+                }
+            }
+            current = std::move(next);
+        }
+        require(current == Row{1});
+        return goal;
+    }
+    uint64_t constant(const Row &word) {
+        uint64_t value = 0;
+        for (int i = 0; i < r.w; ++i) {
+            int bit = read(word[i]);
+            require(bit <= 1);
+            value |= uint64_t(bit) << i;
+        }
+        return value;
+    }
     Op infer(const Row &word, const Row &ports) {
         require(r.w >= 3);
         Op op;
         op.arity = unsigned(ports.size());
         std::vector<Row> args;
         for (int i : ports) args.push_back(r.input[i]);
-        if (args.empty()) args.push_back(r.latent);
+        if (args.empty()) { require(!r.latent.empty()); args.push_back(r.latent); }
         unsigned choices = 1u << args.size();
         // Discover the two states by the truth table of their next
         // output. This step only conjectures a transition function.

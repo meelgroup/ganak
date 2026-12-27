@@ -10,6 +10,8 @@ namespace GanakInt::guarded::detail::schedule {
 struct Layout {
     Row producers, operands;
     Row output, owner;
+    std::vector<Row> slots;
+    static constexpr int forbidden = -2, unconditional = -1;
     std::vector<Row> ports;
     std::vector<Row> links;
     Mask always;
@@ -27,16 +29,19 @@ struct Layout {
     }
     explicit Layout(const CSP &p) : links(p.n(), Row(p.n(), -1)) {
         Row other;
-        std::map<int,Row> groups;
+        // A selector links every other selector and every instruction.
+        // Producers link only selectors. The checks below verify the guess.
+        Row degree(p.n());
+        for (int i = 0; i < p.n(); ++i)
+            for (const auto &edge : p.pairs[i]) degree[i] += edge.guarded;
+        int maximum = *std::max_element(degree.begin(),degree.end());
         for (int i = 0; i < p.n(); ++i) {
-            int active = 0;
-            for (int a : values(p.domain[i])) active += p.unary[i][a].any();
-            if (active == 1) groups[std::popcount(p.domain[i])].push_back(i);
+            if (!degree[i]) other.push_back(i);
+            else if (degree[i] == maximum) operands.push_back(i);
+            else producers.push_back(i);
         }
-        for (const auto &[n,g] : groups)
-            if (n == int(g.size()) && n >= 3 && n <= 14) producers = g;
         int n = count();
-        require(n >= 3);
+        require(n >= 3 && n <= 14 && inputs() >= 3 && other.size() <= 1);
         auto allowed = [&](int i, int j, int a, int b) {
             return (p.pairs[i][j].allow[a] >> b) & 1;
         };
@@ -47,12 +52,10 @@ struct Layout {
         auto producer = [&](int i) {
             return std::find(producers.begin(), producers.end(), i) != producers.end();
         };
-        for (int i = 0; i < p.n(); ++i) if (!producer(i)) {
-            if (std::popcount(p.domain[i]) == n) operands.push_back(i);
-            else other.push_back(i);
-        }
-        require(inputs() >= 3 && other.size() <= 1);
-        int root = producers.front();
+        auto complete = [&](int i) { return std::popcount(p.domain[i]) == n; };
+        auto it = std::find_if(producers.begin(), producers.end(), complete);
+        require(it != producers.end());
+        int root = *it;
         std::vector<Row> order(p.n());
         order[root] = values(p.domain[root]);
         Row active = producers;
@@ -61,7 +64,8 @@ struct Layout {
             Domain used = 0;
             for (int a : order[root]) {
                 int match = -1;
-                for (int b : values(p.domain[i])) {
+                for (int b = 0; b < p.size(i); ++b) {
+                    if (!producer(i) && !(p.domain[i] & (Domain(1) << b))) continue;
                     bool eq = producer(i) ? !allowed(root,i,a,b) : mask(root,i,a,b).any();
                     if (eq) { require(match < 0); match = b; }
                 }
@@ -69,7 +73,8 @@ struct Layout {
                 used |= Domain(1) << match;
                 order[i].push_back(match);
             }
-            require(used == p.domain[i]);
+            require(std::popcount(used) == n);
+            require((used & p.domain[i]) == p.domain[i]);
         }
         // A possible extra selector may have a single private slot.
         // Every other value must conflict with whichever instruction
@@ -134,13 +139,25 @@ struct Layout {
             require(ports[src].size() <= 2);
             owner.push_back(src);
         }
-        for (int i : producers) {
+        // Only the final instruction may be precluded by a unary table.
+        // Record the full correspondence for comparison across examples.
+        slots.resize(p.n());
+        for (int i : active) {
+            slots[i].resize(n);
             for (int a = 0; a < n; ++a) {
-                auto g = p.unary[i][order[i][a]];
-                if (rank[a] == n-1) output.push_back(index(g));
-                else require(g.none());
+                int value = order[i][a];
+                slots[i][rank[a]] = value;
+                bool allowed_value = (p.domain[i] >> value) & 1;
+                auto g = p.unary[i][value];
+                if (producer(i) && rank[a] == n-1)
+                    output.push_back(!allowed_value ? forbidden : g.none() ? unconditional : index(g));
+                else require(allowed_value && g.none());
             }
         }
+    }
+    bool aligned(const Layout &peer) const {
+        return producers == peer.producers && operands == peer.operands &&
+               ports == peer.ports && slots == peer.slots;
     }
     int inputsIndex(int i) const {
         return int(std::find(operands.begin(),operands.end(),i) - operands.begin());
@@ -166,7 +183,10 @@ struct Circuit {
         Row ids;
         for (size_t j = 0; j < test.size(); ++j) if (!l.always[j]) {
             int x = a.get(c.assumptions[j]);
-            require(abs(x) <= n);
+            if (abs(x) > n) {
+                if (x < 0) test[j].push_back({});
+                continue;
+            }
             ids.push_back(int(j));
             tmp.assumptions.push_back(x);
         }
@@ -186,6 +206,7 @@ struct Wiring {
     int w;
     std::vector<Row> input, output;
     Row latent, goal;
+    int source = -1;
     static Row units(const Clauses &cs) {
         Row r;
         for (const auto &cl : cs) { require(cl.size() == 1); r.push_back(-cl[0]); }
@@ -231,38 +252,58 @@ struct Wiring {
                     word = rhs(input[i], c.test[l.result_link(i,k)], c.n+1);
             require(!word.empty());
             if (abs(word[0]) <= c.n) {
-                if (l.ports[k].empty() && latent.empty()) latent = word;
-                if (!l.ports[k].empty() && goal.empty()) goal = rhs(word, c.test[l.output[k]], c.n+1);
+                if (l.ports[k].empty() && latent.empty()) { latent = word; source = k; }
+                if (!l.ports[k].empty() && goal.empty() && l.output[k] >= 0) goal = rhs(word, c.test[l.output[k]], c.n+1);
             }
             output.push_back(std::move(word));
         }
-        require(!latent.empty() && !goal.empty());
+        require(!goal.empty());
         // A bad guess at lane order can only cause a decline. Look
         // for carry dependencies. Earlier lanes can affect more output
         // bits when we toggle one input bit at a time.
         Row order(w), score(w);
         std::iota(order.begin(), order.end(), 0);
+        // A queue visits only clauses losing a literal. The XOR of
+        // their remaining signed literals identifies a unit immediately.
+        struct Pending { int count, parity; };
+        std::vector<Row> watch(2*(c.n+1));
+        std::vector<Pending> initial;
+        auto bucket = [](int x) { return 2*abs(x) + (x<0); };
+        for (const auto &cl : c.base) {
+            require(cl.size() >= 2);
+            int parity = 0;
+            for (int x : cl) {
+                watch[bucket(-x)].push_back(int(initial.size()));
+                parity ^= x;
+            }
+            initial.push_back({int(cl.size()),parity});
+        }
         auto probe = [&](const Row &in, const Row &out, bool ones) {
             auto evaluate = [&](int bit) {
-                Row val(c.n+2);
+                Row val(c.n+2), queue;
+                auto pending = initial;
                 val[c.n+1] = 1;
-                for (int x : latent) val[abs(x)] = -sign(x);
-                for (const auto &row : input)
-                    for (int x : row) val[abs(x)] = ones ? sign(x) : -sign(x);
-                for (int i = 0; i < w; ++i) val[abs(in[i])] = (i == bit ? 1 : -1) * sign(in[i]);
-                for (int round = 0; round < 128; ++round) {
-                    bool changed = false;
-                    for (const auto &cl : c.base) {
-                        work += 1 + cl.size();
-                        require(work <= 200'000'000);
-                        int free = 0, unit = 0;
-                        for (int x : cl) {
-                            if (val[abs(x)] == sign(x)) { free = 2; break; }
-                            if (!val[abs(x)]) { unit = x; ++free; }
-                        }
-                        if (free == 1) { val[abs(unit)] = sign(unit); changed = true; }
+                auto set = [&](int x) {
+                    if (!val[abs(x)]) {
+                        val[abs(x)] = sign(x);
+                        queue.push_back(x);
                     }
-                    if (!changed) break;
+                };
+                for (int i = 0; i < w; ++i) set(i == bit ? in[i] : -in[i]);
+                for (int x : latent) set(-x);
+                for (const auto &row : input)
+                    for (int x : row) set(ones ? x : -x);
+                work += val.size() + pending.size();
+                for (size_t head = 0; head < queue.size(); ++head) {
+                    int x = queue[head];
+                    auto &list = watch[bucket(x)];
+                    work += list.size();
+                    require(work <= 200'000'000);
+                    for (int id : list) {
+                        auto &cl = pending[id];
+                        cl.parity ^= -x;
+                        if (--cl.count == 1) set(cl.parity);
+                    }
                 }
                 Row result;
                 for (int x : out) result.push_back(sign(x) * val[abs(x)]);
@@ -278,7 +319,7 @@ struct Wiring {
             }
             return true;
         };
-        bool ordered = probe(latent,goal,false);
+        bool ordered = !latent.empty() && probe(latent,goal,false);
         for (int i = 0; i < l.inputs() && !ordered; ++i) {
             const auto &out = output[l.owner[i]];
             ordered = probe(input[i],out,false) || probe(input[i],out,true);
@@ -291,7 +332,7 @@ struct Wiring {
         };
         for (auto &r : input) permute(r);
         for (auto &r : output) permute(r);
-        permute(latent);
+        if (!latent.empty()) permute(latent);
         permute(goal);
     }
 };

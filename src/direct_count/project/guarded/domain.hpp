@@ -40,12 +40,12 @@ struct Formula {
         for (const auto &cl : f.get_clauses()) {
             m.scan += 1 + cl.size();
             require(cl.size() <= 256, "clause-width");
-            require(m.scan <= 1'000'000, "literal-limit");
+            require(m.scan <= 2'000'000, "literal-limit");
             for (auto x : cl) support.push_back(x.var());
         }
         std::sort(support.begin(), support.end());
         support.erase(std::unique(support.begin(), support.end()), support.end());
-        require(support.size() <= 16'384, "active-variable-limit");
+        require(support.size() <= 65'536, "active-variable-limit");
         n = int(support.size());
         shown.resize(n + 1);
         auto id = [&](uint32_t v) {
@@ -94,7 +94,7 @@ struct Formula {
             bool again = false;
             for (auto &c : todo) {
                 work += 1 + c.size();
-                require(work <= 4'000'000, "simplification-limit");
+                require(work <= 8'000'000, "simplification-limit");
                 for (int &x : c) x = a.get(x);
                 std::sort(c.begin(), c.end());
                 c.erase(std::unique(c.begin(), c.end()), c.end());
@@ -240,8 +240,37 @@ struct CSP {
         return !conflict;
     }
 
+    struct Link { Row tests; int bit; };
+    std::vector<Link> extract(const Cut &cut, const Clauses &component,
+                              std::vector<Row> *incidence = nullptr) {
+        std::vector<Link> guards;
+        for (const auto &c : component) {
+            Row tests;
+            int hidden = 0, hidden_count = 0;
+            for (int x : c) {
+                if (cut.known(x)) tests.push_back(x);
+                else { hidden = x; ++hidden_count; }
+            }
+            if (tests.empty()) { residual.push_back(c); continue; }
+            require(hidden_count == 1, "multi-literal-link");
+            require(guards.size() < 1024, "guard-limit");
+            std::set<int> deps;
+            for (int t : tests) cut.dependencies(t, deps);
+            if (incidence) for (int v : deps) (*incidence)[v].push_back(int(guards.size()));
+            // Different guards can activate the same signed consequence.
+            // Keep their incidence separate, but share the query bit.
+            auto it = std::find(assumptions.begin(), assumptions.end(), hidden);
+            guards.push_back({std::move(tests), int(it - assumptions.begin())});
+            if (it == assumptions.end()) assumptions.push_back(hidden);
+            require(assumptions.size() <= Mask{}.size(), "activation-limit");
+        }
+        require(!guards.empty(), "no-guards");
+
+        return guards;
+    }
+
     CSP() = default;
-    CSP(const Cut &cut, Metrics &m) {
+    CSP(const Cut &cut, Metrics &m, std::vector<CSP> &peers) {
         auto &work = m.table;
         // Split on the cut. In the large component every mixed clause
         // must be (visible expression OR one residual literal). Thus a
@@ -269,31 +298,8 @@ struct CSP {
         }
         require(big != 0, "no-hidden-component");
         std::vector<Row> incidence(f.n + 1);
-        Clauses guards;
-        Row trigger;
-        for (const auto &c : groups.at(big)) {
-            Row tests;
-            int hidden = 0, hidden_count = 0;
-            for (int x : c) {
-                if (cut.known(x)) tests.push_back(x);
-                else { hidden = x; ++hidden_count; }
-            }
-            if (tests.empty()) { residual.push_back(c); continue; }
-            require(hidden_count == 1, "multi-literal-link");
-            require(guards.size() < 1024, "guard-limit");
-            std::set<int> deps;
-            for (int t : tests) cut.dependencies(t, deps);
-            for (int v : deps) incidence[v].push_back(int(guards.size()));
-            guards.push_back(std::move(tests));
-            // Different guards can activate the same signed consequence.
-            // Keep their incidence separate, but share the query bit.
-            auto it = std::find(assumptions.begin(), assumptions.end(), hidden);
-            trigger.push_back(int(it - assumptions.begin()));
-            if (it == assumptions.end()) assumptions.push_back(hidden);
-            require(assumptions.size() <= Mask{}.size(), "activation-limit");
-        }
+        auto guards = extract(cut, groups.at(big), &incidence);
         groups.erase(big);
-        require(!guards.empty(), "no-guards");
 
         // Bits with identical incidence form a small domain. This is
         // a grouping heuristic only; no word semantics are assumed.
@@ -303,7 +309,7 @@ struct CSP {
             rows[incidence[v]].push_back(v);
         }
         require(!rows.empty(), "no-active-projection");
-        require(rows.size() <= 24, "word-count-limit");
+        require(rows.size() <= max_words, "word-count-limit");
         Row word(f.n + 1, -1), val(f.n + 1);
         for (const auto &[sig, vars] : rows) {
             require(vars.size() <= 5, "word-width-limit");
@@ -322,11 +328,19 @@ struct CSP {
         auto assign = [&](int i, int a) {
             for (int v : words[i]) { val[v] = (a & 1) ? 1 : -1; a >>= 1; }
         };
-        auto tabulate = [&](const Clauses &cs, int g) {
+        std::vector<const Clauses *> other;
+        auto tabulate = [&](CSP &target, const Clauses &cs, int g) {
             std::set<int> deps, scope;
             for (const auto &c : cs)
                 for (int x : c) cut.dependencies(x, deps);
             for (int v : deps) scope.insert(word[v]);
+            if (g < 0 && scope.size() > 2) {
+                // A second wide component must be checked against the
+                // same control words, never discarded as a local table.
+                require(other.size() < 7, "component-count-limit");
+                other.push_back(&cs);
+                return;
+            }
             require(scope.size() <= 2, "nonbinary-scope");
             if (scope.empty()) {
                 require(g < 0 && local(cs, cut, val, work), "infeasible-local-component");
@@ -335,7 +349,7 @@ struct CSP {
             int i = *scope.begin(), j = *scope.rbegin();
             if (i != j && g >= 0) {
                 for (auto [x, y] : {std::pair{i,j}, std::pair{j,i}}) {
-                    auto &p = pairs[x][y];
+                    auto &p = target.pairs[x][y];
                     if (!p.guarded) p.guards.assign(size(x), std::vector<Mask>(size(y)));
                     p.guarded = true;
                 }
@@ -345,15 +359,15 @@ struct CSP {
                 for (int b = 0; b < (i == j ? 1 : size(j)); ++b) {
                     if (i != j) assign(j, b);
                     if (g >= 0) {
-                        if (std::any_of(guards[g].begin(), guards[g].end(), [&](int x) {
+                        if (std::any_of(cs.front().begin(), cs.front().end(), [&](int x) {
                                 work += 1 + cut.expr[abs(x)].size();
                                 require(work < 40'000'000, "table-work-limit");
                                 return cut.value(x,val) > 0;
                             })) continue;
-                        if (i == j) unary[i][a].set(trigger[g]);
+                        if (i == j) target.unary[i][a].set(g);
                         else {
-                            pairs[i][j].guards[a][b].set(trigger[g]);
-                            pairs[j][i].guards[b][a].set(trigger[g]);
+                            target.pairs[i][j].guards[a][b].set(g);
+                            target.pairs[j][i].guards[b][a].set(g);
                         }
                     } else if (!local(cs, cut, val, work)) {
                         if (i == j) domain[i] &= ~(Domain(1) << a);
@@ -366,8 +380,17 @@ struct CSP {
                 }
             }
         };
-        for (const auto &[id, cs] : groups) tabulate(cs, -1);
-        for (int g = 0; g < int(guards.size()); ++g) tabulate({guards[g]}, g);
+        for (const auto &[id, cs] : groups) tabulate(*this, cs, -1);
+        for (auto component : other) {
+            CSP &peer = peers.emplace_back();
+            peer.words = words;
+            peer.domain = domain;
+            peer.pairs = pairs;
+            peer.unary = unary;
+            for (const auto &g : peer.extract(cut, *component))
+                tabulate(peer, {g.tests}, g.bit);
+        }
+        for (const auto &g : guards) tabulate(*this, {g.tests}, g.bit);
     }
 };
 

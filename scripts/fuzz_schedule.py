@@ -9,7 +9,7 @@ import tempfile
 from fuzz_guarded import pad, run
 
 
-def generate(tables, width, defect):
+def generate(tables, width, defect, samples, target):
     """Small programs with bitwise operators and carry propagation."""
     clauses = []
     used = 0
@@ -37,20 +37,42 @@ def generate(tables, width, defect):
             clauses.extend([[-a, -b, -x], [a, b, -x], [-a, b, x], [a, -b, x]])
         return disjunction(*d)
 
-    def link(guard, left, right):
+    def link(guard, left, right, broken=False):
+        # Constant outputs can make a particular final slot impossible
+        # or discharge the guard altogether.
+        if all(type(bit) is bool for bit in left + right):
+            if left != right:
+                clauses.append([guard])
+            return
         v = fresh()
         clauses.append([guard, v])
-        # Break just one guarded equality, without changing any of the
-        # unconditional gates. The checker must reject this case too.
-        if defect == 2 and left is outputs[0]:
+        if broken:
             clauses.append([-v, -x[0]])
         for a, b in zip(left, right):
-            if a is None:
-                clauses.append([-v, -b])
-            elif b is None:
-                clauses.append([-v, -a])
+            if type(a) is bool and type(b) is bool:
+                if a != b:
+                    clauses.append([-v])
+                continue
+            if type(a) is bool:
+                a, b = b, a
+            if type(b) is bool:
+                clauses.append([-v, a if b else -a])
             else:
                 clauses.extend([[-v, a, -b], [-v, -a, b]])
+
+    def constant(value):
+        return [bool(value >> bit & 1) for bit in range(width)]
+
+    def goal(x):
+        if target == 'complement':
+            return [-v for v in x]
+        if target == 'shift':
+            return x[1:] + [False]
+        # Bit i is one iff none of the first i+1 bits are set.
+        result = [-x[0]]
+        for bit in x[1:]:
+            result.append(-disjunction(-result[-1], bit))
+        return result
 
     n = 2 + len(tables)
     bits = (n-1).bit_length()
@@ -60,77 +82,100 @@ def generate(tables, width, defect):
         for v in range(n, 1 << bits):
             clauses.append(forbid(record, v))
     shown = list(range(1, used + 1))
-    inputs = [word(width) for _ in selectors]
-    x = word(width)
-    if defect == 1:
-        # Invalidate the assumption that all latent inputs are possible.
-        clauses.append(x)
-    outputs = [[None] * width, x]
-    for i, table in enumerate(tables):
-        if table == 17:  # unary complement
-            outputs.append([-bit for bit in inputs[2*i]])
-            continue
-        out = word(width)
-        outputs.append(out)
-        carry = []
-        for a, b, z in zip(*inputs[2*i:2*i+2], out):
-            args = [a, b] + carry
-            carry = [fresh()] if table == 16 else []
-            for u in range(1 << len(args)):
-                total = u.bit_count()
-                value = (total & 1) if carry else (table >> u & 1)
-                clauses.append(forbid(args, u) + [z if value else -z])
-                if carry:
-                    clauses.append(forbid(args, u) + [carry[0] if total > 1 else -carry[0]])
-
+    links = []
     for i, slot in enumerate(slots):
         for other in slots[:i]:
             for v in range(n):
                 clauses.append(forbid(slot, v) + forbid(other, v))
-        link(disjunction(*forbid(slot, n-1)), outputs[i], [-v for v in x])
+        links.append((disjunction(*forbid(slot, n-1)), i, -1))
     for i, sel in enumerate(selectors):
         owner = slots[2+i//2]
         for a in range(n):
             for b in range(a+1):
                 clauses.append(forbid(sel, a) + forbid(owner, b))
         for j, slot in enumerate(slots):
-            link(differs(sel, slot), inputs[i], outputs[j])
+            links.append((differs(sel, slot), n+i, j))
         for j, other in enumerate(selectors[:i]):
-            link(differs(sel, other), inputs[i], inputs[j])
+            links.append((differs(sel, other), n+i, n+j))
+    for example in [None, *samples]:
+        symbolic = example is None
+        inputs = [word(width) for _ in selectors]
+        x = word(width) if symbolic else constant(example[0])
+        if defect == 1:
+            # Invalidate the assumption that all latent inputs are possible.
+            clauses.append(x)
+        outputs = [constant(0), x]
+        for i, table in enumerate(tables):
+            if table == 17:  # unary complement
+                outputs.append([-bit for bit in inputs[2*i]])
+                continue
+            out = word(width)
+            outputs.append(out)
+            carry = []
+            for a, b, z in zip(*inputs[2*i:2*i+2], out):
+                args = [a, b] + carry
+                carry = [fresh()] if table == 16 else []
+                for u in range(1 << len(args)):
+                    total = u.bit_count()
+                    value = (total & 1) if carry else (table >> u & 1)
+                    clauses.append(forbid(args, u) + [z if value else -z])
+                    if carry:
+                        clauses.append(forbid(args, u) + [carry[0] if total > 1 else -carry[0]])
+
+        wires = outputs + inputs + [goal(x) if symbolic else constant(example[1])]
+        for guard, i, j in links:
+            link(guard, wires[i], wires[j], defect == 2 and i == 0)
     return used, shown, clauses
 
 
-def brute(tables, width, defect):
-    # Enumerate ordered slots and concrete operands, then try every x.
+def desired(x, target, mask):
+    if target == 'complement':
+        return x ^ mask
+    if target == 'shift':
+        return x >> 1
+    return (x - 1) & ~x & mask
+
+
+def brute(tables, width, defect, samples, target):
+    # Enumerate permutations and concrete operand positions directly.
+    # Python integers evaluate whole words. No inferred transitions,
+    # decision diagrams, canonical functions or moment tables are used.
     mask = (1 << width) - 1
+
+    def execute(order, choices, x):
+        values = []
+        for i in order:
+            if i < 2:
+                values.append(x if i else 0)
+                continue
+            table = tables[i-2]
+            a = values[choices[2*i-4]]
+            if table == 17:
+                values.append(a ^ mask)
+                continue
+            b = values[choices[2*i-3]]
+            if table == 16:
+                values.append((a+b) & mask)
+                continue
+            y = 0
+            for u, bits in enumerate([~a & ~b, a & ~b, ~a & b, a & b]):
+                if table >> u & 1:
+                    y |= bits
+            values.append(y & mask)
+        return values[-1]
+
     count = 0
     n = 2 + len(tables)
     owners = [i for i in range(2, n) for _ in range(1 if tables[i-2] == 17 else 2)]
     for order in itertools.permutations(range(n)):
         domain = [range(order.index(i)) for i in owners]
         for choices in itertools.product(*domain):
+            if any(execute(order, choices, x) != y for x, y in samples):
+                continue
             for x in range(int(defect == 1), 1 << width):
                 if defect == 2 and order[-1] == 0 and x & 1:
                     continue
-                values = []
-                for i in order:
-                    if i < 2:
-                        values.append(x if i else 0)
-                    else:
-                        table = tables[i-2]
-                        if table == 17:
-                            values.append(values[choices[2*i-4]] ^ mask)
-                            continue
-                        a, b = [values[j] for j in choices[2*i-4:2*i-2]]
-                        if table == 16:
-                            values.append((a+b) & mask)
-                            continue
-                        y = 0
-                        for bit in range(width):
-                            u = ((a >> bit) & 1) + 2 * ((b >> bit) & 1)
-                            y |= ((table >> u) & 1) << bit
-                        values.append(y)
-                if values[-1] == (x ^ mask):
+                if execute(order, choices, x) == desired(x, target, mask):
                     count += 1
                     break
     return count
@@ -148,10 +193,21 @@ if __name__ == '__main__':
         for i in range(args.cases):
             tables = [16 if i % 3 == 0 else rng.randrange(16),
                       17 if i % 5 == 0 else rng.randrange(17)]
-            if i % 17 == 0:
+            if i % 17 == 1:
                 tables.insert(1, rng.randrange(17))
-            width = 3 if len(tables) > 2 else rng.randint(3, 5)
-            spec = (tables, width, [0, 0, 1, 2][i % 4])
+            width = rng.choice([4, 8])
+            target = rng.choice(['complement', 'shift', 'low'])
+            tables[0] = 16  # carry propagation also exposes the bit order
+            samples = []
+            defect = [0, 0, 1, 2][i % 4]
+            if not defect and i % 3:
+                for _ in range(1 + i % 2):
+                    x = rng.randrange(1 << width)
+                    y = desired(x, target, (1 << width)-1)
+                    if i % 7 == 0:
+                        y ^= 1
+                    samples.append((x, y))
+            spec = (tables, width, defect, samples, target)
             problem = generate(*spec)
             expected = brute(*spec)
             if i % 3 == 0:
@@ -160,7 +216,7 @@ if __name__ == '__main__':
                 expected <<= free
             for td in [0, 1]:
                 got = run(args.binary, rng, path, *problem, td,
-                          marker='[guarded] words' if spec[-1] else '[guarded] schedule')
+                          marker='[guarded] words' if defect else '[guarded] schedule')
                 if got != expected:
                     raise AssertionError((i, got, expected, spec, path.read_text()))
     print(f'{args.cases} schedules or restricted variants, both orders, all counts correct')

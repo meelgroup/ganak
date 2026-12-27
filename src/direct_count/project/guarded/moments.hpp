@@ -10,9 +10,34 @@ struct Op {
     // A transition encodes 2 * successor + emitted bit. Source operations
     // have no operands; their input is the shared existential bit.
     uint8_t step[2][4]{};
+    bool final_allowed = true;
+    bool same_steps(const Op &other) const {
+        return arity == other.arity && std::equal(&step[0][0], &step[0][0]+4, &other.step[0][0])
+               && std::equal(&step[1][0], &step[1][0]+4, &other.step[1][0]);
+    }
+    uint64_t generate(uint64_t input, int width) const {
+        uint64_t out = 0;
+        unsigned state = 0;
+        for (int i = 0; i < width; ++i) {
+            unsigned next = step[state][(input>>i)&1];
+            out |= uint64_t(next & 1) << i;
+            state = next >> 1;
+        }
+        return out;
+    }
     bool symmetric() const {
         return arity == 2 && step[0][1] == step[0][2] && step[1][1] == step[1][2];
     }
+};
+
+// A layered decision diagram over (input bit, output bit) pairs.
+// The final surviving edge means that all bit equalities hold.
+struct Goal {
+    static constexpr uint8_t reject = 255;
+    using Layer = std::array<std::array<uint8_t,4>,4>;
+    std::vector<Layer> steps;
+    std::vector<std::pair<uint64_t,uint64_t>> examples;
+    bool concrete_only = false;
 };
 
 using Function = std::array<uint8_t, 32>;
@@ -59,7 +84,7 @@ struct Layer {
 
 struct Moments {
     const std::vector<Op> &ops;
-    const Op &goal;
+    const Goal &goal;
     unsigned width, full;
     std::vector<std::array<Layer,7>> dp;
     std::vector<uint8_t> need;
@@ -69,13 +94,20 @@ struct Moments {
     struct Memo { unsigned op = UINT32_MAX, a, b, id; };
     std::vector<Memo> memo;
     std::vector<int8_t> answer;
+    Function expected{};
     uint64_t work = 0, misses = 0, live = 0, peak = 0, accepted = 0, candidates = 0;
     Metrics &metrics;
     ~Moments() { metrics.transitions += work; }
-    Moments(const std::vector<Op> &o, const Op &target, unsigned bits, Metrics &m)
+    Moments(const std::vector<Op> &o, const Goal &target, unsigned bits, Metrics &m)
         : ops(o), goal(target), width(bits), full((1u << o.size()) - 1),
           dp(full + 1), need(full + 1), memo(1u << 20), metrics(m) {
         for (unsigned k = 0; k < ops.size(); ++k) commutative[k] = ops[k].symmetric();
+        if (goal.concrete_only) {
+            unsigned offset = 0;
+            for (auto [input, output] : goal.examples)
+                for (unsigned i = 0; i < width; ++i, ++offset)
+                    expected[offset/8] |= ((output >> i) & 1) << (offset%8);
+        }
         fn.emplace_back(); // constant zero, also the ignored operand
         intern[fn[0]] = 0;
         answer.push_back(-1);
@@ -88,6 +120,38 @@ struct Moments {
         require(++misses <= 50'000'000);
         const auto &op = ops[k];
         const auto &x = fn[a], &y = fn[b];
+        Function canonical = goal.concrete_only ? evaluate(op, x, y) : compose(op, x, y);
+        auto [it, fresh] = intern.emplace(canonical, unsigned(fn.size()));
+        if (fresh) {
+            require(fn.size() < 3'000'000);
+            fn.push_back(canonical);
+            answer.push_back(-1);
+        }
+        hit = {k,a,b,it->second};
+        return hit.id;
+    }
+
+    // When a concrete constraint supplies a witness for the symbolic
+    // goal, two intermediate outputs are interchangeable iff they agree
+    // on every required example. Keep the exact packed vector of bits.
+    Function evaluate(const Op &op, const Function &x, const Function &y) const {
+        Function result{};
+        unsigned offset = 0;
+        for (auto [input, output] : goal.examples) {
+            unsigned state = 0;
+            for (unsigned i = 0; i < width; ++i, ++offset) {
+                unsigned a = (x[offset/8] >> (offset%8)) & 1;
+                unsigned b = (y[offset/8] >> (offset%8)) & 1;
+                unsigned in = op.arity ? a+2*b : (input>>i)&1;
+                unsigned next = op.step[state][in];
+                result[offset/8] |= (next&1) << (offset%8);
+                state = next >> 1;
+            }
+        }
+        return result;
+    }
+
+    static Function compose(const Op &op, const Function &x, const Function &y) {
         uint8_t state[512]{}, left[16]{}, right[16]{}, carry[16]{};
         unsigned n = 1;
         Function f{};
@@ -130,28 +194,34 @@ struct Moments {
         Function canonical{};
         for (unsigned j = 0; j < 2*n; ++j)
             canonical[2*cls[j>>1] + (j&1)] = 2*cls[f[j]>>1] + (f[j]&1);
-        auto [it, fresh] = intern.emplace(canonical, unsigned(fn.size()));
-        if (fresh) {
-            require(fn.size() < 3'000'000);
-            fn.push_back(canonical);
-            answer.push_back(-1);
-        }
-        hit = {k,a,b,it->second};
-        return hit.id;
+        return canonical;
     }
 
     // Is there one common input word for which the two outputs match?
     bool feasible(unsigned id) {
+        if (goal.concrete_only) return fn[id] == expected;
         if (answer[id] >= 0) return answer[id] != 0;
-        Domain current = 1;
+        for (auto [input, output] : goal.examples) {
+            unsigned state = 0;
+            for (unsigned i = 0; i < width; ++i) {
+                unsigned next = fn[id][2*state + ((input>>i)&1)];
+                if ((next&1) != ((output>>i)&1)) {
+                    answer[id] = 0;
+                    return false;
+                }
+                state = next >> 1;
+            }
+        }
+        uint64_t current = 1;
         for (unsigned i = 0; i < width && current; ++i) {
-            Domain next = 0;
+            uint64_t next = 0;
             while (current) {
                 unsigned j = std::countr_zero(current);
                 current &= current - 1;
                 for (unsigned bit : {0u,1u}) {
-                    unsigned x = fn[id][2*(j>>1)+bit], y = goal.step[j&1][bit];
-                    if ((x&1) == (y&1)) next |= Domain(1) << ((x & ~1u) + (y>>1));
+                    unsigned x = fn[id][2*(j>>2)+bit];
+                    unsigned t = goal.steps[i][j&3][2*bit+(x&1)];
+                    if (t != Goal::reject) next |= uint64_t(1) << (4*(x>>1) + t);
                 }
             }
             current = next;
@@ -185,6 +255,7 @@ struct Moments {
         unsigned d = std::popcount(set);
         for (unsigned rem = full ^ set; rem; rem &= rem - 1) {
             unsigned k = std::countr_zero(rem), next = set | (1u<<k), r = ops[k].arity;
+            if (next == full && !ops[k].final_allowed) continue;
             if (need[next] & (1u<<w)) {
                 unsigned factor = r == 2 ? d*d : r ? d : 1;
                 require(!factor || e.weight <= UINT64_MAX / factor);
@@ -231,7 +302,7 @@ struct Moments {
         }
     }
     uint64_t run() {
-        for (unsigned k = 0; k < ops.size(); ++k)
+        for (unsigned k = 0; k < ops.size(); ++k) if (ops[k].final_allowed)
             for (unsigned w = ops[k].arity ? 1 : 0; w <= ops[k].arity; ++w)
                 mark(full ^ (1u<<k), int(w));
         add(dp[0][0], Sample{}, 1);

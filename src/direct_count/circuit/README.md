@@ -264,6 +264,24 @@ occurrences per variable.
   copy of the input constraints to a second solver, sharing only the
   table entries. At most 32 such examples are used. Only UNSAT of the
   violation check proves totality.
+* For more than 64 residual clauses, skip the two copying methods above.
+  There and after failed witness synthesis, try a single guard. Keep only
+  gates defined by visible bits and earlier retained gates. A complementary
+  pair of binaries can define a constant. If the remaining clauses read
+  these gates only through a single signed literal `g`, prove that the
+  residual with `g` true admits a witness for every visible tuple by the
+  hidden blocking test. No hidden variable of that residual occurs in a
+  retained gate.
+
+  Enumerate visible tuples under `g` false, splitting on every visible bit
+  read by the residual and on those feeding several direct inputs of the
+  guard gate. A SAT witness for the residual accepts every tuple agreeing
+  on the bits it reads. Otherwise block only the current split tuple and
+  subtract its exact multiplicity. A BDD on the remaining inputs of the
+  guard counts that tuple's completions, with bits outside the guard
+  accounted for by a power of two. Rejected tuples are disjoint. Only
+  UNSAT of the enumeration solver closes the cover. Limits are 4,096
+  tuples, 256 rejected tuples and 512 levels and 262,144 nodes per BDD.
 
 Failure of these sufficient conditions carries no information about the
 count. The caller resumes its existing search on the untouched input.

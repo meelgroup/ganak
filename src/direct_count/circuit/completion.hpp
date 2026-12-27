@@ -3,6 +3,7 @@
 
 // Sufficient conditions for exact coverage. A failed witness search says
 // nothing about the count, so this pass never returns a partial answer.
+#include "bdd.hpp"
 #include "forward_circuit.hpp"
 
 #include <cadical.hpp>
@@ -342,26 +343,192 @@ inline bool learn(int n, const forward::Circuit &c, const Projection &visible, S
     return false;
 }
 
-// A successful orientation leaves all visible bits free. Both
-// certificate checks use the same total, acyclic definitions.
+// Number of visible assignments in this split tuple making guard false,
+// apart from bits outside the circuit. Compile only the fan-in of guard.
+inline std::optional<mpz_class> multiplicity(const forward::Circuit &c, int guard, const Clause &group,
+                                             const Clause &tuple, const Clause &local, Budget &b) {
+    b.charge((1 << 16) + c.size + c.order.size());
+    const auto &rows = c.p.rows;
+    Bdd d(unsigned(local.size()), 262144, b);
+    std::vector<Bdd::Ref> value(c.size);
+    for (int l : tuple) value[var_of(l)] = l > 0;
+    for (unsigned i = 0; i < local.size(); ++i) value[local[i]] = d.variable(i);
+    // A total Boolean definition makes x true iff setting it
+    // false would falsify at least one of its positive clauses.
+    for (auto [x, j] : c.order) {
+        if (!group[x]) continue;
+        for (auto i : c.gates[j].help) {
+            const auto &row = rows[i];
+            b.charge(1 + 2 * row.size());
+            if (std::find(row.begin(), row.end(), x) == row.end()) continue;
+            auto force = Bdd::True;
+            for (int l : row)
+                if (l != x) force = d.land(force, l > 0 ? d.lnot(value[l]) : value[-l]);
+            value[x] = d.lor(value[x], force);
+        }
+    }
+    const auto target = guard < 0 ? value[var_of(guard)] : d.lnot(value[var_of(guard)]);
+    if (d.over()) return {};
+    b.charge(d.size());
+    return d.count(target);
+}
+
+// Look for a single literal g, defined by a total circuit on the visible
+// bits, between that circuit and the remaining existential formula R.
+// Prove R(g=true) is total, then count the exceptions with g=false.
+inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const Projection &visible, Search &s,
+                                       std::string &detail) {
+    auto &b = s.budget;
+    const auto &rows = c.p.rows;
+    b.charge(6 * n + 2 * rows.size());
+    Projection known = visible;
+    std::vector<bool> covered(rows.size()), shared(n + 1);
+    for (auto [x, j] : c.order) {
+        const auto &g = c.gates[j];
+        b.charge(1 + g.args.size() + g.help.size());
+        if (std::any_of(g.args.begin(), g.args.end(), [&](int l) {
+                return var_of(l) != x && !known[var_of(l)];
+            })) continue;
+        known[x] = 1;
+        for (auto i : g.help) covered[i] = true;
+    }
+
+    detail = "no single guard, residual tests " + std::to_string(c.tests.size());
+    int guard = 0;
+    Clauses unguarded;
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        if (covered[i]) continue;
+        b.charge(1 + rows[i].size());
+        bool conditional = false;
+        for (int l : rows[i]) {
+            if (visible[var_of(l)])
+                shared[var_of(l)] = true;
+            else if (known[var_of(l)]) {
+                if (guard && guard != l) return {};
+                guard = l;
+                conditional = true;
+            }
+        }
+        if (!conditional) unguarded.push_back(rows[i]);
+    }
+    if (!guard) return {};
+    detail = "unproved unguarded residual";
+    if (!uniform(n, unguarded, visible, s)) return {};
+
+    // Label each wire by the immediate input of the guard it influences.
+    // Split on visible bits reaching multiple inputs (-1) and on all
+    // visible bits read by R. Group the others by input in the BDD.
+    Clause group(n + 1);
+    const int root = var_of(guard);
+    group[root] = root;
+    for (size_t i = c.order.size(); i--;) {
+        const auto [x, j] = c.order[i];
+        if (!group[x]) continue;
+        for (int l : c.gates[j].args) {
+            b.charge();
+            const int v = var_of(l);
+            if (v == x) continue;
+            const int label = x == root ? v : group[x];
+            if (!group[v]) group[v] = label;
+            else if (group[v] != label) group[v] = -1;
+        }
+    }
+
+    CaDiCaL::Solver left, right;
+    left.set("quiet", 1);
+    right.set("quiet", 1);
+    Clause split, local;
+    unsigned free = 0;
+    for (int x = 1; x <= n; ++x) {
+        if (!visible[x]) continue;
+        if (shared[x] || group[x] == -1) {
+            split.push_back(x);
+            left.freeze(x);
+            if (shared[x]) right.freeze(x);
+        } else if (group[x])
+            local.push_back(x);
+        else
+            ++free;
+    }
+    if (local.size() > 512) {
+        detail = "wide guard BDD, local bits " + std::to_string(local.size());
+        return {};
+    }
+    detail = "guard search limit";
+    b.charge(10 * local.size());
+    std::sort(local.begin(), local.end(), [&](int x, int y) {
+        return group[x] == group[y] ? x < y : group[x] < group[y];
+    });
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        auto &sat = covered[i] ? left : right;
+        b.charge(1 + rows[i].size());
+        for (int l : rows[i])
+            if (covered[i] || l != guard) sat.add(l);
+        sat.add(0);
+    }
+    left.clause(-guard);
+
+    // Every visible assignment with g false gives one split tuple.
+    // A witness for R accepts all tuples with the same shared bits.
+    // Otherwise subtract exactly this tuple and block it before continuing.
+    unsigned accepted = 0, rejected = 0;
+    mpz_class answer = mpz_class(1) << (split.size() + local.size() + free);
+    for (;;) {
+        int status = s.solve(left);
+        if (status == 20) {
+            detail = "guarded projection, accepted " + std::to_string(accepted) + ", rejected " +
+                     std::to_string(rejected) + ", split " + std::to_string(split.size());
+            return answer;
+        }
+        if (status != 10 || accepted + rejected == 4096) return {};
+        b.charge(3 * split.size());
+        Clause tuple;
+        for (int x : split) {
+            int l = left.val(x) > 0 ? x : -x;
+            tuple.push_back(l);
+            if (shared[x]) right.assume(l);
+        }
+        status = s.solve(right);
+        if (status == 10) {
+            ++accepted;
+            for (int l : tuple)
+                if (shared[var_of(l)]) left.add(-l);
+        } else if (status == 20) {
+            if (++rejected > 256) return {};
+            auto count = multiplicity(c, guard, group, tuple, local, b);
+            if (!count) return {};
+            answer -= *count << free;
+            for (int l : tuple) left.add(-l);
+        } else
+            return {};
+        left.add(0);
+    }
+}
+
+// A successful orientation leaves all visible bits free. These
+// classes of certificates use only total, acyclic definitions.
 inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p, const Projection &visible,
                                            Search &s, std::string &detail) {
     forward::Circuit c(p, s.budget, &visible, n);
-    c.recover();
+    c.recover(true);
     const auto shown = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
-    if (c.gates.size() * 3 < size_t(n - shown)) return {};
+    if (c.gates.size() * 3 < size_t(n - shown)) {
+        detail = "too few gate candidates";
+        return {};
+    }
     c.orient();
-    if (c.tests.size() > 64) return {};
+    if (c.tests.size() > 64) return guarded(n, c, visible, s, detail);
     if (c.tests.size() > 1)
         if (auto z = cover(n, c, visible, s, detail)) return z;
     unsigned rounds = 0;
-    if (!learn(n, c, visible, s, rounds)) return {};
+    if (!learn(n, c, visible, s, rounds)) return guarded(n, c, visible, s, detail);
     detail = "one-bit witnesses, counterexamples " + std::to_string(rounds);
     return mpz_class(1) << shown;
 }
 
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Projection &visible, Budget &b,
                                       std::string &detail) {
+    detail = "input size or projection";
     if (!n || n > 20000 || rows.size() > 65536 || visible.size() != n + 1 || visible[0]) return {};
     b.charge(n);
     const auto shown = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
@@ -369,13 +536,22 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
     count_proof::Problem p;
     std::vector<int> marks(n + 1), occurrences(n + 1);
     for (auto &row : rows) {
-        if (row.size() > 128) return {};
+        if (row.size() > 128) {
+            detail = "wide clause";
+            return {};
+        }
         b.charge(1 + 8 * row.size());
         Clause c = row;
         for (int l : c)
-            if (!l || l < -int(n) || l > int(n) || ++occurrences[var_of(l)] > 512) return {};
+            if (!l || l < -int(n) || l > int(n) || ++occurrences[var_of(l)] > 512) {
+                detail = "literal range or high occurrence";
+                return {};
+            }
         if (!normalize_clause(c, marks)) continue;
-        if (std::all_of(c.begin(), c.end(), [&](int l) { return visible[var_of(l)]; })) return {};
+        if (std::all_of(c.begin(), c.end(), [&](int l) { return visible[var_of(l)]; })) {
+            detail = "all-visible clause";
+            return {};
+        }
         p.rows.push_back(std::move(c));
     }
     Search s{b};
@@ -389,6 +565,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
             covered = synthesize(int(n), p, visible, s, detail);
             if (!covered) return {};
         } catch (const forward::Decline &) {
+            detail = "gate limit";
             return {};
         }
     }

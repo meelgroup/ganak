@@ -138,6 +138,59 @@ int main() {
         require(!completion::complement(1, 1, Clauses(17, Clause{1}), b), "Exceeded intersection limit");
     }
 
+    // The guard depends on a shared bit (2), a private pair (1, 3),
+    // and a constant proved by complementary binaries. The residual
+    // has its own hidden variable (9) and the free bit 10 never occurs.
+    // Extra copies exercise the wide residual route through count().
+    for (int sign : {-1, 1}) {
+        Clauses cs{{6, -1, -2}, {-6, 1}, {-6, 2}, {11, 3}, {11, -3},
+                   {8, -6, -7, -11}, {-8, 6}, {-8, 7}, {-8, 11}, {sign * 8, 4, 9}};
+        for (auto c : parity(2, 3, 7)) cs.push_back(c);
+        for (int i = 0; i < 64; ++i) cs.push_back({sign * 8, 5, -9});
+        Projection show{0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0};
+        for (int i = 0; i < 8; ++i) {
+            check(cs, show, "guarded projection");
+            scramble(cs, show, rng);
+        }
+    }
+
+    // Exercise guarded counting directly with both signs of the guard,
+    // arbitrary residual tests and sometimes no private or shared inputs.
+    unsigned guards = 0;
+    for (unsigned trial = 0; trial < 240; ++trial) {
+        Clauses cs{{6, -1, -2}, {-6, 1}, {-6, 2}};
+        for (auto row : parity(2, 3, 7)) cs.push_back(row);
+        if (trial % 2) {
+            for (auto row : parity(6, 7, 8)) cs.push_back(row);
+        } else {
+            for (auto row : Clauses{{8, -6, -7}, {-8, 6}, {-8, 7}}) cs.push_back(row);
+        }
+        const int guard = rng() & 1 ? 8 : -8;
+        for (unsigned i = 2 + rng() % 6; i; --i) {
+            Clause row{guard, rng() & 1 ? 9 : -9};
+            for (int x = 1; x <= 5; ++x)
+                if (rng() % 4 == 0) row.push_back(rng() & 1 ? x : -x);
+            cs.push_back(row);
+        }
+        Projection show{0, 1, 1, 1, 1, 1, 0, 0, 0, 0};
+        scramble(cs, show, rng);
+        GanakInt::count_proof::Problem p;
+        p.vars = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+        p.rows = cs;
+        Budget b(12'000'000);
+        completion::Search search{b};
+        forward::Circuit c(p, b, &show, 9);
+        c.recover(true);
+        c.orient();
+        std::string label;
+        auto z = completion::guarded(9, c, show, search, label);
+        if (z) {
+            require(*z == brute(cs, show), "Wrong guarded projection");
+            ++guards;
+        }
+    }
+    require(guards > 100, "Too few guarded projections");
+
     // Every success must cover exactly the set of visible tuples from
     // exhaustive enumeration. A decline is allowed even on a full set.
     for (unsigned trial = 0; trial < 1200; ++trial) {

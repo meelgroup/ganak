@@ -47,7 +47,7 @@ struct Circuit {
     Circuit(const Problem &q, Budget &b, const Projection *in, size_t most)
         : p(q), budget(b), size(size_t(q.vars.back()) + 1), inputs(in), limit(most) {}
 
-    void recover() {
+    void recover(bool paired_constants = false) {
         BinaryClauses pairs;
         std::map<Clause, std::map<unsigned, unsigned>> points;
         for (unsigned i = 0; i < p.rows.size(); ++i)
@@ -61,6 +61,15 @@ struct Circuit {
             if (std::adjacent_find(sorted.begin(), sorted.end(),
                                    [](int a, int b) { return var_of(a) == var_of(b); }) != sorted.end())
                 continue;
+            // (y or x) and (y or -x) prove -y = x and -x. Keep x
+            // as an input so that no helper clause has an unknown wire.
+            if (paired_constants && c.size() == 2)
+                for (unsigned j = 0; j < 2; ++j) {
+                    const int x = c[j], y = c[1 - j];
+                    if (x < 0) continue;
+                    auto it = pairs.find(pair_key(-x, y));
+                    if (it != pairs.end()) gates.push_back({-y, {x, -x}, false, {i, it->second}});
+                }
             if (c.size() > 2)
                 for (int x : c) {
                     Gate g{x, {}, false, {i}};

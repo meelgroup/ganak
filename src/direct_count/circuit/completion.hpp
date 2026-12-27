@@ -97,11 +97,55 @@ inline bool uniform(int n, const Clauses &rows, const Projection &visible, Searc
     return s.solve(sat) == 10;
 }
 
+// Excluded cubes may overlap. Add the signed size of each nonempty
+// intersection to the full domain. A conflicting literal prunes all
+// supersets. Both the recursion depth and intersection count are bounded.
+inline std::optional<mpz_class> complement(int n, size_t shown, const Clauses &excluded, Budget &b) {
+    if (excluded.size() > max_rounds) return {};
+    b.charge(n);
+    Clause assigned(n + 1), trail;
+    unsigned intersections = 0;
+    mpz_class answer = mpz_class(1) << shown;
+    auto visit = [&](auto &self, size_t start, bool subtract) -> bool {
+        for (size_t i = start; i < excluded.size(); ++i) {
+            b.charge(1 + excluded[i].size());
+            size_t before = trail.size();
+            bool compatible = true;
+            for (int l : excluded[i]) {
+                int &mark = assigned[var_of(l)];
+                if (mark == -l) {
+                    compatible = false;
+                    break;
+                }
+                if (!mark) {
+                    mark = l;
+                    trail.push_back(var_of(l));
+                }
+            }
+            if (compatible) {
+                if (++intersections > 65536) return false;
+                b.charge(1 + shown / 64);
+                mpz_class size = mpz_class(1) << (shown - trail.size());
+                if (subtract) answer -= size;
+                else answer += size;
+                if (!self(self, i + 1, !subtract)) return false;
+            }
+            while (trail.size() > before) {
+                assigned[trail.back()] = 0;
+                trail.pop_back();
+            }
+        }
+        return true;
+    };
+    if (!visit(visit, 0, true)) return {};
+    return answer;
+}
+
 // Cover visible tuples by several fixed assignments to hidden leaves.
 // Each new copy in 'open' asserts failure of one assignment, with fresh
 // gate variables and shared visible bits. SAT in 'exact' proposes a new
-// assignment. UNSAT there exposes a rejected cube. Keep at most one
-// cube, so that counting its complement takes one subtraction.
+// assignment. UNSAT there exposes a rejected cube. Count the
+// complement only after the open formula has been proved inconsistent.
 inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Projection &visible, Search &s,
                                       std::string &detail) {
     auto &b = s.budget;
@@ -111,7 +155,8 @@ inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Pr
     CaDiCaL::Solver open, exact;
     open.set("quiet", 1);
     exact.set("quiet", 1);
-    Clause inputs, roots, excluded;
+    Clause inputs, roots;
+    Clauses rejected;
     b.charge(n);
     for (int x : c.leaves) {
         exact.freeze(x);
@@ -131,11 +176,9 @@ inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Pr
     for (;;) {
         int status = s.solve(open);
         if (status == 20) {
-            detail = "witness cover, copies " + std::to_string(copies) + ", rejected cube width " +
-                     std::to_string(excluded.size());
-            mpz_class answer = mpz_class(1) << inputs.size();
-            if (!excluded.empty()) answer -= mpz_class(1) << (inputs.size() - excluded.size());
-            return answer;
+            detail = "witness cover, copies " + std::to_string(copies) + ", rejected cubes " +
+                     std::to_string(rejected.size());
+            return complement(n, inputs.size(), rejected, b);
         }
         if (status != 10) return {};
         b.charge(n);
@@ -147,7 +190,8 @@ inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Pr
         }
         status = s.solve(exact);
         if (status == 20) {
-            if (!excluded.empty()) return {};
+            if (rejected.size() == max_rounds) return {};
+            auto &excluded = rejected.emplace_back();
             for (int l : tuple)
                 if (exact.failed(l)) excluded.push_back(l);
             if (excluded.empty()) {

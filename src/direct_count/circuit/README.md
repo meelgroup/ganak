@@ -254,9 +254,10 @@ occurrences per variable.
   fixed assignments to the hidden inputs. One solver looks for a visible
   tuple missed by all assignments. A second solver either extends that
   tuple to a new witness or proves a cube of rejected inputs from failed
-  assumptions. If the first solver proves that no missed tuple remains
-  outside that cube, subtract its size from the full count. This retry
-  declines if a second rejected cube is needed.
+  assumptions. Block up to 32 such cubes. Once the first solver proves
+  that no missed tuple remains outside their union, subtract its exact
+  size by inclusion-exclusion. Prune incompatible intersections and
+  decline if more than 65,536 nonempty intersections are needed.
 * Try a constant or a two-entry table indexed by a neighbouring visible
   bit for each hidden input. A SAT instance looks for a violated residual
   clause, enforcing all gate definitions. Each counterexample adds a new

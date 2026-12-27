@@ -102,6 +102,42 @@ int main() {
         }
     }
 
+    // The two minimal rejected cubes intersect at one point.
+    {
+        Clauses cs{{1, 2, 4}, {1, 2, -4}, {1, 3, 4}, {1, 3, -4},
+                   {5, -1, -2}, {-5, 1}, {-5, 2}};
+        Projection show{0, 1, 1, 1, 0, 0};
+        for (int i = 0; i < 16; ++i) {
+            check(cs, show, "rejected cubes 2");
+            scramble(cs, show, rng);
+        }
+    }
+
+    // Independently check the complement of random unions by evaluating
+    // the CNF that forbids each cube. Include contradictory and empty cubes.
+    for (unsigned trial = 0; trial < 400; ++trial) {
+        const int n = 1 + int(rng() % 9);
+        Clauses cubes;
+        for (unsigned j = rng() % 10; j; --j) {
+            auto &cube = cubes.emplace_back();
+            for (unsigned k = rng() % 6; k; --k) {
+                int x = 1 + int(rng() % n);
+                cube.push_back(rng() & 1 ? x : -x);
+            }
+        }
+        Budget b(1'000'000);
+        auto z = completion::complement(n, n, cubes, b);
+        for (auto &row : cubes)
+            for (int &l : row) l = -l;
+        Projection show(n + 1, 1);
+        show[0] = 0;
+        require(z && *z == brute(cubes, show), "Wrong union of rejected cubes");
+    }
+    {
+        Budget b(1'000'000);
+        require(!completion::complement(1, 1, Clauses(17, Clause{1}), b), "Exceeded intersection limit");
+    }
+
     // Every success must cover exactly the set of visible tuples from
     // exhaustive enumeration. A decline is allowed even on a full set.
     for (unsigned trial = 0; trial < 1200; ++trial) {

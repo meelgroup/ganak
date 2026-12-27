@@ -51,17 +51,15 @@ void check(const Clauses &cs, const Projection &visible, const char *route = nul
     }
     Budget b(12'000'000);
     completion::Search search{b};
-    unsigned rounds = 0;
-    const bool full = completion::synthesize(int(n), p, visible, search, rounds);
-    if (route && n == 3) require(full && rounds >= 1, "Failed to learn a witness");
-    if (full)
-        require(expected == (1u << std::count(visible.begin(), visible.end(), 1)),
-                "Circuit certificate was not total");
+    detail.clear();
+    auto result2 = completion::synthesize(int(n), p, visible, search, detail);
+    if (route && n == 3)
+        require(result2 && detail.find("one-bit witnesses") != std::string::npos,
+                "Failed to learn a witness");
+    if (result2) require(*result2 == expected, "Wrong witness cover");
 }
 
-Clauses parity(int x, int y, int z) {
-    return {{x, y, -z}, {-x, y, z}, {x, -y, z}, {-x, -y, -z}};
-}
+Clauses parity(int x, int y, int z) { return {{x, y, -z}, {-x, y, z}, {x, -y, z}, {-x, -y, -z}}; }
 } // namespace
 
 int main() {
@@ -76,6 +74,30 @@ int main() {
         Projection show{0, 1, 0, 0};
         for (int i = 0; i < 10; ++i) {
             check(cs, show, "uniform");
+            scramble(cs, show, rng);
+        }
+    }
+
+    // Two separate output pins, with a choice of one hidden leaf.
+    // The projected relation has exactly one rejected cube. Check
+    // both signs and force the fixed-witness route directly.
+    for (int sign : {-1, 1}) {
+        Clauses cs = {{3, -1, -2}, {-3, 1}, {-3, 2}, {-3}, {5, -4, -1}, {-5, 4}, {-5, 1}, {sign * 5}};
+        Projection show{0, 1, 1, 0, 0, 0};
+        for (int i = 0; i < 20; ++i) {
+            GanakInt::count_proof::Problem p;
+            p.vars = {1, 2, 3, 4, 5};
+            p.rows = cs;
+            Budget b(12'000'000);
+            completion::Search search{b};
+            forward::Circuit c(p, b, &show, 5);
+            c.recover();
+            c.orient();
+            std::string label;
+            auto z = completion::cover(5, c, show, search, label);
+            if (sign < 0) require(bool(z), "Missing fixed witness certificate");
+            if (z) require(*z == brute(cs, show), "Wrong projected complement");
+            check(cs, show);
             scramble(cs, show, rng);
         }
     }

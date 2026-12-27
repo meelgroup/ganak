@@ -430,7 +430,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 if (z) return integer_answer(*z);
 #ifdef GANAK_CONTROL_CADICAL
                 if (used < limits.circuit) {
-                    const auto allowance = std::min<uint64_t>(12'000'000, limits.circuit - used);
+                    const auto allowance = std::min<uint64_t>(64'000'000, limits.circuit - used);
                     z = circuit::with_budget(allowance, detail, &used, [&](circuit::Budget &b) {
                         return circuit::completion::count(n, rows, visible, b, detail);
                     });

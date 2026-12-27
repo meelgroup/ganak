@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Sufficient conditions for a full projection. A failed witness search says
+// Sufficient conditions for exact coverage. A failed witness search says
 // nothing about the count, so this pass never returns a partial answer.
 #include "forward_circuit.hpp"
 
@@ -15,7 +15,8 @@ struct Search {
 
     int solve(CaDiCaL::Solver &s) {
         const auto cap = int(std::min<uint64_t>(1'000'000, budget.remaining()));
-        if (cap < 16 || !s.limit("decisions", cap) || !s.limit("conflicts", std::min(5000, cap / 16))) return 0;
+        if (cap < 16 || !s.limit("decisions", cap) || !s.limit("conflicts", std::min(5000, cap / 16)))
+            return 0;
         const auto before = s.get_statistic_value("ticks");
         const auto dec = s.get_statistic_value("decisions"), con = s.get_statistic_value("conflicts");
         const int status = s.solve();
@@ -60,9 +61,8 @@ inline bool uniform(int n, const Clauses &rows, const Projection &visible, Searc
                 s.budget.charge();
                 if (!live[j]) continue;
                 s.budget.charge(rows[j].size());
-                if (std::none_of(rows[j].begin(), rows[j].end(), [&](int y) {
-                        return y != -x && marks[var_of(y)] == -y;
-                    })) {
+                if (std::none_of(rows[j].begin(), rows[j].end(),
+                                 [&](int y) { return y != -x && marks[var_of(y)] == -y; })) {
                     blocked = false;
                     break;
                 }
@@ -94,18 +94,118 @@ inline bool uniform(int n, const Clauses &rows, const Projection &visible, Searc
     return s.solve(sat) == 10;
 }
 
-// Recover total acyclic definitions with every visible bit a leaf.
-// The remaining hidden leaves can each be a constant or a function
-// of one adjacent visible bit. The choice of neighbour is heuristic.
-inline bool synthesize(int n, const count_proof::Problem &p, const Projection &visible,
-                       Search &s, unsigned &rounds) {
+// Cover visible tuples by several fixed assignments to hidden leaves.
+// Each new copy in 'open' asserts failure of one assignment, with fresh
+// gate variables and shared visible bits. SAT in 'exact' proposes a new
+// assignment. UNSAT there exposes a rejected cube. Keep at most one
+// cube, so that counting its complement takes one subtraction.
+inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Projection &visible, Search &s,
+                                      std::string &detail) {
     auto &b = s.budget;
-    forward::Circuit c(p, b, &visible, n);
-    c.recover();
-    if (c.gates.size() * 3 < size_t(n)) return false;
-    c.orient();
-    if (c.tests.size() > 64) return false;
+    const auto &rows = c.p.rows;
+    std::vector<bool> test(rows.size());
+    for (unsigned i : c.tests) test[i] = true;
+    CaDiCaL::Solver open, exact;
+    open.set("quiet", 1);
+    exact.set("quiet", 1);
+    Clause inputs, roots, excluded;
+    b.charge(n);
+    for (int x : c.leaves) {
+        exact.freeze(x);
+        if (visible[x]) {
+            open.freeze(x);
+            inputs.push_back(x);
+        } else
+            roots.push_back(x);
+    }
+    for (const auto &row : rows) {
+        b.charge(1 + row.size());
+        for (int x : row) exact.add(x);
+        exact.add(0);
+    }
+    int fresh = n;
+    unsigned copies = 0;
+    for (;;) {
+        int status = s.solve(open);
+        if (status == 20) {
+            detail = "witness cover, copies " + std::to_string(copies) + ", rejected cube width " +
+                     std::to_string(excluded.size());
+            mpz_class answer = mpz_class(1) << inputs.size();
+            if (!excluded.empty()) answer -= mpz_class(1) << (inputs.size() - excluded.size());
+            return answer;
+        }
+        if (status != 10) return {};
+        b.charge(n);
+        Clause tuple;
+        for (int x : inputs) {
+            int l = open.val(x) > 0 ? x : -x;
+            exact.assume(l);
+            tuple.push_back(l);
+        }
+        status = s.solve(exact);
+        if (status == 20) {
+            if (!excluded.empty()) return {};
+            for (int l : tuple)
+                if (exact.failed(l)) excluded.push_back(l);
+            if (excluded.empty()) {
+                detail = "inconsistent witness formula";
+                return mpz_class(0);
+            }
+            // A failed assumption set can contain irrelevant coordinates.
+            // Shrink short cores. Each reduction requires its own UNSAT.
+            if (excluded.size() <= 512) {
+                for (size_t j = 0; j < excluded.size();) {
+                    b.charge(excluded.size());
+                    for (size_t i = 0; i < excluded.size(); ++i)
+                        if (i != j) exact.assume(excluded[i]);
+                    if (s.solve(exact) != 20) {
+                        ++j;
+                        continue;
+                    }
+                    excluded.erase(excluded.begin() + j);
+                    excluded.erase(std::remove_if(excluded.begin(), excluded.end(),
+                                                  [&](int x) { return !exact.failed(x); }),
+                                   excluded.end());
+                    j = 0;
+                }
+            }
+            if (excluded.empty()) {
+                detail = "inconsistent witness formula";
+                return mpz_class(0);
+            }
+            for (int l : excluded) open.add(-l);
+            open.add(0);
+            continue;
+        }
+        if (status != 10 || copies == 16) return {};
+        ++copies;
+        b.charge(n + roots.size());
+        std::vector<int> rename(n + 1);
+        for (int x = 1; x <= n; ++x) rename[x] = visible[x] ? x : ++fresh;
+        for (int y : roots) open.clause(exact.val(y) > 0 ? rename[y] : -rename[y]);
+        Clause any;
+        for (unsigned i = 0; i < rows.size(); ++i) {
+            b.charge(1 + 3 * rows[i].size());
+            if (test[i]) any.push_back(++fresh);
+            for (int x : rows[i]) {
+                int l = x > 0 ? rename[x] : -rename[-x];
+                if (test[i])
+                    open.clause(-fresh, -l);
+                else
+                    open.add(l);
+            }
+            if (!test[i]) open.add(0);
+        }
+        for (int l : any) open.add(l);
+        open.add(0);
+    }
+}
 
+// A hidden leaf can use a constant or one adjacent visible bit.
+// The choice of neighbour is heuristic.
+inline bool learn(int n, const forward::Circuit &c, const Projection &visible, Search &s, unsigned &rounds) {
+    auto &b = s.budget;
+    const auto &p = c.p;
     CaDiCaL::Solver bad, fit;
     bad.set("quiet", 1);
     fit.set("quiet", 1);
@@ -114,7 +214,7 @@ inline bool synthesize(int n, const count_proof::Problem &p, const Projection &v
     std::vector<bool> test(p.rows.size());
     for (unsigned i : c.tests) test[i] = true;
     Clause some;
-    int fresh = 3 * n;
+    int fresh = n;
     for (unsigned i = 0; i < p.rows.size(); ++i) {
         const auto &row = p.rows[i];
         b.charge(1 + 3 * row.size());
@@ -129,34 +229,37 @@ inline bool synthesize(int n, const count_proof::Problem &p, const Projection &v
     for (int l : some) bad.add(l);
     bad.add(0);
 
-    // For leaf y use the two parameters n+y and 2n+y as a truth
-    // table indexed by its neighbour. Without one, use y itself.
-    std::vector<int> roots, neighbour(n + 1), parameters;
+    // Map each hidden leaf to a constant or two table entries.
+    // The fitting SAT instance numbers its parameters densely.
+    std::vector<int> first(n + 1), neighbour(n + 1), parameters(1);
     for (const auto &row : p.rows)
         if (row.size() <= 3)
-            for (int l : row) if (visible[var_of(l)])
-                for (int t : row) neighbour[var_of(t)] = var_of(l);
+            for (int l : row)
+                if (visible[var_of(l)])
+                    for (int t : row) neighbour[var_of(t)] = var_of(l);
     for (int y : c.leaves) {
         if (visible[y]) {
             bad.freeze(y);
             continue;
         }
-        roots.push_back(y);
+        first[y] = int(parameters.size());
         const int x = neighbour[y];
-        if (!x) parameters.push_back(y);
+        if (!x)
+            parameters.push_back(y);
         else {
-            for (int k : {1, 2}) {
-                const int a = k * n + y, guard = k == 1 ? x : -x;
+            for (int guard : {x, -x}) {
+                const int a = ++fresh;
                 parameters.push_back(a);
                 bad.clause(guard, -a, y);
                 bad.clause(guard, a, -y);
             }
         }
     }
-    for (int a : parameters) {
-        fit.freeze(a);
-        bad.freeze(a);
+    for (unsigned i = 1; i < parameters.size(); ++i) {
+        fit.freeze(int(i));
+        bad.freeze(parameters[i]);
     }
+    int next = int(parameters.size()) - 1;
 
     // Conjoin a fresh copy for each counterexample, sharing only the
     // strategy parameters. A fitting table is merely a conjecture:
@@ -164,22 +267,26 @@ inline bool synthesize(int n, const count_proof::Problem &p, const Projection &v
     for (rounds = 0; rounds <= 16; ++rounds) {
         b.charge(n + parameters.size());
         if (rounds)
-            for (int a : parameters) bad.assume(fit.val(a));
+            for (unsigned i = 1; i < parameters.size(); ++i) {
+                int value = fit.val(int(i));
+                if (value != int(i) && value != -int(i)) return false;
+                bad.assume(value > 0 ? parameters[i] : -parameters[i]);
+            }
         const int status = s.solve(bad);
         if (status == 20) return true;
-        if (status != 10 || rounds == 16 || parameters.empty()) return false;
-        std::vector<int> rename(n + 1);
-        for (int x = 1; x <= n; ++x) {
-            rename[x] = ++fresh;
-            if (visible[x]) fit.clause(bad.val(x) > 0 ? fresh : -fresh);
-        }
-        for (int y : roots) {
-            const int x = neighbour[y];
-            rename[y] = x ? (bad.val(x) > 0 ? 2 * n : n) + y : y;
-        }
+        if (status != 10 || rounds == 16 || parameters.size() == 1) return false;
+        // Specialize the copy under this visible assignment. Do not
+        // allocate SAT variables or add unit clauses for pinned inputs.
+        std::vector<int> rename(n + 1), values(n + 1);
+        for (int x = 1; x <= n; ++x)
+            if (visible[x]) values[x] = bad.val(x) > 0 ? x : -x;
+        for (int y = 1; y <= n; ++y)
+            if (!visible[y]) rename[y] = first[y] ? first[y] + (values[neighbour[y]] > 0) : ++next;
         for (const auto &row : p.rows) {
-            b.charge(1 + row.size());
-            for (int l : row) fit.add(l > 0 ? rename[l] : -rename[-l]);
+            b.charge(1 + 2 * row.size());
+            if (std::any_of(row.begin(), row.end(), [&](int l) { return values[var_of(l)] == l; })) continue;
+            for (int l : row)
+                if (!visible[var_of(l)]) fit.add(l > 0 ? rename[l] : -rename[-l]);
             fit.add(0);
         }
         if (s.solve(fit) != 10) return false;
@@ -187,9 +294,27 @@ inline bool synthesize(int n, const count_proof::Problem &p, const Projection &v
     return false;
 }
 
-inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Projection &visible,
-                                       Budget &b, std::string &detail) {
-    if (!n || n > 8192 || rows.size() > 32768 || visible.size() != n + 1 || visible[0]) return {};
+// A successful orientation leaves all visible bits free. Both
+// certificate checks use the same total, acyclic definitions.
+inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p, const Projection &visible,
+                                           Search &s, std::string &detail) {
+    forward::Circuit c(p, s.budget, &visible, n);
+    c.recover();
+    const auto shown = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
+    if (c.gates.size() * 3 < size_t(n - shown)) return {};
+    c.orient();
+    if (c.tests.size() > 64) return {};
+    if (c.tests.size() > 1)
+        if (auto z = cover(n, c, visible, s, detail)) return z;
+    unsigned rounds = 0;
+    if (!learn(n, c, visible, s, rounds)) return {};
+    detail = "one-bit witnesses, counterexamples " + std::to_string(rounds);
+    return mpz_class(1) << shown;
+}
+
+inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Projection &visible, Budget &b,
+                                      std::string &detail) {
+    if (!n || n > 20000 || rows.size() > 65536 || visible.size() != n + 1 || visible[0]) return {};
     b.charge(n);
     const auto shown = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
     if (!shown || shown == n) return {};
@@ -200,25 +325,27 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
         b.charge(1 + 8 * row.size());
         Clause c = row;
         for (int l : c)
-            if (!l || l < -int(n) || l > int(n) || ++occurrences[var_of(l)] > 256) return {};
+            if (!l || l < -int(n) || l > int(n) || ++occurrences[var_of(l)] > 512) return {};
         if (!normalize_clause(c, marks)) continue;
         if (std::all_of(c.begin(), c.end(), [&](int l) { return visible[var_of(l)]; })) return {};
         p.rows.push_back(std::move(c));
     }
     Search s{b};
-    unsigned rounds = 0;
-    if (uniform(int(n), p.rows, visible, s)) detail = "uniform after hidden blocking";
+    std::optional<mpz_class> covered;
+    if (uniform(int(n), p.rows, visible, s))
+        detail = "uniform after hidden blocking";
     else {
         p.vars.resize(n);
         std::iota(p.vars.begin(), p.vars.end(), 1);
         try {
-            if (!synthesize(int(n), p, visible, s, rounds)) return {};
+            covered = synthesize(int(n), p, visible, s, detail);
+            if (!covered) return {};
         } catch (const forward::Decline &) {
             return {};
         }
-        detail = "one-bit witnesses, counterexamples " + std::to_string(rounds);
     }
     detail += ", SAT decisions " + std::to_string(s.decisions) + " conflicts " + std::to_string(s.conflicts);
+    if (covered) return covered;
     return mpz_class(1) << shown;
 }
 

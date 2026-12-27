@@ -1,0 +1,31 @@
+c c A sorter of 1, 2, 3 from comparators defined both ways (4 = 1|2, 5 = 1&2, ...),
+c c with a lower and an upper bound: one or two of 1, 2, 3.
+c c RUN: %solver --prob 0 --circuitwork 0 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --polaritywork 0 %s | %OutputCheck %s --check-prefix=LOW
+c c CHECK: ^c o \[polarity\] counted functions
+c c CHECK: ^s SATISFIABLE$
+c c CHECK: ^c s exact arb int 6$
+c c LOW: ^c s exact arb int 6$
+p cnf 9 20
+c t pmc
+c p show 1 2 3 0
+-1 4 0
+-2 4 0
+-4 1 2 0
+-1 -2 5 0
+-5 1 0
+-5 2 0
+-5 6 0
+-3 6 0
+-6 5 3 0
+-5 -3 7 0
+-7 5 0
+-7 3 0
+-4 8 0
+-6 8 0
+-8 4 6 0
+-4 -6 9 0
+-9 4 0
+-9 6 0
+8 0
+-7 0

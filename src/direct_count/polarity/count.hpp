@@ -18,7 +18,19 @@
 // encodes a pseudo-Boolean constraint this way), built here as a BDD. The
 // visible assignments satisfying all functions are counted by a layered
 // sweep over the tuples of BDD nodes, in a variable order that keeps few
-// functions open at a time.
+// functions open at a time. A layer that would not fit in memory is not
+// built: the layer before it is cut into slices that are swept one by one.
+//
+// Units are propagated first. A clause that holds in the least model by
+// itself is left out: the other direction of a gate that is defined both
+// ways (y -> a | b next to a -> y, b -> y). Gates defined both ways from
+// the visible variables have one value in every model, so a clause with
+// several of them in the forced sign is a plain test (a sorter with a lower
+// and an upper bound).
+//
+// The circuit counter's projected witness pass counts the same formulas when
+// few functions share few variables, and is tried first. This counter does
+// not enumerate the shared variables, so it reaches further.
 namespace GanakInt::polarity {
 
 struct Stats {
@@ -29,6 +41,9 @@ struct Stats {
     uint64_t peak = 0;      // widest layer of the sweep
     uint64_t states = 0;    // states of all layers
     uint64_t work = 0;
+    uint64_t build_work = 0; // of it, building the functions
+    uint64_t slices = 0;    // layers cut for lack of memory
+    bool shape = false;     // the formula has the shape; a decline is then for work or memory
 };
 
 // One clause per row, literals as signed one-based integers. visible[v] for

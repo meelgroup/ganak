@@ -3,11 +3,15 @@
 """Fuzz the projected polarity counter (src/direct_count/polarity/).
 
 Random projected CNFs in which each hidden variable is forced one way only
-(monotone gates, unary counters, decision-diagram encodings of pseudo-Boolean
-constraints), mixed with clauses that break the shape, and plain random CNFs
+(monotone gates, gates defined both ways, forced gate outputs, unary counters,
+decision-diagram encodings of pseudo-Boolean constraints), mixed with clauses
+that break the shape, and plain random CNFs
 with few hidden variables. Every count is compared
 with brute force over all assignments and with ganak --polaritywork 0.
-Failures are written to fuzz-polarity-out/.
+Each case is also run with the long attempt forced after the first decision
+of the search, and with the search starting again after a failed long attempt.
+Failures are written to fuzz-polarity-out/. scripts/polarity_driver.cpp fuzzes
+the node collection and the slicing.
 """
 import argparse
 import itertools
@@ -22,6 +26,7 @@ def gates(rng, nx, first, count, sign):
     clauses = []
     for i in range(count):
         y = first + i
+        own = []
         for _ in range(rng.randint(0, 3)):
             c = [sign * y]
             for _ in range(rng.randint(0, 3)):
@@ -29,7 +34,34 @@ def gates(rng, nx, first, count, sign):
                     c.append(-sign * (first + rng.randrange(i)))
                 else:
                     c.append(rng.choice([-1, 1]) * rng.randint(1, nx))
-            clauses.append(c)
+            own.append(c)
+        clauses += own
+        if len(own) == 1 and rng.random() < 0.4:
+            # An and gate, both ways (sometimes one input short).
+            for l in own[0][1:][rng.random() < 0.1:]:
+                clauses.append([-sign * y, -l])
+        elif rng.random() < 0.3:
+            # The other direction of the gate: y implies one literal of the body
+            # of each forcing clause (sometimes of all but one: not covered).
+            c = [-sign * y]
+            if own and rng.random() < 0.1:
+                own = own[1:]
+            for d in own:
+                if len(d) > 1:
+                    c.append(-rng.choice(d[1:]))
+            if rng.random() < 0.2:
+                c.append(rng.choice([-1, 1]) * rng.randint(1, nx))
+            if len(c) > 1:
+                clauses.append(c)
+    for _ in range(rng.choice([0, 0, 1, 2])):
+        # Two gate outputs of the forced sign: fine if both gates are defined both ways.
+        c = [sign * (first + rng.randrange(count)) for _ in range(2)]
+        if rng.random() < 0.3:
+            c.append(rng.choice([-1, 1]) * rng.randint(1, nx))
+        clauses.append(c)
+    if rng.random() < 0.15:
+        # A forced gate output, as under a sorter.
+        clauses.append([rng.choice([-1, 1]) * (first + rng.randrange(count))])
     for _ in range(rng.randint(1, 4)):
         c = [-sign * (first + rng.randrange(count)) for _ in range(rng.randint(1, 2))]
         for _ in range(rng.randint(0, 2)):
@@ -177,14 +209,20 @@ def brute(n, show, clauses):
     return total
 
 
+sliced = 0
+
+
 def run(binary, path, extra):
-    out = subprocess.run([binary, "--verb", "1"] + extra + [path], capture_output=True, text=True, timeout=120).stdout
+    out = subprocess.run([binary, "--verb", "1", "--circuitwork", "0"] + extra + [path], capture_output=True, text=True, timeout=120).stdout
     count, used = None, False
     for line in out.splitlines():
         if line.startswith("c s exact arb int"):
             count = int(line.split()[-1])
         if "[polarity] counted" in line:
             used = True
+            if " slices " in line and int(line.split(" slices ")[1].split()[0]):
+                global sliced
+                sliced += 1
     return count, used
 
 
@@ -195,7 +233,7 @@ def main():
     ap.add_argument("--ganak", default="build/ganak")
     args = ap.parse_args()
     os.makedirs("fuzz-polarity-out", exist_ok=True)
-    bad = fired = 0
+    bad = fired = later = 0
     for it in range(args.num):
         rng = random.Random(args.seed * 1000003 + it)
         n, show, clauses = generate(rng)
@@ -207,13 +245,17 @@ def main():
         want = brute(n, show, clauses)
         got, used = run(args.ganak, path, [])
         ref, _ = run(args.ganak, path, ["--polaritywork", "0"])
+        # The long attempt after the first decision of the search, and the search starting again after it.
+        late, late_used = run(args.ganak, path, ["--polaritywork", "1", "--polaritydec", "1"])
+        again, _ = run(args.ganak, path, ["--polaritywork", "1", "--polaritydec", "1", "--polaritylaterwork", "2"])
         fired += used
-        if got != want or ref != want:
+        later += late_used
+        if got != want or ref != want or late != want or again != want:
             bad += 1
-            print(f"MISMATCH {path}: brute {want} polarity {got} (used {used}) search {ref}")
+            print(f"MISMATCH {path}: brute {want} polarity {got} (used {used}) search {ref} later {late} again {again}")
         else:
             os.remove(path)
-    print(f"{args.num} cases, {fired} counted by the polarity counter, {bad} mismatches")
+    print(f"{args.num} cases, {fired} counted by the polarity counter, {later} by its long attempt, {sliced} runs with slices, {bad} mismatches")
     sys.exit(1 if bad else 0)
 
 

@@ -1006,18 +1006,50 @@ std::optional<mpz_class> count_grouped_projection(unsigned n, const Clauses &row
         // On the second pass the stalled schedule can introduce roots.
         if (!s.schedule(agenda) || a.roots.empty() || a.roots.size() > 8) return {};
 
-        // Isolated controls first, then small groups, with the most
-        // frequent bits near the front of each group.
+        // A singleton that reaches just one nontrivial group via
+        // a hidden variable is a private control. Place it next to
+        // that group. Controls reaching several groups stay first.
+        vector<unsigned> neighbour(n + 1), block(n + 1);
+        auto link = [&](unsigned &x, unsigned g) {
+            if (g) x = x && x != g ? n + 1 : g;
+        };
+        for (const auto &row : s.cs) {
+            b.charge(1 + 2 * row.size());
+            unsigned g = 0;
+            for (int l : row) {
+                unsigned v = var_of(l);
+                if (visible[v] && !s.fixed[v]) {
+                    unsigned h = groups.find(v);
+                    if (size[h] > 1) g = h;
+                }
+            }
+            if (g)
+                for (int l : row)
+                    if (!visible[var_of(l)]) link(neighbour[var_of(l)], g);
+        }
+        for (const auto &row : s.cs) {
+            b.charge(1 + 2 * row.size());
+            unsigned g = 0;
+            for (int l : row) link(g, neighbour[var_of(l)]);
+            for (int l : row) {
+                unsigned v = var_of(l);
+                if (visible[v] && size[groups.find(v)] == 1) link(block[v], g);
+            }
+        }
+        for (int x : a.vars) {
+            if (!block[x] || block[x] > n) block[x] = groups.find(x);
+        }
         auto order = a.vars;
         b.charge(16 * order.size());
         sort(order.begin(), order.end(), [&](int x, int y) {
-            unsigned u = groups.find(x), v = groups.find(y);
+            unsigned u = block[x], v = block[y];
             if (size[u] != size[v]) return size[u] < size[v];
             if (u != v) return first[u] < first[v];
+            if ((u != groups.find(x)) != (v != groups.find(y))) return u != groups.find(x);
             return degree[x] == degree[y] ? x < y : degree[x] > degree[y];
         });
         const unsigned k = unsigned(a.roots.size());
-        Bdd diagram(unsigned(order.size()) + k, 15'000'000, b);
+        Bdd diagram(unsigned(order.size()) + k, 12'000'000, b, 1 << 20);
         Ref r = s.relation(a, diagram, order, false, true);
         // Existentially union the two cofactors at each surviving
         // prefix level. A skipped level already has identical cofactors.

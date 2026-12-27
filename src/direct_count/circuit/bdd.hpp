@@ -16,8 +16,8 @@ public:
     using Ref = uint32_t;
     static constexpr Ref False = 0, True = 1;
 
-    Bdd(uint32_t levels, size_t max_nodes, Budget &b)
-        : level_count(levels), node_limit(max_nodes), budget(b) {
+    Bdd(uint32_t levels, size_t max_nodes, Budget &b, size_t max_cache = SIZE_MAX)
+        : level_count(levels), node_limit(max_nodes), cache_limit(max_cache), budget(b) {
         nodes.push_back({levels, 0, 0});
         nodes.push_back({levels, 1, 1});
         unique.assign(1 << 16, 0);
@@ -134,7 +134,7 @@ private:
         Ref f, g, h, result;
     };
     uint32_t level_count;
-    size_t node_limit;
+    size_t node_limit, cache_limit;
     Budget &budget;
     bool exceeded = false;
     std::vector<Node> nodes;
@@ -173,7 +173,10 @@ private:
     }
     void grow() {
         unique.assign(unique.size() * 2, 0);
-        cache.assign(unique.size(), {0, 0, 0, 0});
+        // The direct-mapped ITE cache need not grow with the unique
+        // table on large diagrams. Eviction only causes recomputation.
+        if (cache.size() < cache_limit)
+            cache.assign(unique.size(), {0, 0, 0, 0});
         const size_t mask = unique.size() - 1;
         for (Ref r = 2; r < nodes.size(); ++r) {
             size_t i = hash(nodes[r].level, nodes[r].low, nodes[r].high) & mask;

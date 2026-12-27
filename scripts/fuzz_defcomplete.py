@@ -175,6 +175,8 @@ def one(args):
     extra = extra + rng.choice([[], ["--arjunsamplcutoff", "0"]])
     # 1 and 2 make the "too many optional vars, start again" path common
     extra = extra + rng.choice([[], ["--defcompletemaxopt", "0"], ["--defcompletemaxopt", "1"], ["--defcompletemaxopt", "2"]])
+    # the early probe gives up often at 1 and 2
+    extra = extra + rng.choice([[], ["--defcompleteprobe", "0"], ["--defcompleteprobe", "1"], ["--defcompleteprobe", "2"]])
     dump = path + ".arjun"
     got, done = run(ganak, path, bool(weights), ["--defcomplete", "1", "--arjundebugcnf", dump] + extra)
     if os.path.exists(dump):

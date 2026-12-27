@@ -172,6 +172,16 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   that develop solves in 2630 s (ratio 6.1; 22.9M decisions at the timeout vs 18.7M).
   Decisions drop clearly only up to ratio 4.8 (x4 or more fewer); at 7.6 and 12.9 they
   are x0.74 (the time gain there is preprocessing), so the default is now 5, not 20.
+  Second server run (threshold 5, 91 inputs, vs c5445a80): +1, -0, 0 count differences
+  in 45 pairs; solved knapsack 5976 -> 4337 s, but solved auction 4558 -> 6900 s: the
+  rejected first pass (345 -> 628 s, 1051 -> 1916 s, 1347 -> 2018 s). Hence
+  `--defcompleteprobe 30`: after the minimization, one Puura pass without oracle and
+  backbone on a copy; more than 30x the sampling set of variables left -> start again
+  now. In the first run's logs that count is 57-436x for the solved auction inputs and
+  the lost knapsack one (rejected after 18-240 s instead of 75-1096 s), <= 21x for the
+  kept inputs except one (64x, x3 faster with completion, now at develop's time), and
+  24x for the input lost at ratio 6.1, which the test after preprocessing still catches.
+  Locally: auction 251 s (was 767 s with the late test alone), knapsack 413 s (was 972 s).
   With #187 (polarity counter, runs before Arjun on the same shape, unweighted only)
   merged locally both work: #187 counts the pmc inputs first, this applies to what it
   declines and to pwmc.

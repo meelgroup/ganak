@@ -128,6 +128,7 @@ uint32_t arjun_skip_dup_min_vars = 0;
 int do_def_complete = 1;
 uint32_t def_complete_min_joined = 50;
 uint32_t def_complete_max_opt = 5;
+uint32_t def_complete_probe = 30;
 ArjunNS::Arjun::ElimToFileConf etof_conf;
 ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
@@ -269,6 +270,7 @@ void add_ganak_options()
     add_arg("--arjunbackwmaxc", arjun_backw_maxc, "Arjun backw max confl");
     add_arg("--defcomplete", do_def_complete, "Projected counting: complete one-sided definitions of non-projection vars (body -> y without y -> body, as in totalizers) so that they become functions of the projection (0 = off)");
     add_arg("--defcompletemaxopt", def_complete_max_opt, "After preprocessing, keep the completed vars as optional sampling vars only if the optional sampling set is then at most this many times the sampling set; else preprocessing starts again without completion. 0 = always keep");
+    add_arg("--defcompleteprobe", def_complete_probe, "Completed formula: after one cheap simplification (no oracle), give up completion if more than this many times the sampling set of variables are left. Only with --defcompletemaxopt. 0 = no such test");
     add_arg("--defcompletejoin", def_complete_min_joined, "Complete only if one connected group of the one-sided vars touches at least this percent of the projection, i.e. the tree decomposition of the projection cannot guide (0 = always)");
     add_arg("--skipdupminvars", arjun_skip_dup_min_vars, "Skip Arjun support minimization and automatic extension at or above this variable count in modes 0 and 1 with 1 to 256 projected variables (0 = off)");
     add_arg("--arjunoraclefindbins", arjun_oracle_find_bins, "Arjun's oracle should find bins or not");
@@ -650,7 +652,7 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   bool dc_registered = false;
   // Minimize the sampling set, then simplify. With a completed formula, the
   // completed variables join the optional sampling set in between.
-  auto preprocess = [&]() {
+  auto preprocess = [&]() -> bool { // false: gave up on the completed formula
     auto elim = etof_conf;
     const uint32_t dc_nvars = cnf.nVars();
     const vector<uint32_t> dc_projection = cnf.get_sampl_vars();
@@ -672,6 +674,27 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
       // the completion is there to avoid.
       elim.cover_drop_mticks = 0;
       dc_registered = true;
+      if (cnf_plain && def_complete_probe && do_puura &&
+          cnf.get_sampl_vars().size() >= arjun_further_min_cutoff) {
+        // Predict the test after preprocessing from its first, cheap step
+        // (bounded variable elimination, no oracle), on a copy: where the
+        // completed variables are eliminated, most are gone by then.
+        auto probe_conf = simp_conf;
+        probe_conf.backbone_lucky = conf.backbone_lucky;
+        probe_conf.oracle_extra = false;
+        probe_conf.do_backbone_puura = false;
+        probe_conf.iter2 = 0;
+        const auto probe = arjun.standalone_get_simplified_cnf(cnf, probe_conf);
+        vector<char> used(probe.nVars(), 0);
+        uint64_t left = 0;
+        for (const auto& cl: probe.get_clauses()) for (const auto& l: cl)
+          if (!used[l.var()]) { used[l.var()] = 1; left++; }
+        const uint64_t n_sampl = cnf.get_sampl_vars().size();
+        const bool go_on = left <= (uint64_t)def_complete_probe * n_sampl;
+        verb_print(1, "[defcomplete] probe: sampling vars: " << n_sampl << " vars left: " << left
+            << " go on: " << go_on << " T: " << (cpu_time() - my_time));
+        if (!go_on) return false;
+      }
     }
     arjun.set_extend_ccnr(arjun_extend_ccnr);
     if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {
@@ -686,9 +709,10 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
           << " components may be disconnected, which will interfere with proper TD weight calculation");
       cnf.renumber_sampling_vars_for_ganak();
     }
+    return true;
   };
-  preprocess();
-  if (dc_registered && cnf_plain) {
+  bool dc_keep = preprocess();
+  if (dc_keep && dc_registered && cnf_plain) {
     // Thousands of completed variables left after simplification: counting
     // over them (branching, components, cache keys) costs more than their
     // narrower decomposition saves, and a search that keeps them only as
@@ -696,17 +720,18 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
     // So start again from the formula as it was.
     const uint64_t n_sampl = cnf.get_sampl_vars().size();
     const uint64_t n_opt = cnf.get_opt_sampl_vars().size();
-    const bool keep = n_opt <= (uint64_t)def_complete_max_opt * n_sampl;
+    dc_keep = n_opt <= (uint64_t)def_complete_max_opt * n_sampl;
     verb_print(1, "[defcomplete] after preprocessing: sampling vars: " << n_sampl
-        << " optional: " << n_opt << " kept: " << keep << " T: " << (cpu_time() - my_time));
-    if (!keep) {
-      lits_before -= dc.new_lits;
-      cnf = *cnf_plain;
-      dc = defcomplete::Stats();
-      dc_registered = false;
-      disconnected_allowed = false;
-      preprocess();
-    }
+        << " optional: " << n_opt << " kept: " << dc_keep << " T: " << (cpu_time() - my_time));
+  }
+  if (!dc_keep) {
+    lits_before -= dc.new_lits;
+    cnf = *cnf_plain;
+    cnf_plain.reset();
+    dc = defcomplete::Stats();
+    dc_registered = false;
+    disconnected_allowed = false;
+    preprocess();
   }
   cnf_plain.reset();
   // Preprocessing that hands the counter a much bigger formula is a bug

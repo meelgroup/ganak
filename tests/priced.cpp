@@ -2,10 +2,9 @@
 #include "src/direct_count/priced/count.hpp"
 #include "src/direct_count/placement/placement_count.hpp"
 
-#include <numeric>
-
 #include <algorithm>
 #include <climits>
+#include <numeric>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -456,7 +455,7 @@ void weighted_placements() {
     }
 
     // Ordinary Latin squares. At order 5 each unrestricted label has
-    // 120 placements, crossing a word boundary. Restricting one cell
+    // 120 placements, crossing a word boundary. Restricting two cells
     // exercises the join with two small terminal domains.
     for (unsigned k : {4u, 5u}) {
         unsigned n = k*k*k;
@@ -509,6 +508,17 @@ void weighted_placements() {
             unsigned feasible = clues ? matches : total;
             check(ans && ans->feasible && ans->total.real == feasible + matches &&
                   ans->total.imag == matches, "Latin mass mismatch");
+            if (clues == 2) {
+                // Labels 2..k-1 are equiprobable in the next cell.
+                // One of them is the forced complement. At order 5
+                // this exercises its bit in the packed four-way join.
+                auto varied = units(n);
+                for (unsigned l = 2; l < k; ++l)
+                    varied[cell(0, 2, l)][1] = {2 * int(l), -1};
+                auto next = count_placements(*s, visible, varied, 1000, budget, info);
+                check(next && next->feasible && next->total.real == (k + 1) * feasible &&
+                      next->total.imag == -int(feasible), "forced label price mismatch");
+            }
             if (!clues) {
                 auto cancelled = p;
                 cancelled[1][1] = {1 - int(k), 0};

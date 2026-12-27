@@ -191,6 +191,91 @@ int main() {
     }
     require(guards > 100, "Too few guarded projections");
 
+    // The local projection certificate must agree with exhaustive
+    // evaluation on small canonical components, also for empty support.
+    for (unsigned trial = 0; trial < 240; ++trial) {
+        const unsigned n = 1 + rng() % 9;
+        const unsigned shown = rng() % (n + 1);
+        Projection show(n + 1);
+        for (unsigned i = 1; i <= shown; ++i) show[i] = 1;
+        Clauses cs;
+        for (unsigned j = rng() % 15; j; --j) {
+            Clause row;
+            for (int x = 1; x <= int(n); ++x)
+                if (rng() % 3 == 0) row.push_back(rng() & 1 ? x : -x);
+            cs.push_back(row);
+        }
+        Budget b(1'000'000);
+        bool all = completion::copies::total(cs, n, shown, b);
+        require(all == (brute(cs, show) == (1u << shown)), "Wrong component projection");
+    }
+
+    // Try to share two witnesses. Opposite pins, different visible
+    // supports and changes to the linking clause can invalidate sharing.
+    unsigned copied = 0, declined = 0;
+    for (unsigned trial = 0; trial < 160; ++trial) {
+        const int x = (trial % 4) ? 1 : 2;
+        Clauses cs{{-6}, {trial % 3 ? -7 : 7}, {-8, trial % 5 ? 9 : -9}};
+        if (trial % 11 == 0) cs.push_back({6});
+        for (const auto &gate : {parity(1, 4, 6), parity(x, 5, 7), parity(4, 3, 8), parity(5, 3, 9)})
+            for (const auto &row : gate) cs.push_back(row);
+        Projection show{0, 1, 1, 1, 0, 0, 0, 0, 0, 0};
+        scramble(cs, show, rng);
+        GanakInt::count_proof::Problem p;
+        p.vars = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+        p.rows = cs;
+        Budget b(3'000'000);
+        completion::Search search{b};
+        forward::Circuit c(p, b, &show, 9);
+        c.recover();
+        c.orient(true);
+        auto ext = completion::copies::prepare(c, show, Clause{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+        if (ext && completion::links(*ext, search)) {
+            require(brute(cs, show) == 8, "Invalid copied witnesses");
+            ++copied;
+        } else
+            ++declined;
+    }
+    require(copied > 20 && declined > 20, "Missing witness copy cases");
+
+    // Two equality comparators read the same visible word. Pin two
+    // independent gates and require that one comparator succeeds.
+    {
+        Clauses cs{{23, 26}};
+        for (int i = 0; i < 8; ++i)
+            for (auto row : parity(1 + i % 4, 5 + i, 13 + i)) cs.push_back(row);
+        auto gate = [&](int z, int x, int y) {
+            cs.push_back({z, -x, -y});
+            cs.push_back({-z, x});
+            cs.push_back({-z, y});
+        };
+        for (int base : {0, 1}) {
+            int z = 21 + 3 * base, v = 13 + 4 * base;
+            gate(z, -v, -v - 1);
+            gate(z + 1, -v - 2, -v - 3);
+            gate(z + 2, z, z + 1);
+        }
+        for (int x : {27, 29}) {
+            for (auto row : parity(1, x, x + 1)) cs.push_back(row);
+            for (int i = 0; i < 33; ++i) cs.push_back({-x - 1});
+        }
+        Projection show(31);
+        for (int x = 1; x <= 4; ++x) show[x] = 1;
+        for (int i = 0; i < 8; ++i) {
+            GanakInt::count_proof::Problem p;
+            p.vars.resize(30);
+            std::iota(p.vars.begin(), p.vars.end(), 1);
+            p.rows = cs;
+            Budget b(3'000'000);
+            completion::Search search{b};
+            std::string label;
+            auto z = completion::synthesize(30, p, show, search, label);
+            require(z && *z == 16 && label.find("copied witnesses") != std::string::npos,
+                    "Missed comparator witnesses");
+            scramble(cs, show, rng);
+        }
+    }
+
     // Every success must cover exactly the set of visible tuples from
     // exhaustive enumeration. A decline is allowed even on a full set.
     for (unsigned trial = 0; trial < 1200; ++trial) {

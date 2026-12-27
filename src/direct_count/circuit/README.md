@@ -264,7 +264,24 @@ occurrences per variable.
   copy of the input constraints to a second solver, sharing only the
   table entries. At most 32 such examples are used. Only UNSAT of the
   violation check proves totality.
-* For more than 64 residual clauses, skip the two copying methods above.
+* More than 64 unit tests can indicate many copies of one circuit.
+  Look for conjunctions of parity comparisons against the same visible
+  inputs. Try copying those visible bits to the hidden inputs. Select
+  the definitions needed by the units. Split their rows into components
+  joined by hidden variables and check that every component projects
+  to true with a BDD. Each component has at most 1,024 variables, 4,096
+  clauses and 64 circuit inputs. Use up to three million nodes before
+  projection and 262,144 afterwards.
+
+  Signed incidence colours propose a variable order. Reuse a projection
+  only for exactly equal renamed clauses and projection masks. Share a
+  hidden witness only if the corresponding signed visible inputs also
+  agree. Try identifying matching gates in the remaining circuit. Recheck
+  this restriction by hidden blocking with all component variables fixed.
+  Finally require an UNSAT proof that these remaining clauses imply the
+  single linking test. This proves a full projection.
+* For more than 64 residual clauses, skip the fixed-assignment and
+  table searches.
   There and after failed witness synthesis, try a single guard. Keep only
   gates defined by visible bits and earlier retained gates. A complementary
   pair of binaries can define a constant. If the remaining clauses read

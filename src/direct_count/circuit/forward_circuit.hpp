@@ -91,19 +91,22 @@ struct Circuit {
             }
     }
 
-    void orient() {
+    // When requested, prefer seeds that are neither directed outputs
+    // nor endpoints of an equivalence. The choice only affects coverage.
+    void orient(bool prefer_sources = false) {
         std::vector<std::vector<unsigned>> use(size);
         std::vector<int> missing, unknown;
         std::vector<char> known(size), candidate(size), covered(p.rows.size());
         for (unsigned j = 0; j < gates.size(); ++j) {
             const Gate &g = gates[j];
-            if (g.out) candidate[var_of(g.out)] = 1;
+            if (g.out) candidate[var_of(g.out)] = 2;
             int id = 0;
             missing.push_back(int(g.args.size()) - !g.out);
             for (int x : g.args) {
                 use[var_of(x)].push_back(j);
                 if (!g.out) {
-                    candidate[x] = 1;
+                    if (g.args.size() == 2) candidate[x] = 2;
+                    else if (!candidate[x]) candidate[x] = 1;
                     id ^= x;
                 }
             }
@@ -132,8 +135,12 @@ struct Circuit {
             if (head == queue.size()) {
                 if (table_gates(rows, open, known, changed, covered, queue)) continue;
                 int best = 0;
-                for (int x : p.vars)
-                    if (!known[x] && (!best || use[x].size() > use[best].size())) best = x;
+                for (int x : p.vars) {
+                    if (known[x]) continue;
+                    const bool rank = prefer_sources && candidate[x] != candidate[best];
+                    if (!best || (rank ? candidate[x] < candidate[best] : use[x].size() > use[best].size()))
+                        best = x;
+                }
                 budget.charge(p.vars.size());
                 leaf(best);
             }

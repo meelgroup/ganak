@@ -3,8 +3,7 @@
 
 // Sufficient conditions for exact coverage. A failed witness search says
 // nothing about the count, so this pass never returns a partial answer.
-#include "bdd.hpp"
-#include "forward_circuit.hpp"
+#include "copy_witness.hpp"
 
 #include <cadical.hpp>
 
@@ -348,25 +347,12 @@ inline bool learn(int n, const forward::Circuit &c, const Projection &visible, S
 inline std::optional<mpz_class> multiplicity(const forward::Circuit &c, int guard, const Clause &group,
                                              const Clause &tuple, const Clause &local, Budget &b) {
     b.charge((1 << 16) + c.size + c.order.size());
-    const auto &rows = c.p.rows;
     Bdd d(unsigned(local.size()), 262144, b);
     std::vector<Bdd::Ref> value(c.size);
     for (int l : tuple) value[var_of(l)] = l > 0;
     for (unsigned i = 0; i < local.size(); ++i) value[local[i]] = d.variable(i);
-    // A total Boolean definition makes x true iff setting it
-    // false would falsify at least one of its positive clauses.
-    for (auto [x, j] : c.order) {
-        if (!group[x]) continue;
-        for (auto i : c.gates[j].help) {
-            const auto &row = rows[i];
-            b.charge(1 + 2 * row.size());
-            if (std::find(row.begin(), row.end(), x) == row.end()) continue;
-            auto force = Bdd::True;
-            for (int l : row)
-                if (l != x) force = d.land(force, l > 0 ? d.lnot(value[l]) : value[-l]);
-            value[x] = d.lor(value[x], force);
-        }
-    }
+    for (auto [x, j] : c.order)
+        if (group[x]) value[x] = gate_value(c, x, j, d, value);
     const auto target = guard < 0 ? value[var_of(guard)] : d.lnot(value[var_of(guard)]);
     if (d.over()) return {};
     b.charge(d.size());
@@ -505,6 +491,21 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
     }
 }
 
+// A total extension over the fixed bits is useful only if it satisfies
+// the linking test. Prove the implication separately by refutation.
+inline bool links(const copies::Extension &ext, Search &s) {
+    if (!uniform(int(ext.fixed.size()) - 1, ext.rows, ext.fixed, s)) return false;
+    CaDiCaL::Solver sat;
+    sat.set("quiet", 1);
+    for (const auto &row : ext.rows) {
+        s.budget.charge(1 + row.size());
+        for (int l : row) sat.add(l);
+        sat.add(0);
+    }
+    for (int l : ext.test) sat.clause(-l);
+    return s.solve(sat) == 20;
+}
+
 // A successful orientation leaves all visible bits free. These
 // classes of certificates use only total, acyclic definitions.
 inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p, const Projection &visible,
@@ -516,8 +517,30 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
         detail = "too few gate candidates";
         return {};
     }
-    c.orient();
-    if (c.tests.size() > 64) return guarded(n, c, visible, s, detail);
+    constexpr unsigned max_tests = 64;
+    // Above this many pins the methods copying whole circuits would
+    // already decline. Try copying matched inputs and witnesses instead.
+    s.budget.charge(p.rows.size());
+    Clause image;
+    if (std::count_if(p.rows.begin(), p.rows.end(), [](const auto &r) { return r.size() == 1; }) > max_tests)
+        image = copies::suggest(c, visible);
+    Projection seeds;
+    if (!image.empty()) {
+        seeds = visible;
+        for (int x = 1; x <= n; ++x)
+            if (image[x] != x) seeds[x] = 1;
+        c.inputs = &seeds;
+    }
+    c.orient(!image.empty());
+    if (!image.empty()) {
+        auto ext = copies::prepare(c, visible, std::move(image));
+        if (ext && links(*ext, s)) {
+            detail = "copied witnesses, components " + std::to_string(ext->parts) +
+                     ", distinct " + std::to_string(ext->distinct);
+            return mpz_class(1) << shown;
+        }
+    }
+    if (c.tests.size() > max_tests) return guarded(n, c, visible, s, detail);
     if (c.tests.size() > 1)
         if (auto z = cover(n, c, visible, s, detail)) return z;
     unsigned rounds = 0;

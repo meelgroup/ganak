@@ -196,3 +196,25 @@ choose one mask per block before taking their union. Taking a union over
 different hidden witnesses in the same block would accept incompatible
 choices. The projected counter also caps partition attempts and work on
 these retries.
+
+### Certificates for full projections
+
+After the other unweighted projected circuit attempts decline, CLI builds
+with CaDiCaL can prove that every visible tuple has a witness. This spends
+at most 12 million additional charged operations from the unused circuit
+allowance. It applies to at most 8,192 variables, 32,768 clauses, 128
+literals per clause and 256 occurrences per variable.
+
+* Delete clauses blocked on hidden pivots. A model of the residual after
+  erasing the visible literals handles every visible assignment. Restore
+  deleted clauses in reverse by flipping a hidden pivot when needed.
+* Otherwise, recover total acyclic gates on the original rows, with every
+  visible variable an input. Give each other input a constant or a
+  two-entry table indexed by a neighbouring visible bit. A SAT instance
+  looks for a violated residual clause, enforcing all gate definitions.
+  Each counterexample adds a new copy of the input constraints to a
+  second solver, sharing only the table entries. At most 16 such examples
+  are used. Only UNSAT of the violation check proves totality.
+
+Failure of either sufficient condition carries no information about the
+count. The caller resumes its existing search on the untouched input.

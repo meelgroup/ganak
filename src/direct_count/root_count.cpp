@@ -21,6 +21,7 @@
 #include "proof/sat_proof.hpp"
 #ifdef GANAK_CONTROL_CADICAL
 #include "control/enumerate.hpp"
+#include "circuit/completion.hpp"
 #include "control/prefix.hpp"
 #endif
 
@@ -427,6 +428,16 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
+#ifdef GANAK_CONTROL_CADICAL
+                if (used < limits.circuit) {
+                    const auto allowance = std::min<uint64_t>(12'000'000, limits.circuit - used);
+                    z = circuit::with_budget(allowance, detail, &used, [&](circuit::Budget &b) {
+                        return circuit::completion::count(n, rows, visible, b, detail);
+                    });
+                    report("completion", bool(z), detail, used);
+                    if (z) return integer_answer(*z);
+                }
+#endif
             } else {
                 circuit::Budget budget(options.priced_work);
                 auto mass = count_prices(f, mode, rows, visible, budget, detail);

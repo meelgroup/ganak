@@ -162,12 +162,16 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   many as without completion), and counting over them costs 3-30x the decisions; the
   wins have a ratio <= 13 and a formula several times smaller. Keeping the completion
   clauses but not the optional variables is also slower (3x fewer decisions/s). Hence
-  `--defcompletemaxopt 20`: if the optional set is more than 20x the sampling set after
+  `--defcompletemaxopt`: if the optional set is more than that many times the sampling set after
   preprocessing, preprocessing starts again from the formula without completion. That
   wastes the first pass (locally 150-1130 s on the four) but the count then runs as on
   develop: the two losses are solved again (971 s vs 686 s off; auction 767 s vs 383 s
   off instead of 2177 s on the server). The algebra-structures and nn-verification
   differences of that run are not from this change (completion declined, resp. base).
+  Against the real base (c5445a80, same list) the first run also lost a knapsack input
+  that develop solves in 2630 s (ratio 6.1; 22.9M decisions at the timeout vs 18.7M).
+  Decisions drop clearly only up to ratio 4.8 (x4 or more fewer); at 7.6 and 12.9 they
+  are x0.74 (the time gain there is preprocessing), so the default is now 5, not 20.
   With #187 (polarity counter, runs before Arjun on the same shape, unweighted only)
   merged locally both work: #187 counts the pmc inputs first, this applies to what it
   declines and to pwmc.

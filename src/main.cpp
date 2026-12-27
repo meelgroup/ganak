@@ -127,7 +127,7 @@ int arjun_backw_maxc = 20000;
 uint32_t arjun_skip_dup_min_vars = 0;
 int do_def_complete = 1;
 uint32_t def_complete_min_joined = 50;
-uint32_t def_complete_max_opt = 20;
+uint32_t def_complete_max_opt = 5;
 ArjunNS::Arjun::ElimToFileConf etof_conf;
 ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;

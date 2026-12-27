@@ -9,6 +9,9 @@
 
 namespace GanakInt::circuit::completion {
 
+// The separate work budget still applies to every SAT call and formula copy.
+inline constexpr unsigned max_rounds = 32;
+
 struct Search {
     Budget &budget;
     int64_t decisions = 0, conflicts = 0;
@@ -163,10 +166,11 @@ inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Pr
                         continue;
                     }
                     excluded.erase(excluded.begin() + j);
-                    excluded.erase(std::remove_if(excluded.begin(), excluded.end(),
+                    // Preserve earlier coordinates. A previous SAT
+                    // witness still works under fewer assumptions.
+                    excluded.erase(std::remove_if(excluded.begin() + j, excluded.end(),
                                                   [&](int x) { return !exact.failed(x); }),
                                    excluded.end());
-                    j = 0;
                 }
             }
             if (excluded.empty()) {
@@ -177,7 +181,7 @@ inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Pr
             open.add(0);
             continue;
         }
-        if (status != 10 || copies == 16) return {};
+        if (status != 10 || copies == max_rounds) return {};
         ++copies;
         b.charge(n + roots.size());
         std::vector<int> rename(n + 1);
@@ -264,7 +268,7 @@ inline bool learn(int n, const forward::Circuit &c, const Projection &visible, S
     // Conjoin a fresh copy for each counterexample, sharing only the
     // strategy parameters. A fitting table is merely a conjecture:
     // only UNSAT in bad can certify the full projection.
-    for (rounds = 0; rounds <= 16; ++rounds) {
+    for (rounds = 0; rounds <= max_rounds; ++rounds) {
         b.charge(n + parameters.size());
         if (rounds)
             for (unsigned i = 1; i < parameters.size(); ++i) {
@@ -274,7 +278,7 @@ inline bool learn(int n, const forward::Circuit &c, const Projection &visible, S
             }
         const int status = s.solve(bad);
         if (status == 20) return true;
-        if (status != 10 || rounds == 16 || parameters.size() == 1) return false;
+        if (status != 10 || rounds == max_rounds || parameters.size() == 1) return false;
         // Specialize the copy under this visible assignment. Do not
         // allocate SAT variables or add unit clauses for pinned inputs.
         std::vector<int> rename(n + 1), values(n + 1);

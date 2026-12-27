@@ -133,5 +133,5 @@ int main() {
         check(cs, show);
     }
     require(accepted > 100, "Too few positive cases");
-    std::cout << accepted << " full projections verified in " << trials << " trials\n";
+    std::cout << accepted << " projection counts verified in " << trials << " trials\n";
 }

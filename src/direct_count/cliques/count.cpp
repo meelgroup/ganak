@@ -307,9 +307,8 @@ unsigned penalties(const Packed &cliques, unsigned full, unsigned color,
 //
 // Scale each negative power of two by the largest penalty in its table.
 // The original nonnegative sum bounds the result, even if intermediate
-// terms wrap in the ring modulo 2^128. The two transforms use narrower
+// terms wrap modulo the accumulator width. Both transforms use
 // exact arithmetic, guarded separately. Wider cases use direct pairs.
-#ifdef __SIZEOF_INT128__
 struct Transforms {
     std::array<uint64_t, max_subsets> sums;
     std::array<int64_t, max_subsets> diff;
@@ -350,23 +349,36 @@ bool transformed(unsigned size, unsigned available, const Table &single, const T
     }
     tables.run(count);
 
-    if (2 * bits + peak < 128) {
-        __uint128_t total = 0;
+#ifdef __SIZEOF_INT128__
+    using Word = __uint128_t;
+#else
+    using Word = uint64_t;
+#endif
+    if (2 * bits + peak < sizeof(Word) * 8) {
+        Word total = 0;
         for (unsigned s = 0; s < count; ++s)
-            total += __uint128_t(sums[s]) * sums[s] * __uint128_t(diff[s]);
+            total += Word(sums[s]) * sums[s] * Word(diff[s]);
         mpz_import(result.get_mpz_t(), 1, 1, sizeof(total), 0, 0, &total);
     } else {
-        // The individual transforms still fit. Only widen the dot
-        // product, instead of falling back to quadratic enumeration.
+        // Both transforms still fit. Widen only the dot product, also
+        // on compilers without 128-bit integers. Avoid narrowing the
+        // operands on ABIs with 32-bit unsigned long.
         mpz_class term, scale;
         for (unsigned s = 0; s < count; ++s) {
             if (!diff[s]) continue;
-            __uint128_t square = __uint128_t(sums[s]) * sums[s];
             uint64_t magnitude = diff[s] > 0 ? diff[s] : -diff[s];
-            mpz_import(term.get_mpz_t(), 1, 1, sizeof(square), 0, 0, &square);
-            mpz_import(scale.get_mpz_t(), 1, 1, sizeof(magnitude), 0, 0, &magnitude);
-            if (diff[s] > 0) mpz_addmul(result.get_mpz_t(), term.get_mpz_t(), scale.get_mpz_t());
-            else mpz_submul(result.get_mpz_t(), term.get_mpz_t(), scale.get_mpz_t());
+            if constexpr (sizeof(unsigned long) >= sizeof(uint64_t)) {
+                mpz_set_ui(term.get_mpz_t(), sums[s]);
+                term *= term;
+                if (diff[s] > 0) mpz_addmul_ui(result.get_mpz_t(), term.get_mpz_t(), magnitude);
+                else mpz_submul_ui(result.get_mpz_t(), term.get_mpz_t(), magnitude);
+            } else {
+                mpz_import(term.get_mpz_t(), 1, 1, sizeof(sums[s]), 0, 0, &sums[s]);
+                term *= term;
+                mpz_import(scale.get_mpz_t(), 1, 1, sizeof(magnitude), 0, 0, &magnitude);
+                if (diff[s] > 0) mpz_addmul(result.get_mpz_t(), term.get_mpz_t(), scale.get_mpz_t());
+                else mpz_submul(result.get_mpz_t(), term.get_mpz_t(), scale.get_mpz_t());
+            }
         }
     }
 
@@ -375,16 +387,13 @@ bool transformed(unsigned size, unsigned available, const Table &single, const T
     result <<= available - 2 * hi - peak;
     return true;
 }
-#endif
 
 mpz_class extend(unsigned size, unsigned available, const Table &single, const Table &both,
                  circuit::Budget &work) {
     const unsigned count = 1u << size;
-#ifdef __SIZEOF_INT128__
     work.charge(count * (size + 4));
     mpz_class value = 0;
     if (transformed(size, available, single, both, value)) return value;
-#endif
     // No histogram ever spans multiple cores. Even for a 66-edge
     // formula each bin has at most 2^20 ordered pairs.
     work.charge(count * (count + 1) / 2);
@@ -425,13 +434,9 @@ std::optional<mpz_class> count(unsigned variables, const circuit::Clauses &rows,
     Families families{};
     if (!recognize(variables, rows, n, unused, families)) return {};
     if (n == 12) {
-#ifndef __SIZEOF_INT128__
-        return {};
-#else
         // At this order large penalties would require too many slow pairs.
         for (const auto &f : families)
             if (f[5] || f[3] + f[4] > 1) return {};
-#endif
     }
 
     const unsigned size = n - 2, full = (1u << size) - 1;

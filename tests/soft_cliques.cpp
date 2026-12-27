@@ -128,10 +128,11 @@ int main() {
         }
     }
 
-    // On the complete 3-vertex core, 16 copies give a 51-bit
-    // transform and a 150-bit result bound. 80 copies also overflow
-    // the transform bound, requiring the direct-pair fallback.
-    for (unsigned copies : {16u, 80u}) {
+    // On a complete 3-vertex core, six copies give a 60-bit bound
+    // and seven give 69, straddling the portable accumulator limit.
+    // Sixteen copies still fit each transform but give a 150-bit
+    // bound. Eighty copies force direct pairs even with native 128.
+    for (unsigned copies : {6u, 7u, 16u, 80u}) {
         Formula wide{10, {}};
         for (unsigned i = 0; i < copies; ++i) append(wide, 5, 3, 1);
         auto expected = brute(wide, 10);
@@ -139,7 +140,6 @@ int main() {
         require(run(wide) == expected, "Wide fallback changed count");
     }
 
-#ifdef __SIZEOF_INT128__
     // Exercise both bits above 64 and require recognition before giving
     // up at a small work cap, without building the order-ten graph table.
     Formula large{66, {}};
@@ -153,5 +153,4 @@ int main() {
         });
         require(!z && detail == "work limit", "Large relabeling failed recognition");
     }
-#endif
 }

@@ -218,3 +218,19 @@ literals per clause and 256 occurrences per variable.
 
 Failure of either sufficient condition carries no information about the
 count. The caller resumes its existing search on the untouched input.
+
+### Grouped visible order
+
+A final circuit retry handles a single projected factor with at most
+eight hidden roots and 96 visible bits. It requires two or more
+nontrivial connected components of the visible co-occurrence graph
+and at least one isolated bit. These groups only choose the BDD order.
+Hidden variables can couple the groups, so no independence is assumed.
+
+Place the hidden roots first, then isolated bits and the other visible
+components by increasing size. Order each component by decreasing
+occurrence count. Compile the complete relation, then repeatedly OR the
+low and high cofactors while a prefix level remains. Divide the resulting
+BDD count by the number of assignments to the now-unused prefix, and
+restore any free visible bits. This retry uses up to 15 million nodes
+and 64 million work units from the shared circuit allowance.

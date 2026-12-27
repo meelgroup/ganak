@@ -72,6 +72,8 @@ struct CounterConfiguration {
   uint64_t guard_confl = 2000; // conflict budget of one such check
   uint64_t guard_window = 4096; // --satguide 1: counting decisions per measuring window
   uint64_t guard_on_pct = 50; // --satguide 1: on when at least this % of a window's decisions were in UNSAT branches
+  uint64_t guard_unsat_pct = 5; // --satguide 1: off when fewer than this % of an on phase's finished checks found no model
+  uint64_t guard_min_calls = 2000; // ... once the phase has made this many checks
   uint64_t rst_sat_confl = 20000; // budget of the SAT call that guards the kept cache at a restart
   int rst_min_tw = 20; // no restarts below this TD width
   int bj_defer = 1; // backjump: keep the target level's finished comps, drop them if it turns out UNSAT

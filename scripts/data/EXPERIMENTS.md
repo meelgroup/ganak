@@ -95,8 +95,33 @@ The count cannot change (only ordinary learnt clauses and polarities).
   2c0022c0 1188 s, 59df0ece 1988 s (2-4M leaf SAT calls, 5% UNSAT). Same machine without
   the check: 448a7b25 unfinished after 3000 s of search (443 s with it). The same counts
   with `--satguide 2 --td 0`. Not solved in 1 h: 5cd86e35, 5d701e92, dd091a07.
-* Open: the switch counts decisions, not work. 58b88262 has 32% of its decisions but most
-  of its time (UNSAT leaf SAT calls) in UNSAT branches, and stays off.
+* Server, 1 h, 845f0389 against its base c5445a80 (arms `satguard`, `devc5445`), all counts
+  equal. Of 63 inputs develop's older run did not solve: 7 gained (448a7b25 717 s, 26045ac8
+  1700, 2c0022c0 1849, 2c9d928e 1896, 01749cf7 2862, 59df0ece 3105, d236167a 3551), 4 more
+  that the base solves near the limit get x0.54-0.76 (243cf1eb, 48c1bf5b, d84828b1,
+  8a7a6642), 44 stay unsolved. 67 solved inputs side by side: where the check fires (38)
+  18424 -> 16715 s, controls (29) identical. One loss: dcbd2be7 1337 -> 1816 s.
+* dcbd2be7: 12.0M checks, 97% of them found a model (0.6 conflicts per check), decisions
+  13.1M -> 82.5M. The decisions in UNSAT branches were not waste there: components counted
+  in such a branch stay in the cache and are hit later. Over the 44 pairs of that run, the
+  check gains where >= 7% of the checks find no model and gains nothing or loses below 5%
+  (dcbd2be7 3.0%, d269c626 3.1%, 64d9c163 4.7%). Hence the back-off: an on phase with under
+  5% UNSAT checks (`--satguideunsat`, after `--satguidemincalls` 2000 checks) switches the
+  check off for 16, 32, ... windows. dcbd2be7 local, post-Arjun CNF: develop 1043 s, with the
+  back-off 936 s, 13.96M decisions. The gains keep their decisions and conflicts exactly
+  (448a7b25, 2c0022c0, the six short projected inputs); d84828b1 1939 -> 2087 s (4.89M vs
+  5.10M conflicts; without the check unfinished after 2500 s).
+* Tried for the near-limit and unsolved ones, no gain: conflict budget of a check 2000 /
+  20000 / 200000 on d236167a: 34.5M / 38.1M / 33.9M conflicts, 2554 / 2846 / 2486 s;
+  `--satrstmult 100|1000`, `--satrst 0`, `--rdbclstarget 40000`, `--rdbeveryn 30000`,
+  `--lbd 3` on 082a2e43: all within 6% of the default's 3.19M conflicts; switching on at 20%
+  or 30% instead of 50% on 58b88262: 94 / 107 s vs 96 s without the check.
+* A switch on work instead of decisions (waste = work in UNSAT branches + work of the
+  checks, on when the useful share is higher with the check): rejected. Where nearly all
+  work is waste either way (d236167a 99.9%) both shares are noise, and it switched the
+  check off on an input the check solves.
+* 09a7f321 (2063 vs 1784 s): 0 counting decisions in both arms, the whole time is Arjun,
+  which the change does not touch (see "Arjun time" above).
 * Dropped on the way: CryptoMiniSat or the sspp oracle as the checker (0.5-0.9 ms per call,
   slower than the counter's own SAT search), plain enumeration of projected models with
   blocking clauses (16K models in 115 s where the count is in the millions), giving hard

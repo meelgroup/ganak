@@ -438,6 +438,8 @@ void add_ganak_options()
     add_arg("--satguide", conf.sat_guide, "Check with the SAT search that a branch has a model before counting it. 0 = off, 1 = when it pays, 2 = always");
     add_arg("--satguidewin", conf.guard_window, "--satguide 1: counting decisions per measuring window");
     add_arg("--satguidepct", conf.guard_on_pct, "--satguide 1: the check goes on when at least this % of a window's counting decisions were made in branches later found UNSAT");
+    add_arg("--satguideunsat", conf.guard_unsat_pct, "--satguide 1: the check goes off when fewer than this % of the finished checks of an on phase found no model");
+    add_arg("--satguidemincalls", conf.guard_min_calls, "--satguide 1: ... once the on phase has made this many checks");
     add_arg("--satguideconfl", conf.guard_confl, "Conflict budget of one such check");
     add_arg("--rstsatconfl", conf.rst_sat_confl, "Conflict budget of the SAT call that checks the trail extends to a model before a restart");
     add_arg("--bjdefer", conf.bj_defer, "A backjump keeps the finished comps of the level it jumps to, and they are only dropped if that level's branch turns out UNSAT");

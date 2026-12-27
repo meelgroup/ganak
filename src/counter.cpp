@@ -5243,8 +5243,10 @@ end:
 // counting decisions how many of them were made in branches later found UNSAT;
 // when that is most of them, the guard goes on for a number of windows, then
 // off for one to measure again, and the on phase doubles each time it is
-// confirmed. A guard that mostly runs out of budget is switched off for a
-// growing number of windows. Only counters decide, so runs are reproducible.
+// confirmed. A guard that mostly runs out of budget, or whose checks nearly all
+// find a model (then it only costs: what looked like waste was reused through
+// the cache), is switched off for a growing number of windows. Only counters
+// decide, so runs are reproducible.
 void Counter::guard_adapt() {
   auto& g = guard_ad;
   const uint64_t d_dec = stats.count_dec - g.dec_start;
@@ -5255,18 +5257,27 @@ void Counter::guard_adapt() {
     stats.guard_windows++;
     if (guide_on) {
       stats.guard_on_windows++;
-      if (2*d_undef > d_calls) {
-        // the SAT checks are too hard here
+      // checks of this on phase that found no model, of those that finished
+      const uint64_t ph_calls = stats.guard_calls - g.ph_calls;
+      const uint64_t ph_done = ph_calls - (stats.guard_undef - g.ph_undef);
+      const uint64_t ph_unsat = ph_done - (stats.guard_sat - g.ph_sat);
+      const bool idle = ph_calls >= conf.guard_min_calls && 100*ph_unsat < conf.guard_unsat_pct*ph_done;
+      if (2*d_undef > d_calls || idle) {
+        // the SAT checks are too hard here, or find nothing
         guide_on = false;
         g.on_left = g.on_len = 0;
         g.off_len = std::min<uint32_t>(std::max<uint32_t>(2*g.off_len, 16), 1U << 20);
         g.off_left = g.off_len;
+        stats.guard_backoff++;
       } else if (--g.on_left == 0) guide_on = false; // measure again
     } else if (g.off_left > 0) g.off_left--;
     else if (100*d_unsat >= conf.guard_on_pct*d_dec) {
       guide_on = true;
       g.on_len = std::min<uint32_t>(std::max<uint32_t>(2*g.on_len, 8), 1024);
       g.on_left = g.on_len;
+      g.ph_calls = stats.guard_calls;
+      g.ph_sat = stats.guard_sat;
+      g.ph_undef = stats.guard_undef;
       stats.guard_switch_on++;
     } else g.on_len = 0;
   }

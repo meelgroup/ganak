@@ -368,6 +368,7 @@ public:
   }
   struct GuardAd {
     uint64_t dec_start = 0, unsat_start = 0, calls_start = 0, undef_start = 0;
+    uint64_t ph_calls = 0, ph_sat = 0, ph_undef = 0; // stats.guard_* when the on phase began
     uint64_t next = 0;     // stats.count_dec at which the window ends
     uint32_t on_left = 0;  // windows the guard stays on
     uint32_t on_len = 0;   // length of the last on phase, in windows

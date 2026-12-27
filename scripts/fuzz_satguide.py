@@ -5,7 +5,8 @@ Random CNFs made of a chain of dense blocks that share two vars with the next bl
 have more than 20 vars (below that ganak does not search), many branches of the search have no
 model, and they can still be counted exactly: brute force per block, then a product along the
 chain. Unweighted, rational and complex weights, projected and not. The routes force the check on (`--satguide 2`), starve its conflict budget
-so that it gives up, and make the adaptive switch (`--satguide 1`) flip every few decisions.
+so that it gives up, and make the adaptive switch (`--satguide 1`) flip every few decisions
+and back off.
 A non-zero exit code of ganak counts as a failure, and so does a run where no route ever made
 a check.
 usage: fuzz_satguide.py <ganak> [--num N] [--seed S]"""
@@ -25,6 +26,10 @@ ROUTES = (["--satguide", "0"],
           ["--arjun", "0", "--satguide", "1", "--satguidewin", "1", "--satguidepct", "0"],
           ["--arjun", "0", "--satguide", "1", "--satguidewin", "3", "--satguidepct", "30"],
           ["--arjun", "0", "--satguide", "1", "--satguidewin", "2", "--satguidepct", "0", "--satguideconfl", "1"],
+          ["--arjun", "0", "--satguide", "1", "--satguidewin", "2", "--satguidepct", "0", "--satguideunsat", "60",
+           "--satguidemincalls", "1"],
+          ["--arjun", "0", "--satguide", "1", "--satguidewin", "1", "--satguidepct", "0", "--satguideunsat", "101",
+           "--satguidemincalls", "3", "--satguideconfl", "3"],
           ["--arjun", "0", "--satguide", "2", "--restart", "1", "--rstfirst", "20"],
           ["--arjun", "0", "--satguide", "2", "--cache", "0"],
           ["--arjun", "0", "--satguide", "2", "--satguideconfl", "1", "--polar", "1"])
@@ -146,7 +151,8 @@ def run(binary, mode, options, path):
     out = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout)
     total = re.findall(r"^c s exact arb (?:int|frac) (.*)$", out, re.M)[0]
     stat = re.findall(r"guard call/sat/undef/confl/dec\s+(\d+) / (\d+) / (\d+)", out)
-    calls = tuple(map(int, stat[-1])) if stat else (0, 0, 0)
+    back = re.findall(r"guard windows/on/switch/backoff\s*\d+ / \d+ / \d+ / (\d+)", out)
+    calls = (tuple(map(int, stat[-1])) if stat else (0, 0, 0)) + (int(back[-1]) if back else 0,)
     if mode != 2:
         return (Q(total), Q(0)), calls
     real, imag = total.split(" + ")
@@ -161,7 +167,7 @@ def main():
     a = ap.parse_args()
     rng = random.Random(a.seed)
     out = Path("fuzz-satguide-out")
-    bad, seen = 0, [0, 0, 0]
+    bad, seen = 0, [0, 0, 0, 0]
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "f.cnf"
         for k in range(a.num):
@@ -183,10 +189,10 @@ def main():
                     keep.write_text(text)
                     print(f"FAIL case {k} mode {mode} options {' '.join(options)}: {problem}\n  kept {keep}", flush=True)
             if (k + 1) % 50 == 0:
-                print(f"{k + 1} cases, {bad} failures, checks {seen[0]} (model {seen[1]}, gave up {seen[2]})", flush=True)
-    print(f"done: {a.num} cases, {bad} failures, checks {seen[0]} (model {seen[1]}, gave up {seen[2]})")
-    if not seen[0] or not seen[1] or not seen[2] or seen[0] == seen[1] + seen[2]:
-        print("the checks were not exercised (need: some with a model, some without, some given up)")
+                print(f"{k + 1} cases, {bad} failures, checks {seen[0]} (model {seen[1]}, gave up {seen[2]}), back-offs {seen[3]}", flush=True)
+    print(f"done: {a.num} cases, {bad} failures, checks {seen[0]} (model {seen[1]}, gave up {seen[2]}), back-offs {seen[3]}")
+    if not seen[0] or not seen[1] or not seen[2] or not seen[3] or seen[0] == seen[1] + seen[2]:
+        print("the checks were not exercised (need: some with a model, some without, some given up, some back-offs)")
         return 1
     return 1 if bad else 0
 

@@ -156,7 +156,6 @@ unweighted, w = weighted, proj = projected):
 | [`--hammingwork`](src/direct_count/project/project_hamming.hpp) | unw, w, proj | Projections confined to a certified Hamming-distance range |
 | [`--thresholdwork`](src/direct_count/project/project_threshold.hpp) | unw, w, proj | Projections that reach the rest of the CNF through a few threshold outputs |
 | [`--projectwork`](src/direct_count/project/project_enum.hpp) | unw, w, proj | At most 8192 projected models, by enumeration (off by default) |
-| [`--polaritywork`](src/direct_count/polarity/count.hpp) | unw, proj | Hidden variables that clauses force one way only: encodings of pseudo-Boolean constraints (knapsack, auctions) |
 | [`--comparisonwork`](src/direct_count/labels/README.md#signed-comparisons) | unw | Complementary four-literal clauses with verified reflections |
 | [`--placementcnt`](src/direct_count/placement/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
 | [`--groupedsweep`](src/direct_count/frontier/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
@@ -164,6 +163,7 @@ unweighted, w = weighted, proj = projected):
 | [`--labelwork`](src/direct_count/labels/README.md) | unw | Label grids, Latin-square orbits, permutation orders, two-bit colorings |
 | [`--finitework`](src/direct_count/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
 | [`--circuitwork`](src/direct_count/circuit/README.md) | unw, proj | Affine constraints, circuits |
+| [`--polaritywork`, `--polaritylaterwork`, `--polaritydec`](src/direct_count/polarity/count.hpp) | unw, proj | Hidden variables that clauses force one way only: encodings of pseudo-Boolean constraints (knapsack, auctions). A short attempt before preprocessing; a long one if the search then passes `--polaritydec` decisions |
 | [`--coveragework`](src/direct_count/coverage/README.md) | unw | Local models across crossing clauses |
 | [`--composework`](src/direct_count/composition/README.md) | unw | Components, each by one of the other counters |
 | [`--controlwork`](src/direct_count/control/README.md) | unw | Guarded clauses, feasible guard patterns |

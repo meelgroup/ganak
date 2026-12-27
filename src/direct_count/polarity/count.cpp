@@ -24,8 +24,13 @@ struct Decline : std::runtime_error {
 #endif
 constexpr u64 max_nodes = 48'000'000;      // BDD nodes held at once
 constexpr u64 max_live = 20'000'000;       // BDD nodes after a collection
-constexpr u64 max_sweep_bytes = 2300ull << 20; // both layers of the sweep and its table
+// Memory of the sweep: its layers and its table. Tests lower it to exercise slicing.
+#ifndef GANAK_POLARITY_SWEEP_BYTES
+#define GANAK_POLARITY_SWEEP_BYTES (2300ull << 20)
+#endif
+constexpr u64 max_sweep_bytes = GANAK_POLARITY_SWEEP_BYTES;
 constexpr u32 max_functions = 4096;
+constexpr u32 max_heads = 64; // forcing clauses looked at for a covered clause
 
 u64 mix(u64 a, u64 b, u64 c) {
     u64 x = a * 0x9E3779B97F4A7C15ULL ^ (b + 0x7F4A7C15) * 0xC2B2AE3D27D4EB4FULL ^
@@ -184,6 +189,7 @@ struct Problem {
         std::vector<u32> support;
     };
     std::vector<Function> functions;
+    bool unsat = false; // an empty clause, or one after unit propagation
 };
 
 u32 find(std::vector<u32> &parent, u32 x) {
@@ -207,23 +213,82 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
             if (seen[v] == l) continue;
             if (seen[v] == -l) tautology = true;
             seen[v] = l;
+            if (!p.visible[v]) any_hidden = true;
             row.push_back(l);
         }
         for (int l : row) seen[std::abs(l)] = 0;
         if (tautology) continue;
         if (row.empty()) {
-            detail = "empty clause";
-            return false;
+            p.unsat = true;
+            return true;
         }
+        p.clauses.push_back(std::move(row));
+    }
+    // Unit propagation: a forced gate output would otherwise look like a
+    // second forced literal in the clauses of its gate.
+    {
+        std::vector<int> value(n + 1, 0);
+        std::vector<u32> queue;
+        std::vector<std::vector<u32>> occurs(n + 1);
+        for (u32 i = 0; i < p.clauses.size(); i++) {
+            const auto &c = p.clauses[i];
+            for (int l : c) occurs[std::abs(l)].push_back(i);
+            if (c.size() != 1) continue;
+            const u32 v = std::abs(c[0]);
+            if (value[v] == -c[0]) {
+                p.unsat = true;
+                return true;
+            }
+            if (!value[v]) value[v] = c[0], queue.push_back(v);
+        }
+        for (u32 at = 0; at < queue.size(); at++) {
+            for (u32 i : occurs[queue[at]]) {
+                int open = 0, count = 0;
+                bool sat = false;
+                for (int l : p.clauses[i]) {
+                    work++;
+                    const int x = value[std::abs(l)];
+                    if (x == l) {
+                        sat = true;
+                        break;
+                    }
+                    if (!x) open = l, count++;
+                }
+                if (sat || count > 1) continue;
+                if (!count) {
+                    p.unsat = true;
+                    return true;
+                }
+                value[std::abs(open)] = open, queue.push_back(std::abs(open));
+            }
+        }
+        if (!queue.empty()) {
+            std::vector<std::vector<int>> kept;
+            for (auto &c : p.clauses) {
+                bool sat = false;
+                std::vector<int> row;
+                for (int l : c) {
+                    const int x = value[std::abs(l)];
+                    if (x == l) sat = true;
+                    else if (!x) row.push_back(l);
+                }
+                work += c.size();
+                if (!sat) kept.push_back(std::move(row));
+            }
+            // A fixed visible variable stays, as a function of its own.
+            for (u32 v : queue)
+                if (p.visible[v]) kept.push_back({value[v]});
+            p.clauses = std::move(kept);
+        }
+    }
+    for (const auto &row : p.clauses) {
         u32 first = 0;
         for (int l : row) {
             const u32 v = std::abs(l);
             if (p.visible[v]) continue;
-            any_hidden = true;
             if (first) parent[find(parent, v)] = find(parent, first);
             else first = v;
         }
-        p.clauses.push_back(std::move(row));
     }
     if (!any_hidden) {
         detail = "no hidden variable";
@@ -239,24 +304,166 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
         if (id[r] == UINT32_MAX) id[r] = groups++;
         p.group[v] = id[r];
     }
-    // bad[g][s]: some clause has two hidden literals of sign s.
+    // With s the forced sign, a clause is covered, and left out, if it has
+    // a hidden literal of the other sign, on y, such that
+    // every clause forcing y (covered ones force nothing) has the complement
+    // of another of its literals:
+    // in the least model y is forced, and then that literal is true, or it
+    // is not, and then the literal on y is: the clause holds there by itself. This is the other direction
+    // of a gate that is defined both ways (sorters).
+    // bad[g][s]: some clause with two hidden literals of sign s is not covered.
     std::vector<std::array<char, 2>> bad(groups, {0, 0});
     std::vector<std::array<u32, 2>> tests(groups, {0, 0});
     std::vector<u32> owner(p.clauses.size(), UINT32_MAX);
+    std::array<std::vector<char>, 2> covered, plain_test;
+    // heads[s]: per variable, the clauses whose only hidden literal of sign s is on it.
+    std::array<std::vector<std::vector<u32>>, 2> heads;
+    for (u32 s = 0; s < 2; s++) heads[s].resize(n + 1), covered[s].assign(p.clauses.size(), 0), plain_test[s].assign(p.clauses.size(), 0);
+    std::vector<std::array<u32, 2>> hidden(p.clauses.size(), {0, 0});
     for (u32 i = 0; i < p.clauses.size(); i++) {
-        u32 pos = 0, neg = 0, g = UINT32_MAX;
+        u32 pos = 0, neg = 0, g = UINT32_MAX, last_pos = 0, last_neg = 0;
         for (int l : p.clauses[i]) {
             const u32 v = std::abs(l);
             if (p.visible[v]) continue;
             g = p.group[v];
-            (l > 0 ? pos : neg)++;
+            if (l > 0) pos++, last_pos = v;
+            else neg++, last_neg = v;
         }
         owner[i] = g;
+        hidden[i] = {pos, neg};
         if (g == UINT32_MAX) continue;
-        if (pos > 1) bad[g][0] = 1;
-        if (neg > 1) bad[g][1] = 1;
+        if (pos == 1) heads[0][last_pos].push_back(i);
+        if (neg == 1) heads[1][last_neg].push_back(i);
         if (!pos) tests[g][0]++;
         if (!neg) tests[g][1]++;
+    }
+    for (u32 s = 0; s < 2; s++) {
+        // Covered clauses force nothing, so passes repeat until none is found.
+        std::vector<std::vector<u32>> backs(n + 1); // covered clauses, by their y
+        std::vector<u32> open;
+        for (u32 i = 0; i < p.clauses.size(); i++)
+            if (owner[i] != UINT32_MAX && hidden[i][1 - s]) open.push_back(i);
+        for (bool again = true; again;) {
+            again = false;
+            std::vector<u32> rest;
+            for (u32 i : open) {
+                const auto &c = p.clauses[i];
+                for (int l : c) seen[std::abs(l)] = l;
+                for (int l : c) {
+                    const u32 y = std::abs(l);
+                    if (p.visible[y] || (l > 0) == (s == 0) || heads[s][y].size() > max_heads) continue;
+                    bool all = true;
+                    for (u32 j : heads[s][y]) {
+                        if (covered[s][j]) continue;
+                        bool hit = false;
+                        for (int m : p.clauses[j]) {
+                            const u32 v = std::abs(m);
+                            work++;
+                            if (v != y && seen[v] == -m) {
+                                hit = true;
+                                break;
+                            }
+                        }
+                        if (!hit) {
+                            all = false;
+                            break;
+                        }
+                    }
+                    if (all) {
+                        covered[s][i] = 1;
+                        backs[y].push_back(i);
+                        break;
+                    }
+                }
+                for (int l : c) seen[std::abs(l)] = 0;
+                if (covered[s][i]) again = true;
+                else rest.push_back(i);
+            }
+            open = std::move(rest);
+        }
+        std::vector<u32> wide;
+        for (u32 i = 0; i < p.clauses.size(); i++)
+            if (owner[i] != UINT32_MAX && hidden[i][s] > 1 && !covered[s][i]) wide.push_back(i);
+        if (wide.empty()) continue;
+        // A gate defined both ways has one value in every model, that of the
+        // least model, if its inputs do. A clause whose hidden literals of
+        // sign s are all on such gates is a test of the least model.
+        // Both ways: the covered clauses of y say that y implies the body of
+        // a forcing clause. Recognised: every forcing clause has one other
+        // literal and one covered clause has only complements of those (or);
+        // or one forcing clause, and a covered binary clause per literal (and).
+        std::vector<char> fixed(n + 1, 0);
+        std::vector<u32> pending(n + 1, 0), ready;
+        std::vector<std::vector<u32>> users(n + 1);
+        for (u32 y = 1; y <= n; y++) {
+            if (p.visible[y] || backs[y].empty()) continue;
+            std::vector<u32> kept;
+            for (u32 j : heads[s][y])
+                if (!covered[s][j]) kept.push_back(j);
+            if (kept.empty() || kept.size() > max_heads) continue;
+            bool complete = false;
+            // seen: complements of the body literals.
+            auto mark = [&](u32 j, bool set) {
+                for (int m : p.clauses[j])
+                    if (u32(std::abs(m)) != y) seen[std::abs(m)] = set ? -m : 0;
+            };
+            if (kept.size() == 1) {
+                const auto &d = p.clauses[kept[0]];
+                mark(kept[0], true);
+                u32 found = 0;
+                for (u32 b : backs[y]) {
+                    const auto &c = p.clauses[b];
+                    work += c.size();
+                    if (c.size() != 2) continue;
+                    const int other = u32(std::abs(c[0])) == y ? c[1] : c[0];
+                    if (seen[std::abs(other)] == other) seen[std::abs(other)] = 0, found++;
+                }
+                complete = found + 1 == d.size();
+                mark(kept[0], false);
+            }
+            if (!complete) {
+                bool single = true;
+                for (u32 j : kept) single &= p.clauses[j].size() == 2;
+                if (single) {
+                    for (u32 j : kept) mark(j, true);
+                    for (u32 b : backs[y]) {
+                        bool inside = true;
+                        for (int m : p.clauses[b]) {
+                            work++;
+                            if (u32(std::abs(m)) != y && seen[std::abs(m)] != m) inside = false;
+                        }
+                        if (inside) complete = true;
+                    }
+                    for (u32 j : kept) mark(j, false);
+                }
+            }
+            if (!complete) continue;
+            for (u32 j : kept)
+                for (int m : p.clauses[j]) {
+                    const u32 v = std::abs(m);
+                    if (v != y && !p.visible[v]) pending[y]++, users[v].push_back(y);
+                }
+            if (!pending[y]) ready.push_back(y);
+            else fixed[y] = 2; // complete, inputs open
+        }
+        while (!ready.empty()) {
+            const u32 y = ready.back();
+            ready.pop_back();
+            fixed[y] = 1;
+            for (u32 u : users[y]) {
+                work++;
+                if (fixed[u] == 2 && !--pending[u]) ready.push_back(u);
+            }
+        }
+        for (u32 i : wide) {
+            bool all = true;
+            for (int l : p.clauses[i]) {
+                const u32 v = std::abs(l);
+                if (!p.visible[v] && (l > 0) == (s == 0) && fixed[v] != 1) all = false;
+            }
+            if (all) plain_test[s][i] = 1;
+            else bad[owner[i]][s] = 1;
+        }
     }
     p.sign.assign(groups, 0);
     for (u32 g = 0; g < groups; g++) {
@@ -277,11 +484,13 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
             plain.push_back(i);
             continue;
         }
+        if (covered[p.sign[g] > 0 ? 0 : 1][i]) continue;
         u32 forced = 0;
         for (int l : p.clauses[i]) {
             const u32 v = std::abs(l);
             if (!p.visible[v] && (l > 0) == (p.sign[g] > 0)) forced = v;
         }
+        if (plain_test[p.sign[g] > 0 ? 0 : 1][i]) forced = 0;
         if (forced) p.forcing[forced].push_back(i);
         else group_tests[g].push_back(i);
     }
@@ -289,10 +498,8 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
     std::vector<char> state(n + 1, 0);
     std::vector<std::array<u32, 3>> stack;
     std::vector<int> mark(n + 1, -1);
-    bool some = false;
     for (u32 g = 0; g < groups; g++) {
         if (group_tests[g].empty()) continue; // always satisfiable
-        some = true;
         Problem::Function f;
         f.tests = std::move(group_tests[g]);
         const int tag = p.functions.size();
@@ -346,10 +553,6 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
         }
         p.functions.push_back(std::move(f));
     }
-    if (!some) {
-        detail = "no constrained hidden group";
-        return false;
-    }
     // Clauses over visible variables only: one function per variable set.
     std::map<std::vector<u32>, u32> by_scope;
     for (u32 i : plain) {
@@ -363,6 +566,10 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
         }
         p.functions[it->second].tests.push_back(i);
         work += scope.size();
+    }
+    if (p.functions.empty()) {
+        detail = "no constrained hidden group";
+        return false;
     }
     if (p.functions.size() > max_functions) {
         detail = "too many functions";
@@ -438,6 +645,8 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
     u64 &work = stats.work;
     Problem p{n, visible, {}, {}, {}, {}, {}};
     if (!analyse(p, input, work, detail)) return {};
+    if (p.unsat) return mpz_class(0);
+    stats.shape = true;
     if (work > limit) throw Decline("work limit");
     u32 nx = 0;
     const auto position = arrange(p, nx, work);
@@ -454,7 +663,10 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
         for (int l : clause) {
             const u32 v = std::abs(l);
             if (v == skip) continue;
-            a = bdd.conj(a, visible[v] ? bdd.literal(position[v], l < 0) : value[v]);
+            // A hidden literal of the forced sign is false where it is not forced.
+            const u32 x = visible[v] ? bdd.literal(position[v], l < 0)
+                          : (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
+            a = bdd.conj(a, x);
             if (!a) break;
         }
         return a;
@@ -496,6 +708,7 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
         bdd.collect(live);
     }
     stats.nodes = bdd.nodes.size();
+    stats.build_work = work;
     bdd.release_tables();
 
     // Free variables: visible, in no function.
@@ -528,44 +741,65 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
     }
     // Layer by layer: a state is the tuple of nodes of the open functions,
     // its number the count of assignments of the earlier variables reaching it.
+    // A layer that does not fit in memory is not built: the layer before it is
+    // cut into slices, and each slice is swept to the end on its own. States
+    // of different slices no longer merge, so this costs work, not exactness.
     const u32 words = nx / 64 + 1;
-    std::vector<u32> open, keys, next_keys, slot, tuple;
-    std::vector<u64> counts(words, 0), next_counts;
-    counts[0] = 1;
+    struct Layer {
+        std::vector<u32> keys;
+        std::vector<u64> counts;
+        u64 bytes() const { return 4 * keys.capacity() + 8 * counts.capacity(); }
+    };
+    // The functions open after each variable; opens[0]: before the first.
+    std::vector<std::vector<u32>> opens(nx + 1);
+    for (u32 level = 0; level < nx; level++)
+        for (u32 c = 0; c < k; c++)
+            if (first[c] <= level && level < last[c]) opens[level + 1].push_back(c);
+    std::vector<u64> total(words, 0);
+    auto add = [words](u64 *sum, const u64 *term) {
+        unsigned char carry = 0;
+        for (u32 w = 0; w < words; w++) {
+            const u64 x = sum[w] + term[w];
+            const unsigned char c1 = x < term[w];
+            sum[w] = x + carry;
+            carry = c1 | (sum[w] < x);
+        }
+    };
+    u64 held = 0; // bytes of the layers of the unfinished sweeps
+    std::vector<u32> slot, tuple, touched;
     std::vector<int> source(k), target(k);
-    std::vector<u32> touched;
-    for (u32 level = 0; level < nx; level++) {
-        std::vector<u32> next_open;
+    // False: the next layer does not fit.
+    auto advance = [&](const u32 level, const u32 *keys, const u64 *counts, const size_t width, Layer &next) {
+        const auto &open = opens[level], &next_open = opens[level + 1];
         touched.clear();
         std::fill(source.begin(), source.end(), -1);
         std::fill(target.begin(), target.end(), -1);
         for (u32 i = 0; i < open.size(); i++) source[open[i]] = i;
-        for (u32 c = 0; c < k; c++) {
-            if (first[c] > level || level > last[c]) continue;
-            touched.push_back(c);
-            if (level < last[c]) target[c] = next_open.size(), next_open.push_back(c);
-        }
+        for (u32 i = 0; i < next_open.size(); i++) target[next_open[i]] = i;
+        for (u32 c = 0; c < k; c++)
+            if (first[c] <= level && level <= last[c]) touched.push_back(c);
         const size_t kp = open.size(), kn = next_open.size();
-        const size_t width = counts.size() / words;
         const u64 step = 2 * width * (touched.size() + 1);
         if (step > limit - std::min(limit, work)) throw Decline("work limit");
         work += step;
         size_t capacity = 1024;
         while (capacity < 4 * width) capacity <<= 1;
-        const u64 fixed = 4 * (keys.capacity() + capacity) + 8 * counts.capacity();
-        if (fixed > max_sweep_bytes) throw Decline("layer too wide");
+        const u64 fixed = held + 4 * capacity;
+        if (fixed > max_sweep_bytes) return false;
         slot.assign(capacity, UINT32_MAX);
-        next_keys.clear();
-        next_counts.clear();
+        next.keys.clear();
+        next.counts.clear();
         // Grow by a quarter, not by doubling: the layers are most of the memory.
         // The old and the new block exist together while a vector moves.
         auto room = [&](size_t states) {
-            if (next_counts.capacity() >= (states + 1) * words && next_keys.capacity() >= (states + 1) * kn) return;
+            if (next.counts.capacity() >= (states + 1) * words && next.keys.capacity() >= (states + 1) * kn)
+                return true;
             const size_t want = std::min<size_t>(2 * width, states + states / 4 + 1024);
             const u64 moving = (4 * kn + 8 * words) * (u64(want) + states);
-            if (fixed + moving > max_sweep_bytes) throw Decline("layer too wide");
-            next_keys.reserve(want * kn);
-            next_counts.reserve(want * words);
+            if (fixed + moving > max_sweep_bytes) return false;
+            next.keys.reserve(want * kn);
+            next.counts.reserve(want * words);
+            return true;
         };
         tuple.assign(kn + 1, 0);
         u32 made = 0;
@@ -588,44 +822,68 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
                 while (true) {
                     const u32 e = slot[at];
                     if (e == UINT32_MAX) {
-                        room(made);
+#ifdef GANAK_POLARITY_SLICE_STATES // tests: slice whenever a layer passes this width
+                        if (made >= GANAK_POLARITY_SLICE_STATES && width > 1) return false;
+#endif
+                        if (!room(made)) return false;
                         slot[at] = made++;
-                        next_keys.insert(next_keys.end(), tuple.begin(), tuple.begin() + kn);
-                        next_counts.insert(next_counts.end(), counts.begin() + s * words,
-                                           counts.begin() + (s + 1) * words);
+                        next.keys.insert(next.keys.end(), tuple.begin(), tuple.begin() + kn);
+                        next.counts.insert(next.counts.end(), counts + s * words, counts + (s + 1) * words);
                         break;
                     }
-                    if (!kn || !std::memcmp(&next_keys[size_t(e) * kn], tuple.data(), 4 * kn)) {
-                        u64 *sum = &next_counts[size_t(e) * words];
-                        const u64 *add = &counts[s * words];
-                        unsigned char carry = 0;
-                        for (u32 w = 0; w < words; w++) {
-                            const u64 x = sum[w] + add[w];
-                            const unsigned char c1 = x < add[w];
-                            sum[w] = x + carry;
-                            carry = c1 | (sum[w] < x);
-                        }
+                    if (!kn || !std::memcmp(&next.keys[size_t(e) * kn], tuple.data(), 4 * kn)) {
+                        add(&next.counts[size_t(e) * words], counts + s * words);
                         break;
                     }
                     at = (at + 1) & (capacity - 1);
                 }
             }
         }
-        keys.swap(next_keys);
-        counts.swap(next_counts);
-        std::vector<u32>().swap(next_keys);
-        std::vector<u64>().swap(next_counts);
-        open.swap(next_open);
-        const u64 now = counts.size() / words;
+        const u64 now = next.counts.size() / words;
         stats.states += now;
         stats.peak = std::max(stats.peak, now);
-        if (!now) return mpz_class(0);
+        return true;
+    };
+    // Sweeps the given states of a layer to the end. The first step reads the
+    // caller's layer, the later ones this call's own.
+    constexpr size_t pieces = 8;
+    auto sweep = [&](auto &self, u32 level, const u32 *keys, const u64 *counts, size_t width) -> void {
+        Layer own;
+        while (width) {
+            if (level == nx) {
+                // No function is open after the last variable: one state.
+                add(total.data(), counts);
+                break;
+            }
+            Layer next;
+            if (advance(level, keys, counts, width, next)) {
+                held -= own.bytes();
+                own = std::move(next);
+                held += own.bytes();
+                keys = own.keys.data(), counts = own.counts.data(), width = own.counts.size() / words;
+                level++;
+                continue;
+            }
+            Layer().keys.swap(next.keys), Layer().counts.swap(next.counts);
+            if (width == 1) throw Decline("out of memory");
+            stats.slices++;
+            const size_t kp = opens[level].size();
+            const size_t part = (width + pieces - 1) / pieces;
+            for (size_t from = 0; from < width; from += part)
+                self(self, level, keys + from * kp, counts + from * words, std::min(part, width - from));
+            break;
+        }
+        held -= own.bytes();
+    };
+    {
+        std::vector<u64> start(words, 0);
+        start[0] = 1;
+        sweep(sweep, 0, nullptr, start.data(), 1);
     }
-    // No function is open after the last variable: one state is left.
-    mpz_class total;
-    mpz_import(total.get_mpz_t(), words, -1, 8, 0, 0, counts.data());
-    total <<= free_vars;
-    return total;
+    mpz_class result;
+    mpz_import(result.get_mpz_t(), words, -1, 8, 0, 0, total.data());
+    result <<= free_vars;
+    return result;
 } catch (const Decline &e) {
     detail = e.what();
     return {};

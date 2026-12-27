@@ -2130,6 +2130,7 @@ void Counter::decide_lit() {
       << dec_level());
   set_lit(lit, dec_level());
   stats.decisions++;
+  if (conf.give_up_decisions && stats.decisions > conf.give_up_decisions) throw GaveUp();
   vsads_readjust();
   compiler->new_decision_level();
   assert( decisions.top().remaining_comps_ofs() <= comp_manager->comp_stack_size());
@@ -5068,6 +5069,7 @@ bool Counter::run_sat_solver(RetState& state, const bool sat_check) {
       break;
     }
     stats.decisions++;
+    if (conf.give_up_decisions && stats.decisions > conf.give_up_decisions) throw GaveUp();
     vsads_readjust();
     assert(val(d) == X_TRI);
     Lit l;

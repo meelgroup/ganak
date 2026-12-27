@@ -19,6 +19,10 @@ struct Simplified {
 // count only unused visible roots in free. Indices in the mask are one-based.
 Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr);
 
+// Keep the original visible names and signs, including fixed and aliased
+// coordinates. Suitable for unioning several projected relations.
+Simplified simplify_preserving_projection(unsigned n, Clauses rows, const Projection &visible, Budget &budget);
+
 // Collapse signed copies certified by complementary binary clauses.
 // Retain all other constraints, including units, and one counted bit
 // per equivalence class, even a class that disappears from all clauses.

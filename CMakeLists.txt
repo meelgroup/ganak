@@ -741,6 +741,7 @@ if(ENABLE_TESTING)
   add_direct_test(elim-proof-test elim_proof)
   add_direct_test(obligations-test obligations)
   add_direct_test(projected-extensions-test projected_extensions)
+  add_direct_test(projection-sweep-test projection_sweep)
   add_direct_test(priced-test priced)
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)

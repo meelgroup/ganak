@@ -704,6 +704,7 @@ if(ENABLE_TESTING)
   add_direct_test(diagram-test diagram)
   add_direct_test(word-order-test word_order)
   add_direct_test(project-order-test project_order)
+  add_direct_test(project-color-test project_color)
   target_link_libraries(project-order-test PRIVATE cryptominisat5)
   # The headers are copied into the build tree by a separate target.
   if(TARGET CopyPublicHeaders_cryptominisat5)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
 #include "cliques/count.hpp"
+#include "project/color_witness.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -434,6 +435,16 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;
+                if (limits.finite && n <= 16384) {
+                    auto witness = circuit::with_budget(std::min<uint64_t>(limits.finite, 50'000'000),
+                        detail, &used, [&](circuit::Budget &work) {
+                            return project_enum::color_witness(n, rows, visible, work);
+                        });
+                    if (witness) {
+                        report("color witness", true, "verified row choices", used);
+                        return integer_answer(*witness);
+                    }
+                }
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);

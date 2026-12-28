@@ -1,0 +1,16 @@
+c c The clauses of project_threshold.cnf in reverse. The clause order must not hide the output.
+c c RUN: %solver --prob 0 --thresholdwork 10000000 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --thresholdwork 1 %s | %OutputCheck %s --check-prefix=LOW
+c c CHECK: ^c o \[threshold\] counted 3 models
+c c CHECK: ^s SATISFIABLE$
+c c CHECK: ^c s exact arb int 3$
+c c LOW: ^c s exact arb int 3$
+p cnf 6 6
+c t pmc
+c p show 2 1 0
+3 0
+-3 -6 0
+6 2 1 0
+3 -5 0
+5 -2 0
+5 -1 0

@@ -30,8 +30,12 @@ std::optional<Formula> coalesce_aliases(unsigned n, const Clauses &rows, Budget 
 struct Component : Formula {
     Clause pins;
 };
+// If requested, sources[block][local] gives the input variable for each
+// one-based local index. Unused variables appear in no block.
+using ComponentSources = std::vector<std::vector<unsigned>>;
 std::vector<Component> partition(unsigned variables, const Clauses &clauses, unsigned &unused,
-                                 Budget &budget, std::optional<unsigned> cut = {});
+                                 Budget &budget, std::optional<unsigned> cut = {},
+                                 ComponentSources *sources = nullptr);
 
 // Count large components first to detect unsupported structure early.
 std::vector<Component> components(const Formula &formula, unsigned &unused, Budget &budget);

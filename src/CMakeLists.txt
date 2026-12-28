@@ -127,6 +127,7 @@ add_library(ganak-direct STATIC
     direct_count/composition/count.cpp
     direct_count/elimination/count.cpp
     direct_count/control/count.cpp
+    direct_count/control/choices.cpp
     direct_count/labels/count.cpp
     direct_count/relations/count.cpp
     direct_count/priced/count.cpp

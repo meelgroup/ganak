@@ -163,3 +163,56 @@ or partial sum is returned as a count. All strategy decisions use
 structural bounds, work charges or deterministic search limits.
 Cache allowances charge a fixed overhead plus twice the encoded key
 size, independent of the standard library's buffer growth policy.
+
+## Conditioning on mutually exclusive literals
+
+For a fully visible integer or positive rational count, the CLI can try
+`choices.cpp`. Like the other control routes it requires `--controlwork`
+and `--conditionwork` to be nonzero. Its own allowance is the value of
+`--conditionwork`. It only accepts full counts. Costs refer to
+occurrence visits, clause scans, assignment tests and table operations.
+
+A clique on signed literals has one binary exclusion for each pair.
+In each disjoint clique the choices are exactly one true literal or all
+false, subject to all the other clauses. Two or more groups can give a
+small enough product for direct conditioning. Propagate each choice.
+Every fixed variable contributes its selected price once. Every other
+variable stays in the residual, including those with no occurrences.
+Pass these residuals to the existing elimination or price counter. Stop
+at 1.2 million patterns and at 512 remaining variables per leaf. A
+failed leaf invalidates the entire attempt.
+
+### A chain of deterministic layers
+
+The number of sequences may exceed the pattern limit. Before enumerating,
+`choice_layers.hpp` tries to assign every clause to one group, an
+independent component or a final unit test. A binary implication to a
+control suggests that its other variable is local to this group. All
+clauses are retained. The nonlocal variables must link the groups in a
+path. Each layer has the same number of input and output bits. Its
+outputs are exactly the next layer's inputs, apart from the two ends of
+the path. No other variables cross the boundaries.
+
+For each choice, including the all-false option, fix forced private
+literals and form components from the remaining clauses. For every
+input tuple of each component, unit propagation must give a complete,
+consistent assignment. This certifies both existence and uniqueness.
+The component must have at most eight input bits. Both directions of
+the path are candidates, and an uncertified direction is discarded.
+
+* Without prices or final restrictions every initial word and every
+  sequence of choices determines one model. Multiply the number of
+  words by the product of the choice counts. This works up to 60 bits.
+* For at most 20 bits, start with the weights of all input words. Sum
+  into the next state for each choice, paying for every private bit and
+  output bit once. Finally apply any required output literals. The
+  arrays contain integers after clearing denominators. Their entries
+  are bounded by the product of the sums of the two prices per bit.
+  Decline above 5000 bits per entry.
+
+Independent variables and components are counted separately. The
+unconditional chain path is checked independently by
+`scripts/check_choice_layers.py` using exhaustive bitsets on small
+components. The `choice_splits` CTest compares both counting paths
+with exhaustive enumeration, including sign changes, mutations,
+rational prices and forced fallback.

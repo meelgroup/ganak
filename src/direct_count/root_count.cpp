@@ -4,6 +4,7 @@
 #include "symbolic_projection.hpp"
 #include "projected_csp.hpp"
 #include "coverage/exclusions.hpp"
+#include "control/choices.hpp"
 #include "circuit/forward.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
@@ -197,9 +198,7 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
     f = std::move(fresh);
 }
 
-std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
-                                           const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail) {
+std::optional<priced::Prices> read_prices(const SimplifiedCNF &f, int mode, const circuit::Projection &visible) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -218,12 +217,7 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    auto z = priced::count(f.nVars(), rows, visible, prices, budget, detail);
-    if (!z && mode == 1 && f.get_sampl_vars().size() < f.nVars() && budget.remaining()) {
-        auto q = circuit::count_products(f.nVars(), rows, visible, &prices, budget, detail);
-        if (q) return priced::Answer{{*q, 0}, *q != 0};
-    }
-    return z;
+    return prices;
 }
 
 std::optional<Answer> finite_mass(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
@@ -506,7 +500,16 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
                                               << detail << " | work " << used);
         };
+        auto split = [&](const priced::Prices *prices) {
+            circuit::Budget budget(options.condition_work);
+            std::string info;
+            auto mass = control::choices(n, rows, prices, budget, info);
+            if (budget.used()) report("choices", bool(mass), info, budget.used());
+            return mass;
+        };
         if (ordinary) {
+            if (limits.control && options.condition_work)
+                if (auto mass = split(nullptr)) return integer_answer(mass->get_num());
             if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
                 return integer_answer(*z);
             if (limits.control && options.condition_work) {
@@ -558,8 +561,16 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 }
             } else {
                 circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
+                auto prices = read_prices(f, mode, visible);
+                if (!prices) return {};
+                auto mass = priced::count(n, rows, visible, *prices, budget, detail);
                 report("priced", bool(mass), detail, budget.used());
+                if (!mass && mode == 1 && projected && budget.remaining()) {
+                    detail.clear();
+                    auto q = circuit::count_products(n, rows, visible, &*prices, budget, detail);
+                    report("products", bool(q), detail, budget.used());
+                    if (q) mass = priced::Answer{{*q, 0}, *q != 0};
+                }
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();
                     if (mode == 1)
@@ -567,6 +578,13 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                     else
                         *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
                     return Answer{std::move(total), mass->feasible};
+                }
+                if (!projected && mode == 1 && options.condition_work && limits.control) {
+                    if (auto z = split(&*prices)) {
+                        auto total = f.get_multiplier_weight()->dup();
+                        *total *= ArjunNS::FMpq(*z);
+                        return Answer{std::move(total), *z != 0};
+                    }
                 }
             }
         }

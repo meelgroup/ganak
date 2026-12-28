@@ -413,7 +413,7 @@ void add_ganak_options()
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
     add_arg("--comparisonwork", direct.comparison_work, "Work limit for signed comparison classes read from the whole input, 0 = off");
     add_arg("--controlwork", direct.limits.control, "Work limit for guarded counting, 0 = off");
-    add_arg("--conditionwork", direct.condition_work, "Extra work for shared guards, control prefixes and residual diagrams, 0 = off");
+    add_arg("--conditionwork", direct.condition_work, "Work per control route for choices, shared guards, prefixes and residual diagrams, 0 = off");
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");

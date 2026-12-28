@@ -25,6 +25,7 @@ struct Search {
     std::unordered_set<uint64_t> seen;
 
     uint64_t used = 0;
+    bool exhausted = false;
     const char *reason = "image limit";
     // A branch copies one byte per domain. An assignment can enqueue a
     // vertex only once, on the transition to a singleton.
@@ -108,6 +109,7 @@ struct Search {
             return ok;
         } catch (const circuit::OutOfBudget &) {
             used = budget.used();
+            exhausted = true;
             reason = "work limit";
             return false;
         }

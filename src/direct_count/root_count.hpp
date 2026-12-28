@@ -28,9 +28,9 @@ struct Options {
     // its copy and the threshold counter within its limit, about a second.
     uint64_t hamming_work = 20'000'000'000;
     uint64_t threshold_work = 100'000'000;
-    // General partial matchings are the fallback after the much faster
-    // color-orbit route. Charge scans, copies and propagation separately.
-    uint64_t projected_csp_work = 100'000'000;
+    // A quick 100M-unit search, then 30B after the other routes decline.
+    // Both attempts charge the same allowance, including repeated work.
+    uint64_t projected_csp_work = 30'100'000'000;
     uint64_t witness_work = 6'000'000'000;
     uint64_t exclusion_work = 60'000'000;
     uint64_t priced_work = priced::default_work;

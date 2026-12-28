@@ -704,6 +704,9 @@ if(ENABLE_TESTING)
   add_direct_test(diagram-test diagram)
   add_direct_test(word-order-test word_order)
   add_direct_test(project-order-test project_order)
+  add_direct_test(queued-projection-test fuzz_queued_projection)
+  add_test(NAME projected_csp_fallback COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projected_csp_fallback.py $<TARGET_FILE:ganak-bin>)
   add_direct_test(projection-fuzz-test fuzz_projection)
   add_direct_test(projected-forcing-fuzz-test fuzz_projected_forcing)
   add_test(NAME fuzz_projected_csp COMMAND ${Python3_EXECUTABLE}

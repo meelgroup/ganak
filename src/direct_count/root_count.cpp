@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
 #include "projected_forcing.hpp"
+#include "queued_projection.hpp"
 #include "symbolic_projection.hpp"
 #include "projected_csp.hpp"
 #include "coverage/exclusions.hpp"
@@ -350,11 +351,8 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
 }
 
-std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
-                            const CounterConfiguration &conf) {
-    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
-        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
-        return {};
+static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Options &options,
+                                         const CounterConfiguration &conf, uint64_t &csp_left) {
 
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
@@ -396,6 +394,28 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         bool feasible = !total->is_zero();
         return Answer{std::move(total), feasible};
     };
+    // Extend only the large unweighted projection case. The smaller
+    // formulas retain the existing portfolio and work limits below.
+    if (mode == 0 && projected && options.limits.circuit && f.get_weights().empty() &&
+        (n > 100000 || f.get_clauses().size() > 500000) &&
+        n <= 200000 && f.get_clauses().size() <= 2000000 &&
+        !f.get_sampl_vars().empty() && f.get_sampl_vars().size() <= 384) {
+        uint64_t used = 0;
+        std::string detail;
+        auto result = circuit::with_budget(std::min<uint64_t>(80000000, options.limits.circuit),
+            detail, &used, [&](circuit::Budget &work) {
+                circuit::Clause show;
+                for (auto v : f.get_sampl_vars()) show.push_back(v + 1);
+                auto decode = [](auto l) { return (l.sign() ? -1 : 1) * int(l.var() + 1); };
+                return queued_projection::count(n, f.get_clauses(), show, decode, work, detail);
+            });
+        if (result) {
+            verb_print(1, "[queued-projection] counted " << detail << " | work " << used);
+            return integer_answer(*result);
+        }
+        verb_print(2, "[queued-projection] declined " << (detail.empty() ? "allocation failed" : detail)
+                                                    << " | work " << used);
+    }
     if (mode == 0 && projected && options.limits.circuit && f.get_weights().empty() &&
         n <= 100000 && f.get_clauses().size() <= 500000 &&
         !f.get_sampl_vars().empty() && f.get_sampl_vars().size() <= 384) {
@@ -539,9 +559,14 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             if (mode <= 1 && limits.finite && n <= finite_domain::color_projection::max_vars &&
                 rows.size() <= finite_domain::color_projection::max_rows)
                 if (auto z = finite_mass(f, mode, rows, visible, limits.finite, conf)) return z;
-            if (projected && mode <= 1 && options.projected_csp_work)
-                if (auto z = projected_csp::count(f, mode, options.projected_csp_work, conf))
-                    return z;
+            if (csp_left) {
+                const auto trial = std::min<uint64_t>(csp_left, 100'000'000);
+                bool exhausted = false;
+                if (auto z = projected_csp::count(f, mode, trial, conf, &exhausted)) return z;
+                // A failed decode, image cap or allocation failure cannot
+                // benefit from retrying with a larger search budget.
+                csp_left = exhausted ? csp_left - trial : 0;
+            }
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;
@@ -605,6 +630,21 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                                                 << remainder.formula.n << " variables");
     }
     return {};
+}
+
+std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
+                            const CounterConfiguration &conf) {
+    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
+        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
+        return {};
+
+    // This fallback works directly on the CNF. It is independent of the
+    // circuit and priced row-copy gates, and runs after their early returns.
+    const bool projected = f.get_projected() || f.get_sampl_vars().size() < f.nVars();
+    uint64_t csp_left = projected && mode <= 1 ? options.projected_csp_work : 0;
+    if (auto z = try_direct(f, mode, options, conf, csp_left)) return z;
+    if (!csp_left) return {};
+    return projected_csp::count(f, mode, csp_left, conf);
 }
 
 // The parity counter's own count, when it has one, has to be the proven one.

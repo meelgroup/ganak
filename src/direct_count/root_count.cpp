@@ -229,7 +229,8 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
     // The search counts a small formula fast, whatever its shape: the short
     // attempt gets work in proportion to the clauses. The long one is as before.
     const uint64_t short_work = std::min<uint64_t>(options.polarity_work, polarity_clause_work * input.size());
-    auto z = polarity_count(*copy, short_work, conf, shape, options.polarity_join_work);
+    const uint64_t join_limit = options.polarity_join_work ? options.polarity_join_work : UINT64_MAX;
+    auto z = polarity_count(*copy, short_work, conf, shape, join_limit);
     if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > short_work)
         *later = std::move(copy);
     return z;

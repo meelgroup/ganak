@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "count.hpp"
+#include "../circuit/affine_basis.hpp"
+#include "../circuit/affine_recovery.hpp"
+
+#include <numeric>
 #include "../circuit/gates.hpp"
 #include "../circuit/simplify.hpp"
 
@@ -73,7 +77,10 @@ struct Scaled {
     std::vector<std::array<Gaussian, 2>> pairs;
     mpz_class divisor = 1;
 
-    Scaled(const Projection &visible, const Prices &prices, Budget &budget) : pairs(prices.size()) {
+    explicit Scaled(unsigned n) : pairs(n + 1, {Gaussian{1, 0}, Gaussian{1, 0}}) {}
+
+    Scaled(const Projection &visible, const Prices &prices, Budget &budget,
+           uint64_t max_volume = 1u << 20) : pairs(prices.size()) {
         uint64_t volume = 0;
         for (size_t i = 1; i < prices.size(); ++i) {
             require(visible[i] <= 1);
@@ -84,7 +91,7 @@ struct Scaled {
                     const auto size = bits(x->get_num()) + bits(x->get_den());
                     require(size <= 16384);
                     volume += size;
-                    require(volume <= 1u << 20);
+                    require(volume <= max_volume);
                     budget.charge(4 + words(size) * words(size));
                     if (x->get_den() != 1)
                         mpz_lcm(d.get_mpz_t(), d.get_mpz_t(), x->get_den_mpz_t());
@@ -698,6 +705,147 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
     } catch (const std::bad_alloc &) {
         return {};
     }
+    return {};
+}
+
+namespace {
+
+// Keep high fan-out signals as coordinates. Each pivot then denotes an
+// affine function of the free bits. Its constant toggles the price pair.
+using Groups = std::map<Clause, Clause>;
+Groups parity_groups(unsigned n, std::vector<circuit::Form> &equations,
+                     const Prices &prices, unsigned &free, Budget &budget) {
+    budget.charge(n * (5 + std::bit_width(n)));
+    Scope degree(n + 1), order(n), rank(n + 1);
+    for (const auto &row : equations)
+        for (auto v : row.vars)
+            ++degree[v];
+    std::iota(order.begin(), order.end(), 1u);
+    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return degree[a] > degree[b]; });
+    for (unsigned i = 0; i < n; ++i)
+        rank[order[i]] = i + 1;
+
+    circuit::affine::Basis basis(n, budget);
+    for (auto &row : equations) {
+        budget.charge(1 + row.vars.size() * (1 + std::bit_width(row.vars.size())));
+        for (auto &v : row.vars)
+            v = int(rank[v]);
+        std::sort(row.vars.begin(), row.vars.end());
+        basis.add(std::move(row));
+    }
+    Scope index(n + 1);
+    for (unsigned i = 1; i <= n; ++i)
+        if (basis.row(i).vars.empty())
+            index[i] = ++free;
+    require(free <= 8192);
+
+    Groups groups;
+    for (unsigned v = 1; v <= n; ++v) {
+        const auto &p = prices[v];
+        if (p[0].real == 1 && p[0].imag == 0 && p[1].real == 1 && p[1].imag == 0)
+            continue;
+        auto form = basis.reduce({{int(rank[v])}, false});
+        require(form.vars.size() <= 4);
+        for (auto &x : form.vars)
+            x = int(index[x]);
+        budget.charge(1 + (1 + form.vars.size()) * std::bit_width(groups.size()));
+        groups[std::move(form.vars)].push_back(form.constant ? -int(v) : int(v));
+    }
+    return groups;
+}
+
+// A balanced tree avoids repeated multiplication by a long partial product.
+Gaussian product(const Scaled &weights, std::span<const int> literals, unsigned bit, Budget &budget) {
+    if (literals.size() == 1) {
+        const int x = literals.front();
+        return weights.pairs[var_of(x)][bit ^ (x < 0)];
+    }
+    const size_t h = literals.size() / 2;
+    auto a = product(weights, literals.first(h), bit, budget);
+    pay_product(a, product(weights, literals.subspan(h), bit, budget), budget);
+    return a;
+}
+
+// Give each distinct non-unary parity one priced variable. Its definition
+// is total and single-valued, so the existing weighted bucket eliminator
+// can sum every variable, even if some of the weights cancel.
+void define_parity(Clauses &rows, Clause vars, int out, Budget &budget) {
+    vars.push_back(out);
+    const unsigned size = 1u << vars.size();
+    budget.charge(size * vars.size());
+    for (unsigned point = 0; point < size; ++point) {
+        if (std::popcount(point) % 2 == 0)
+            continue;
+        auto &row = rows.emplace_back(vars);
+        for (unsigned i = 0; i < row.size(); ++i)
+            if (point & (1u << i))
+                row[i] = -row[i];
+    }
+}
+} // namespace
+
+std::optional<Answer> count_affine(unsigned n, const Clauses &rows, const Projection &visible,
+                                   const Prices &prices, Budget &structure, Budget &arithmetic,
+                                   std::string &detail) try {
+    if (!n || n > affine_max_variables || rows.size() > affine_max_clauses ||
+        visible.size() != n + 1 || visible[0] || prices.size() != n + 1 ||
+        !std::all_of(visible.begin() + 1, visible.end(), [](auto v) { return v == 1; }))
+        return {};
+    detail = "priced parity recognition";
+    structure.charge(n + rows.size());
+    for (const auto &row : rows) {
+        require(row.size() <= circuit::max_point_width);
+        structure.charge(row.size());
+        for (const auto x : row)
+            require(x && x >= -int(n) && x <= int(n));
+    }
+    auto recovered = circuit::affine_recovery::recover({n, rows}, structure);
+    if (recovered.inconsistent)
+        return Answer{{0, 0}, false};
+    require(recovered.residual.empty() && !recovered.equations.empty());
+    unsigned free = 0;
+    detail = "priced parity substitution";
+    auto groups = parity_groups(n, recovered.equations, prices, free, structure);
+    require(free + groups.size() <= 65535);
+    detail = "priced parity free=" + std::to_string(free) + " factors=" + std::to_string(groups.size());
+
+    Scaled weights(visible, prices, arithmetic, 1u << 25);
+    Scaled compact(free);
+    Gaussian scalar{1, 0};
+    Clauses factors;
+    for (const auto &[vars, literals] : groups) {
+        if (vars.empty()) {
+            scalar = product(weights, literals, 0, arithmetic);
+            continue;
+        }
+        unsigned v = vars.front();
+        if (vars.size() > 1) {
+            v = unsigned(compact.pairs.size());
+            define_parity(factors, vars, int(v), structure);
+            compact.pairs.emplace_back();
+        }
+        for (unsigned b : {0, 1})
+            compact.pairs[v][b] = product(weights, literals, b, arithmetic);
+    }
+    Projection mask(compact.pairs.size(), 1);
+    mask[0] = 0;
+    std::string plan;
+    auto result = Elimination(arithmetic, compact, mask).run(factors, plan);
+    if (!result)
+        return {};
+    detail += " " + plan;
+    pay_product(result->total, scalar, arithmetic);
+    return weights.finish(*result);
+} catch (const circuit::affine::Inconsistent &) {
+    return Answer{{0, 0}, false};
+} catch (const circuit::affine::Limit &) {
+    return {};
+} catch (const Unsupported &) {
+    return {};
+} catch (const circuit::OutOfBudget &) {
+    detail += " work limit";
+    return {};
+} catch (const std::bad_alloc &) {
     return {};
 }
 

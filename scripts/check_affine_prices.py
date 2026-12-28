@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Cross-check Ganak's exact complex output for parity systems with small vertex covers.
+
+This independent checker accepts the MCC format with complete pairs of complex
+weights. It recognizes full forbidden parity classes directly, solves in descending
+variable order, conditions on a vertex cover, then sums each leaf independently.
+It does not use any Ganak library or its factor tables.
+"""
+
+import argparse
+from collections import Counter, defaultdict
+from fractions import Fraction
+from itertools import product
+from math import lcm, prod
+from pathlib import Path
+import re
+import sys
+
+
+def parse(path):
+    weights = {}
+    groups = defaultdict(set)
+    n = None
+    with path.open() as stream:
+        for line in stream:
+            fields = line.split()
+            if fields[:2] == ["p", "cnf"]:
+                n = int(fields[2])
+            elif fields[:3] == ["c", "p", "weight"]:
+                assert len(fields) == 6 and fields[5] == "0" and fields[4].endswith("i")
+                z = fields[4][:-1].replace("+-", "-")
+                match = re.search(r"(?<![eE])[+-]", z[1:])
+                j = match.start() + 1
+                weights[int(fields[3])] = (Fraction(z[:j]), Fraction(z[j:]))
+            elif fields[:3] == ["c", "p", "show"]:
+                raise ValueError("projection unsupported")
+            elif fields and fields[0] != "c":
+                assert fields[-1] == "0"
+                row = sorted(set(map(int, fields[:-1])), key=abs)
+                key = tuple(map(abs, row))
+                if len(set(key)) == len(key):
+                    groups[key].add(tuple(x < 0 for x in row))
+    return n, groups, weights
+
+
+def coordinates(n, groups):
+    pivots = {}
+    for key, patterns in groups.items():
+        parity = {sum(pattern) % 2 for pattern in patterns}
+        assert key and len(patterns) == 2 ** (len(key) - 1) and len(parity) == 1
+        row = set(key)
+        if parity.pop() == 0:
+            row.add(0)
+        while row:
+            v = max(row)
+            assert v != 0, "inconsistent system"
+            if v not in pivots:
+                pivots[v] = row - {v}
+                break
+            row.remove(v)
+            row ^= pivots[v]
+    free = set(range(1, n + 1)) - pivots.keys()
+    form = {0: {0}}
+    for v in range(1, n + 1):
+        if v in free:
+            form[v] = {v}
+        else:
+            acc = set()
+            for u in pivots[v]:
+                acc ^= form[u]
+            form[v] = acc
+    return free, form
+
+
+def multiply(x, y):
+    a, b = x
+    c, d = y
+    return a * c - b * d, a * d + b * c
+
+
+def combine(values):
+    while len(values) > 1:
+        values = [multiply(x, y) for x, y in zip(values[::2], values[1::2])] + (
+            values[-1:] if len(values) % 2 else [])
+    return values[0] if values else (1, 0)
+
+
+def alternate(path):
+    n, groups, weights = parse(path)
+    free, forms = coordinates(n, groups)
+    terms = defaultdict(lambda: [[], []])
+    divisors = []
+    for v in {abs(i) for i in weights}:
+        pair = (weights[-v], weights[v])
+        d = lcm(*(x.denominator for p in pair for x in p))
+        divisors.append(d)
+        support = frozenset(forms[v] - {0})
+        for b in (0, 1):
+            p = pair[b ^ (0 in forms[v])]
+            terms[support][b].append(tuple(x.numerator * (d // x.denominator) for x in p))
+    factors = {s: [combine(xs) for xs in pair] for s, pair in terms.items()}
+    cover = []
+    while True:
+        freq = Counter(v for s in factors if len(s - set(cover)) > 1 for v in s - set(cover))
+        if not freq:
+            break
+        cover.append(max(freq, key=freq.get))
+        assert len(cover) <= 8, "large cover"
+    leaves = free - set(cover)
+    real, imag = 0, 0
+    for assignment in product((False, True), repeat=len(cover)):
+        true = {v for v, bit in zip(cover, assignment) if bit}
+        fixed = []
+        choices = {v: [[], []] for v in leaves}
+        for s, values in factors.items():
+            b = len(s & true) % 2
+            left = s & leaves
+            if left:
+                (v,) = left
+                choices[v][0].append(values[b])
+                choices[v][1].append(values[1 - b])
+            else:
+                fixed.append(values[b])
+        for low, high in choices.values():
+            a, b = combine(low)
+            c, d = combine(high)
+            fixed.append((a + c, b + d))
+        a, b = combine(fixed)
+        real += a
+        imag += b
+    den = prod(divisors)
+    return Fraction(real, den), Fraction(imag, den), len(cover)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cnf", type=Path)
+    parser.add_argument("log", type=Path)
+    args = parser.parse_args()
+    real, imag, cover = alternate(args.cnf)
+    if hasattr(sys, "set_int_max_str_digits"):
+        sys.set_int_max_str_digits(0)
+    expected = f"c s exact arb frac {real} + {imag}i"
+    with args.log.open() as stream:
+        assert [line.rstrip() for line in stream if line.startswith(("s ", "c s exact "))] == [
+            "s SATISFIABLE", expected]
+    print(args.cnf.stem, "cover", cover, "exact match")
+
+
+if __name__ == "__main__":
+    main()

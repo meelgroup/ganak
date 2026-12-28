@@ -378,6 +378,87 @@ void depth_limit() {
           "depth-limited partial count escaped");
 }
 
+// Feed the affine retry itself: the normal small-width solver would take
+// every tiny instance first. Include aliases of opposite signs, redundant
+// clauses, conflicting equations, unconstrained bits and cancellation.
+void affine_oracle() {
+    std::mt19937 gen(42831);
+    auto pick = [&](unsigned maximum) { return unsigned(gen() % maximum); };
+    auto price = [&] {
+        mpq_class x(int(pick(7)) - 3, 1 + pick(5));
+        x.canonicalize();
+        return x;
+    };
+    unsigned completed = 0;
+    for (unsigned trial = 0; trial < 1200; ++trial) {
+        const unsigned n = 1 + pick(9);
+        Projection visible(n + 1, 1);
+        visible.at(0) = 0;
+        auto p = units(n);
+        for (unsigned v = 1; v <= n; ++v)
+            if (pick(4))
+                for (auto &value : p[v])
+                    value = {price(), trial % 2 ? price() : 0};
+
+        Clauses rows;
+        const unsigned equations = 1 + pick(n + 2);
+        for (unsigned j = 0; j < equations; ++j) {
+            Clause vars;
+            const unsigned k = 1 + pick(std::min(n, 4u));
+            while (vars.size() < k) {
+                int x = 1 + int(pick(n));
+                if (std::find(vars.begin(), vars.end(), x) == vars.end())
+                    vars.push_back(x);
+            }
+            unsigned parity = pick(2);
+            for (unsigned b = 0; b < (1u << k); ++b) {
+                unsigned sum = 0;
+                Clause row;
+                for (unsigned i = 0; i < k; ++i) {
+                    const bool bit = b & (1u << i);
+                    sum += bit;
+                    row.push_back(bit ? -vars[i] : vars[i]);
+                }
+                if (sum % 2 == parity) continue;
+                if (!pick(5)) row.push_back(row.back());
+                std::shuffle(row.begin(), row.end(), gen);
+                rows.push_back(row);
+                if (!pick(7)) rows.push_back(row);
+            }
+        }
+        // An incomplete parity must either decline or agree with the oracle.
+        if (trial % 8 == 0) rows.pop_back();
+        rows.push_back({1, -1});
+        std::shuffle(rows.begin(), rows.end(), gen);
+
+        Budget structure(default_work), arithmetic(default_affine_work);
+        std::string detail;
+        auto result = count_affine(n, rows, visible, p, structure, arithmetic, detail);
+        if (!result) continue;
+        ++completed;
+        auto expected = oracle(rows, visible, p);
+        check(result->feasible == expected.feasible && result->total.real == expected.total.real &&
+              result->total.imag == expected.total.imag, "incorrect affine price");
+        Budget short_structure(structure.used() - 1), ample(default_affine_work);
+        check(!count_affine(n, rows, visible, p, short_structure, ample, detail), "structure overshoot");
+        if (arithmetic.used()) {
+            Budget retry(default_work), short_arithmetic(arithmetic.used() - 1);
+            check(!count_affine(n, rows, visible, p, retry, short_arithmetic, detail), "arithmetic overshoot");
+        }
+    }
+    check(completed >= 1000, "few affine cases exercised");
+    std::cout << "Weighted affine: " << completed << " exhaustive comparisons\n";
+    Budget structure(default_work), arithmetic(default_affine_work);
+    std::string detail;
+    check(!count_affine(2, {{1, -2}, {-1, 2}}, {0, 1, 0}, units(2), structure, arithmetic, detail),
+          "projected affine price");
+    auto p = units(2);
+    p[2] = {Price{0, -1}, Price{0, 1}};
+    auto vanishes = count_affine(2, {{1}}, {0, 1, 1}, p, structure, arithmetic, detail);
+    check(vanishes && vanishes->feasible && vanishes->total.real == 0 && vanishes->total.imag == 0,
+          "affine cancellation");
+}
+
 void malformed() {
     auto reject = [](const Clauses &rows, const Projection &visible, const Prices &p, uint64_t limit = default_work) {
         Budget budget(limit);
@@ -410,6 +491,7 @@ int main() {
     coupled_blocks();
     wide_oracle();
     depth_limit();
+    affine_oracle();
     malformed();
     std::cout << "Priced counts passed, including 1920 exhaustive CNFs\n";
 }

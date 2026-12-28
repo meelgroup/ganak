@@ -122,14 +122,39 @@ void declines() {
     reject({{-1, -2}, {-3, -4}, {-1, 2, 3}}, "cycle");
 }
 
+void singleton_signs() {
+    // A negative option can be a trigger, a support shared by two guards,
+    // or both in successive layers. Vary signs and numbering independently.
+    const Clauses base{{-1, -2}, {-3, -4}, {-5, 1, 2}, {-6, 5, 1}, {-3, 5, 6}, {-4, 6, 1}};
+    std::mt19937 rng(1143);
+    for (unsigned i = 0; i < 128; ++i) {
+        Clause names{0, 1, 2, 3, 4, 5, 6};
+        std::shuffle(names.begin() + 1, names.end(), rng);
+        for (unsigned v = 1; v <= 6; ++v)
+            if (i & (1u << (v-1))) names[v] *= -1;
+        auto rows = base;
+        for (auto &row : rows) {
+            for (int &l : row) l = names[var_of(l)] * (l > 0 ? 1 : -1);
+            std::shuffle(row.begin(), row.end(), rng);
+        }
+        std::shuffle(rows.begin(), rows.end(), rng);
+        verify(6, rows, brute(6, rows));
+    }
+    verify(3, {{-1, -2}, {3, 1, 2}}, 5);
+    verify(3, {{-2, -3}, {1, 2, 3}}, 5);
+    verify(3, {{-2, -3}, {-1, 2, 3}}, 5);
+    const Clauses repeated{{-1, -2}, {-3, -4}, {-3, -5, -5}, {-4, -5, 1}};
+    verify(5, repeated, brute(5, repeated));
+}
+
 void fuzz() {
     std::mt19937 rng(527003);
-    for (unsigned t = 0; t < 1200; ++t) {
+    for (unsigned t = 0; t < 1800; ++t) {
         const unsigned groups = 2 + rng() % 3;
         std::vector<Clause> choices(groups);
         int n = 0;
         for (auto &group : choices) {
-            const unsigned size = 2 + rng() % 2;
+            const unsigned size = (t < 1200 || !n) ? 2 + rng() % 2 : 1 + rng() % 3;
             for (unsigned i = 0; i < size; ++i) group.push_back(++n);
         }
         Clause names(n);
@@ -193,6 +218,7 @@ int main() {
     check(!act::count(67, boundary, work, false, info) && info == "over 64 disjunctions",
           "accepted a 65th support or gave the wrong reason");
     declines();
+    singleton_signs();
     matching({{4, 3}, {5, 2}});
     matching({{7, 6}, {7, 5}});
     fuzz();

@@ -71,7 +71,6 @@ class Transfer {
         group.assign(n + 1, n);
         std::vector<unsigned> seen(n + 1);
         for (unsigned v = 1; v <= n; ++v) {
-            if (!positive[v]) positive[v] = int(v);
             if (group[v] != n) continue;
             auto id = unsigned(groups.size());
             auto &members = groups.emplace_back().members;
@@ -91,9 +90,102 @@ class Transfer {
         return true;
     }
 
+    struct Pending {
+        std::vector<std::pair<unsigned, int>> uses;
+        unsigned signs[2]{};
+        bool queued = false;
+    };
+
+    // When every occurrence is a support, a singleton used at most once
+    // per row may be flipped and put last. This keeps the guarded route
+    // independent of whether the singleton or a clique was numbered first.
+    void choose_guard(const std::vector<Pending> &pending, std::vector<int> &positive) const {
+        unsigned candidate = 0;
+        for (unsigned id = 0; id < groups.size(); ++id) {
+            const auto &uses = pending[id].uses;
+            bool unique = true;
+            unsigned previous = UINT32_MAX;
+            for (auto [i, l] : uses) {
+                if (positive[circuit::var_of(l)] == -l) return;
+                if (i == previous) unique = false;
+                previous = i;
+            }
+            if (unique && !uses.empty() && groups[id].members.size() == 1)
+                candidate = groups[id].members.front();
+        }
+        if (candidate) positive[candidate] *= -1;
+    }
+
+    // In a valid ordering a trigger is the last literal of its row.
+    // Peel source groups: every occurrence in a still multi-literal row
+    // must be a support. For a singleton this determines the option sign.
+    // A row with one literal left permits either sign, since all its other
+    // members are earlier. Decode and schedule still check the final graph.
+    bool orient(const circuit::Clauses &rows, std::vector<int> &positive, std::string &detail) {
+        if (std::find(positive.begin() + 1, positive.end(), 0) == positive.end()) return true;
+        work.charge(groups.size() + rows.size());
+        std::vector<Pending> pending(groups.size());
+        std::vector<unsigned> left(rows.size());
+        std::vector<int> last(rows.size());
+        auto side = [&](int l) {
+            unsigned v = circuit::var_of(l);
+            return groups[group[v]].members.size() == 1 ? l < 0 : positive[v] == -l;
+        };
+        for (unsigned i = 0; i < rows.size(); ++i) {
+            if (rows[i].size() == 2) continue;
+            work.charge(8 * rows[i].size());
+            bool trigger = false;
+            for (int l : rows[i]) {
+                unsigned v = circuit::var_of(l);
+                if (positive[v] == -l) {
+                    if (trigger) {
+                        detail = "two triggers in one row";
+                        return false;
+                    }
+                    trigger = true;
+                }
+                auto &p = pending[group[v]];
+                p.uses.emplace_back(i, l);
+                ++p.signs[side(l)];
+                ++left[i];
+                last[i] ^= l;
+            }
+        }
+        std::vector<unsigned> ready;
+        auto enqueue = [&](unsigned id) {
+            auto &p = pending[id];
+            bool flexible = groups[id].members.size() == 1 && !p.signs[0];
+            if (!p.queued && (flexible || !p.signs[1])) {
+                p.queued = true;
+                ready.push_back(id);
+            }
+        };
+        for (unsigned id = 0; id < groups.size(); ++id) enqueue(id);
+        for (size_t j = 0; j < ready.size(); ++j) {
+            auto &p = pending[ready[j]];
+            int v = int(groups[ready[j]].members.front());
+            if (!positive[v]) positive[v] = p.signs[1] ? -v : v;
+            for (auto [i, l] : p.uses) {
+                // XOR removes the processed occurrence, leaving the signed
+                // literal itself exactly when one occurrence is left.
+                last[i] ^= l;
+                if (--left[i] != 1) continue;
+                unsigned id = group[circuit::var_of(last[i])];
+                --pending[id].signs[side(last[i])];
+                enqueue(id);
+            }
+        }
+        if (ready.size() != groups.size()) {
+            detail = "cycle";
+            return false;
+        }
+        choose_guard(pending, positive);
+        return true;
+    }
+
     bool decode(unsigned n, const circuit::Clauses &rows, std::string &detail) {
         std::vector<int> positive(n + 1);
-        if (!partition(n, rows, positive, detail)) return false;
+        if (!partition(n, rows, positive, detail) || !orient(rows, positive, detail)) return false;
         options.resize(n + 1);
         std::map<std::vector<unsigned>, Mask> ids;
         bool guarded = false;

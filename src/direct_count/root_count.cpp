@@ -17,6 +17,7 @@
 #include "circuit/products.hpp"
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
+#include "finite_domain/color_projection.hpp"
 #include "relations/proof.hpp"
 #include "labels/comparisons.hpp"
 #include "labels/decode.hpp"
@@ -220,6 +221,31 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
         if (q) return priced::Answer{{*q, 0}, *q != 0};
     }
     return z;
+}
+
+std::optional<Answer> color_images(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
+                                   const circuit::Projection &visible, uint64_t limit,
+                                   const CounterConfiguration &conf) {
+    namespace color = finite_domain::color_projection;
+    color::Prices prices(f.nVars() + 1, {1, 1});
+    for (const auto &[v, w] : f.get_weights()) {
+        auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+        auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+        if (mode != 1 || !pos || !neg || v >= f.nVars()) return {};
+        if (!visible[v + 1] && (pos->val != 1 || neg->val != 1)) return {};
+        prices[v + 1] = {neg->val, pos->val};
+    }
+    circuit::Budget budget(limit);
+    std::string detail;
+    auto answer = color::count(f.nVars(), rows, visible, prices, budget, conf.seed & 1, detail);
+    if (!detail.empty())
+        verb_print(1, "[color-projection] " << (answer ? "counted " : "declined ") << detail
+                                            << " | work " << budget.used());
+    if (!answer) return {};
+    auto total = f.get_multiplier_weight()->dup();
+    if (mode == 0) *total *= ArjunNS::FMpz(circuit::integer(answer->models));
+    else *total *= ArjunNS::FMpq(answer->mass);
+    return Answer{std::move(total), answer->models != 0};
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -470,6 +496,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         } else {
             circuit::Projection visible(n + 1);
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
+            if (mode <= 1 && limits.finite && n <= 768 &&
+                (f.get_sampl_vars().size() <= 256 || f.get_sampl_vars().size() == n))
+                if (auto z = color_images(f, mode, rows, visible, limits.finite, conf)) return z;
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;

@@ -55,14 +55,14 @@ Trillium for MC2023 and MC2024, and 60 s locally for MC2025 and MC2026.
 So the long default costs nothing on this set. On a short benchmark,
 lower `--finitework` accordingly.
 
-**Modes.** It supports unweighted, unprojected model counting in the
+**Modes.** The general lifter supports unweighted, unprojected counting in the
 default integer mode (`--mode 0`) only. It does not run on weighted inputs,
 on projected inputs whose projection set excludes some variables, on
 other `--mode` fields, on inputs with quantifier blocks, or with
 `--compile`. It also does not run on components inside the
 search. Extending it to weights would require per-label weights in the
 tables, and projection would require marking which domains are projected.
-Neither is implemented here.
+The separate whole-formula path below handles a narrower encoding in both modes.
 
 **Size limits.** The recognizer handles up to 255 domains and 64 labels per
 domain. It also requires at most 32768 variables, 10^6 clauses and
@@ -238,3 +238,46 @@ unique extensions are removed. A second lift uses the remaining work
 after the first attempt and the rewrite. The optional work report lets
 the [component dispatcher](../composition/README.md) debit failed calls
 as well as successful ones.
+
+## Projected and weighted colorings
+
+Before preprocessing, `color_projection.cpp` uses `--finitework` to try
+a connected graph with three to five colors encoded by two or three bits
+per vertex. This route serves projected integer counts and rational counts.
+It shares the eligibility restrictions of the corresponding root counters.
+There are at most 256 vertices and 50,000 clauses. Above 24 vertices each
+degree must be at least the number of colors. Lower degrees can yield many
+easy-to-factor assignments for ordinary search.
+
+Equal clause incidence proposes groups. The decoder tests all clauses,
+transports the local codebooks across a spanning tree, and checks the
+entire table on every edge. Only exact inequality edges and fully fixed
+or unrestricted vertices pass. Column masks propagate singletons and
+the search prefers two-choice vertices sharing many available colors
+with other constrained vertices. An odd `--seed` changes the scoring
+and reverses its tie-break for checking with another traversal.
+
+The search introduces unfixed colors in first-use order. The branching
+scores and propagation order are invariant under permutations of their
+names. At a leaf, restore the names before reading out visible bits or
+weights. With projection, keep the exact set of extendible bit tuples
+(up to 256 bits each and 12 million distinct tuples). Once visible bits
+are determined, any one extension proves that image possible, including
+all its renamings. With all variables shown, count the multiplicities of
+tuples of up to 16 non-unit price bits. Permutations differing only on
+unused colors give the same coloring, so order their unused images.
+When at most 24 vertices remain in this full counting mode, peel leaves
+without prices. If every vertex peels, multiply the prefix multiplicity
+by the number of extensions computed by sum-product on the forest.
+Permutations need only distinguish names used in the prefix because the
+forest count already includes every extension. Otherwise the peeled
+vertices are excluded from branching but remain in the state. Each
+forest count fits in a word (at most 5^24), and checked addition declines
+before a total could overflow.
+
+In both cases the final sum uses integer products after clearing price
+denominators. Report feasibility separately from mass.
+
+Run `scripts/fuzz_color_projection.py --ganak build/ganak` for direct
+Boolean enumeration with arbitrary codebooks, renaming, sign changes,
+clause mutations, signed rational prices and forced fallback.

@@ -34,17 +34,27 @@ class Transfer {
     std::vector<unsigned> group, order;
     Mask required = 0, guards = 0;
 
-    bool partition(unsigned n, const circuit::Clauses &rows, std::vector<int> &positive) {
+    bool partition(unsigned n, const circuit::Clauses &rows, std::vector<int> &positive,
+                   std::string &detail) {
         std::vector<std::vector<unsigned>> adjacent(n + 1);
         bool any_pairs = false;
         for (const auto &row : rows) {
-            if (row.size() < 2) return false;
+            if (row.size() < 2) {
+                detail = "unit or empty row";
+                return false;
+            }
             if (row.size() != 2) continue;
             unsigned a = circuit::var_of(row[0]), b = circuit::var_of(row[1]);
-            if (a == b) return false;
+            if (a == b) {
+                detail = "repeated binary variable";
+                return false;
+            }
             for (int l : row) {
                 int &p = positive[circuit::var_of(l)];
-                if (p && p != -l) return false;
+                if (p && p != -l) {
+                    detail = "inconsistent binary orientation";
+                    return false;
+                }
                 p = -l;
             }
             any_pairs = true;
@@ -53,7 +63,11 @@ class Transfer {
         }
         // Reject duplicate edges. With a simple graph, checking all
         // neighbor lists proves the complete clique, not just its size.
-        if (!any_pairs) return false;
+        if (!any_pairs) {
+            detail = "no binary rows";
+            return false;
+        }
+        detail = "binary rows not a clique";
         group.assign(n + 1, n);
         std::vector<unsigned> seen(n + 1);
         for (unsigned v = 1; v <= n; ++v) {
@@ -77,9 +91,9 @@ class Transfer {
         return true;
     }
 
-    bool decode(unsigned n, const circuit::Clauses &rows) {
+    bool decode(unsigned n, const circuit::Clauses &rows, std::string &detail) {
         std::vector<int> positive(n + 1);
-        if (!partition(n, rows, positive)) return false;
+        if (!partition(n, rows, positive, detail)) return false;
         options.resize(n + 1);
         std::map<std::vector<unsigned>, Mask> ids;
         bool guarded = false;
@@ -90,14 +104,20 @@ class Transfer {
             for (int l : row) {
                 auto v = unsigned(circuit::var_of(l));
                 if (positive[v] == l) support.push_back(v);
-                else if (trigger) return false;
-                else trigger = v;
+                else if (!trigger) trigger = v;
+                else {
+                    detail = "two triggers in one row";
+                    return false;
+                }
             }
             work.charge(support.size() * (16 + std::bit_width(support.size())));
             std::sort(support.begin(), support.end());
             auto [it, fresh] = ids.try_emplace(support, 0);
             if (fresh) {
-                if (ids.size() > 64) return false;
+                if (ids.size() > 64) {
+                    detail = "over 64 disjunctions";
+                    return false;
+                }
                 it->second = Mask(1) << (ids.size() - 1);
                 for (unsigned v : support) options[v].hits |= it->second;
             }
@@ -113,6 +133,7 @@ class Transfer {
                 ++groups[group[trigger]].parents;
             }
         }
+        if (!guarded) detail = "no guards";
         return guarded;
     }
 
@@ -176,14 +197,20 @@ public:
 
     std::optional<mpz_class> count(unsigned n, const circuit::Clauses &rows,
                                    bool reverse, std::string &detail, bool compress = true) {
+        detail = "input limits";
         if (!groups.empty() || !n || n > 2048 || rows.size() > 100000) return {};
+        detail = "invalid literal";
         work.charge(8 * n + 4 * rows.size());
         for (const auto &row : rows) {
             work.charge(6 * row.size());
             for (int l : row)
                 if (!l || l < -int(n) || l > int(n)) return {};
         }
-        if (!decode(n, rows) || !schedule(reverse)) return {};
+        if (!decode(n, rows, detail)) return {};
+        if (!schedule(reverse)) {
+            detail = "cycle";
+            return {};
+        }
         Mask sinks = compress ? interchangeable() : 0;
         std::array<Mask, 65> representative{};
         unsigned rank = 0;
@@ -217,7 +244,7 @@ public:
                 for (unsigned v : g.members) add(options[v]);
                 // A prefix has at most 2^n assignments, n <= 2048.
                 if (next.size() > 750000) {
-                    detail += " state limit";
+                    detail = "state limit";
                     return {};
                 }
             }

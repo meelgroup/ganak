@@ -95,10 +95,31 @@ void matching(std::vector<std::pair<int, int>> blocks) {
         check(info.find("interchangeable " + std::to_string(m)) != std::string::npos, "lost symmetry");
         const auto cost = used;
         for (uint64_t cap : {uint64_t(0), cost / 2, cost - 1})
-            check(!attempt(cap) && used == cap, "partial answer on low budget");
+            check(!attempt(cap) && used == cap && info == "work limit", "partial answer on low budget");
         check(attempt(cost) == z, "non-deterministic quota");
     }
     if (m <= 7) verify(n, rows, expected);
+}
+
+void declines() {
+    auto reject = [](const Clauses &rows, const std::string &reason) {
+        Budget work(200000);
+        std::string detail = "previous attempt";
+        check(!act::count(4, rows, work, false, detail), "expected decline " + reason);
+        check(detail == reason, "expected " + reason + ", got " + detail);
+    };
+    reject({{1, 0, 3}}, "invalid literal");
+    reject({{1, 2, 5}}, "invalid literal");
+    reject({{2}}, "unit or empty row");
+    reject({{1, 2, 3}}, "no binary rows");
+    reject({{1, -1}}, "repeated binary variable");
+    reject({{-1, -2}, {1, -2}}, "inconsistent binary orientation");
+    reject({{-1, -2}, {-1, -3}}, "binary rows not a clique");
+    reject({{-1, -2}, {-1, -2}}, "binary rows not a clique");
+    reject({{-1, -2}, {-3, -4}, {-1, -3, 2}}, "two triggers in one row");
+    reject({{-1, -2}, {-3, -4}, {1, 3, 4}}, "no guards");
+    reject({{-1, -2}, {-3, -4}, {-1, 3, 4}, {-3, 1, 2}}, "cycle");
+    reject({{-1, -2}, {-3, -4}, {-1, 2, 3}}, "cycle");
 }
 
 void fuzz() {
@@ -169,7 +190,9 @@ int main() {
     boundary.push_back({67, 67, 67});
     Budget work(200000);
     std::string info;
-    check(!act::count(67, boundary, work, false, info), "accepted a 65th support");
+    check(!act::count(67, boundary, work, false, info) && info == "over 64 disjunctions",
+          "accepted a 65th support or gave the wrong reason");
+    declines();
     matching({{4, 3}, {5, 2}});
     matching({{7, 6}, {7, 5}});
     fuzz();

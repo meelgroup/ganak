@@ -133,7 +133,7 @@ std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const Count
     verb_print(1, "[polarity] counted functions " << stats.functions << " gates " << stats.gates << " variables "
                                                    << stats.visible << " nodes " << stats.nodes << " peak states "
                                                    << stats.peak << " states " << stats.states << " shared " << stats.shared << " slices "
-                                                   << stats.slices << (stats.polynomial ? " polynomial" : "") << " | work " << stats.work);
+                                                   << stats.slices << (stats.polynomial ? " polynomial" : "") << (stats.fallback ? " sweep-fallback" : "") << " | work " << stats.work);
     auto total = f.multiplier->dup();
     *total *= ArjunNS::FMpz(*z);
     return Answer{std::move(total), *z != 0};

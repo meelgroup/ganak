@@ -156,6 +156,52 @@ class ProfileJoin {
         return true;
     }
 
+    void descend(unsigned depth, unsigned p) {
+        const auto &level = levels[depth];
+        auto &next = levels[depth + 1].live;
+        for (unsigned w = 0; w < next.size(); ++w)
+            next[w] = level.live[level.words + w] & level.compatible[p * next.size() + w];
+    }
+
+    // Knuth's estimate of the number of nodes in the uncompressed tree.
+    // Probe the same suffix masks as visit(), leaving the root untouched.
+    // The packed finish changes costs, so this is only an early rejection.
+    double estimate() {
+        constexpr unsigned probes = 64;
+        uint64_t rng = 0x2545F4914F6CDD1DULL;
+        double total = 0;
+        for (unsigned trial = 0; trial < probes; ++trial) {
+            double weight = 1;
+            for (unsigned depth = 0; depth < levels.size(); ++depth) {
+                const auto &level = levels[depth];
+                work.charge(level.words);
+                unsigned count = 0;
+                for (unsigned i = 0; i < level.words; ++i) count += std::popcount(level.live[i]);
+                if (!count) break;
+                weight *= count;
+                total += weight;
+                if (depth + 1 == levels.size()) break;
+
+                // Choose by rank across all words, including a partial last word.
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                unsigned rank = rng % count;
+                work.charge(level.live.size());
+                unsigned word = 0;
+                while (rank >= unsigned(std::popcount(level.live[word]))) {
+                    rank -= std::popcount(level.live[word]);
+                    ++word;
+                }
+                auto bits = level.live[word];
+                work.charge(rank);
+                for (; rank; --rank) bits &= bits - 1;
+                descend(depth, 64 * word + std::countr_zero(bits));
+            }
+        }
+        return total / probes;
+    }
+
     void visit(unsigned depth, unsigned key) {
         const auto &level = levels[depth];
         if (depth + 4 == levels.size() && finish(depth, key)) return;
@@ -173,9 +219,7 @@ class ProfileJoin {
                     ++out.frequency[next_key];
                     continue;
                 }
-                auto &next = levels[depth + 1].live;
-                for (unsigned w = 0; w < width; ++w)
-                    next[w] = level.live[level.words + w] & level.compatible[p * width + w];
+                descend(depth, p);
                 visit(depth + 1, next_key);
             }
         }
@@ -199,13 +243,14 @@ public:
         Counter<2> counter(s, work.remaining(), stats);
         auto free = counter.free_labels();
         if (std::none_of(free.begin(), free.end(), [](auto v) { return v; })) return {};
+        const auto cap = std::min<uint64_t>(16384, max_domain);
         domains.resize(k);
         for (unsigned i = 0; i < k; ++i) {
             auto before = stats.enum_nodes;
-            bool ok = counter.enumerate(i, domains[i], std::min<uint64_t>(16384, max_domain));
+            bool ok = counter.enumerate(i, domains[i], cap);
             work.charge(stats.enum_nodes - before);
             if (!ok) {
-                detail = "domain limit";
+                detail = "domain limit " + std::to_string(cap);
                 return {};
             }
             if (domains[i].empty()) {
@@ -247,6 +292,12 @@ public:
             return {};
         }
         const unsigned initial = prepare(s, forced);
+        const double nodes = estimate();
+        detail += ", estimated nodes " + std::to_string(nodes);
+        if (nodes > 4.0 * work.remaining()) {
+            detail += " (estimated join too large)";
+            return {};
+        }
         visit(0, initial);
         return std::move(out);
     }

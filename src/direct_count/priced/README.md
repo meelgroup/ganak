@@ -96,8 +96,13 @@ multiply the frequencies by the scaled integer prices. In particular,
 a vanishing sum cannot mask the existence of solutions.
 
 The extra attempt requires both `--pricedwork` and `--placementcnt`.
-It uses `--placementbudget` for arithmetic, enumeration nodes, mask
-operations and histogram entries. It supports up to 16 labels, 128 cells
+It charges `--placementbudget` for input clauses and literals, generated
+pairs, variables per cell-search node, arithmetic, enumeration, mask
+operations, probes and histogram entries. Before joining, 64 deterministic
+random descents estimate the tree size by multiplying successive live
+domain sizes and summing over depths. An estimate above four times the
+remaining allowance declines early. The actual join still checks its
+budget. The route supports up to 16 labels, 128 cells
 and 20 nonconstant bits. Each domain is limited by `--placementdomain`
 and a storage cap of 16,384 placements, reduced to 2,048 for all domains
 except the one saved for last. Over-limit cases return no partial count.

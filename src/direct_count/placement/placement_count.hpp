@@ -161,6 +161,7 @@ class CellSearch {
   std::vector<Undo> trail;
   std::vector<uint32_t> stamp;
   uint32_t now = 0;
+  circuit::Budget* work;
   uint64_t nodes = 0;
   static constexpr uint64_t max_nodes = 200000;
 
@@ -215,6 +216,7 @@ class CellSearch {
   }
   bool go(uint32_t depth) {
     if (++nodes > max_nodes) return false;
+    if (work) work->charge(n);
     // Most constrained uncovered variable
     int32_t best = -1;
     uint32_t best_live = ~0u;
@@ -241,9 +243,10 @@ class CellSearch {
   }
 
 public:
-  CellSearch(uint32_t _n, const std::vector<Scope>& _family) : n(_n), family(_family),
+  CellSearch(uint32_t _n, const std::vector<Scope>& _family, circuit::Budget* budget) :
+    n(_n), family(_family),
     of_var(_n), block(_n, -1), killed_by(_family.size()), parent(_n), sz(_n, 1),
-    cells_of(_n), stamp(_family.size()) {
+    cells_of(_n), stamp(_family.size()), work(budget) {
     std::iota(parent.begin(), parent.end(), 0u);
     for (uint32_t g = 0; g < family.size(); g++) for (auto v : family[g]) of_var[v].push_back(g);
   }
@@ -258,9 +261,14 @@ public:
 } // namespace detail
 
 template<class Clauses>
-std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
+std::optional<Structure> decode(uint32_t n, const Clauses& clauses, circuit::Budget* work = nullptr) {
   using detail::Scope;
   if (n < 4 || n > max_vars) return {};
+  // The weighted route shares its placement allowance with recognition.
+  if (work) {
+    work->charge(clauses.size());
+    for (const auto& cl : clauses) work->charge(cl.size());
+  }
   std::vector<Scope> pos;
   std::vector<uint64_t> bins;
   std::vector<std::pair<uint32_t,bool>> units;
@@ -295,6 +303,7 @@ std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
     num_pairs += g.size()*(g.size()-1)/2;
   }
   if (num_pairs > 8000000) return {};
+  if (work) work->charge(num_pairs);
   pairs.reserve(num_pairs);
   for (const auto& g : pos)
     for (size_t i = 0; i < g.size(); i++) for (size_t j = i+1; j < g.size(); j++)
@@ -340,7 +349,7 @@ std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
   if (!blocks.empty()) {
     if (auto result = build(blocks)) return result;
   }
-  if (auto cells = detail::CellSearch(n, pos).run()) return build(*cells);
+  if (auto cells = detail::CellSearch(n, pos, work).run()) return build(*cells);
   return {};
 }
 

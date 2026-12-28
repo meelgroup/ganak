@@ -1,7 +1,9 @@
 c c Match three labels to three cells. Brute force gives 15/7.
 c c RUN: %solver --mode 1 --pricedwork 1 %s | %OutputCheck %s --check-prefix=FAST
 c c RUN: %solver --mode 1 --pricedwork 1 --placementcnt 0 %s | %OutputCheck %s --check-prefix=FALLBACK
-c c RUN: %solver --mode 1 --pricedwork 1 --placementbudget 1 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c RUN: %solver --mode 1 --verb 2 --pricedwork 1 --placementbudget 1 %s | %OutputCheck %s --check-prefix=DECODE
+c c DECODE: declined weighted placements decode work limit .*placement work 1
+c c DECODE: ^c s exact arb frac 15/7$
 c c FAST: weighted placements
 c c FAST: ^c s exact arb frac 15/7$
 c c FALLBACK-NOT: counted weighted placements

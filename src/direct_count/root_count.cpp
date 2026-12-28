@@ -215,11 +215,18 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
     auto answer = priced::count(f.nVars(), rows, visible, prices, budget, detail);
     if (answer || projected || !options.placement || !options.placement_budget ||
         !options.placement_max_domain || f.nVars() > 2048) return answer;
-    auto placements = placement::decode(f.nVars(), f.get_clauses());
-    if (!placements) return {};
     circuit::Budget join(options.placement_budget);
     std::string info;
-    answer = priced::count_placements(*placements, visible, prices, options.placement_max_domain, join, info);
+    try {
+        auto placements = placement::decode(f.nVars(), f.get_clauses(), &join);
+        if (!placements) {
+            detail += " | placement decode work " + std::to_string(join.used());
+            return {};
+        }
+        answer = priced::count_placements(*placements, visible, prices, options.placement_max_domain, join, info);
+    } catch (const circuit::OutOfBudget &) {
+        info = "decode work limit";
+    }
     detail = "weighted placements " + info + " | placement work " + std::to_string(join.used());
     return answer;
 }

@@ -750,89 +750,109 @@ std::vector<u32> arrange(const Problem &p, u32 &placed, u64 &work) {
 #include "split.inc"
 #include "cardinality.inc"
 
+// The assignments under which literal l is false. A hidden literal of the
+// forced sign is false where it is not forced.
+u32 false_when(const Problem &p, const std::vector<u32> &position, Bdd &bdd, const std::vector<u32> &value,
+               int l) {
+    const u32 v = std::abs(l);
+    if (p.visible[v]) return bdd.literal(position[v], l < 0);
+    return (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
+}
+
+// After omitting the forced head, (x | a), (!x | b) force it
+// on ITE(x,!b,!a). The optional resolvent (a | b) adds no cases.
+// Missing a or b is the constant false. Require an exact clause match.
+std::optional<u32> selector(const Problem &p, const std::vector<u32> &position, Bdd &bdd,
+                            const std::vector<u32> &value, u32 y) {
+    const auto &cs = p.forcing[y];
+    if (cs.size() < 2 || cs.size() > 3) return {};
+    std::array<std::array<int, 2>, 3> other{};
+    for (u32 j = 0; j < cs.size(); j++) {
+        const auto &c = p.clauses[cs[j]];
+        if (c.size() > 3) return {};
+        u32 k = 0;
+        for (int l : c) {
+            if (u32(std::abs(l)) == y) continue;
+            if (k >= 2) return {};
+            other[j][k++] = l;
+        }
+    }
+    for (u32 j = 0; j < cs.size(); j++) {
+        for (u32 k = j + 1; k < cs.size(); k++) {
+            for (u32 i = 0; i < 2; i++) {
+                const int x = other[j][i];
+                if (!x || !p.visible[std::abs(x)]) continue;
+                const u32 t = other[k][0] == -x ? 0 : 1;
+                if (other[k][t] != -x) continue;
+                int a = other[j][1 - i], b = other[k][1 - t];
+                if (cs.size() == 3) {
+                    auto [left, right] = other[3 - j - k];
+                    if (!((left == a && right == b) || (left == b && right == a))) continue;
+                }
+                if (x < 0) std::swap(a, b);
+                const u32 lo = a ? false_when(p, position, bdd, value, a) : 1;
+                const u32 hi = b ? false_when(p, position, bdd, value, b) : 1;
+                return bdd.choose(position[std::abs(x)], lo, hi);
+            }
+        }
+    }
+    return {};
+}
+
+// A wide private suffix can make intermediate gate BDDs much larger
+// than the final functions. Do not retain a gate beyond its last use.
+// Disabled (empty) unless selectors are composed.
+struct GateUses {
+    const Problem &p;
+    std::vector<u32> &value;
+    u64 &work;
+    const u64 limit;
+    std::vector<u32> uses;
+    bool enabled() const { return !uses.empty(); }
+    void references(u32 y, u32 c, bool adding) {
+        work += p.clauses[c].size();
+        if (work > limit) throw Decline("work limit");
+        for (int l : p.clauses[c]) {
+            const u32 v = std::abs(l);
+            if (v == y || p.visible[v]) continue;
+            if (adding) uses[v]++;
+            else if (!--uses[v]) value[v] = 0;
+        }
+    }
+    void add(const Problem::Function &f) {
+        if (!enabled()) return;
+        for (u32 y : f.gates)
+            for (u32 c : p.forcing[y]) references(y, c, true);
+        for (u32 c : f.tests) references(0, c, true);
+    }
+    void release_gate(u32 y) {
+        if (!enabled()) return;
+        for (u32 c : p.forcing[y]) references(y, c, false);
+    }
+    void release_test(u32 c) {
+        if (enabled()) references(0, c, false);
+    }
+};
+
 // Build a BDD for each function over the visible positions. Preserve true
 // roots when matching one private range to each function.
 bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, Stats &stats,
                 std::vector<u32> &roots, bool retain, bool selectors, u64 limit) {
-    u64 &work = stats.work;
-    const auto &visible = p.visible;
-    const u32 n = p.n;
-    std::vector<u32> value(n + 1, 0); // BDD of a gate while its function is built
+    std::vector<u32> value(p.n + 1, 0); // BDD of a gate while its function is built
     roots.reserve(p.functions.size());
-    auto false_when = [&](int l) {
-        const u32 v = std::abs(l);
-        if (visible[v]) return bdd.literal(position[v], l < 0);
-        return (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
-    };
     auto refute = [&](const std::vector<int> &clause, u32 skip) {
         // The assignments under which every other literal is false.
         u32 a = 1;
         for (int l : clause) {
-            const u32 v = std::abs(l);
-            if (v == skip) continue;
-            // A hidden literal of the forced sign is false where it is not forced.
-            a = bdd.conj(a, false_when(l));
+            if (u32(std::abs(l)) == skip) continue;
+            a = bdd.conj(a, false_when(p, position, bdd, value, l));
             if (!a) break;
         }
         return a;
     };
-    // After omitting the forced head, (x | a), (!x | b) force it
-    // on ITE(x,!b,!a). The optional resolvent (a | b) adds no cases.
-    // Missing a or b is the constant false. Require an exact clause match.
-    auto selector = [&](u32 y) -> std::optional<u32> {
-        const auto &cs = p.forcing[y];
-        if (cs.size() < 2 || cs.size() > 3) return {};
-        std::array<std::array<int, 2>, 3> other{};
-        for (u32 j = 0; j < cs.size(); j++) {
-            const auto &c = p.clauses[cs[j]];
-            if (c.size() > 3) return {};
-            u32 k = 0;
-            for (int l : c) {
-                if (u32(std::abs(l)) == y) continue;
-                if (k >= 2) return {};
-                other[j][k++] = l;
-            }
-        }
-        for (u32 j = 0; j < cs.size(); j++) {
-            for (u32 k = j + 1; k < cs.size(); k++) {
-                for (u32 i = 0; i < 2; i++) {
-                    const int x = other[j][i];
-                    if (!x || !visible[std::abs(x)]) continue;
-                    const u32 t = other[k][0] == -x ? 0 : 1;
-                    if (other[k][t] != -x) continue;
-                    int a = other[j][1 - i], b = other[k][1 - t];
-                    if (cs.size() == 3) {
-                        auto [left, right] = other[3 - j - k];
-                        if (!((left == a && right == b) || (left == b && right == a))) continue;
-                    }
-                    if (x < 0) std::swap(a, b);
-                    const u32 lo = a ? false_when(a) : 1;
-                    const u32 hi = b ? false_when(b) : 1;
-                    return bdd.choose(position[std::abs(x)], lo, hi);
-                }
-            }
-        }
-        return {};
-    };
-    // A wide private suffix can make intermediate gate BDDs much larger
-    // than the final functions. Do not retain a gate beyond its last use.
-    std::vector<u32> uses(selectors ? n + 1 : 0, 0);
+    GateUses uses{p, value, stats.work, limit, std::vector<u32>(selectors ? p.n + 1 : 0, 0)};
     for (const auto &f : p.functions) {
-        auto references = [&](u32 y, u32 c, bool adding) {
-            work += p.clauses[c].size();
-            if (work > limit) throw Decline("work limit");
-            for (int l : p.clauses[c]) {
-                const u32 v = std::abs(l);
-                if (v == y || visible[v]) continue;
-                if (adding) uses[v]++;
-                else if (!--uses[v]) value[v] = 0;
-            }
-        };
-        if (!uses.empty()) {
-            for (u32 y : f.gates)
-                for (u32 c : p.forcing[y]) references(y, c, true);
-            for (u32 c : f.tests) references(0, c, true);
-        }
+        uses.add(f);
         std::vector<u32 *> live;
         auto collect = [&](u32 *extra) {
             if (!bdd.wants_collection()) return;
@@ -843,7 +863,7 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
             bdd.collect(live);
         };
         for (u32 y : f.gates) {
-            const auto direct = selectors ? selector(y) : std::nullopt;
+            const auto direct = selectors ? selector(p, position, bdd, value, y) : std::nullopt;
             u32 r = direct.value_or(0);
             if (!direct) {
                 for (u32 c : p.forcing[y]) {
@@ -852,8 +872,7 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
                 }
             }
             value[y] = r;
-            if (!uses.empty())
-                for (u32 c : p.forcing[y]) references(y, c, false);
+            uses.release_gate(y);
             stats.gates++;
             collect(nullptr);
         }
@@ -861,7 +880,7 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
         for (u32 c : f.tests) {
             r = bdd.conj(r, bdd.neg(refute(p.clauses[c], 0)));
             if (!r) break;
-            if (!uses.empty()) references(0, c, false);
+            uses.release_test(c);
             collect(&r);
         }
         for (u32 y : f.gates) value[y] = 0;
@@ -869,11 +888,9 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
         if (r != 1 || retain) roots.push_back(r);
         collect(nullptr);
     }
-    {
-        std::vector<u32 *> live;
-        for (u32 &r : roots) live.push_back(&r);
-        bdd.collect(live);
-    }
+    std::vector<u32 *> live;
+    for (u32 &r : roots) live.push_back(&r);
+    bdd.collect(live);
     return true;
 }
 

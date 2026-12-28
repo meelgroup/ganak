@@ -13,14 +13,18 @@ struct CardPlan {
     bool valid() const { return !tree.empty(); }
 };
 
-CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u64 &work, u64 limit) {
-    if (nx > 512 || p.functions.size() < 3) return {};
-    CardPlan plan;
+// The largest function is the global constraint; every other one is a
+// factor over its bits or a forced visible bit. Fill the factors, the
+// shared bits first in plan.order, and for each factor its shared-bit mask
+// and number of private bits. False: not the shape.
+bool card_factors(const Problem &p, const std::vector<u32> &position, u32 nx, CardPlan &plan,
+                  std::vector<u64> &masks, std::vector<u32> &priv) {
+    if (nx > 512 || p.functions.size() < 3) return false;
     const auto &fs = p.functions;
     for (u32 j = 1; j < fs.size(); j++)
         if (fs[j].support.size() > fs[plan.global].support.size()) plan.global = j;
     const auto &global = fs[plan.global];
-    if (global.gates.empty() || 2 * global.support.size() < nx) return {};
+    if (global.gates.empty() || 2 * global.support.size() < nx) return false;
     std::vector<u32> users(p.n + 1, UINT32_MAX);
     for (u32 v : global.support) users[v] = 0;
     u32 fixed = 0;
@@ -33,43 +37,48 @@ CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u
             fixed++;
             continue;
         }
-        if (plan.factor.size() >= 11 || f.support.empty()) return {};
+        if (plan.factor.size() >= 11 || f.support.empty()) return false;
         for (u32 v : f.support) {
-            if (users[v] == UINT32_MAX) return {};
+            if (users[v] == UINT32_MAX) return false;
             users[v] |= 1u << plan.factor.size();
         }
         plan.factor.push_back(j);
     }
     const u32 m = plan.factor.size();
-    if (m < 2 || fixed + global.support.size() != nx) return {};
+    if (m < 2 || fixed + global.support.size() != nx) return false;
     // Put the shared bits first so every leaf has a private BDD suffix.
-    std::vector<u64> masks(m);
-    std::vector<u32> priv(m);
+    masks.assign(m, 0);
+    priv.assign(m, 0);
     for (u32 v : global.support) {
         const u32 bits = users[v];
         if (!bits) { plan.loose++; continue; }
         if (std::has_single_bit(bits)) { priv[std::countr_zero(bits)]++; continue; }
-        if (plan.shared == 60) return {};
+        if (plan.shared == 60) return false;
         for (u32 i = 0; i < m; i++) if (bits & (1u << i)) masks[i] |= u64(1) << plan.shared;
         plan.shared++;
         plan.order.push_back(v);
     }
-    if (!plan.shared || global.support.size() - plan.loose > 160) return {};
+    if (!plan.shared || global.support.size() - plan.loose > 160) return false;
     // With few factors the ordinary sweep often needs very few states,
     // even when a dense polynomial table would be expensive.
-    if (m <= 3 && plan.shared > 16) return {};
+    if (m <= 3 && plan.shared > 16) return false;
     for (u32 i = 0; i < m; i++) {
-        if (priv[i] > 48 || std::popcount(masks[i]) > 31) return {};
+        if (priv[i] > 48 || std::popcount(masks[i]) > 31) return false;
         for (u32 v : fs[plan.factor[i]].support)
             if (users[v] == (1u << i)) plan.order.push_back(v);
     }
     for (u32 v : global.support) if (!users[v]) plan.order.push_back(v);
     for (u32 v = 1; v <= p.n; v++)
         if (position[v] != UINT32_MAX && users[v] == UINT32_MAX) plan.order.push_back(v);
-    if (plan.order.size() != nx) return {};
+    return plan.order.size() == nx;
+}
 
-    // Subset DP. A boundary is exactly the bits used both in and outside
-    // this subset. Minimize the total number of binary join cells.
+// Subset DP. A boundary is exactly the bits used both in and outside
+// this subset. Minimize the total number of binary join cells.
+// False: the best tree is too large.
+bool card_tree(CardPlan &plan, const std::vector<u64> &masks, const std::vector<u32> &priv,
+               u64 &work, u64 limit) {
+    const u32 m = plan.factor.size();
     const u32 all = (1u << m) - 1;
     std::vector<u64> touched(all + 1), boundary(all + 1), best(all + 1, UINT64_MAX);
     std::vector<u32> choice(all + 1), count(all + 1);
@@ -90,7 +99,7 @@ CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u
             if (cost < best[q]) best[q] = cost, choice[q] = r;
         }
     }
-    if (best[all] > max_cells) return {};
+    if (best[all] > max_cells) return false;
     auto write = [&](auto &self, u32 q) -> u32 {
         u32 l = std::countr_zero(q), r = UINT32_MAX;
         if (choice[q]) {
@@ -102,6 +111,14 @@ CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u
         return plan.tree.size() - 1;
     };
     write(write, all);
+    return true;
+}
+
+CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u64 &work, u64 limit) {
+    CardPlan plan;
+    std::vector<u64> masks;
+    std::vector<u32> priv;
+    if (!card_factors(p, position, nx, plan, masks, priv) || !card_tree(plan, masks, priv, work, limit)) return {};
     return plan;
 }
 

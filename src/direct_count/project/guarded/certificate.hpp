@@ -15,7 +15,11 @@ struct BDD {
     uint64_t work = 0;
     Metrics &metrics;
     explicit BDD(Metrics &m) : metrics(m) {}
-    ~BDD() { metrics.bdd += work; }
+    void charge(uint64_t n = 1) {
+        metrics.charge(metrics.bdd, n);
+        work += n;
+        require(work <= 30'000'000, "bdd-work-limit");
+    }
     int make(int v, int lo, int hi) {
         if (lo == hi) return lo;
         uint64_t key = (uint64_t(v)<<40) | (uint64_t(lo)<<20) | hi;
@@ -29,6 +33,7 @@ struct BDD {
     }
     int neg(int a) {
         if (inverse[a] >= 0) return inverse[a];
+        charge();
         auto x = nodes[a];
         int b = make(x.var, neg(x.lo), neg(x.hi));
         inverse[a] = b;
@@ -36,7 +41,7 @@ struct BDD {
         return b;
     }
     int both(int a, int b) {
-        require(++work <= 30'000'000, "bdd-work-limit");
+        charge();
         if (a > b) std::swap(a,b);
         if (a == 0 || a == b || inverse[a] == b) return a == b ? a : 0;
         if (a == 1) return b;
@@ -66,7 +71,7 @@ struct Certificate : BDD {
     Row results;
     int read(int x) {
         int a = val[abs(x)];
-        require(a >= 0);
+        require(a >= 0, "unforced-wire");
         return x > 0 ? a : neg(a);
     }
     int formula(const Clauses &cs) {
@@ -100,8 +105,7 @@ struct Certificate : BDD {
         for (int round = 0; round < 128; ++round) {
             bool changed = false;
             for (auto cl : pending) {
-                work += cl->size()+1;
-                require(work <= 30'000'000, "bdd-propagation-limit");
+                charge(cl->size()+1);
                 for (int x : *cl) if (val[abs(x)] < 0) {
                     int region = 1;
                     for (int y : *cl) if (y != x) {
@@ -138,7 +142,10 @@ struct Certificate : BDD {
         // Each one-unknown clause forces a polarity on the region where
         // all its known literals are false. Complementary regions prove
         // uniqueness. The final tautology checks prove existence.
+        size_t scan = c.n + c.base.size();
+        for (const auto &cl : c.base) scan += cl.size();
         for (int round = 0; round < 128; ++round) {
+            metrics.charge(metrics.bdd, scan);
             Row pos(c.n+1), negs(c.n+1);
             for (const auto &cl : c.base) {
                 int unit = 0, free = 0;
@@ -157,12 +164,37 @@ struct Certificate : BDD {
             if (!changed) break;
         }
         propagate_regions();
-        require(formula(c.base) == 1);
+        require(formula(c.base) == 1, "restricted-inputs");
         if (m.count_all) {
             // Also cover inactive tests, including impossible self-links.
             for (const auto &cs : c.test) for (const auto &cl : cs)
                 for (int x : cl) require(val[abs(x)] >= 0, "unforced-wire");
         }
+    }
+    // A permutation of signed CNF IDs has no meaning across components.
+    // Compare the recovered order in the common coordinates of each
+    // operator's ports. A reduced BDD node depends on its tested variable
+    // and the union of both children's supports. Children precede parents.
+    // Two carry chains with opposite orders therefore disagree even when
+    // sorting either chain's probe scores alone would give w, ..., 1.
+    std::vector<uint64_t> lane_dependencies() {
+        std::vector<uint64_t> result;
+        for (int j = 0; j < r.c.l.inputs(); ++j) {
+            metrics.charge(metrics.bdd, nodes.size() + vars);
+            std::vector<uint64_t> lane(vars), support(nodes.size());
+            for (int i = 0; i < r.w; ++i)
+                lane[nodes[val[abs(r.input[j][i])]].var] = uint64_t(1) << i;
+            for (size_t i = 2; i < nodes.size(); ++i) {
+                const auto &v = nodes[i];
+                support[i] = lane[v.var] | support[v.lo] | support[v.hi];
+            }
+            for (int x : r.output[r.c.l.owner[j]]) {
+                int id = val[abs(x)]; // negation preserves support
+                require(id >= 0, "unforced-wire");
+                result.push_back(support[id]);
+            }
+        }
+        return result;
     }
     void check_links() {
         const auto &c = r.c;
@@ -191,7 +223,7 @@ struct Certificate : BDD {
             }
             const auto &cs = c.test[g];
             if (expected != std::set<Row>(cs.begin(),cs.end()))
-                require(formula(cs) == equal(a,b));
+                require(formula(cs) == equal(a,b), "link-mismatch");
         };
         for (int i = 0; i < l.inputs(); ++i) {
             for (int j = 0; j < i; ++j)

@@ -98,7 +98,6 @@ struct Moments {
     std::vector<uint64_t> frequency;
     uint64_t work = 0, misses = 0, live = 0, peak = 0, accepted = 0, candidates = 0;
     Metrics &metrics;
-    ~Moments() { metrics.transitions += work; }
     Moments(const std::vector<Op> &o, const Goal &target, unsigned bits, Metrics &m)
         : ops(o), goal(target), width(bits), full((1u << o.size()) - 1),
           dp(full + 1), need(full + 1), memo(1u << 20), metrics(m) {
@@ -118,6 +117,7 @@ struct Moments {
     uint32_t apply(unsigned k, unsigned a, unsigned b) {
         auto &hit = memo[Hash{}(std::array{k,a,b}) % memo.size()];
         if (hit.op == k && hit.a == a && hit.b == b) return hit.id;
+        metrics.charge<4>(metrics.transitions);
         require(++misses <= 50'000'000, "function-work-limit");
         const auto &op = ops[k];
         const auto &x = fn[a], &y = fn[b];
@@ -220,6 +220,7 @@ struct Moments {
         }
         uint64_t current = 1;
         for (unsigned i = 0; i < width && current; ++i) {
+            metrics.charge<4>(metrics.transitions);
             uint64_t next = 0;
             while (current) {
                 unsigned j = std::countr_zero(current);
@@ -243,6 +244,7 @@ struct Moments {
         std::array<uint64_t,64> current{};
         current[0] = 1;
         for (unsigned i = 0; i < width; ++i) {
+            metrics.charge<4>(metrics.transitions);
             std::array<uint64_t,64> next{};
             for (unsigned j = 0; j < current.size(); ++j) if (current[j]) {
                 for (unsigned bit : {0u,1u}) {
@@ -280,6 +282,7 @@ struct Moments {
     void extend(unsigned set, unsigned w, const Layer::Entry &e) {
         unsigned d = std::popcount(set);
         for (unsigned rem = full ^ set; rem; rem &= rem - 1) {
+            metrics.charge<4>(metrics.transitions);
             unsigned k = std::countr_zero(rem), next = set | (1u<<k), r = ops[k].arity;
             if (next == full && !ops[k].final_allowed) continue;
             if (need[next] & (1u<<w)) {
@@ -305,6 +308,7 @@ struct Moments {
                     // Drop any subset of the operand positions. Dropping
                     // a nonoperand would count the same outcome twice.
                     for (unsigned drop = operands;;drop = (drop-1)&operands) {
+                        metrics.charge<4>(metrics.transitions);
                         require(++work <= 1'500'000'000, "transition-limit");
                         unsigned l = w + 1 - std::popcount(drop);
                         if (wanted & (1u<<l)) {

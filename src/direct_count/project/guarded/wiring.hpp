@@ -241,7 +241,7 @@ struct Circuit {
         std::set<Row> rows(base.begin(), base.end());
         Row count(n+1);
         for (const auto &cl : rows) {
-            metrics.wiring += cl.size()+1;
+            metrics.charge(metrics.wiring, cl.size()+1);
             for (int x : cl) ++count[abs(x)];
         }
         for (const auto &cs : test) for (const auto &cl : cs) if (cl.size() > 1)
@@ -270,6 +270,11 @@ struct Wiring {
     int w;
     std::vector<Row> input, output;
     Row latent, goal;
+    // Components have disjoint variable IDs. Name each lane by the
+    // distinct number of affected output bits in the successful probe,
+    // never by its position in a signed-ID sort.
+    Row order;
+    bool ordered = false;
     int source = -1;
     static Row units(const Clauses &cs) {
         Row r;
@@ -278,7 +283,10 @@ struct Wiring {
     }
     // Read a candidate right-hand word from clauses asserting equality.
     // These are guesses only. The circuit checker verifies every bit.
-    static Row rhs(const Row &lhs, const Clauses &cs, int one) {
+    static Row rhs(const Row &lhs, const Clauses &cs, int one, Metrics &m) {
+        size_t scan = cs.size();
+        for (const auto &cl : cs) scan += cl.size();
+        m.charge(m.wiring, lhs.size() * scan);
         Row r;
         for (int x : lhs) {
             int y = 0;
@@ -294,8 +302,10 @@ struct Wiring {
         }
         return r;
     }
-    Wiring(const Circuit &data, int zero, uint64_t &work) : c(data) {
+    Wiring(const Circuit &data, int zero, Metrics &metrics) : c(data) {
+        auto &work = metrics.wiring;
         const auto &l = c.l;
+        metrics.charge(work, c.n);
         Aliases ties(c.n);
         for (int i = 0; i < l.inputs(); ++i) {
             input.push_back(units(c.test[l.result_link(i,zero)]));
@@ -313,11 +323,11 @@ struct Wiring {
             Row word;
             for (int i = 0; i < l.inputs() && word.empty(); ++i)
                 if (l.owner[i] != k)
-                    word = rhs(input[i], c.test[l.result_link(i,k)], c.n+1);
+                    word = rhs(input[i], c.test[l.result_link(i,k)], c.n+1, metrics);
             require(!word.empty());
             if (abs(word[0]) <= c.n) {
                 if (l.ports[k].empty() && latent.empty()) { latent = word; source = k; }
-                if (!l.ports[k].empty() && goal.empty() && l.output[k] >= 0) goal = rhs(word, c.test[l.output[k]], c.n+1);
+                if (!l.ports[k].empty() && goal.empty() && l.output[k] >= 0) goal = rhs(word, c.test[l.output[k]], c.n+1, metrics);
             }
             output.push_back(std::move(word));
         }
@@ -325,8 +335,8 @@ struct Wiring {
         // A bad guess at lane order can only cause a decline. Look
         // for carry dependencies. Earlier lanes can affect more output
         // bits when we toggle one input bit at a time.
-        Row order(w), score(w);
-        std::iota(order.begin(), order.end(), 0);
+        Row permutation(w), score(w);
+        std::iota(permutation.begin(), permutation.end(), 0);
         // A queue visits only clauses losing a literal. The XOR of
         // their remaining signed literals identifies a unit immediately.
         struct Pending { int count, parity; };
@@ -334,6 +344,7 @@ struct Wiring {
         std::vector<Pending> initial;
         auto bucket = [](int x) { return 2*abs(x) + (x<0); };
         for (const auto &cl : c.base) {
+            metrics.charge(work, 1 + cl.size());
             require(cl.size() >= 2);
             int parity = 0;
             for (int x : cl) {
@@ -357,11 +368,11 @@ struct Wiring {
                 for (int x : latent) set(-x);
                 for (const auto &row : input)
                     for (int x : row) set(ones ? x : -x);
-                work += val.size() + pending.size();
+                metrics.charge(work, val.size() + pending.size());
                 for (size_t head = 0; head < queue.size(); ++head) {
                     int x = queue[head];
                     auto &list = watch[bucket(x)];
-                    work += list.size();
+                    metrics.charge(work, list.size());
                     require(work <= 200'000'000, "wiring-limit");
                     for (int id : list) {
                         auto &cl = pending[id];
@@ -383,15 +394,21 @@ struct Wiring {
             }
             return true;
         };
-        bool ordered = !latent.empty() && probe(latent,goal,false);
+        // Prefer shared operators. A symbolic-only goal can have the
+        // same lane ordering but a different sensitivity (e.g. w-1..0
+        // instead of w..1); a fixed example has no latent goal to probe.
         for (int i = 0; i < l.inputs() && !ordered; ++i) {
             const auto &out = output[l.owner[i]];
             ordered = probe(input[i],out,false) || probe(input[i],out,true);
         }
-        if (ordered) std::sort(order.begin(),order.end(),[&](int a, int b) { return score[a] > score[b]; });
+        if (!ordered && !latent.empty()) ordered = probe(latent,goal,false);
+        if (ordered) {
+            std::sort(permutation.begin(),permutation.end(),[&](int a, int b) { return score[a] > score[b]; });
+            for (int i : permutation) order.push_back(score[i]);
+        }
         auto permute = [&](Row &r) {
             Row t;
-            for (int i : order) t.push_back(r[i]);
+            for (int i : permutation) t.push_back(r[i]);
             r = std::move(t);
         };
         for (auto &r : input) permute(r);

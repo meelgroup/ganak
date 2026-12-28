@@ -38,7 +38,7 @@ struct Formula {
         // Sort the support so adding gaps preserves all downstream orders.
         std::vector<uint32_t> support;
         for (const auto &cl : f.get_clauses()) {
-            m.scan += 1 + cl.size();
+            m.charge(m.scan, 1 + cl.size());
             require(cl.size() <= 256, "clause-width");
             require(m.scan <= 2'000'000, "literal-limit");
             for (auto x : cl) support.push_back(x.var());
@@ -54,7 +54,7 @@ struct Formula {
         };
         Row active;
         for (auto v : f.get_sampl_vars()) {
-            ++m.scan;
+            m.charge(m.scan);
             int k = id(v);
             if (!k) ++free_shown;
             else active.push_back(k);
@@ -65,11 +65,11 @@ struct Formula {
         for (const auto &cl : f.get_clauses()) {
             todo.emplace_back();
             todo.back().reserve(cl.size());
-            m.scan += 1 + cl.size();
+            m.charge(m.scan, 1 + cl.size());
             for (auto x : cl) todo.back().push_back(x.sign() ? -id(x.var()) : id(x.var()));
         }
         Aliases a(n + 1);
-        simplify(a, todo, m.simplify);
+        simplify(a, todo, m);
         // An entire sampled equivalence class can also disappear when
         // its last clause is simplified. Count a free class only once.
         std::vector<bool> live(n + 1);
@@ -85,15 +85,16 @@ struct Formula {
         }
     }
     Formula(int vars, Clauses todo, Aliases &a, Metrics &m) : n(vars), shown(n + 1) {
-        simplify(a, todo, m.simplify);
+        simplify(a, todo, m);
     }
-    void simplify(Aliases &a, Clauses &todo, uint64_t &work) {
+    void simplify(Aliases &a, Clauses &todo, Metrics &m) {
+        auto &work = m.simplify;
         const auto start = work;
         const int one = n + 1;
         for (;;) {
             bool again = false;
             for (auto &c : todo) {
-                work += 1 + c.size();
+                m.charge(work, 1 + c.size());
                 require(work - start <= 16'000'000, "simplification-limit");
                 for (int &x : c) x = a.get(x);
                 std::sort(c.begin(), c.end());
@@ -149,7 +150,7 @@ struct Cut {
     Cut(Formula &formula, Metrics &m) : f(formula), expr(f.n + 1), orient(f.n + 1), parity(f.n + 1) {
         std::set<Row> used;
         for (const auto &c : f.rows) {
-            m.cut += 1 + c.size();
+            m.charge(m.cut, 1 + c.size());
             if (c.size() != 3) continue;
             int v = 0, missing = 0;
             Row args;
@@ -164,7 +165,7 @@ struct Cut {
             parity[v] = true;
         }
         for (const auto &c : f.rows) {
-            m.cut += 1 + c.size();
+            m.charge(m.cut, 1 + c.size());
             if (c.size() < 3) continue;
             int head = 0, missing = 0;
             Row args;
@@ -232,7 +233,7 @@ struct CSP {
                 int unit = 0, free = 0;
                 bool sat = false;
                 for (int x : c) {
-                    work += 1 + cut.expr[abs(x)].size();
+                    m.charge(work, 1 + cut.expr[abs(x)].size());
                     require(work < 20'000'000, "local-work-limit");
                     int v = cut.value(x, val);
                     if (v > 0) { sat = true; break; }
@@ -253,7 +254,7 @@ struct CSP {
         // must be forced by the table entry.
         if (m.count_all && reachable && !conflict) {
             for (const auto &cl : cs) for (int x : cl) {
-                ++m.proof;
+                m.charge(m.proof);
                 require(cut.known(x) || val[abs(x)], "nonunique-local");
             }
         }
@@ -299,7 +300,7 @@ struct CSP {
         const auto &f = cut.f;
         Aliases parts(f.n);
         for (const auto &c : f.rows) {
-            m.cut += 1 + c.size();
+            m.charge(m.cut, 1 + c.size());
             int first = 0;
             for (int x : c) if (!cut.known(x)) {
                 if (first) parts.join(first, abs(x));
@@ -310,7 +311,7 @@ struct CSP {
         int next = 0, big = 0;
         size_t largest = 0;
         for (const auto &c : f.rows) {
-            m.cut += 1 + c.size();
+            m.charge(m.cut, 1 + c.size());
             int id = 0;
             for (int x : c) if (!cut.known(x)) { id = parts.get(abs(x)); break; }
             auto &cs = groups[id ? id : --next];
@@ -401,7 +402,7 @@ struct CSP {
                     if (i != j) assign(j, b);
                     if (g >= 0) {
                         if (std::any_of(cs.front().begin(), cs.front().end(), [&](int x) {
-                                work += 1 + cut.expr[abs(x)].size();
+                                m.charge(work, 1 + cut.expr[abs(x)].size());
                                 require(work < 40'000'000, "table-work-limit");
                                 return cut.value(x,val) > 0;
                             })) continue;
@@ -454,6 +455,7 @@ struct Residual {
     const uint64_t limit;
     auto &list(int x) { return occ[2 * abs(x) + (x < 0)]; }
     void add(const Row &cl) {
+        metrics.charge(work, 1 + cl.size());
         for (int x : cl) list(x).insert(int(pool.size()));
         pool.push_back(cl);
     }
@@ -469,7 +471,7 @@ struct Residual {
             bool changed = false;
             int split = 0;
             for (const auto &cl : cs) {
-                metrics.proof += cl.size() + 1;
+                metrics.charge(metrics.proof, cl.size() + 1);
                 uniqueness_work += cl.size() + 1;
                 require(uniqueness_work <= 20'000'000, "uniqueness-limit");
                 int unit = 0, free = 0;
@@ -495,6 +497,7 @@ struct Residual {
         Clauses cs;
         std::map<int,int> vars;
         for (int lit : {v,-v}) for (int id : list(lit)) {
+            metrics.charge(metrics.proof, 1 + pool[id].size());
             if (pool[id].front() < -n) continue;
             cs.emplace_back();
             for (int x : pool[id]) if (abs(x) != v) {
@@ -513,7 +516,7 @@ struct Residual {
         std::set<Row> resolvents;
         for (int a : pos) for (int b : neg) {
             const Row &p = pool[a], &q = pool[b];
-            work += 1 + p.size() + q.size();
+            metrics.charge(work, 1 + p.size() + q.size());
             if (work > limit) return;
             Row r;
             std::set_union(p.begin(), p.end(), q.begin(), q.end(), std::back_inserter(r));
@@ -553,6 +556,7 @@ struct Residual {
             for (int h : c.assumptions) eliminate(abs(h));
             for (int pass = 0; pass < 3; ++pass) {
                 for (int v = n; v && work < limit; --v) {
+                    m.charge(m.cut);
                     const auto &p = list(v), &q = list(-v);
                     auto guarded = [&](int id) { return pool[id].front() < -n; };
                     bool touches = std::any_of(p.begin(), p.end(), guarded) ||
@@ -563,7 +567,10 @@ struct Residual {
             }
         } else {
             for (int pass = 0; pass < 2; ++pass)
-                for (int i = n; i && work < limit; --i) eliminate(i);
+                for (int i = n; i && work < limit; --i) {
+                    m.charge(m.cut);
+                    eliminate(i);
+                }
         }
     }
 };

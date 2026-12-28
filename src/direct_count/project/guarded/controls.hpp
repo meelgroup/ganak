@@ -14,7 +14,7 @@ inline void guess_controls(Formula &f, Metrics &m) {
     std::vector<bool> parity;
     parity.reserve(f.rows.size());
     for (const auto &cl : f.rows) {
-        m.proof += cl.size()+1;
+        m.charge(m.proof, cl.size()+1);
         parity.push_back(parity_definition(f.rows, cl));
         if (!parity.back()) continue;
         for (int i = 0; i < 3; ++i) {
@@ -28,10 +28,10 @@ inline void guess_controls(Formula &f, Metrics &m) {
     Row uses(f.n+1);
     size_t index = 0;
     for (const auto &cl : f.rows) {
-        m.proof += cl.size()+1;
+        m.charge(m.proof, cl.size()+1);
         if (parity[index++] || cl.size() < 2 || cl.size() > 6) continue;
         auto inspect = [&](int head) {
-            m.proof += cl.size();
+            m.charge(m.proof, cl.size());
             for (int x : cl) if (x != head) {
                 if (inputs[abs(x)].first <= 0) return;
                 if (head && cl.size() < 4 && !f.rows.contains({std::min(-head,-x), std::max(-head,-x)})) return;

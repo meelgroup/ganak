@@ -387,8 +387,9 @@ Polarity count_signs(const Problem &p, const u32 groups) {
 // Marks the covered clauses for sign s. Covered clauses force nothing, so
 // passes repeat until none is found. Returns the covered clauses by their y.
 // seen: all zero, on return too.
+template<bool retry>
 std::vector<std::vector<u32>> mark_covered(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen,
-                                           u64 &work) {
+                                           u64 &work, u64 ceiling) {
     std::vector<std::vector<u32>> backs(p.n + 1);
     std::vector<u32> open;
     for (u32 i = 0; i < p.clauses.size(); i++)
@@ -400,6 +401,8 @@ std::vector<std::vector<u32>> mark_covered(const Problem &p, Polarity &a, const 
             bool hit = false;
             for (int m : p.clauses[j]) {
                 const u32 v = std::abs(m);
+                if constexpr (retry)
+                    if (work == ceiling) throw Decline("orientation work limit");
                 work++;
                 if (v != y && seen[v] == -m) {
                     hit = true;
@@ -415,6 +418,11 @@ std::vector<std::vector<u32>> mark_covered(const Problem &p, Polarity &a, const 
         std::vector<u32> rest;
         for (u32 i : open) {
             const auto &c = p.clauses[i];
+            // Repeated coverage passes also inspect rows with no heads.
+            if constexpr (retry) {
+                if (c.size() + 1 > ceiling - work) throw Decline("orientation work limit");
+                work += c.size() + 1;
+            }
             for (int l : c) seen[std::abs(l)] = l;
             for (int l : c) {
                 const u32 y = std::abs(l);
@@ -515,8 +523,10 @@ std::vector<char> fixed_gates(const Problem &p, const Polarity &a, const u32 s,
 // For sign s: marks the covered clauses, then sorts the clauses with several
 // hidden literals of sign s into plain tests of the least model (all of
 // them on gates with one value) and bad ones.
-void analyse_sign(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen, u64 &work) {
-    const auto backs = mark_covered(p, a, s, seen, work);
+template<bool retry = false>
+void analyse_sign(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen, u64 &work,
+                  u64 ceiling = UINT64_MAX) {
+    const auto backs = mark_covered<retry>(p, a, s, seen, work, ceiling);
     std::vector<u32> wide;
     for (u32 i = 0; i < p.clauses.size(); i++)
         if (a.owner[i] != UINT32_MAX && a.hidden[i][s] > 1 && !a.covered[s][i]) wide.push_back(i);
@@ -546,6 +556,105 @@ bool choose_signs(Problem &p, const Polarity &a, const u32 groups, std::string &
         p.sign[g] = plus && (!minus || a.tests[g][0] <= a.tests[g][1]) ? 1 : -1;
     }
     return true;
+}
+
+// A signed component label gives the relative orientations of hidden
+// variables. Ask that each pair of hidden literals have opposite signs.
+// Read the original rows: unit propagation can shorten a three-literal
+// definition to an all-negative test, which need not satisfy this rule.
+bool label_pairs(const Problem &p, const std::vector<std::vector<int>> &input, std::vector<int> &label,
+                 std::vector<std::array<int, 3>> &triples) {
+    std::vector<std::vector<int>> edges(p.n + 1);
+    for (const auto &row : input) {
+        std::array<int, 3> hidden{};
+        u32 n = 0;
+        for (int x : row) {
+            if (p.visible[std::abs(x)]) continue;
+            if (n == 3) return false;
+            hidden[n++] = x;
+        }
+        if (n == 3) triples.push_back(hidden);
+        if (n != 2) continue;
+        const int a = std::abs(hidden[0]), b = std::abs(hidden[1]);
+        const int parity = (hidden[0] < 0) == (hidden[1] < 0) ? -1 : 1;
+        edges[a].push_back(parity * b);
+        edges[b].push_back(parity * a);
+    }
+    std::vector<u32> queue;
+    for (u32 v = 1; v <= p.n; ++v) {
+        if (p.visible[v] || label[v]) continue;
+        label[v] = v;
+        queue.assign(1, v);
+        for (u32 i = 0; i < queue.size(); ++i) {
+            const u32 x = queue[i];
+            for (int edge : edges[x]) {
+                const u32 y = std::abs(edge);
+                const int next = edge < 0 ? -label[x] : label[x];
+                if (label[y] && label[y] != next) return false;
+                if (!label[y]) label[y] = next, queue.push_back(y);
+            }
+        }
+    }
+    return true;
+}
+
+// Try to give a triple one positive head. This only proposes a renaming:
+// an all-negative triple could also be legitimate. With two occurrences
+// from one component, equal signs suggest both negative and a positive
+// third. Opposite signs suggest a negative third. Validate the renamed
+// formula from scratch before trusting any gate or clause.
+bool orient_hidden(Problem &p, const std::vector<std::vector<int>> &input) {
+    std::vector<int> label(p.n + 1), fixed(p.n + 1);
+    std::vector<std::array<int, 3>> triples;
+    if (!label_pairs(p, input, label, triples)) return false;
+    auto require = [&](int lit) {
+        auto &slot = fixed[std::abs(lit)];
+        if (slot && slot != lit) return false;
+        slot = lit;
+        return true;
+    };
+    for (auto row : triples) {
+        for (int &x : row) x = x < 0 ? -label[-x] : label[x];
+        for (u32 i = 0; i < 3; ++i) {
+            const int a = row[i], b = row[(i+1)%3], c = row[(i+2)%3];
+            if (a == b && (!require(-a) || !require(c))) return false;
+            if (a == -b && !require(-c)) return false;
+        }
+    }
+    // Complementing a hidden variable is a bijection on its witnesses
+    // for every fixed assignment to the visible variables.
+    for (auto &row : p.clauses) {
+        for (int &x : row) {
+            if (p.visible[std::abs(x)]) continue;
+            const int component = label[std::abs(x)];
+            if ((component < 0) != (fixed[std::abs(component)] < 0)) x = -x;
+        }
+    }
+    return true;
+}
+
+// One attempt on small enough inputs. Bound the scratch graph by the
+// input volume and charge the linear construction and sign census up front.
+// The existing coverage loop may need many rounds, so debit it separately.
+bool retry_signs(Problem &p, const std::vector<std::vector<int>> &input, Polarity &a, u32 groups,
+                 std::vector<int> &seen, u64 loaded, u64 &work, u64 limit) {
+    if (p.n + loaded > (1u << 20) || work >= limit) return false;
+    const u64 cap = std::min<u64>({32'000'000, 64 * loaded, limit - work});
+    const u64 fixed = 4 * (p.n + loaded), reserve = 3 * loaded;
+    if (fixed + reserve > cap) return false;
+    const u64 stop = work + cap;
+    work += fixed;
+    a = {};
+    if (!orient_hidden(p, input)) return false;
+    a = count_signs(p, groups);
+    for (u32 s = 0; s < 2; ++s) {
+        // fixed_gates visits at most one copy of each forcing body
+        // and two of each covered row after the coverage loop.
+        if (reserve > stop - work) throw Decline("orientation work limit");
+        analyse_sign<true>(p, a, s, seen, work, stop - reserve);
+    }
+    std::string ignored;
+    return choose_signs(p, a, groups, ignored);
 }
 
 // Sorts the clauses into those forcing a hidden variable (p.forcing), the
@@ -656,9 +765,13 @@ void build_visible_functions(Problem &p, const std::vector<u32> &plain, u64 &wor
 }
 
 // False: not the shape.
-bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, std::string &detail) {
+bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, std::string &detail,
+             u64 limit = UINT64_MAX) {
     bool any_hidden = false;
-    if (!load_clauses(p, input, work, any_hidden) || !propagate_units(p, work)) return true; // p.unsat
+    const u64 before = work;
+    if (!load_clauses(p, input, work, any_hidden)) return true;
+    const u64 loaded = work - before; // literals plus rows, before propagation
+    if (!propagate_units(p, work)) return true;
     if (!any_hidden) {
         detail = "no hidden variable";
         return false;
@@ -667,7 +780,10 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
     Polarity a = count_signs(p, groups);
     std::vector<int> seen(p.n + 1, 0);
     for (u32 s = 0; s < 2; s++) analyse_sign(p, a, s, seen, work);
-    if (!choose_signs(p, a, groups, detail)) return false;
+    if (!choose_signs(p, a, groups, detail)) {
+        if (!retry_signs(p, input, a, groups, seen, loaded, work, limit)) return false;
+        detail.clear();
+    }
     std::vector<std::vector<u32>> group_tests(groups);
     std::vector<u32> plain;
     split_clauses(p, a, group_tests, plain);
@@ -1280,7 +1396,7 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
                                std::string &detail, const Prices *prices, PlanObserver on_plan, u64 join_limit) try {
     u64 &work = stats.work;
     Problem p{n, visible, {}, {}, {}, {}, {}};
-    if (!analyse(p, input, work, detail)) return {};
+    if (!analyse(p, input, work, detail, limit)) return {};
     if (p.unsat) return mpz_class(0);
     // Leave ordinary weighted formulas to preprocessing when the hidden
     // groups impose no conditions and only visible clauses remain.

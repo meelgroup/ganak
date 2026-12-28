@@ -3,6 +3,7 @@
 // Each relation is justified by a subset of the original clauses. Subsets
 // may overlap. We retain all clauses that no chosen definition enforces.
 #include "forward.hpp"
+#include "projected_peel.hpp"
 #include "binary_clauses.hpp"
 #include "bdd.hpp"
 #include "truth_table.hpp"
@@ -850,23 +851,27 @@ std::optional<mpz_class> forward(const Formula &f, Budget &budget, std::string &
 std::optional<mpz_class> count_witness(unsigned n, const Clauses &rows, Projection visible,
                                        Budget &budget, std::string &detail) {
     if (!within_limits(n, rows) || n > 100000 || rows.size() > 500000 ||
-        visible.size() != n + 1 || visible[0] ||
-        std::count_if(visible.begin(), visible.end(), [](uint8_t b) { return b != 0; }) > 32)
-        return {};
+        visible.size() != n + 1 || visible[0]) return {};
+    const auto shown = std::count_if(visible.begin(), visible.end(), [](uint8_t b) { return b != 0; });
+    if (shown > 256 || (shown > 32 && (n > 16384 || rows.size() > 60000))) return {};
     try {
         Program p;
         unsigned free = 0;
-        int root = budget.limited(32'000'000, [&](Budget &work) {
+        int root = -1;
+        auto result = budget.limited(32'000'000, [&](Budget &work) -> std::optional<mpz_class> {
             for (const auto &row : rows) {
                 work.charge(row.size() + 1);
                 for (int l : row)
                     if (!l || l < -int(n) || l > int(n)) throw Decline{};
             }
+            if (shown > 32) return peel::count(n, rows, visible, work, detail);
             auto q = simplify({n, rows}, work, &visible);
-            if (q.unsatisfiable) return -1;
+            if (q.unsatisfiable) return mpz_class(0);
             free = q.free;
-            return witness(q.formula, visible, p, work, detail);
+            root = witness(q.formula, visible, p, work, detail);
+            return {};
         });
+        if (shown > 32 || result) return result;
         detail = "visible " + std::to_string(p.leaves.size());
         return run(p, root, budget, detail, true, nullptr, false, true) << free;
     } catch (const Decline &) {

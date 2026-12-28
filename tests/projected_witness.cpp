@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Compare compiled existential witnesses against exhaustive projection.
 #include "src/direct_count/circuit/forward.hpp"
+#include "src/direct_count/circuit/projected_peel.hpp"
 
 #include <bit>
 #include <cstdlib>
@@ -44,6 +45,10 @@ unsigned trial(unsigned n, Clauses cs, Projection visible) {
             require(*got == expected, "projected count mismatch " + detail);
             ++hits;
         }
+        auto peeled = with_budget(32'000'000, detail, nullptr, [&](Budget &b) {
+            return peel::count(n, cs, visible, b, detail);
+        });
+        require(peeled && *peeled == expected, "residual projection mismatch " + detail);
         if (copy) break;
         Clause perm(n + 1);
         std::iota(perm.begin(), perm.end(), 0);
@@ -83,6 +88,17 @@ void large() {
     auto got = with_budget(250'000'000, detail, nullptr, run);
     require(got && *got == allowed * ((1u << 14) - 1) && detail.find("prefix") != std::string::npos,
             "prefix count mismatch or decline " + detail);
+
+    // Existentially eliminating t from (t OR A) AND (!t OR B) gives
+    // A OR B. The all-false valuation is the only one with no witness.
+    Clauses wide{{97}, {-97}};
+    for (int v = 1; v <= 96; ++v) wide[v % 2].push_back(v);
+    visible.assign(98, 1);
+    visible.front() = visible.back() = 0;
+    got = with_budget(32'000'000, detail, nullptr, [&](Budget &b) {
+        return count_witness(97, wide, visible, b, detail);
+    });
+    require(got && *got == (mpz_class(1) << 96) - 1, "wide projection mismatch " + detail);
 }
 } // namespace
 

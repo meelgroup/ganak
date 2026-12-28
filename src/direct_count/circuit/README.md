@@ -248,3 +248,25 @@ are live. Try a reduced diagram for a small live circuit and otherwise
 use the same 8,192-assignment forward simulation and prefix specialization
 as for ordinary gates. The budget accounts for compilation and processed
 blocks. The ordinary forward counter retains its existing traversal cap.
+
+### Wide projection by shrinking the hidden part
+
+With 33–256 visible inputs the same entry point tries a bounded
+simplification instead of truth-table simulation. It keeps the 32 million
+unit allowance for the entire call. Neither this route nor compilation
+changes the original formula.
+
+Probe each hidden literal with a short implication search. Only a
+propagation conflict proves a new unit. Then iterate two reductions on
+hidden pivots. A clause blocked on a hidden literal has only tautological
+resolvents on that literal. It can be deleted because a model violating
+it can flip the pivot without falsifying any opposite use. A second
+reduction eliminates a hidden variable by retaining every non-tautological
+resolvent between the two signs. This exactly quantifies that variable.
+The implementation caps the size and number of resolvents and refuses
+any increase in the number of clauses.
+
+For a sufficiently small remainder, conjoin all clauses in a BDD ordered
+with visible variables first. Any non-false suffix admits some hidden
+witness, so replace those suffixes by true and count the visible diagram.
+The ordinary solver takes over when either diagram grows too large.

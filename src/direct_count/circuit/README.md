@@ -148,6 +148,29 @@ Long parity checks and non-injective observations each have a 128-bit
 limit. There are also bounds on live variables, partial walks and
 stored images. A limit causes a decline.
 
+### Signed gate products
+
+After an unsuccessful whole-formula projected circuit attempt, the CLI
+can use the remaining circuit budget for `count_products`. This path
+also accepts strictly positive rational weights on visible variables,
+using leftover work from the priced counter.
+
+Gate recovery protects the visible leaves. If a hidden leaf is forced by
+local tests involving already determined values, a truth table can
+supply its definition. A row permitting neither bit is assigned an
+arbitrary value only while keeping the original constraints. All hidden
+bits must then be determined by the visible tuple. Hence, after tracking
+aliases and free visible variables, ordinary counts suffice.
+
+A local predicate lies inside the Cartesian product of its projections.
+Equal cardinalities certify equality. Recursively use this identity on
+the predicate or, with subtraction, on its complement. The identity
+holds pointwise even when the underlying gates share inputs. Each term
+retains only the needed gate definitions and pins the other unit-priced
+outputs. Count with exact rational arithmetic or simplify integer terms,
+combine identical residual CNFs with signed coefficients, and use factor
+elimination. Every attempt must finish in full before returning a mass.
+
 ## Testing
 
 Configure with `-DENABLE_TESTING=ON`, build, and run

@@ -24,6 +24,10 @@ uint64_t compare(unsigned n, const Clauses &rows, const mpz_class &expected, boo
     std::string detail;
     auto answer = elimination::count(n, rows, budget, detail);
     check(answer && *answer == expected, "wrong or incomplete count: " + detail);
+    Budget reductions(100'000'000);
+    std::string other;
+    auto second = elimination::count(n, rows, reductions, other, elimination::Branching::reduction);
+    check(second && *second == expected, "wrong or incomplete count using local reductions: " + other);
     if (search) {
         check(detail.find("branches=0") == std::string::npos, "expected residual search");
         check(detail.find("hits=0") == std::string::npos, "expected component reuse");

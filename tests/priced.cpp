@@ -379,6 +379,34 @@ void depth_limit() {
           "depth-limited partial count escaped");
 }
 
+void products_witness() {
+    // g = h XOR x. If z is false the side clauses force g = y. If z
+    // is true they force h = 0. Some input rows admit neither witness.
+    // No single set of side clauses defines g or h without the XOR.
+    const int x = 1, y = 2, z = 3, h = 4, g = 5;
+    Clauses rows{{-x, -h, -g}, {-x, h, g}, {x, -h, g}, {x, h, -g},
+                 {-g, y}, {g, -y, z}, {-h, -z}};
+    Projection visible{0, 1, 1, 1, 0, 0};
+    auto p = units(5);
+    p[x][0].real = mpq_class(2, 3);
+    p[z][1].real = 5;
+    auto run = [&]() {
+        Budget budget(default_work);
+        std::string detail;
+        return GanakInt::circuit::count_products(5, rows, visible, &p, budget, detail);
+    };
+    check(run() == oracle(rows, visible, p).total.real, "implicit witness count");
+    p[h][0].real = 3;
+    check(!run(), "hidden price accepted");
+    p[h][0].real = 1;
+    p[y][1].real = 0;
+    check(!run(), "zero price accepted");
+    p[y][1].real = 1;
+    rows.pop_back();
+    auto result = run();
+    check(!result || result == oracle(rows, visible, p).total.real, "ambiguous witness multiplicity");
+}
+
 void products_oracle() {
     // Random acyclic Boolean circuits with overlapping fan-in, projected
     // aliases and arbitrary extra clauses. Enumerate *all* witnesses.
@@ -415,6 +443,10 @@ void products_oracle() {
         }
         rows.push_back({name.back(), -name[n - 2], name[0]});
         if (trial % 3 == 0) rows.push_back({-name.back(), name[n - 2], name[0]});
+        if (trial % 5 == 2) {
+            rows.push_back({name[0], name[n - 4]});
+            rows.push_back({name[0], -name[n - 5], name[n - 3]});
+        }
         if (trial % 7 == 0) {
             visible[name[1]] = 0;
             p[name[1]] = {Price{1, 0}, Price{1, 0}};
@@ -471,6 +503,7 @@ int main() {
     coupled_blocks();
     wide_oracle();
     depth_limit();
+    products_witness();
     products_oracle();
     malformed();
     std::cout << "Priced counts passed, including 1920 exhaustive CNFs\n";

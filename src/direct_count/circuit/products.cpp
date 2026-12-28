@@ -5,11 +5,14 @@
 #include "../elimination/count.hpp"
 
 #include <bit>
+#include <bitset>
 #include <map>
 
 namespace GanakInt::circuit {
 namespace {
+constexpr unsigned max_variables = 8192;
 struct Decline {};
+struct DeepProduct : Decline {};
 void require(bool ok) {
     if (!ok) throw Decline{};
 }
@@ -57,22 +60,24 @@ bool split(const Predicate &p, Tasks &tasks, Budget &work) {
 }
 
 // A hidden input may have side constraints, or a definition through
-// one of its fan-outs. Inspect unused tests on the input, determined
-// values, and gates fed only by those values and the input itself.
+// its fan-out. Inspect unused tests on determined values, the input
+// and subcircuits fed only by those values and the input itself.
 // If no row admits both input bits, add a total definition implied by
 // the tests. On rows with neither bit choose zero: we keep *all* the
 // tests, so these rows still cannot contribute.
 bool synthesize(Circuit &c, Formula &f, const Projection &done, int v,
-                std::vector<Gate> &ordered, Budget &work) {
-    work.charge(f.n + c.gates.size());
-    std::vector<const Gate *> direct(f.n + 1);
+                std::vector<Gate> &ordered, Budget &work, bool transitive) {
+    work.charge(4 * f.n + 2 * c.gates.size());
+    Projection ready = done, live(f.n + 1);
+    ready[v] = 1;
     for (const auto &g : c.gates) {
         if (done[g.output]) continue;
         work.charge(g.inputs.size());
-        if (std::all_of(g.inputs.begin(), g.inputs.end(), [&](int x) { return done[x] || x == v; }))
-            direct[g.output] = &g;
+        auto available = [&](int x) { return transitive ? bool(ready[x]) : done[x] || x == v; };
+        if (std::all_of(g.inputs.begin(), g.inputs.end(), available)) ready[g.output] = 1;
     }
-    Clause inputs, mid;
+    Clause inputs;
+    std::vector<const Gate *> mid;
     std::vector<unsigned> rows;
     uint64_t cost = 1;
     for (unsigned id : c.constraints) {
@@ -81,28 +86,26 @@ bool synthesize(Circuit &c, Formula &f, const Projection &done, int v,
         work.charge(1 + row.size());
         for (int l : row) {
             int x = var_of(l);
-            if (!done[x] && x != v && !direct[x]) ok = false;
-            if (x == v || direct[x]) relevant = true;
+            if (!ready[x]) ok = false;
+            if (!done[x]) relevant = true;
         }
         if (!ok || !relevant) continue;
         rows.push_back(id);
         cost += row.size();
-        for (int l : row) {
-            int x = var_of(l);
-            if (done[x]) inputs.push_back(x);
-            else if (direct[x]) {
-                const auto &g = *direct[x];
-                mid.push_back(x);
-                const auto n = g.inputs.size();
-                cost += g.is_and ? 1 + n : (1 + n) * (1u << n);
-                work.charge(n);
-                for (int u : g.inputs)
-                    if (u != v) inputs.push_back(u);
-            }
-        }
+        for (int l : row) live[var_of(l)] = 1;
     }
-    std::sort(inputs.begin(), inputs.end());
-    inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
+    if (rows.empty()) return false;
+    for (auto it = c.gates.rbegin(); it != c.gates.rend(); ++it) {
+        if (done[it->output] || !live[it->output]) continue;
+        mid.push_back(&*it);
+        const auto n = it->inputs.size();
+        cost += it->is_and ? 1 + n : (1 + n) * (1u << n);
+        work.charge(n);
+        for (int x : it->inputs) live[x] = 1;
+    }
+    std::reverse(mid.begin(), mid.end());
+    for (unsigned x = 1; x <= f.n; ++x)
+        if (done[x] && live[x]) inputs.push_back(x);
     if (inputs.empty() || inputs.size() > 8) return false;
     const unsigned size = 1u << inputs.size();
     work.charge(f.n + size * (2 * cost + 2 * inputs.size() + 1));
@@ -113,7 +116,7 @@ bool synthesize(Circuit &c, Formula &f, const Projection &done, int v,
         unsigned admitted = 0;
         for (int bit = 0; bit <= 1; ++bit) {
             vals[v] = bit;
-            for (int x : mid) vals[x] = direct[x]->evaluate(vals) & 1;
+            for (const Gate *g : mid) vals[g->output] = g->evaluate(vals) & 1;
             if (std::all_of(rows.begin(), rows.end(), [&](unsigned id) {
                 const auto &row = f.clauses[id];
                 return std::any_of(row.begin(), row.end(), [&](int l) {
@@ -150,6 +153,7 @@ void finish(Circuit &c, Formula &f, const Projection &visible, Budget &work) {
     Projection done = visible;
     const auto &cs = c.formula->clauses;
     std::vector<Gate> ordered;
+    bool transitive = false;
     while (true) {
         for (auto &g : c.gates) {
             work.charge(1 + g.inputs.size());
@@ -174,7 +178,7 @@ void finish(Circuit &c, Formula &f, const Projection &visible, Budget &work) {
             }
             auto def = table_definition(cs, v, ids, work);
             if (!def) {
-                if (synthesize(c, f, done, v, ordered, work)) {
+                if (synthesize(c, f, done, v, ordered, work, transitive)) {
                     done[v] = 1;
                     progress = true;
                 }
@@ -187,7 +191,14 @@ void finish(Circuit &c, Formula &f, const Projection &visible, Budget &work) {
             ordered.push_back({v, false, false, {}, std::move(def->inputs), std::move(def->values), std::move(ids)});
             progress = true;
         }
+        // A distant fan-out can add many variables to a local truth
+        // table. Try immediate fan-out first, then widen only on a stall.
+        if (!progress && !transitive) {
+            transitive = true;
+            continue;
+        }
         require(progress);
+        transitive = false;
         std::erase_if(missing, [&](int x) { return done[x]; });
     }
     std::erase_if(c.leaves, [&](int x) { return !visible[x]; });
@@ -358,7 +369,7 @@ class Products {
                 q.negate();
                 const auto base = todo.size();
                 if (split(q, todo, work)) {
-                    require(++depth <= (aggregate ? 64u : 32u));
+                    if (++depth > (aggregate ? 64u : 32u)) throw DeepProduct{};
                     work.charge(todo.size() + residual.size());
                     expand(Tasks(todo.begin(), todo.begin() + base), residual, subtract, depth);
                     if (!pair_ok()) return;
@@ -375,18 +386,45 @@ class Products {
 public:
     Products(const Circuit &g, Budget &b, const priced::Prices &p, bool w, unsigned cutoff, bool h)
         : c(g), work(b), prices(p), n(c.formula->n), volume(n + 1, 1), weighted(w), threshold(cutoff), aggregate(h) {}
-    mpq_class run(std::string &detail) {
-        // Saturated size of the expression tree, counting repeated
-        // occurrences. This affects the choice of cut, never the count.
-        for (auto &g : c.gates) {
-            unsigned v = 0;
-            for (int x : g.inputs) v += volume[x];
-            volume[g.output] = std::min(v, 1024u);
+    mpq_class run(std::string &detail, bool distinct = false) {
+        // Count input occurrences in the expression tree, saturating at
+        // the largest cutoff. On excessively deep expansions use the
+        // costlier distinct support instead, to discount heavy sharing.
+        if (distinct) {
+            constexpr auto words = max_variables / 64;
+            work.charge((n + 1) * words);
+            std::vector<std::bitset<max_variables>> sets(n + 1);
+            for (int x : c.leaves) sets[x].set(x - 1);
+            for (auto &g : c.gates) {
+                work.charge((1 + g.inputs.size()) * words);
+                for (int x : g.inputs) sets[g.output] |= sets[x];
+                volume[g.output] = unsigned(sets[g.output].count());
+            }
+        } else {
+            for (auto &g : c.gates) {
+                work.charge(1 + g.inputs.size());
+                unsigned v = 0;
+                for (int x : g.inputs) v += volume[x];
+                volume[g.output] = std::min(v, 1024u);
+            }
+        }
+        // Factor shared literals before distributing rows: the common
+        // disjunction either holds, or every remaining row must hold.
+        Clause common;
+        if (c.constraints.size() >= 2 && aggregate) {
+            common = c.formula->clauses[c.constraints.front()];
+            require(common.size() <= 6);
+            for (auto id : c.constraints) {
+                const auto &row = c.formula->clauses[id];
+                require(row.size() <= 6);
+                std::erase_if(common, [&](int l) { return std::find(row.begin(), row.end(), l) == row.end(); });
+            }
         }
         std::map<Clause, uint64_t> forbidden;
         for (auto id : c.constraints) {
             auto row = c.formula->clauses[id];
             require(row.size() <= 6);
+            std::erase_if(row, [&](int l) { return std::find(common.begin(), common.end(), l) != common.end(); });
             auto point = forbidden_point(row);
             require(point.has_value());
             forbidden[row] |= uint64_t(1) << *point;
@@ -395,6 +433,14 @@ public:
         for (auto &[row, points] : forbidden) {
             constraints.push_back({row, points});
             constraints.back().negate();
+        }
+        if (!common.empty()) {
+            auto point = forbidden_point(common);
+            require(point.has_value());
+            Predicate guard{common, uint64_t(1) << *point};
+            constraints.push_back(guard);
+            guard.negate();
+            expand({guard}, {}, false, 0);
         }
         expand(std::move(constraints), {}, false, 0);
         unsigned searches = 0;
@@ -407,7 +453,7 @@ public:
             }
             require(++searches <= 64);
             std::string ignored;
-            auto z = elimination::count(vars, rows, work, ignored);
+            auto z = elimination::count(vars, rows, work, ignored, elimination::Branching::reduction);
             require(z.has_value());
             total += coeff * *z;
         }
@@ -422,7 +468,7 @@ public:
 std::optional<mpq_class> count_products(unsigned n, const Clauses &rows, const Projection &visible,
                                         const priced::Prices *prices, Budget &work, std::string &detail) try {
     detail = "input limits";
-    require(n && n <= 8192 && rows.size() <= 32768 && visible.size() == n + 1);
+    require(n && n <= max_variables && rows.size() <= 32768 && visible.size() == n + 1);
     require(!visible.front() && std::all_of(visible.begin(), visible.end(), [](auto x) { return x <= 1; }));
     work.charge(n + rows.size());
     size_t volume = 0;
@@ -480,7 +526,15 @@ std::optional<mpq_class> count_products(unsigned n, const Clauses &rows, const P
         if (!limit) break;
         try {
             mpq_class z = work.limited(limit, [&](Budget &b) {
-                return Products(c, b, weights, prices != nullptr, cutoff, aggregate).run(detail);
+                auto run = [&](bool distinct) {
+                    return Products(c, b, weights, prices != nullptr, cutoff, aggregate).run(detail, distinct);
+                };
+                try {
+                    return run(false);
+                } catch (const DeepProduct &) {
+                    if (cap != UINT64_MAX) throw;
+                    return run(true);
+                }
             });
             z <<= s.free;
             return z;

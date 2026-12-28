@@ -452,7 +452,9 @@ struct Residual {
     int n;
     Metrics &metrics;
     uint64_t &work;
-    const uint64_t limit;
+    // Set after loading the pool, so the initial clauses do not use up
+    // the elimination allowance.
+    uint64_t limit = 0;
     auto &list(int x) { return occ[2 * abs(x) + (x < 0)]; }
     void add(const Row &cl) {
         metrics.charge(work, 1 + cl.size());
@@ -545,11 +547,12 @@ struct Residual {
     }
     Residual(const CSP &c, int vars, Metrics &m, bool preserve_circuit = false)
         : occ(2*(vars + c.assumptions.size()+1)), n(vars), metrics(m),
-          work(m.resolution), limit(work + 8'000'000) {
+          work(m.resolution) {
         if (metrics.count_all) eliminated.resize(n+1);
         for (const auto &cl : c.residual) add(cl);
         int a = vars;
         for (int h : c.assumptions) add({-++a, h});
+        limit = work + 8'000'000;
         if (preserve_circuit) {
             // Expose simple equality checks while retaining definitions
             // that will be interpreted by the symbolic circuit checker.

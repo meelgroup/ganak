@@ -37,6 +37,8 @@ struct Metrics {
     // are billed in blocks, carrying partial blocks across calls. A
     // unit is one recognition step / SAT propagation, four DP steps
     // or suffix visits, or 64 word probes in the witness index.
+    // SAT propagations are billed after each solve() returns, so the
+    // total can exceed the limit by at most one SAT call.
     static constexpr uint64_t limit = 256'000'000;
     uint64_t spent = 0;
     template<unsigned block = 1>

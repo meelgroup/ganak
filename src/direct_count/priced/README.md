@@ -110,3 +110,10 @@ and a Ganak output log. It uses a separate parser, a different variable
 order and either small vertex-cover conditioning or a narrow exact table
 calculation. Its controls() generator also provides equality instances with
 and without a non-affine residual.
+
+For a second Ganak run use
+`python3 scripts/check_affine_prices.py --shuffle input.cnf new.cnf`
+and run Ganak with `--td 0` on new.cnf. The permutation changes the
+pivot and elimination tie order even when the direct count finishes
+before tree decomposition. The option `--controls new-directory` writes
+four generated CLI controls.

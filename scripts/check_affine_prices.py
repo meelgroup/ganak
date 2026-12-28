@@ -14,6 +14,7 @@ from fractions import Fraction
 from itertools import product
 from math import lcm, prod
 from pathlib import Path
+import random
 import re
 import sys
 
@@ -199,6 +200,7 @@ def controls():
     for size in (48, 256):
         rows = [f"{i} -{j} 0" for i in range(1, size + 1) for j in range(1, size + 1) if i != j]
         weights = [f"c p weight {i} 1/2+1/3i 0" for i in range(1, size + 1)]
+        weights += [f"c p weight -{i} 1/2-1/3i 0" for i in range(1, size + 1)]
         for residual in (False, True):
             clauses = rows + (["1 2 3 0"] if residual else [])
             lines = [f"p cnf {size} {len(clauses)}", "c t wmc", *weights, *clauses]
@@ -206,11 +208,60 @@ def controls():
             yield name, "\n".join(lines) + "\n"
 
 
+def shuffle(cnf, destination):
+    """Permute an unprojected MCC CNF with one complete clause per line."""
+    rng = random.Random(964892)
+    header, clauses, weights = [], [], []
+    with cnf.open() as stream:
+        raw = stream.read().splitlines()
+    n = int(next(line.split()[2] for line in raw if line.startswith("p cnf ")))
+    order = list(range(1, n + 1))
+    rng.shuffle(order)
+
+    def renamed(x):
+        lit = int(x)
+        assert 1 <= abs(lit) <= n
+        return str((1 if lit > 0 else -1) * order[abs(lit) - 1])
+
+    for line in raw:
+        if line.startswith("c p show"):
+            raise ValueError("projection unsupported")
+        if line.startswith("c p weight"):
+            fields = line.split()
+            fields[3] = renamed(fields[3])
+            weights.append(" ".join(fields))
+        elif line.startswith(("p", "c")):
+            header.append(line.strip())
+        elif line.strip():
+            fields = line.split()
+            assert fields[-1] == "0"
+            row = list(map(renamed, fields[:-1]))
+            rng.shuffle(row)
+            clauses.append(" ".join(row + ["0"]))
+    rng.shuffle(clauses)
+    rng.shuffle(weights)
+    with destination.open("x") as stream:
+        stream.write("\n".join(header + clauses + weights) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cnf", type=Path)
-    parser.add_argument("log", type=Path)
+    parser.add_argument("cnf", type=Path, nargs="?")
+    parser.add_argument("log", type=Path, nargs="?", help="Ganak log, or new CNF path with --shuffle")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--shuffle", action="store_true", help="write the renumbered input for a second run")
+    mode.add_argument("--controls", type=Path, help="write dense equality CNFs to a new directory")
     args = parser.parse_args()
+    if args.controls:
+        args.controls.mkdir()
+        for name, body in controls():
+            (args.controls / (name + ".cnf")).write_text(body)
+        return
+    if not args.cnf or not args.log:
+        parser.error("please give both a CNF and a log or output path")
+    if args.shuffle:
+        shuffle(args.cnf, args.log)
+        return
     real, imag, cover = alternate(args.cnf)
     if hasattr(sys, "set_int_max_str_digits"):
         sys.set_int_max_str_digits(0)

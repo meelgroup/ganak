@@ -37,7 +37,7 @@ def permute(text, rng):
             x = int(p[3])
             p[3] = str(ren[abs(x)] * (1 if x > 0 else -1))
             header.append(" ".join(p))
-        elif p[:3] == ["c", "p", "show"]:
+        elif p[:3] in (["c", "p", "show"], ["c", "p", "optshow"]):
             show = [str(ren[int(v)]) for v in p[3:-1]]
             rng.shuffle(show)
             header.append(" ".join(p[:3] + show + ["0"]))
@@ -95,12 +95,13 @@ def run(ganak, path, mode, budget, require_slicing=False, decline=None):
     cmd = [ganak, "--mode", str(mode), "--seed", "0", "--threads", "1",
            "--prob", "0", "--verb", "2" if decline else "1", "--circuitwork", "0", "--pricedwork", "0",
            "--polaritywork", str(budget), "--polaritydec", "0", str(path)]
+    if decline:
+        cmd[1:1] = ["--thresholdwork", "0", "--hammingwork", "0", "--projectwork", "0"]
     out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True, timeout=40).stdout
     if decline:
         message = next((line for line in out.splitlines() if "[polarity] weighted declined" in line), "")
-        if decline not in message:
-            raise RuntimeError(f"expected decline {decline} in {out}")
-        print(message)
+        if decline not in message or "[polarity] weighted counted" in out or "s SATISFIABLE" not in out.splitlines():
+            raise RuntimeError(f"expected decline {decline} and SAT in {out}\n{path.read_text()}")
     count, hit = None, False
     for line in out.splitlines():
         if line.startswith("c s exact arb"):
@@ -110,6 +111,29 @@ def run(ganak, path, mode, budget, require_slicing=False, decline=None):
             if require_slicing and int(line.split(" slices ")[1].split()[0]) < 2:
                 raise RuntimeError("expected multiple slices")
     return count, hit
+
+
+def edge_prices(ganak, path, rng):
+    # y = a OR b, y implies c. The fourth visible bit is free. Put y
+    # in optshow or input cleanup would discard its price before the test.
+    # As y is defined, enumerating all five bits counts each projection once.
+    for i in range(8):
+        a, b, c, free, y = [rng.choice((-v, v)) for v in range(1, 6)]
+        clauses = [[y, -a], [y, -b], [-y, a, b], [-y, c]]
+        weights = {x: Fraction(rng.randint(1, 7), 8) for v in (1, 2, 3) for x in (v, -v)}
+        for extra, reason in (({}, None), ({a: 0}, "nonpositive weight"),
+                              ({free: -1, -free: 1}, "nonpositive weight"),
+                              ({y: Fraction(3, 5), -y: Fraction(1, 5)}, "hidden weight")):
+            prices = {**weights, **extra}
+            text = ["p cnf 5 4", "c t pwmc", "c p show 1 2 3 4 0", "c p optshow 1 2 3 4 5 0"]
+            text.extend(f"c p weight {x} {w} 0" for x, w in prices.items())
+            text.extend(" ".join(map(str, row + [0])) for row in clauses)
+            path.write_text(permute("\n".join(text), rng))
+            want, _ = brute(5, range(1, 6), clauses, prices)
+            got, hit = run(ganak, path, 1, 2500000000, decline=reason)
+            if got != want or hit != (reason is None):
+                raise RuntimeError(f"edge prices {i}: {got} expected {want} hit={hit}\n{path.read_text()}")
+    print("8 positive controls and 24 weight declines matched exhaustive counts and SAT on fallback")
 
 
 def decline_checks(ganak, path):
@@ -222,6 +246,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "trial.cnf"
         decline_checks(opt.ganak, path)
+        edge_prices(opt.ganak, path, random.Random(opt.seed))
         slicing(opt.ganak, path, random.Random(opt.seed))
         for i in range(opt.num):
             n, show, clauses = repeated(rng) if i % 4 < 2 else generate(rng)

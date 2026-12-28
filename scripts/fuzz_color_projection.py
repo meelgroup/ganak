@@ -12,9 +12,12 @@ import tempfile
 
 
 def instance(rng, index):
-    k = rng.choice([3, 4, 5])
+    k = rng.choice([3, 4, 5, 6, 7])
     width = (k - 1).bit_length()
     vertices = rng.randint(3, 14 // width)
+    large = index % 20 == 7
+    if large:
+        vertices = (210 // k if k <= 5 else 3) * k
     n = width * vertices
     # Change the codebook independently at each vertex.
     codes = [rng.sample(range(1 << width), k) for _ in range(vertices)]
@@ -29,11 +32,21 @@ def instance(rng, index):
             clauses.append(exclude(v, c))
     for v in range(1, vertices):
         for u in range(v):
-            if u + 1 == v or rng.random() < 0.4:
-                for c in range(k):
-                    clauses.append(exclude(u, codes[u][c]) + exclude(v, codes[v][c]))
-    for v in rng.sample(range(vertices), rng.randrange(4)):
-        clauses.extend([[-lit] for lit in exclude(v, rng.choice(codes[v]))])
+            if large:
+                if min(v - u, vertices + u - v) >= k:
+                    continue
+            elif u + 1 != v and rng.random() >= 0.4:
+                continue
+            for c in range(k):
+                clauses.append(exclude(u, codes[u][c]) + exclude(v, codes[v][c]))
+    if large:
+        # Exercise multiple mask words and large palettes while keeping
+        # the number of unpinned Boolean variables small.
+        for v in range(vertices - 3):
+            clauses.extend([[-lit] for lit in exclude(v, codes[v][v % k])])
+    else:
+        for v in rng.sample(range(vertices), rng.randrange(4)):
+            clauses.extend([[-lit] for lit in exclude(v, rng.choice(codes[v]))])
     if index % 5 == 0:
         row = rng.choice([r for r in clauses if len(r) == 2 * width])
         if rng.randrange(2):
@@ -41,6 +54,8 @@ def instance(rng, index):
         else:
             row[0] *= -1
     show = rng.sample(range(1, n + 1), rng.randint(1, n - 1))
+    if large:
+        show = rng.sample(range(1, n + 1), min(n - 1, 230))
     if index % 4 == 1 and index % 3:
         show = list(range(1, n + 1))
     prices = {}
@@ -53,7 +68,12 @@ def instance(rng, index):
 
 def oracle(n, clauses, show, prices):
     seen = set()
-    for assignment in product((False, True), repeat=n):
+    fixed = {abs(r[0]): r[0] > 0 for r in clauses if len(r) == 1}
+    unknown = [x for x in range(1, n + 1) if x not in fixed]
+    assignment = [fixed.get(x) for x in range(1, n + 1)]
+    for values in product((False, True), repeat=len(unknown)):
+        for x, bit in zip(unknown, values):
+            assignment[x - 1] = bit
         if all(any(assignment[abs(x) - 1] == (x > 0) for x in row) for row in clauses):
             seen.add(tuple(x if assignment[x - 1] else -x for x in show))
     total = 0

@@ -30,7 +30,7 @@ struct Graph {
     std::vector<int> pin;
     std::vector<std::vector<int>> adj;
     bool full = false;
-    std::vector<std::array<Key, 5>> image;
+    std::vector<std::array<Key, 7>> image;
     std::vector<int> shown;
 };
 
@@ -107,7 +107,7 @@ Graph decode(int nv, const circuit::Clauses &rows, const circuit::Projection &vi
         }
     }
     g.k = std::popcount(domain[0]);
-    require(g.k >= 3 && g.k <= 5);
+    require(g.k >= 3 && g.k <= 7 && (g.k <= 5 || n <= 128));
     for (int u = 0; u < n; ++u) {
         require(std::popcount(domain[u]) == g.k);
         for (int v = 0; v < n; ++v) {
@@ -122,7 +122,7 @@ Graph decode(int nv, const circuit::Clauses &rows, const circuit::Projection &vi
         for (const auto &neighbors : g.adj) require(int(neighbors.size()) >= g.k);
     // Transport labels across edges. Each forbidden-pair table, including
     // every non-tree edge, must be exactly equality in the transported basis.
-    std::vector<std::array<int, 5>> code(n);
+    std::vector<std::array<int, 7>> code(n);
     std::vector<bool> linked(n);
     std::vector<int> queue{0};
     linked[0] = true;
@@ -217,17 +217,18 @@ template<int W> struct Mask {
     }
 };
 
-template<int W> struct State {
-    Mask<W> open, avail[5], low, high, pending;
+template<int W, bool Wide> struct State {
+    Mask<W> open, avail[Wide ? 7 : 5], low, high, pending, above;
     unsigned used = 0;
 
-    // low + 2*high encodes (2 - remaining colors) mod 4. With at most
-    // five colors this singles out the two-choice vertices exactly.
+    // low + 2*high encodes (2 - remaining colors) mod 4. For six
+    // or seven colors an extra bit distinguishes 6/7 from 2/3.
     // pending distinguishes one from five and catches empty domains.
     void add(int v, int k) {
         open.add(v);
-        if ((6 - k) & 1) low.add(v);
-        if ((6 - k) & 2) high.add(v);
+        if constexpr (Wide) above.add(v);
+        if ((10 - k) & 1) low.add(v);
+        if ((10 - k) & 2) high.add(v);
         for (int c = 0; c < k; ++c) avail[c].add(v);
     }
 
@@ -239,7 +240,11 @@ template<int W> struct State {
             Word lost = open.w[i] & neighbors.w[i] & avail[c].w[i];
             bad |= lost & pending.w[i];
             avail[c].w[i] ^= lost;
-            pending.w[i] |= lost & ~(low.w[i] | high.w[i]);
+            Word next = lost & ~(low.w[i] | high.w[i]);
+            if constexpr (Wide) {
+                pending.w[i] |= next & ~above.w[i];
+                above.w[i] &= ~next; // six becomes five
+            } else pending.w[i] |= next;
             high.w[i] ^= lost & low.w[i];
             low.w[i] ^= lost;
         }
@@ -253,7 +258,7 @@ template<int W> struct State {
     }
 };
 
-template<int W> class Search {
+template<int W, bool Wide = false> class Search {
     const Graph &g;
     circuit::Budget &work;
     Stats &st;
@@ -262,7 +267,7 @@ template<int W> class Search {
     Mask<W> adj[64 * W], projected;
     int paint[64 * W]{};
     std::vector<int> observed;
-    std::vector<std::array<int, 5>> permutations;
+    std::vector<std::array<int, 7>> permutations;
     struct Saturated {};
 
     // Renaming unfixed colors need not preserve the projection or its
@@ -305,7 +310,7 @@ template<int W> class Search {
     // disjoint color lists are inert. Leave every variable in the state
     // until the whole residual graph can be summed: peeled vertices are
     // skipped for branching only, not for propagation or counting.
-    Mask<W> peel(const State<W> &s) {
+    Mask<W> peel(const State<W, Wide> &s) {
         Mask<W> core = s.open;
         int order[24], parent[24], length = 0;
         bool changed;
@@ -331,8 +336,8 @@ template<int W> class Search {
 
         // A forest without price bits. Pass the number of extensions for
         // each possible color to its parent, excluding that same color.
-        // Counts here are bounded by 5^24. Prefix totals are checked above.
-        Word mass[64 * W][5];
+        // Counts here are bounded by 5^24 or 7^22. Prefix totals are checked above.
+        Word mass[64 * W][7];
         work.charge(10 * length);
         for (int j = 0; j < length; ++j) {
             int u = order[j];
@@ -355,13 +360,14 @@ template<int W> class Search {
         return core;
     }
 
-    bool solve(State<W> &s) {
+    bool solve(State<W, Wide> &s) {
         int v;
         unsigned forced = 0;
         while ((v = s.pending.pop()) >= 0) {
             // Exactly one column contains v.
             int c = s.avail[1].has(v) + 2 * s.avail[2].has(v)
                     + 3 * s.avail[3].has(v) + 4 * s.avail[4].has(v);
+            if constexpr (Wide) c += 5 * s.avail[5].has(v) + 6 * s.avail[6].has(v);
             paint[v] = c;
             ++forced;
             if (!s.assign(v, c, adj[v])) {
@@ -379,16 +385,29 @@ template<int W> class Search {
         }
 
         auto core = s.open;
-        if (g.full && core.size() <= 24) {
+        if (g.full && core.size() <= (Wide ? 22 : 24)) {
             core = peel(s);
             if (!core.any()) return true;
         }
         // Prefer vertices with two choices, then three.
         ++st.decisions;
         auto two = s.two() & core;
-        auto candidates = two;
         auto three = core & s.low & s.high;
+        if constexpr (Wide)
+            for (int i = 0; i < W; ++i) {
+                two.w[i] &= ~s.above.w[i];
+                three.w[i] &= ~s.above.w[i];
+            }
+        auto candidates = two;
         if (!candidates.any()) candidates = three;
+        if constexpr (Wide) {
+            for (int k = 4; k <= 6 && !candidates.any(); ++k)
+                for (int i = 0; i < W; ++i) {
+                    Word mask = k == 4 ? s.high.w[i] & ~s.low.w[i] :
+                                k == 5 ? s.low.w[i] & ~s.high.w[i] : s.above.w[i] & ~s.low.w[i];
+                    candidates.w[i] = core.w[i] & mask;
+                }
+        }
         if (!candidates.any()) candidates = core;
         int best = -1, score = -1;
         while ((v = candidates.pop()) >= 0) {
@@ -430,7 +449,7 @@ public:
 
     void run() {
         if (g.full) seen.multiplicity.resize(size_t{1} << g.bits);
-        State<W> s;
+        State<W, Wide> s;
         for (int v = 0; v < g.n; ++v) {
             for (int u : g.adj[v]) adj[v].add(u);
             s.add(v, g.k);
@@ -447,7 +466,7 @@ public:
                 if (!s.avail[c].has(v) || !s.assign(v, c, adj[v])) return;
                 paint[v] = c;
             }
-        std::array<int, 5> p{0, 1, 2, 3, 4};
+        std::array<int, 7> p{0, 1, 2, 3, 4, 5, 6};
         do {
             bool ok = true;
             for (int c = 0; c < g.k; ++c)
@@ -514,7 +533,8 @@ std::optional<Answer> count(unsigned n, const circuit::Clauses &rows,
     try {
         auto g = decode(n, rows, visible, prices, work);
         recognized = true;
-        if (g.n <= 128) Search<2>(g, work, stats, images, alternate).run();
+        if (g.k > 5) Search<2, true>(g, work, stats, images, alternate).run();
+        else if (g.n <= 128) Search<2>(g, work, stats, images, alternate).run();
         else if (g.n <= 192) Search<3>(g, work, stats, images, alternate).run();
         else Search<4>(g, work, stats, images, alternate).run();
         answer.emplace(Answer{price(g, prices, images, work), images.models});

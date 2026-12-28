@@ -242,10 +242,10 @@ as well as successful ones.
 ## Projected and weighted colorings
 
 Before preprocessing, `color_projection.cpp` uses `--finitework` to try
-a connected graph with three to five colors encoded by two or three bits
+a connected graph with three to seven colors encoded by two or three bits
 per vertex. This route serves projected integer counts and rational counts.
 It shares the eligibility restrictions of the corresponding root counters.
-There are at most 256 vertices and 50,000 clauses. Above 24 vertices each
+There are at most 256 vertices (128 for six or seven colors) and 50,000 clauses. Above 24 vertices each
 degree must be at least the number of colors. Lower degrees can yield many
 easy-to-factor assignments for ordinary search.
 
@@ -266,13 +266,13 @@ are determined, any one extension proves that image possible, including
 all its renamings. With all variables shown, count the multiplicities of
 tuples of up to 16 non-unit price bits. Permutations differing only on
 unused colors give the same coloring, so order their unused images.
-When at most 24 vertices remain in this full counting mode, peel leaves
+With at most 24 vertices left (22 for six or seven colors), peel leaves
 without prices. If every vertex peels, multiply the prefix multiplicity
 by the number of extensions computed by sum-product on the forest.
 Permutations need only distinguish names used in the prefix because the
 forest count already includes every extension. Otherwise the peeled
 vertices are excluded from branching but remain in the state. Each
-forest count fits in a word (at most 5^24), and checked addition declines
+forest count fits in a word (at most 5^24 or 7^22), and checked addition declines
 before a total could overflow.
 
 In both cases the final sum uses integer products after clearing price

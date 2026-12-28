@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "count.hpp"
 
+#include <string_view>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1108,6 +1109,7 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
     if (work > limit) throw Decline("work limit");
     u32 nx = 0;
     auto position = arrange(p, nx, work);
+    const auto arranged = position;
     const auto plan = split_order(p, position, nx, prices != nullptr, work);
     if (work > limit) throw Decline("work limit");
     if (prices && plan.start.empty()) throw Decline("large shared support");
@@ -1120,32 +1122,52 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
     stats.visible = nx;
     stats.functions = p.functions.size();
 
-    Bdd bdd(work, limit);
-    std::vector<u32> roots;
-    if (!build_bdds(p, position, bdd, stats, roots, card.valid() || !plan.start.empty(),
-                    card.valid() || plan.block, limit)) return mpz_class(0);
-    stats.nodes = bdd.nodes.size();
-    stats.build_work = work;
-    bdd.release_tables();
-
-    // Free variables: visible, in no function.
+    // Free variables: visible, in no function. Reordering only permutes the
+    // placed variables, so this is the same for every order.
     u32 free_vars = 0;
     for (u32 v = 1; v <= n; v++)
         if (visible[v] && position[v] == UINT32_MAX) free_vars++;
-    if (!plan.start.empty()) {
-        stats.shared = plan.shared;
-        SplitCounter counter{plan, bdd.nodes, roots, stats, limit};
-        if (prices) return counter.weighted(*prices, visible, position);
-        mpz_class answer = counter.blocks();
-        answer <<= free_vars;
-        return answer;
+
+    if (!plan.start.empty() || card.valid()) {
+        try {
+            Bdd bdd(work, limit);
+            std::vector<u32> roots;
+            if (!build_bdds(p, position, bdd, stats, roots, true, card.valid() || plan.block, limit))
+                return mpz_class(0);
+            stats.nodes = bdd.nodes.size();
+            stats.build_work = work;
+            bdd.release_tables();
+            if (!plan.start.empty()) {
+                stats.shared = plan.shared;
+                SplitCounter counter{plan, bdd.nodes, roots, stats, limit};
+                if (prices) return counter.weighted(*prices, visible, position);
+                mpz_class answer = counter.blocks();
+                answer <<= free_vars;
+                return answer;
+            }
+            PolynomialJoin counter(card, bdd.nodes, roots, stats, limit);
+            mpz_class answer = counter.count();
+            answer <<= free_vars;
+            return answer;
+        } catch (const Decline &e) {
+            // The weighted route has no sweep to fall back to, and over the
+            // work limit the sweep could not finish either. Otherwise count
+            // with the sweep in the original order, on the remaining budget.
+            if (prices || work > limit || std::string_view(e.what()) == "work limit") throw;
+            detail = e.what();
+            stats.fallback = true;
+            stats.polynomial = false;
+            stats.shared = 0;
+            stats.gates = 0;
+        }
     }
-    if (card.valid()) {
-        PolynomialJoin counter(card, bdd.nodes, roots, stats, limit);
-        mpz_class answer = counter.count();
-        answer <<= free_vars;
-        return answer;
-    }
+
+    Bdd bdd(work, limit);
+    std::vector<u32> roots;
+    if (!build_bdds(p, arranged, bdd, stats, roots, false, false, limit)) return mpz_class(0);
+    stats.nodes = bdd.nodes.size();
+    stats.build_work = work;
+    bdd.release_tables();
     std::vector<u32> first, last;
     variable_ranges(bdd, roots, work, limit, first, last);
     mpz_class result = Sweep(bdd, roots, first, last, nx, work, limit, stats).run();

@@ -24,8 +24,12 @@ import tempfile
 import time
 
 
-def attempt(ganak, path, mode, budget, plans=False):
-    cmd = ["prlimit", "--as=3758096384", ganak, "--mode", str(mode),
+# The benchmark always runs under the 3.5 GiB address-space cap.
+CAP = ("prlimit", "--as=3758096384")
+
+
+def attempt(ganak, path, mode, budget, plans=False, *, prefix=CAP):
+    cmd = [*prefix, ganak, "--mode", str(mode),
            "--seed", "0", "--threads", "1", "--prob", "0", "--verb", "2",
            "--thresholdwork", "0", "--hammingwork", "0", "--projectwork", "0",
            "--pricedwork", "0", "--circuitwork", "0", "--polaritydec", "0",

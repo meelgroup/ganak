@@ -48,9 +48,16 @@ struct Stats {
     uint64_t build_work = 0; // of it, building the functions
     uint64_t slices = 0;    // layers cut for lack of memory
     bool polynomial = false;
-    bool fallback = false;  // the split or polynomial counter declined; counted by the sweep
+    // Work spent before starting a sweep, including a failed join if any.
+    // Record this even when the sweep itself runs out of budget.
+    std::optional<uint64_t> before_sweep;
+    bool fallback = false;  // the split or polynomial counter declined before the sweep
     bool shape = false;     // the formula has the shape; a decline is then for work or memory
 };
+
+// Called before the expensive BDD build. The second argument is the
+// cumulative work to this point, including analysis and ordering.
+using PlanObserver = void (*)(const char *, uint64_t);
 
 // One clause per row, literals as signed one-based integers. visible[v] for
 // v in 1..n. Returns the number of visible assignments that extend to a
@@ -59,6 +66,7 @@ struct Stats {
 // Prices use one-based variable indices. The two entries are false then true.
 std::optional<mpz_class> count(uint32_t n, const std::vector<std::vector<int>> &clauses,
                                const std::vector<char> &visible, uint64_t work_limit, Stats &stats,
-                               std::string &detail, const Prices *prices = nullptr);
+                               std::string &detail, const Prices *prices = nullptr,
+                               PlanObserver on_plan = nullptr);
 
 } // namespace GanakInt::polarity

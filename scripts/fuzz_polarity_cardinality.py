@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 
+from check_polarity_sweeps import attempt
 from fuzz_polarity_private import permute
 
 
@@ -79,6 +80,20 @@ def main():
             counted = any("[polarity] counted" in s for s in out.splitlines())
             fallback = any("[polarity] counted" in s and " sweep-fallback" in s for s in out.splitlines())
             return bool(used), counted, fallback
+
+        # A single negative input breaks symmetry. The split-plan gate
+        # fails and the polynomial join must hand off to the sweep. Give
+        # it exactly the work it had spent at handoff to force a decline.
+        lits = [-1, 2, 3, 4, 5, 6]
+        extra = [[1, 2], [1, 3]]
+        path.write_text(formula(lits, 3, extra))
+        route, status, prior, total, _, answer = attempt(args.ganak, path, 0, 2500000000)
+        if (route != "sweep-fallback" or status != "counted" or int(answer) != brute(lits, 3, extra)
+                or not 0 < int(prior) < int(total)):
+            raise RuntimeError(f"missing fallback or bad work counters: {route} {status} {prior} {total}")
+        limited = attempt(args.ganak, path, 0, int(prior))
+        if limited[:3] != (route, "work limit", prior):
+            raise RuntimeError(f"expected a sweep decline after {prior} units, got {limited}")
 
         hits = fallbacks = 0
         for i in range(args.num):

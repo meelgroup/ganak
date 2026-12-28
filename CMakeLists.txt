@@ -691,6 +691,7 @@ if(ENABLE_TESTING)
   endfunction()
   add_direct_test(coverage-test coverage_counts)
   add_direct_test(activated-test activated)
+  add_test(NAME activated_pure_demand COMMAND activated-test --pure-demand)
   add_test(NAME activated_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_guarded_matching.py
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/cnf-files/guarded_matching.cnf --binary $<TARGET_FILE:ganak-bin>)

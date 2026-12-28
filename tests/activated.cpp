@@ -122,6 +122,16 @@ void declines() {
     reject({{-1, -2}, {-3, -4}, {-1, 2, 3}}, "cycle");
 }
 
+void pure_demand() {
+    // All long-row literals are positive supports. With no existing
+    // trigger, choose_guard must flip one singleton to count this input.
+    // When 3 is true, (1,2) has three choices and (4,5) has four. When
+    // 3 is false, the idle and two active choices give 1 + 2 + 2.
+    const Clauses rows{{-1, -2}, {1, 3, 4}, {2, 3, 5}};
+    check(brute(5, rows) == 17, "pure-demand fixture");
+    verify(5, rows, 17);
+}
+
 void singleton_signs() {
     // A negative option can be a trigger, a support shared by two guards,
     // or both in successive layers. Vary signs and numbering independently.
@@ -190,7 +200,12 @@ void fuzz() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        check(argc == 2 && std::string(argv[1]) == "--pure-demand", "unexpected arguments");
+        pure_demand();
+        return 0;
+    }
     const Clauses simple{{-1, -2}, {-3, 1, 2}};
     verify(104, simple, mpz_class(5) << 101);
     verify(3, {{-1, -2}, {-3, 1, 2}, {1, 1, 1}, {2, 2, 2}}, 0);

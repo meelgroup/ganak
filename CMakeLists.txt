@@ -708,6 +708,8 @@ if(ENABLE_TESTING)
   add_direct_test(projected-forcing-fuzz-test fuzz_projected_forcing)
   add_test(NAME fuzz_projected_csp COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_projected_csp.py $<TARGET_FILE:ganak-bin> 20)
+  add_test(NAME projected_box_oracle COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projected_box.py --self-test)
   add_test(NAME projection_controls COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projection_controls.py --ganak $<TARGET_FILE:ganak-bin>)
   foreach(method color_projection flat_ternary tight_domains exclusions projected_selectors wide_matching)

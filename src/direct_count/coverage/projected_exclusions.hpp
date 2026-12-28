@@ -98,7 +98,7 @@ bool prune(std::vector<Table> &blocks, unsigned rows, Budget &budget) {
             }
     bool found = false;
     uint32_t mix = 1;
-    for (unsigned attempt = 0; attempt < 256; ++attempt) {
+    for (unsigned attempt = 0; attempt < 768; ++attempt) {
         Set clique, next = all;
         while (clique.count() < k && next.count() + clique.count() >= k) {
             budget.charge(rows);
@@ -195,7 +195,8 @@ class Families {
 template<class Prices>
 std::optional<mpz_class> count(const std::vector<Index> &edges, const std::vector<Index> &needs,
                                const std::vector<bool> &shown, const Prices &prices, Budget &budget) {
-    const unsigned n = edges.size(), rows = needs.size();
+    const unsigned n = edges.size();
+    unsigned rows = needs.size();
     if (rows > width) return {};
     std::vector<Set> hits(n);
     for (unsigned i = 0; i < rows; ++i)
@@ -251,6 +252,45 @@ std::optional<mpz_class> count(const std::vector<Index> &edges, const std::vecto
         }
         for (unsigned i = 0; i < rows; ++i)
             if (live[i]) live &= ~implied[i] | Set().set(i);
+    }
+    if (tight) {
+        // Put related requirements near each other in the BDD. Start
+        // with a row having few co-suppliers and group its peers with it.
+        std::vector<Set> peers(rows);
+        for (auto &t : blocks)
+            for (auto &a : t)
+                for (auto s : a.options) {
+                    budget.charge(rows);
+                    for (unsigned i = 0; i < rows; ++i)
+                        if (s[i]) peers[i] |= s;
+                }
+        Index order;
+        while (live.any()) {
+            unsigned next = 0, least = rows + 1;
+            for (unsigned i = 0; i < rows; ++i) {
+                unsigned degree = (peers[i] & live).count();
+                if (live[i] && degree < least) {
+                    least = degree;
+                    next = i;
+                }
+            }
+            order.push_back(next);
+            live.reset(next);
+            for (unsigned i = 0; i < rows; ++i)
+                if (live[i] && peers[next][i]) {
+                    live.reset(i);
+                    order.push_back(i);
+                }
+        }
+        rows = order.size();
+        for (unsigned i = 0; i < rows; ++i) live.set(i);
+        for (auto &t : blocks)
+            for (auto &a : t)
+                for (auto &s : a.options) {
+                    Set renamed;
+                    for (unsigned i = 0; i < rows; ++i) renamed[i] = s[order[i]];
+                    s = renamed;
+                }
     }
     auto scope = [&](const Table &t) {
         Set s;

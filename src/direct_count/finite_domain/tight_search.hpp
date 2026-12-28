@@ -148,8 +148,35 @@ struct TightSearch {
         return true;
     }
 
+    // A restriction on a short domain is more likely to produce a unit or
+    // a conflict. Record these domains while scoring, then reuse the mask
+    // across siblings. Each child can lose labels but cannot gain any.
+    // A newly short domain waits one level for its bonus, saving a second
+    // scan of the active set. This mask only chooses the branching order.
+    int choose(const State &s, Word active, Word narrow, Word &next) const {
+        int choice = -1, high = 0, width = 1;
+        narrow &= active;
+        next = 0;
+        for (Word remaining = active; remaining;) {
+            const int u = take(remaining);
+            const int count = std::popcount(s[u]);
+            next |= Word(count <= 6) << u;
+            const int d = std::popcount(adj[u] & active) + std::popcount(heavy[u] & active) +
+                          std::popcount(thick[u] & active) + std::popcount(adj[u] & narrow) +
+                          std::popcount(heavy[u] & narrow);
+            // At most 5 * 63 votes and 32 labels. The products fit in int.
+            const int score = d * d * d + 1;
+            if (score * width > high * count) {
+                choice = u;
+                high = score;
+                width = count;
+            }
+        }
+        return choice;
+    }
+
     template<bool Vector>
-    Subtotal solve(State &s, Word active, Word units) {
+    Subtotal solve(State &s, Word active, Word units, Word narrow = 0) {
         unsigned visits = 0;
         bool ok = propagate<Vector>(s, active, units, visits);
         // Cheap 32-bit mask visits, charged in groups of three.
@@ -160,25 +187,13 @@ struct TightSearch {
         }
         if (!active) return 1;
         ++decisions;
-        int choice = -1, high = 0, width = 1;
-        for (Word remaining = active; remaining;) {
-            int u = take(remaining);
-            // Prefer a high effective degree, breaking close scores in
-            // favor of domains with fewer surviving labels.
-            int d = std::popcount(adj[u] & active) + std::popcount(heavy[u] & active) +
-                    std::popcount(thick[u] & active);
-            int score = d * d * d + 1, count = std::popcount(s[u]);
-            if (score * width > high * count) {
-                choice = u;
-                high = score;
-                width = count;
-            }
-        }
+        Word next;
+        const int choice = choose(s, active, narrow, next);
         Subtotal total;
         for (Word labels = s[choice]; labels;) {
             State child = s;
             child[choice] = uint32_t{1} << take(labels);
-            auto count = solve<Vector>(child, active, bit(choice));
+            auto count = solve<Vector>(child, active, bit(choice), next);
             if (!count.zero()) total.add(count);
         }
         return total;

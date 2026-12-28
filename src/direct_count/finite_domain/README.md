@@ -336,7 +336,11 @@ removes neighbor values forbidden by every label in the current domain.
 Branching maximizes the cube of a weighted degree plus one, divided by
 the current domain size. Each active neighbor contributes one, with
 additional votes for tables forbidding more than 3/8 and more than 1/2
-of their pairs. The weights stay fixed throughout the search. Counts
+of their pairs. A neighbor that already had at most six labels at
+the parent gets one extra vote, and another if the table forbids more
+than 3/8 of its pairs. These neighbors are more likely to become forced
+or fail. Recording a mask during the parent’s scoring pass avoids a second
+scan. Only active neighbors vote. Counts
 use the usual promoted subtotals. Each recursive call charges a unit
 and each group of three 32-bit mask visits another unit. The shared
 finite-domain budget still applies.

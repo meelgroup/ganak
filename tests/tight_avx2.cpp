@@ -39,6 +39,29 @@ Problem chain(int n) {
     return p;
 }
 
+// Two equal-degree centers. A short neighbor favors the second one
+// until it is propagated, including when that neighbor occupies lane 63.
+void narrow_neighbor() {
+    Problem p;
+    p.init(64);
+    TightSearch::State state{};
+    for (int u : {0, 1, 2, 3, 4, 63})
+        state[u] = p.domain[u] = low(u == 63 ? 6 : 12);
+    p.exclude(0, bit(0), 2, bit(0));
+    p.exclude(0, bit(0), 3, bit(0));
+    p.exclude(1, bit(0), 4, bit(0));
+    p.exclude(1, bit(0), 63, bit(0));
+    Budget work(100000);
+    TightSearch search(p, work);
+    Word active = low(5) | bit(63), next;
+    if (search.choose(state, active, 0, next) != 0 || next != bit(63))
+        throw std::runtime_error("wrong narrow neighborhood");
+    if (search.choose(state, active, bit(63), next) != 1)
+        throw std::runtime_error("short neighbor did not break the tie");
+    if (search.choose(state, low(5), bit(63), next) != 0 || next)
+        throw std::runtime_error("inactive neighbor affected the order");
+}
+
 void compare(const Problem &p, bool equality) {
     const auto exact = run(p, 10000000, false);
     if (!exact.count || (equality && *exact.count != 32))
@@ -52,6 +75,7 @@ void compare(const Problem &p, bool equality) {
 } // namespace
 
 int main() {
+    narrow_neighbor();
     std::mt19937 rng(123457);
     for (int n : {4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 56, 63, 64}) {
         compare(chain(n), true);

@@ -455,6 +455,8 @@ struct RootMethods {
                     return finite_domain::activated::count(n, rows, work, (conf.seed & 1) != 0, detail);
                 });
             limits.finite -= used;
+            // with_budget clears the detail when an allocation fails.
+            if (!z && detail.empty()) detail = "out of memory";
             report("activated", bool(z), detail, used);
             if (z) return z;
         }

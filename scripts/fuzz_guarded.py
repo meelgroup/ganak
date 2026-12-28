@@ -100,7 +100,7 @@ def pad(problem, projected, hidden):
     return n + projected + hidden, shown + free, clauses
 
 
-def run(binary, rng, path, n, shown, clauses, reverse, marker='[guarded] words', ordinary=False):
+def write_cnf(rng, path, n, shown, clauses, ordinary=False):
     ids = list(range(1, n + 1))
     rng.shuffle(ids)
     ids = [0] + [rng.choice([x, -x]) for x in ids]
@@ -117,11 +117,15 @@ def run(binary, rng, path, n, shown, clauses, reverse, marker='[guarded] words',
             print(*row, 0, file=f)
         if not ordinary:
             print('c p show', *(abs(ids[v]) for v in shown), 0, file=f)
+
+
+def run(binary, rng, path, n, shown, clauses, reverse, marker='[guarded] words', ordinary=False):
+    write_cnf(rng, path, n, shown, clauses, ordinary)
     r = subprocess.run([binary, '--mode', '0', '--threads', '1', '--prob', '0',
                         '--seed', '0', '--verb', '2', '--guardedreverse', str(reverse), str(path)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     m = re.search(r'^c s exact arb int (\d+)$', r.stdout, re.M)
-    if not m or marker not in r.stdout:
+    if r.returncode or not m or marker not in r.stdout:
         raise AssertionError((path.read_text(), r.stdout))
     return int(m[1])
 

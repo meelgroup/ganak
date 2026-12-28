@@ -1309,6 +1309,34 @@ static void* gmp_realloc(void* p, size_t, size_t n) {
 }
 static void gmp_free(void* p, size_t) { std::free(p); }
 
+// Counts with the search. With a long attempt of the polarity counter pending
+// (later), the search gives up after --polaritydec decisions and the long
+// attempt runs; if that fails as well, the search starts again without the
+// decision limit. Returns nothing if the long attempt counted: it has printed
+// the result. counter: the search that counted, for its statistics.
+template<class CNF>
+static std::optional<FF> search_count(const CNF& cnf, std::unique_ptr<root::Later>& later,
+                                      std::unique_ptr<Ganak>& counter, double start_time) {
+  try {
+    return counter->count(bits_jobs, num_threads, debug_threads);
+  } catch (const GanakInt::GaveUp&) {
+    // Free the search before the long attempt, which needs the memory.
+    counter.reset();
+    if (conf.verb) cout << "c o [polarity] the search passed " << conf.give_up_decisions
+      << " decisions, trying the long attempt" << endl;
+    if (auto result = root::count_later(*later, direct, conf)) {
+      print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
+                  cnf.get_projected(), start_time);
+      return std::nullopt;
+    }
+    later.reset();
+    conf.give_up_decisions = 0;
+    counter = std::make_unique<Ganak>(conf, fg);
+    setup_ganak(cnf, *counter);
+    return counter->count(bits_jobs, num_threads, debug_threads);
+  }
+}
+
 int main(int argc, char *argv[]) try {
   mp_set_memory_functions(gmp_alloc, gmp_realloc, gmp_free);
   mpf_set_default_prec(256);
@@ -1528,27 +1556,12 @@ int main(int argc, char *argv[]) try {
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || !conf.compile_fname.empty()) {
-    FF found;
-    try {
-      found = counter->count(bits_jobs, num_threads, debug_threads);
-    } catch (const GanakInt::GaveUp&) {
-      // Free the search before the long attempt, which needs the memory.
-      counter.reset();
-      if (conf.verb) cout << "c o [polarity] the search passed " << conf.give_up_decisions
-        << " decisions, trying the long attempt" << endl;
-      if (auto result = root::count_later(*polarity_later, direct, conf)) {
-        print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
-                    cnf.get_projected(), start_time);
-        mpfr_free_cache();
-        return 0;
-      }
-      polarity_later.reset();
-      conf.give_up_decisions = 0;
-      counter = std::make_unique<Ganak>(conf, fg);
-      setup_ganak(cnf, *counter);
-      found = counter->count(bits_jobs, num_threads, debug_threads);
+    auto found = search_count(cnf, polarity_later, counter, start_time);
+    if (!found) {
+      mpfr_free_cache();
+      return 0;
     }
-    *total *= *found;
+    *total *= **found;
   }
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
               cnf.get_projected(), start_time, counter.get());

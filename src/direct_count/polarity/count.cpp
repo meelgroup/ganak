@@ -197,13 +197,10 @@ u32 find(std::vector<u32> &parent, u32 x) {
     return x;
 }
 
-// False: not the shape.
-bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, std::string &detail) {
-    const u32 n = p.n;
-    std::vector<u32> parent(n + 1);
-    std::iota(parent.begin(), parent.end(), 0);
-    std::vector<int> seen(n + 1, 0);
-    bool any_hidden = false;
+// Copies the clauses without tautologies and repeated literals. False: an
+// empty clause (p.unsat is set). any_hidden: a clause has a hidden variable.
+bool load_clauses(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, bool &any_hidden) {
+    std::vector<int> seen(p.n + 1, 0);
     for (const auto &c : input) {
         work += c.size() + 1;
         bool tautology = false;
@@ -220,67 +217,79 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
         if (tautology) continue;
         if (row.empty()) {
             p.unsat = true;
-            return true;
+            return false;
         }
         p.clauses.push_back(std::move(row));
     }
-    // Unit propagation: a forced gate output would otherwise look like a
-    // second forced literal in the clauses of its gate.
-    {
-        std::vector<int> value(n + 1, 0);
-        std::vector<u32> queue;
-        std::vector<std::vector<u32>> occurs(n + 1);
-        for (u32 i = 0; i < p.clauses.size(); i++) {
-            const auto &c = p.clauses[i];
-            for (int l : c) occurs[std::abs(l)].push_back(i);
-            if (c.size() != 1) continue;
-            const u32 v = std::abs(c[0]);
-            if (value[v] == -c[0]) {
+    return true;
+}
+
+// Unit propagation: a forced gate output would otherwise look like a
+// second forced literal in the clauses of its gate. False: a conflict
+// (p.unsat is set).
+bool propagate_units(Problem &p, u64 &work) {
+    const u32 n = p.n;
+    std::vector<int> value(n + 1, 0);
+    std::vector<u32> queue;
+    std::vector<std::vector<u32>> occurs(n + 1);
+    for (u32 i = 0; i < p.clauses.size(); i++) {
+        const auto &c = p.clauses[i];
+        for (int l : c) occurs[std::abs(l)].push_back(i);
+        if (c.size() != 1) continue;
+        const u32 v = std::abs(c[0]);
+        if (value[v] == -c[0]) {
+            p.unsat = true;
+            return false;
+        }
+        if (!value[v]) value[v] = c[0], queue.push_back(v);
+    }
+    for (u32 at = 0; at < queue.size(); at++) {
+        for (u32 i : occurs[queue[at]]) {
+            int open = 0, count = 0;
+            bool sat = false;
+            for (int l : p.clauses[i]) {
+                work++;
+                const int x = value[std::abs(l)];
+                if (x == l) {
+                    sat = true;
+                    break;
+                }
+                if (!x) open = l, count++;
+            }
+            if (sat || count > 1) continue;
+            if (!count) {
                 p.unsat = true;
-                return true;
+                return false;
             }
-            if (!value[v]) value[v] = c[0], queue.push_back(v);
-        }
-        for (u32 at = 0; at < queue.size(); at++) {
-            for (u32 i : occurs[queue[at]]) {
-                int open = 0, count = 0;
-                bool sat = false;
-                for (int l : p.clauses[i]) {
-                    work++;
-                    const int x = value[std::abs(l)];
-                    if (x == l) {
-                        sat = true;
-                        break;
-                    }
-                    if (!x) open = l, count++;
-                }
-                if (sat || count > 1) continue;
-                if (!count) {
-                    p.unsat = true;
-                    return true;
-                }
-                value[std::abs(open)] = open, queue.push_back(std::abs(open));
-            }
-        }
-        if (!queue.empty()) {
-            std::vector<std::vector<int>> kept;
-            for (auto &c : p.clauses) {
-                bool sat = false;
-                std::vector<int> row;
-                for (int l : c) {
-                    const int x = value[std::abs(l)];
-                    if (x == l) sat = true;
-                    else if (!x) row.push_back(l);
-                }
-                work += c.size();
-                if (!sat) kept.push_back(std::move(row));
-            }
-            // A fixed visible variable stays, as a function of its own.
-            for (u32 v : queue)
-                if (p.visible[v]) kept.push_back({value[v]});
-            p.clauses = std::move(kept);
+            value[std::abs(open)] = open, queue.push_back(std::abs(open));
         }
     }
+    if (queue.empty()) return true;
+    std::vector<std::vector<int>> kept;
+    for (auto &c : p.clauses) {
+        bool sat = false;
+        std::vector<int> row;
+        for (int l : c) {
+            const int x = value[std::abs(l)];
+            if (x == l) sat = true;
+            else if (!x) row.push_back(l);
+        }
+        work += c.size();
+        if (!sat) kept.push_back(std::move(row));
+    }
+    // A fixed visible variable stays, as a function of its own.
+    for (u32 v : queue)
+        if (p.visible[v]) kept.push_back({value[v]});
+    p.clauses = std::move(kept);
+    return true;
+}
+
+// Hidden variables that share a clause are in one group. Sets p.group and
+// returns the number of groups.
+u32 group_hidden(Problem &p) {
+    const u32 n = p.n;
+    std::vector<u32> parent(n + 1);
+    std::iota(parent.begin(), parent.end(), 0);
     for (const auto &row : p.clauses) {
         u32 first = 0;
         for (int l : row) {
@@ -290,11 +299,6 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
             else first = v;
         }
     }
-    if (!any_hidden) {
-        detail = "no hidden variable";
-        return false;
-    }
-    // Groups of hidden variables, and for each the clauses with one of them.
     p.group.assign(n + 1, UINT32_MAX);
     std::vector<u32> id(n + 1, UINT32_MAX);
     u32 groups = 0;
@@ -304,23 +308,38 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
         if (id[r] == UINT32_MAX) id[r] = groups++;
         p.group[v] = id[r];
     }
-    // With s the forced sign, a clause is covered, and left out, if it has
-    // a hidden literal of the other sign, on y, such that
-    // every clause forcing y (covered ones force nothing) has the complement
-    // of another of its literals:
-    // in the least model y is forced, and then that literal is true, or it
-    // is not, and then the literal on y is: the clause holds there by itself. This is the other direction
-    // of a gate that is defined both ways (sorters).
-    // bad[g][s]: some clause with two hidden literals of sign s is not covered.
-    std::vector<std::array<char, 2>> bad(groups, {0, 0});
-    std::vector<std::array<u32, 2>> tests(groups, {0, 0});
-    std::vector<u32> owner(p.clauses.size(), UINT32_MAX);
-    std::array<std::vector<char>, 2> covered, plain_test;
+    return groups;
+}
+
+// What is known of each clause for both candidate signs of its group;
+// index s is 0 for positive forced literals and 1 for negative ones.
+//
+// With s the forced sign, a clause is covered, and left out, if it has
+// a hidden literal of the other sign, on y, such that
+// every clause forcing y (covered ones force nothing) has the complement
+// of another of its literals:
+// in the least model y is forced, and then that literal is true, or it
+// is not, and then the literal on y is: the clause holds there by itself. This is the other direction
+// of a gate that is defined both ways (sorters).
+struct Polarity {
+    std::vector<u32> owner;                 // group of a clause; UINT32_MAX: no hidden variable
+    std::vector<std::array<u32, 2>> hidden; // hidden literals of a clause, by sign
     // heads[s]: per variable, the clauses whose only hidden literal of sign s is on it.
     std::array<std::vector<std::vector<u32>>, 2> heads;
-    for (u32 s = 0; s < 2; s++) heads[s].resize(n + 1), covered[s].assign(p.clauses.size(), 0), plain_test[s].assign(p.clauses.size(), 0);
-    std::vector<std::array<u32, 2>> hidden(p.clauses.size(), {0, 0});
-    for (u32 i = 0; i < p.clauses.size(); i++) {
+    std::array<std::vector<char>, 2> covered, plain_test;
+    std::vector<std::array<char, 2>> bad;   // bad[g][s]: some clause with two hidden literals of sign s is not covered
+    std::vector<std::array<u32, 2>> tests;  // clauses of a group with no hidden literal of sign s
+};
+
+Polarity count_signs(const Problem &p, const u32 groups) {
+    const u32 n = p.n, m = p.clauses.size();
+    Polarity a;
+    a.bad.assign(groups, {0, 0});
+    a.tests.assign(groups, {0, 0});
+    a.owner.assign(m, UINT32_MAX);
+    for (u32 s = 0; s < 2; s++) a.heads[s].resize(n + 1), a.covered[s].assign(m, 0), a.plain_test[s].assign(m, 0);
+    a.hidden.assign(m, {0, 0});
+    for (u32 i = 0; i < m; i++) {
         u32 pos = 0, neg = 0, g = UINT32_MAX, last_pos = 0, last_neg = 0;
         for (int l : p.clauses[i]) {
             const u32 v = std::abs(l);
@@ -329,179 +348,217 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
             if (l > 0) pos++, last_pos = v;
             else neg++, last_neg = v;
         }
-        owner[i] = g;
-        hidden[i] = {pos, neg};
+        a.owner[i] = g;
+        a.hidden[i] = {pos, neg};
         if (g == UINT32_MAX) continue;
-        if (pos == 1) heads[0][last_pos].push_back(i);
-        if (neg == 1) heads[1][last_neg].push_back(i);
-        if (!pos) tests[g][0]++;
-        if (!neg) tests[g][1]++;
+        if (pos == 1) a.heads[0][last_pos].push_back(i);
+        if (neg == 1) a.heads[1][last_neg].push_back(i);
+        if (!pos) a.tests[g][0]++;
+        if (!neg) a.tests[g][1]++;
     }
-    for (u32 s = 0; s < 2; s++) {
-        // Covered clauses force nothing, so passes repeat until none is found.
-        std::vector<std::vector<u32>> backs(n + 1); // covered clauses, by their y
-        std::vector<u32> open;
-        for (u32 i = 0; i < p.clauses.size(); i++)
-            if (owner[i] != UINT32_MAX && hidden[i][1 - s]) open.push_back(i);
-        for (bool again = true; again;) {
-            again = false;
-            std::vector<u32> rest;
-            for (u32 i : open) {
-                const auto &c = p.clauses[i];
-                for (int l : c) seen[std::abs(l)] = l;
-                for (int l : c) {
-                    const u32 y = std::abs(l);
-                    if (p.visible[y] || (l > 0) == (s == 0) || heads[s][y].size() > max_heads) continue;
-                    bool all = true;
-                    for (u32 j : heads[s][y]) {
-                        if (covered[s][j]) continue;
-                        bool hit = false;
-                        for (int m : p.clauses[j]) {
-                            const u32 v = std::abs(m);
-                            work++;
-                            if (v != y && seen[v] == -m) {
-                                hit = true;
-                                break;
-                            }
-                        }
-                        if (!hit) {
-                            all = false;
-                            break;
-                        }
-                    }
-                    if (all) {
-                        covered[s][i] = 1;
-                        backs[y].push_back(i);
-                        break;
-                    }
-                }
-                for (int l : c) seen[std::abs(l)] = 0;
-                if (covered[s][i]) again = true;
-                else rest.push_back(i);
-            }
-            open = std::move(rest);
-        }
-        std::vector<u32> wide;
-        for (u32 i = 0; i < p.clauses.size(); i++)
-            if (owner[i] != UINT32_MAX && hidden[i][s] > 1 && !covered[s][i]) wide.push_back(i);
-        if (wide.empty()) continue;
-        // A gate defined both ways has one value in every model, that of the
-        // least model, if its inputs do. A clause whose hidden literals of
-        // sign s are all on such gates is a test of the least model.
-        // Both ways: the covered clauses of y say that y implies the body of
-        // a forcing clause. Recognised: every forcing clause has one other
-        // literal and one covered clause has only complements of those (or);
-        // or one forcing clause, and a covered binary clause per literal (and).
-        std::vector<char> fixed(n + 1, 0);
-        std::vector<u32> pending(n + 1, 0), ready;
-        std::vector<std::vector<u32>> users(n + 1);
-        for (u32 y = 1; y <= n; y++) {
-            if (p.visible[y] || backs[y].empty()) continue;
-            std::vector<u32> kept;
-            for (u32 j : heads[s][y])
-                if (!covered[s][j]) kept.push_back(j);
-            if (kept.empty() || kept.size() > max_heads) continue;
-            bool complete = false;
-            // seen: complements of the body literals.
-            auto mark = [&](u32 j, bool set) {
-                for (int m : p.clauses[j])
-                    if (u32(std::abs(m)) != y) seen[std::abs(m)] = set ? -m : 0;
-            };
-            if (kept.size() == 1) {
-                const auto &d = p.clauses[kept[0]];
-                mark(kept[0], true);
-                u32 found = 0;
-                for (u32 b : backs[y]) {
-                    const auto &c = p.clauses[b];
-                    work += c.size();
-                    if (c.size() != 2) continue;
-                    const int other = u32(std::abs(c[0])) == y ? c[1] : c[0];
-                    if (seen[std::abs(other)] == other) seen[std::abs(other)] = 0, found++;
-                }
-                complete = found + 1 == d.size();
-                mark(kept[0], false);
-            }
-            if (!complete) {
-                bool single = true;
-                for (u32 j : kept) single &= p.clauses[j].size() == 2;
-                if (single) {
-                    for (u32 j : kept) mark(j, true);
-                    for (u32 b : backs[y]) {
-                        bool inside = true;
-                        for (int m : p.clauses[b]) {
-                            work++;
-                            if (u32(std::abs(m)) != y && seen[std::abs(m)] != m) inside = false;
-                        }
-                        if (inside) complete = true;
-                    }
-                    for (u32 j : kept) mark(j, false);
-                }
-            }
-            if (!complete) continue;
-            for (u32 j : kept)
-                for (int m : p.clauses[j]) {
-                    const u32 v = std::abs(m);
-                    if (v != y && !p.visible[v]) pending[y]++, users[v].push_back(y);
-                }
-            if (!pending[y]) ready.push_back(y);
-            else fixed[y] = 2; // complete, inputs open
-        }
-        while (!ready.empty()) {
-            const u32 y = ready.back();
-            ready.pop_back();
-            fixed[y] = 1;
-            for (u32 u : users[y]) {
+    return a;
+}
+
+// Marks the covered clauses for sign s. Covered clauses force nothing, so
+// passes repeat until none is found. Returns the covered clauses by their y.
+// seen: all zero, on return too.
+std::vector<std::vector<u32>> mark_covered(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen,
+                                           u64 &work) {
+    std::vector<std::vector<u32>> backs(p.n + 1);
+    std::vector<u32> open;
+    for (u32 i = 0; i < p.clauses.size(); i++)
+        if (a.owner[i] != UINT32_MAX && a.hidden[i][1 - s]) open.push_back(i);
+    // Whether every uncovered clause forcing y has the complement of a literal of the marked clause.
+    auto forcing_hit = [&](u32 y) {
+        for (u32 j : a.heads[s][y]) {
+            if (a.covered[s][j]) continue;
+            bool hit = false;
+            for (int m : p.clauses[j]) {
+                const u32 v = std::abs(m);
                 work++;
-                if (fixed[u] == 2 && !--pending[u]) ready.push_back(u);
+                if (v != y && seen[v] == -m) {
+                    hit = true;
+                    break;
+                }
             }
+            if (!hit) return false;
         }
-        for (u32 i : wide) {
-            bool all = true;
-            for (int l : p.clauses[i]) {
-                const u32 v = std::abs(l);
-                if (!p.visible[v] && (l > 0) == (s == 0) && fixed[v] != 1) all = false;
+        return true;
+    };
+    for (bool again = true; again;) {
+        again = false;
+        std::vector<u32> rest;
+        for (u32 i : open) {
+            const auto &c = p.clauses[i];
+            for (int l : c) seen[std::abs(l)] = l;
+            for (int l : c) {
+                const u32 y = std::abs(l);
+                if (p.visible[y] || (l > 0) == (s == 0) || a.heads[s][y].size() > max_heads) continue;
+                if (forcing_hit(y)) {
+                    a.covered[s][i] = 1;
+                    backs[y].push_back(i);
+                    break;
+                }
             }
-            if (all) plain_test[s][i] = 1;
-            else bad[owner[i]][s] = 1;
+            for (int l : c) seen[std::abs(l)] = 0;
+            if (a.covered[s][i]) again = true;
+            else rest.push_back(i);
+        }
+        open = std::move(rest);
+    }
+    return backs;
+}
+
+// Both ways: the covered clauses of y (backs) say that y implies the body of
+// a forcing clause (kept: those that are not covered). Recognised: every
+// forcing clause has one other literal and one covered clause has only
+// complements of those (or); or one forcing clause, and a covered binary
+// clause per literal (and). seen: all zero, on return too.
+bool defined_both_ways(const Problem &p, const u32 y, const std::vector<u32> &kept, const std::vector<u32> &backs,
+                       std::vector<int> &seen, u64 &work) {
+    // seen: complements of the body literals.
+    auto mark = [&](u32 j, bool set) {
+        for (int m : p.clauses[j])
+            if (u32(std::abs(m)) != y) seen[std::abs(m)] = set ? -m : 0;
+    };
+    if (kept.size() == 1) {
+        const auto &d = p.clauses[kept[0]];
+        mark(kept[0], true);
+        u32 found = 0;
+        for (u32 b : backs) {
+            const auto &c = p.clauses[b];
+            work += c.size();
+            if (c.size() != 2) continue;
+            const int other = u32(std::abs(c[0])) == y ? c[1] : c[0];
+            if (seen[std::abs(other)] == other) seen[std::abs(other)] = 0, found++;
+        }
+        mark(kept[0], false);
+        if (found + 1 == d.size()) return true;
+    }
+    for (u32 j : kept)
+        if (p.clauses[j].size() != 2) return false;
+    bool complete = false;
+    for (u32 j : kept) mark(j, true);
+    for (u32 b : backs) {
+        bool inside = true;
+        for (int m : p.clauses[b]) {
+            work++;
+            if (u32(std::abs(m)) != y && seen[std::abs(m)] != m) inside = false;
+        }
+        if (inside) complete = true;
+    }
+    for (u32 j : kept) mark(j, false);
+    return complete;
+}
+
+// A gate defined both ways has one value in every model, that of the
+// least model, if its inputs do. Returns 1 for the gates of sign s with
+// that property.
+std::vector<char> fixed_gates(const Problem &p, const Polarity &a, const u32 s,
+                              const std::vector<std::vector<u32>> &backs, std::vector<int> &seen, u64 &work) {
+    const u32 n = p.n;
+    std::vector<char> fixed(n + 1, 0);
+    std::vector<u32> pending(n + 1, 0), ready;
+    std::vector<std::vector<u32>> users(n + 1);
+    for (u32 y = 1; y <= n; y++) {
+        if (p.visible[y] || backs[y].empty()) continue;
+        std::vector<u32> kept;
+        for (u32 j : a.heads[s][y])
+            if (!a.covered[s][j]) kept.push_back(j);
+        if (kept.empty() || kept.size() > max_heads) continue;
+        if (!defined_both_ways(p, y, kept, backs[y], seen, work)) continue;
+        for (u32 j : kept)
+            for (int m : p.clauses[j]) {
+                const u32 v = std::abs(m);
+                if (v != y && !p.visible[v]) pending[y]++, users[v].push_back(y);
+            }
+        if (!pending[y]) ready.push_back(y);
+        else fixed[y] = 2; // complete, inputs open
+    }
+    while (!ready.empty()) {
+        const u32 y = ready.back();
+        ready.pop_back();
+        fixed[y] = 1;
+        for (u32 u : users[y]) {
+            work++;
+            if (fixed[u] == 2 && !--pending[u]) ready.push_back(u);
         }
     }
+    return fixed;
+}
+
+// For sign s: marks the covered clauses, then sorts the clauses with several
+// hidden literals of sign s into plain tests of the least model (all of
+// them on gates with one value) and bad ones.
+void analyse_sign(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen, u64 &work) {
+    const auto backs = mark_covered(p, a, s, seen, work);
+    std::vector<u32> wide;
+    for (u32 i = 0; i < p.clauses.size(); i++)
+        if (a.owner[i] != UINT32_MAX && a.hidden[i][s] > 1 && !a.covered[s][i]) wide.push_back(i);
+    if (wide.empty()) return;
+    const auto fixed = fixed_gates(p, a, s, backs, seen, work);
+    for (u32 i : wide) {
+        bool all = true;
+        for (int l : p.clauses[i]) {
+            const u32 v = std::abs(l);
+            if (!p.visible[v] && (l > 0) == (s == 0) && fixed[v] != 1) all = false;
+        }
+        if (all) a.plain_test[s][i] = 1;
+        else a.bad[a.owner[i]][s] = 1;
+    }
+}
+
+// The forced sign of each group. False: a group has no possible sign.
+bool choose_signs(Problem &p, const Polarity &a, const u32 groups, std::string &detail) {
     p.sign.assign(groups, 0);
     for (u32 g = 0; g < groups; g++) {
-        const bool plus = !bad[g][0], minus = !bad[g][1];
+        const bool plus = !a.bad[g][0], minus = !a.bad[g][1];
         if (!plus && !minus) {
             detail = "a clause forces two hidden variables";
             return false;
         }
         // Fewer tests: more of the group is definitions.
-        p.sign[g] = plus && (!minus || tests[g][0] <= tests[g][1]) ? 1 : -1;
+        p.sign[g] = plus && (!minus || a.tests[g][0] <= a.tests[g][1]) ? 1 : -1;
     }
-    p.forcing.assign(n + 1, {});
-    std::vector<std::vector<u32>> group_tests(groups);
-    std::vector<u32> plain;
+    return true;
+}
+
+// Sorts the clauses into those forcing a hidden variable (p.forcing), the
+// tests of each group, and the clauses with no hidden variable (plain).
+// Covered clauses are dropped.
+void split_clauses(Problem &p, const Polarity &a, std::vector<std::vector<u32>> &group_tests,
+                   std::vector<u32> &plain) {
+    p.forcing.assign(p.n + 1, {});
     for (u32 i = 0; i < p.clauses.size(); i++) {
-        const u32 g = owner[i];
+        const u32 g = a.owner[i];
         if (g == UINT32_MAX) {
             plain.push_back(i);
             continue;
         }
-        if (covered[p.sign[g] > 0 ? 0 : 1][i]) continue;
+        const u32 s = p.sign[g] > 0 ? 0 : 1;
+        if (a.covered[s][i]) continue;
         u32 forced = 0;
         for (int l : p.clauses[i]) {
             const u32 v = std::abs(l);
             if (!p.visible[v] && (l > 0) == (p.sign[g] > 0)) forced = v;
         }
-        if (plain_test[p.sign[g] > 0 ? 0 : 1][i]) forced = 0;
+        if (a.plain_test[s][i]) forced = 0;
         if (forced) p.forcing[forced].push_back(i);
         else group_tests[g].push_back(i);
     }
-    // The gates each group's tests need, dependencies first.
-    std::vector<char> state(n + 1, 0);
+}
+
+// One function per group with tests: the gates its tests need, dependencies
+// first, and its visible support. False: the definitions are cyclic.
+bool build_group_functions(Problem &p, std::vector<std::vector<u32>> &group_tests, u64 &work, std::string &detail) {
+    const u32 n = p.n;
+    std::vector<char> state(n + 1, 0); // 1: on the stack, 2: done
     std::vector<std::array<u32, 3>> stack;
     std::vector<int> mark(n + 1, -1);
-    for (u32 g = 0; g < groups; g++) {
-        if (group_tests[g].empty()) continue; // always satisfiable
+    for (auto &tests : group_tests) {
+        if (tests.empty()) continue; // always satisfiable
         Problem::Function f;
-        f.tests = std::move(group_tests[g]);
+        f.tests = std::move(tests);
         const int tag = p.functions.size();
         auto see = [&](int l) {
             const u32 v = std::abs(l);
@@ -553,7 +610,11 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
         }
         p.functions.push_back(std::move(f));
     }
-    // Clauses over visible variables only: one function per variable set.
+    return true;
+}
+
+// Clauses over visible variables only: one function per variable set.
+void build_visible_functions(Problem &p, const std::vector<u32> &plain, u64 &work) {
     std::map<std::vector<u32>, u32> by_scope;
     for (u32 i : plain) {
         std::vector<u32> scope;
@@ -567,6 +628,26 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
         p.functions[it->second].tests.push_back(i);
         work += scope.size();
     }
+}
+
+// False: not the shape.
+bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, std::string &detail) {
+    bool any_hidden = false;
+    if (!load_clauses(p, input, work, any_hidden) || !propagate_units(p, work)) return true; // p.unsat
+    if (!any_hidden) {
+        detail = "no hidden variable";
+        return false;
+    }
+    const u32 groups = group_hidden(p);
+    Polarity a = count_signs(p, groups);
+    std::vector<int> seen(p.n + 1, 0);
+    for (u32 s = 0; s < 2; s++) analyse_sign(p, a, s, seen, work);
+    if (!choose_signs(p, a, groups, detail)) return false;
+    std::vector<std::vector<u32>> group_tests(groups);
+    std::vector<u32> plain;
+    split_clauses(p, a, group_tests, plain);
+    if (!build_group_functions(p, group_tests, work, detail)) return false;
+    build_visible_functions(p, plain, work);
     if (p.functions.empty()) {
         detail = "no constrained hidden group";
         return false;
@@ -637,34 +718,19 @@ std::vector<u32> arrange(const Problem &p, u32 &placed, u64 &work) {
     return position;
 }
 
-} // namespace
-
-std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> &input,
-                               const std::vector<char> &visible, const u64 limit, Stats &stats,
-                               std::string &detail) try {
-    u64 &work = stats.work;
-    Problem p{n, visible, {}, {}, {}, {}, {}};
-    if (!analyse(p, input, work, detail)) return {};
-    if (p.unsat) return mpz_class(0);
-    stats.shape = true;
-    if (work > limit) throw Decline("work limit");
-    u32 nx = 0;
-    const auto position = arrange(p, nx, work);
-    stats.visible = nx;
-    stats.functions = p.functions.size();
-
-    Bdd bdd(work, limit);
-    std::vector<u32> value(n + 1, 0);
-    std::vector<u32> roots; // one per function
+// The BDD of each function over the visible positions. Constant true ones
+// are left out of roots. False: a function is unsatisfiable.
+bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, Stats &stats, std::vector<u32> &roots) {
+    std::vector<u32> value(p.n + 1, 0); // BDD of a gate while its function is built
     roots.reserve(p.functions.size());
+    // The assignments under which every literal of the clause but skip is false.
     auto refute = [&](const std::vector<int> &clause, u32 skip) {
-        // The assignments under which every other literal is false.
         u32 a = 1;
         for (int l : clause) {
             const u32 v = std::abs(l);
             if (v == skip) continue;
             // A hidden literal of the forced sign is false where it is not forced.
-            const u32 x = visible[v] ? bdd.literal(position[v], l < 0)
+            const u32 x = p.visible[v] ? bdd.literal(position[v], l < 0)
                           : (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
             a = bdd.conj(a, x);
             if (!a) break;
@@ -698,65 +764,91 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
             collect(&r);
         }
         for (u32 y : f.gates) value[y] = 0;
-        if (!r) return mpz_class(0);
+        if (!r) return false;
         if (r != 1) roots.push_back(r);
         collect(nullptr);
     }
-    {
-        std::vector<u32 *> live;
-        for (u32 &r : roots) live.push_back(&r);
-        bdd.collect(live);
-    }
-    stats.nodes = bdd.nodes.size();
-    stats.build_work = work;
-    bdd.release_tables();
+    std::vector<u32 *> live;
+    for (u32 &r : roots) live.push_back(&r);
+    bdd.collect(live);
+    return true;
+}
 
-    // Free variables: visible, in no function.
-    u32 free_vars = 0;
-    for (u32 v = 1; v <= n; v++)
-        if (visible[v] && position[v] == UINT32_MAX) free_vars++;
+// The first and last variable of each root's BDD. Shared nodes belong to the
+// range of each function that reaches them.
+void variable_ranges(const Bdd &bdd, const std::vector<u32> &roots, u64 &work, const u64 limit,
+                     std::vector<u32> &first, std::vector<u32> &last) {
     const u32 k = roots.size();
-    std::vector<u32> first(k, UINT32_MAX), last(k, 0);
-    {
-        std::vector<char> seen(bdd.nodes.size(), 0);
-        std::vector<u32> stack;
-        for (u32 c = 0; c < k; c++) {
-            // Shared nodes still belong to each function's range.
-            std::fill(seen.begin(), seen.end(), 0);
-            work += bdd.nodes.size() / 64 + 1;
-            stack.push_back(roots[c]);
-            while (!stack.empty()) {
-                const u32 a = stack.back();
-                stack.pop_back();
-                if (a < 2 || seen[a]) continue;
-                seen[a] = 1;
-                work++;
-                first[c] = std::min(first[c], bdd.nodes[a].var);
-                last[c] = std::max(last[c], bdd.nodes[a].var);
-                stack.push_back(bdd.nodes[a].lo);
-                stack.push_back(bdd.nodes[a].hi);
-            }
+    first.assign(k, UINT32_MAX);
+    last.assign(k, 0);
+    std::vector<char> seen(bdd.nodes.size(), 0);
+    std::vector<u32> stack;
+    for (u32 c = 0; c < k; c++) {
+        std::fill(seen.begin(), seen.end(), 0);
+        work += bdd.nodes.size() / 64 + 1;
+        stack.push_back(roots[c]);
+        while (!stack.empty()) {
+            const u32 a = stack.back();
+            stack.pop_back();
+            if (a < 2 || seen[a]) continue;
+            seen[a] = 1;
+            work++;
+            first[c] = std::min(first[c], bdd.nodes[a].var);
+            last[c] = std::max(last[c], bdd.nodes[a].var);
+            stack.push_back(bdd.nodes[a].lo);
+            stack.push_back(bdd.nodes[a].hi);
         }
-        if (work > limit) throw Decline("work limit");
     }
-    // Layer by layer: a state is the tuple of nodes of the open functions,
-    // its number the count of assignments of the earlier variables reaching it.
-    // A layer that does not fit in memory is not built: the layer before it is
-    // cut into slices, and each slice is swept to the end on its own. States
-    // of different slices no longer merge, so this costs work, not exactness.
-    const u32 words = nx / 64 + 1;
+    if (work > limit) throw Decline("work limit");
+}
+
+// Counts the visible assignments that satisfy all roots, layer by layer: a
+// state is the tuple of nodes of the open functions, its number the count of
+// assignments of the earlier variables reaching it. A layer that does not fit
+// in memory is not built: the layer before it is cut into slices, and each
+// slice is swept to the end on its own. States of different slices no longer
+// merge, so this costs work, not exactness. Counts are little-endian words.
+class Sweep {
+  public:
+    Sweep(const Bdd &bdd_, const std::vector<u32> &roots_, const std::vector<u32> &first_,
+          const std::vector<u32> &last_, const u32 nx_, u64 &work_, const u64 limit_, Stats &stats_)
+        : bdd(bdd_), roots(roots_), first(first_), last(last_), nx(nx_), k(roots_.size()), words(nx_ / 64 + 1),
+          work(work_), limit(limit_), stats(stats_), opens(nx_ + 1), total(words, 0), source(k), target(k) {
+        for (u32 level = 0; level < nx; level++)
+            for (u32 c = 0; c < k; c++)
+                if (first[c] <= level && level < last[c]) opens[level + 1].push_back(c);
+    }
+
+    mpz_class run() {
+        std::vector<u64> start(words, 0);
+        start[0] = 1;
+        sweep(0, nullptr, start.data(), 1);
+        mpz_class result;
+        mpz_import(result.get_mpz_t(), words, -1, 8, 0, 0, total.data());
+        return result;
+    }
+
+  private:
     struct Layer {
         std::vector<u32> keys;
         std::vector<u64> counts;
         u64 bytes() const { return 4 * keys.capacity() + 8 * counts.capacity(); }
     };
-    // The functions open after each variable; opens[0]: before the first.
-    std::vector<std::vector<u32>> opens(nx + 1);
-    for (u32 level = 0; level < nx; level++)
-        for (u32 c = 0; c < k; c++)
-            if (first[c] <= level && level < last[c]) opens[level + 1].push_back(c);
-    std::vector<u64> total(words, 0);
-    auto add = [words](u64 *sum, const u64 *term) {
+    static constexpr size_t pieces = 8; // slices of a layer whose successor does not fit
+
+    const Bdd &bdd;
+    const std::vector<u32> &roots, &first, &last;
+    const u32 nx, k, words;
+    u64 &work;
+    const u64 limit;
+    Stats &stats;
+    std::vector<std::vector<u32>> opens; // the functions open after each variable; opens[0]: before the first
+    std::vector<u64> total;
+    u64 held = 0; // bytes of the layers of the unfinished sweeps
+    std::vector<u32> slot, tuple, touched;
+    std::vector<int> source, target;
+
+    void add(u64 *sum, const u64 *term) const {
         unsigned char carry = 0;
         for (u32 w = 0; w < words; w++) {
             const u64 x = sum[w] + term[w];
@@ -764,12 +856,25 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
             sum[w] = x + carry;
             carry = c1 | (sum[w] < x);
         }
-    };
-    u64 held = 0; // bytes of the layers of the unfinished sweeps
-    std::vector<u32> slot, tuple, touched;
-    std::vector<int> source(k), target(k);
-    // False: the next layer does not fit.
-    auto advance = [&](const u32 level, const u32 *keys, const u64 *counts, const size_t width, Layer &next) {
+    }
+
+    // Makes room for one more state in next. Grows by a quarter, not by
+    // doubling: the layers are most of the memory. The old and the new block
+    // exist together while a vector moves. False: over the memory limit.
+    bool room(Layer &next, const size_t states, const size_t width, const size_t kn, const u64 fixed) const {
+        if (next.counts.capacity() >= (states + 1) * words && next.keys.capacity() >= (states + 1) * kn)
+            return true;
+        const size_t want = std::min<size_t>(2 * width, states + states / 4 + 1024);
+        const u64 moving = (4 * kn + 8 * words) * (u64(want) + states);
+        if (fixed + moving > max_sweep_bytes) return false;
+        next.keys.reserve(want * kn);
+        next.counts.reserve(want * words);
+        return true;
+    }
+
+    // Sets the variable at level both ways in each of the width states and
+    // merges equal successors into next. False: next does not fit.
+    bool advance(const u32 level, const u32 *keys, const u64 *counts, const size_t width, Layer &next) {
         const auto &open = opens[level], &next_open = opens[level + 1];
         touched.clear();
         std::fill(source.begin(), source.end(), -1);
@@ -789,18 +894,6 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
         slot.assign(capacity, UINT32_MAX);
         next.keys.clear();
         next.counts.clear();
-        // Grow by a quarter, not by doubling: the layers are most of the memory.
-        // The old and the new block exist together while a vector moves.
-        auto room = [&](size_t states) {
-            if (next.counts.capacity() >= (states + 1) * words && next.keys.capacity() >= (states + 1) * kn)
-                return true;
-            const size_t want = std::min<size_t>(2 * width, states + states / 4 + 1024);
-            const u64 moving = (4 * kn + 8 * words) * (u64(want) + states);
-            if (fixed + moving > max_sweep_bytes) return false;
-            next.keys.reserve(want * kn);
-            next.counts.reserve(want * words);
-            return true;
-        };
         tuple.assign(kn + 1, 0);
         u32 made = 0;
         for (size_t s = 0; s < width; s++) {
@@ -825,7 +918,7 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
 #ifdef GANAK_POLARITY_SLICE_STATES // tests: slice whenever a layer passes this width
                         if (made >= GANAK_POLARITY_SLICE_STATES && width > 1) return false;
 #endif
-                        if (!room(made)) return false;
+                        if (!room(next, made, width, kn, fixed)) return false;
                         slot[at] = made++;
                         next.keys.insert(next.keys.end(), tuple.begin(), tuple.begin() + kn);
                         next.counts.insert(next.counts.end(), counts + s * words, counts + (s + 1) * words);
@@ -843,11 +936,11 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
         stats.states += now;
         stats.peak = std::max(stats.peak, now);
         return true;
-    };
+    }
+
     // Sweeps the given states of a layer to the end. The first step reads the
     // caller's layer, the later ones this call's own.
-    constexpr size_t pieces = 8;
-    auto sweep = [&](auto &self, u32 level, const u32 *keys, const u64 *counts, size_t width) -> void {
+    void sweep(u32 level, const u32 *keys, const u64 *counts, size_t width) {
         Layer own;
         while (width) {
             if (level == nx) {
@@ -870,18 +963,43 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
             const size_t kp = opens[level].size();
             const size_t part = (width + pieces - 1) / pieces;
             for (size_t from = 0; from < width; from += part)
-                self(self, level, keys + from * kp, counts + from * words, std::min(part, width - from));
+                sweep(level, keys + from * kp, counts + from * words, std::min(part, width - from));
             break;
         }
         held -= own.bytes();
-    };
-    {
-        std::vector<u64> start(words, 0);
-        start[0] = 1;
-        sweep(sweep, 0, nullptr, start.data(), 1);
     }
-    mpz_class result;
-    mpz_import(result.get_mpz_t(), words, -1, 8, 0, 0, total.data());
+};
+
+} // namespace
+
+std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> &input,
+                               const std::vector<char> &visible, const u64 limit, Stats &stats,
+                               std::string &detail) try {
+    u64 &work = stats.work;
+    Problem p{n, visible, {}, {}, {}, {}, {}};
+    if (!analyse(p, input, work, detail)) return {};
+    if (p.unsat) return mpz_class(0);
+    stats.shape = true;
+    if (work > limit) throw Decline("work limit");
+    u32 nx = 0;
+    const auto position = arrange(p, nx, work);
+    stats.visible = nx;
+    stats.functions = p.functions.size();
+
+    Bdd bdd(work, limit);
+    std::vector<u32> roots; // one per function that is not constant
+    if (!build_bdds(p, position, bdd, stats, roots)) return mpz_class(0);
+    stats.nodes = bdd.nodes.size();
+    stats.build_work = work;
+    bdd.release_tables();
+
+    std::vector<u32> first, last;
+    variable_ranges(bdd, roots, work, limit, first, last);
+    mpz_class result = Sweep(bdd, roots, first, last, nx, work, limit, stats).run();
+    // Free variables: visible, in no function.
+    u32 free_vars = 0;
+    for (u32 v = 1; v <= n; v++)
+        if (visible[v] && position[v] == UINT32_MAX) free_vars++;
     result <<= free_vars;
     return result;
 } catch (const Decline &e) {

@@ -457,6 +457,38 @@ void affine_oracle() {
     auto vanishes = count_affine(2, {{1}}, {0, 1, 1}, p, structure, arithmetic, detail);
     check(vanishes && vanishes->feasible && vanishes->total.real == 0 && vanishes->total.imag == 0,
           "affine cancellation");
+
+    // Equality copies anchor each x_i as a free coordinate. The extra
+    // paid variable initially spans all five x bits. Replacing coordinates
+    // with shorter prefixes must preserve the exhaustive count.
+    Clauses prefixes;
+    for (int i = 1; i <= 5; ++i) {
+        prefixes.push_back({i, -(i + 5)});
+        prefixes.push_back({-i, i + 5});
+    }
+    for (unsigned b = 0; b < 64; ++b) {
+        Clause row;
+        unsigned parity = 0;
+        for (int i = 0; i < 6; ++i) {
+            const bool bit = b & (1u << i);
+            const int v = i == 5 ? 11 : i + 1;
+            parity += bit;
+            row.push_back(bit ? v : -v);
+        }
+        if (parity % 2) prefixes.push_back(row);
+    }
+    for (const Clause &row : Clauses{{-1, 2, 12}, {1, -2, 12}, {1, 2, -12}, {-1, -2, -12}})
+        prefixes.push_back(row);
+    auto wide = units(12);
+    for (unsigned i = 1; i <= 12; ++i)
+        wide[i][1] = {mpq_class(1, i + 1), -int(i)};
+    Projection shown(13, 1);
+    shown[0] = 0;
+    const auto exact = oracle(prefixes, shown, wide);
+    auto reduced = count_affine(12, prefixes, shown, wide, structure, arithmetic, detail);
+    check(reduced && reduced->feasible && reduced->total.real == exact.total.real &&
+              reduced->total.imag == exact.total.imag, "affine column change");
+
 }
 
 void malformed() {

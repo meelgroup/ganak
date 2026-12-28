@@ -75,3 +75,38 @@ equality graphs, cancellation, contradictions and deterministic exhaustion.
 To exercise conditioning, it expands small oracle inputs with unique signed
 copies that force a wide graph. A connected 253-variable case checks that a
 single selector can release twelve independent weighted components.
+
+## Affine retry
+
+On a fully visible rational or complex formula, a decline can trigger one
+more exact route. The affine recovery code must certify a system of equations
+with no residual clauses. Sparse elimination is a bijection from assignments
+of its free coordinates to models of the original CNF. A price becomes a
+function of one parity of those coordinates. A constant offset swaps the two
+prices. Equal supports share a balanced product of their integer price pairs.
+A fixed price contributes a scalar.
+
+For long supports, write one support per row of a binary matrix. Adding
+column j to column i is equivalent to replacing coordinate j by the XOR of
+coordinates j and i, everywhere at once. This map is its own inverse, so it
+preserves the full sum. Up to eight sweeps make only changes that strictly
+reduce the number of nonzero entries. Every surviving support must fit four
+bits. A new variable for each non-unary support is defined by a complete
+parity table, so its extension is unique. The usual bucket sum now needs
+only a compact CNF. Unused free coordinates are still counted.
+
+The retry accepts at most 100,000 variables and 360,000 clauses, with at
+most 8,192 free coordinates. Its structural allowance is separate and capped
+by the smaller of --pricedwork and --affinepricework. Integer arithmetic and
+planning share --affinepricework, by default 200 billion work units. Setting
+either flag to zero disables the retry. Estimated live table storage must fit
+1,536 MiB. A dry pass checks bucket sizes and charged operations before
+constructing the first table. All failures discard the attempt.
+
+The additional cases in tests/priced.cpp fuzz the retry directly and check
+both budgets one unit below completion. For parity inputs with complete
+complex weights, scripts/check_affine_prices.py takes a decompressed CNF
+and a Ganak output log. It uses a separate parser, a different variable
+order and either small vertex-cover conditioning or a narrow exact table
+calculation. Its controls() generator also provides equality instances with
+and without a non-affine residual.

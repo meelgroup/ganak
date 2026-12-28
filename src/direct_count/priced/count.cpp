@@ -2,16 +2,18 @@
 #include "count.hpp"
 #include "../circuit/affine_basis.hpp"
 #include "../circuit/affine_recovery.hpp"
-
-#include <numeric>
 #include "../circuit/gates.hpp"
 #include "../circuit/simplify.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
+#include <map>
 #include <new>
+#include <numeric>
 #include <queue>
 #include <set>
+#include <span>
 #include <utility>
 
 namespace GanakInt::priced {
@@ -216,7 +218,7 @@ Formula normalize(unsigned n, const Clauses &input, Budget &budget) {
 // exclusively and can existentially abstract by OR.
 class Elimination {
     static constexpr unsigned max_width = 18;
-    static constexpr uint64_t max_bytes = 96ull << 20;
+    const uint64_t max_bytes;
     static constexpr uint64_t max_cells = 8'000'000;
     static constexpr unsigned max_vertices = 65536;
     Budget &budget;
@@ -343,7 +345,7 @@ class Elimination {
     // Bound a table using its own input subtrees. Entries in a product
     // have disjoint eliminated variables. A complex multiply costs one
     // extra magnitude bit and the final two-way sum costs one more bit.
-    void reserve(const Bucket &bucket, Table &out, uint64_t live, unsigned v) {
+    uint64_t estimate(const Bucket &bucket, Table &out, uint64_t live, unsigned v) {
         const uint64_t cells = 1ull << out.vars.size();
         uint64_t length = 1;
         if (visible[v] && v < weights.pairs.size())
@@ -351,7 +353,7 @@ class Elimination {
         uint64_t cost = 12 + bucket.local.size();
         for (const auto &t : bucket.incoming) {
             cost += 2 + t.vars.size();
-            if (!t.mass.empty()) {
+            if (t.length) {
                 cost += 4 * words(length) * words(t.length);
                 length += t.length + 1;
             }
@@ -362,7 +364,44 @@ class Elimination {
         require(live + out.bytes <= max_bytes);
         cost += words(out.length);
         require(cost <= budget.remaining() / (2 * cells));
-        budget.charge(2 * cells * cost);
+        return 2 * cells * cost;
+    }
+
+    // Large-integer retries can spend most of their allowance before a
+    // single late bucket overflows. Check all bucket sizes and the whole
+    // plan first. No table payloads are allocated in this pass.
+    void check_plan() {
+        std::vector<Bucket> buckets(visible.size());
+        for (const auto &row : clauses) {
+            auto x = *std::min_element(row.begin(), row.end(), [&](int a, int b) {
+                return rank[var_of(a)] < rank[var_of(b)];
+            });
+            buckets[var_of(x)].local.emplace_back();
+        }
+        uint64_t live = 0, total = 0;
+        for (unsigned v : order) {
+            const auto &bucket = buckets[v];
+            budget.charge(1 + bucket.local.size() + bucket.incoming.size() + neighbors[v].size());
+            Table out;
+            out.vars.assign(neighbors[v].begin(), neighbors[v].end());
+            const uint64_t cost = estimate(bucket, out, live, v);
+            require(total <= budget.remaining() && cost <= budget.remaining() - total);
+            total += cost;
+            for (const auto &t : bucket.incoming)
+                live -= t.bytes;
+            if (!out.vars.empty()) {
+                const auto next = *std::min_element(out.vars.begin(), out.vars.end(), [&](unsigned a, unsigned b) {
+                    return rank[a] < rank[b];
+                });
+                live += out.bytes;
+                buckets[next].incoming.push_back(std::move(out));
+            }
+        }
+    }
+
+    void reserve(const Bucket &bucket, Table &out, uint64_t live, unsigned v) {
+        budget.charge(estimate(bucket, out, live, v));
+        const auto cells = 1u << out.vars.size();
         out.support.resize(cells);
         if (visible[v])
             out.mass.resize(cells);
@@ -443,12 +482,24 @@ class Elimination {
     }
 
 public:
-    Elimination(Budget &work, const Scaled &weights_, const Projection &mask)
-        : budget(work), weights(weights_), visible(mask), neighbors(mask.size()) {}
+    Elimination(Budget &work, const Scaled &weights_, const Projection &mask,
+                uint64_t storage = 96ull << 20)
+        : max_bytes(storage), budget(work), weights(weights_), visible(mask), neighbors(mask.size()) {}
 
-    std::optional<IntegerAnswer> run(const Clauses &rows, std::string &detail) try {
+    // Build the graph before the caller commits to scaling large weights.
+    void prepare(const Clauses &rows) {
         encode(rows);
         plan();
+    }
+
+    IntegerAnswer sum_checked(std::string &detail) {
+        detail += " width=" + std::to_string(width);
+        check_plan();
+        return evaluate();
+    }
+
+    std::optional<IntegerAnswer> run(const Clauses &rows, std::string &detail) try {
+        prepare(rows);
         auto result = evaluate();
         detail = "priced width=" + std::to_string(width) + " auxiliaries=" +
                  std::to_string(visible.size() - weights.pairs.size());
@@ -710,9 +761,74 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
 
 namespace {
 
+using Groups = std::map<Clause, Clause>;
+
+// Treat the support of each price as a row in a binary matrix. Adding
+// column j to column i is the substitution x_j <- x_j XOR x_i in every
+// price. It is an involution of the independent coordinates and hence a
+// bijection on the sum. Only accept changes that remove more entries than
+// they add. Long nested parities can become local interactions this way.
+void sparsify(Groups &groups, unsigned dimensions, Budget &budget) {
+    std::vector<std::set<int>> rows, columns(dimensions + 1);
+    rows.reserve(groups.size());
+    for (const auto &[vars, literals] : groups) {
+        const int row = int(rows.size());
+        rows.emplace_back(vars.begin(), vars.end());
+        for (auto v : vars)
+            columns[v].insert(row);
+    }
+    Scope order(dimensions), overlap(dimensions + 1), touched;
+    std::iota(order.begin(), order.end(), 1u);
+    for (unsigned pass = 0; pass < 8; ++pass) {
+        budget.charge(dimensions * (2 + std::bit_width(dimensions)));
+        std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
+            return columns[a].size() > columns[b].size();
+        });
+        bool changed = false;
+        for (unsigned j : order) {
+            const auto &source = columns[j];
+            if (source.size() <= 1)
+                continue;
+            touched.clear();
+            for (int r : source) {
+                budget.charge(1 + rows[r].size());
+                for (int i : rows[r])
+                    if (!overlap[i]++)
+                        touched.push_back(i);
+            }
+            for (unsigned i : touched) {
+                const auto shared = std::exchange(overlap[i], 0);
+                if (i == j || columns[i].size() < source.size() || 2 * shared <= source.size())
+                    continue;
+                // The source column is unchanged, so the other overlap
+                // tests for this j stay valid after the update.
+                budget.charge(source.size() * (2 + std::bit_width(dimensions) + std::bit_width(rows.size())));
+                for (int r : source) {
+                    if (columns[i].erase(r))
+                        rows[r].erase(int(i));
+                    else {
+                        columns[i].insert(r);
+                        rows[r].insert(int(i));
+                    }
+                }
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+    Groups result;
+    size_t r = 0;
+    for (auto &[vars, literals] : groups) {
+        const auto &row = rows[r++];
+        require(row.size() <= 4);
+        budget.charge(1 + (1 + row.size()) * std::bit_width(result.size()));
+        require(result.emplace(Clause(row.begin(), row.end()), std::move(literals)).second);
+    }
+    groups.swap(result);
+}
+
 // Keep high fan-out signals as coordinates. Each pivot then denotes an
 // affine function of the free bits. Its constant toggles the price pair.
-using Groups = std::map<Clause, Clause>;
 Groups parity_groups(unsigned n, std::vector<circuit::Form> &equations,
                      const Prices &prices, unsigned &free, Budget &budget) {
     budget.charge(n * (5 + std::bit_width(n)));
@@ -740,17 +856,22 @@ Groups parity_groups(unsigned n, std::vector<circuit::Form> &equations,
     require(free <= 8192);
 
     Groups groups;
+    size_t entries = 0, width = 0;
     for (unsigned v = 1; v <= n; ++v) {
         const auto &p = prices[v];
         if (p[0].real == 1 && p[0].imag == 0 && p[1].real == 1 && p[1].imag == 0)
             continue;
         auto form = basis.reduce({{int(rank[v])}, false});
-        require(form.vars.size() <= 4);
+        width = std::max(width, form.vars.size());
+        entries += form.vars.size();
+        require(entries <= 1u << 20);
         for (auto &x : form.vars)
             x = int(index[x]);
         budget.charge(1 + (1 + form.vars.size()) * std::bit_width(groups.size()));
         groups[std::move(form.vars)].push_back(form.constant ? -int(v) : int(v));
     }
+    if (width > 4)
+        sparsify(groups, free, budget);
     return groups;
 }
 
@@ -802,40 +923,41 @@ std::optional<Answer> count_affine(unsigned n, const Clauses &rows, const Projec
     auto recovered = circuit::affine_recovery::recover({n, rows}, structure);
     if (recovered.inconsistent)
         return Answer{{0, 0}, false};
-    require(recovered.residual.empty() && !recovered.equations.empty());
+    require(recovered.residual.empty() && !recovered.equations.empty() &&
+            n <= 8192 + recovered.equations.size());
     unsigned free = 0;
     detail = "priced parity substitution";
     auto groups = parity_groups(n, recovered.equations, prices, free, structure);
     require(free + groups.size() <= 65535);
     detail = "priced parity free=" + std::to_string(free) + " factors=" + std::to_string(groups.size());
 
-    Scaled weights(visible, prices, arithmetic, 1u << 25);
     Scaled compact(free);
-    Gaussian scalar{1, 0};
     Clauses factors;
+    for (const auto &[vars, literals] : groups) {
+        if (vars.size() > 1) {
+            define_parity(factors, vars, int(compact.pairs.size()), structure);
+            compact.pairs.emplace_back();
+        }
+    }
+    Projection mask(compact.pairs.size(), 1);
+    mask.at(0) = 0;
+    Elimination elimination(arithmetic, compact, mask, 1536ull << 20);
+    elimination.prepare(factors);
+    Scaled weights(visible, prices, arithmetic, 1u << 25);
+    Gaussian scalar{1, 0};
+    unsigned next = free + 1;
     for (const auto &[vars, literals] : groups) {
         if (vars.empty()) {
             scalar = product(weights, literals, 0, arithmetic);
             continue;
         }
-        unsigned v = vars.front();
-        if (vars.size() > 1) {
-            v = unsigned(compact.pairs.size());
-            define_parity(factors, vars, int(v), structure);
-            compact.pairs.emplace_back();
-        }
+        const unsigned v = vars.size() == 1 ? unsigned(vars.front()) : next++;
         for (unsigned b : {0, 1})
             compact.pairs[v][b] = product(weights, literals, b, arithmetic);
     }
-    Projection mask(compact.pairs.size(), 1);
-    mask[0] = 0;
-    std::string plan;
-    auto result = Elimination(arithmetic, compact, mask).run(factors, plan);
-    if (!result)
-        return {};
-    detail += " " + plan;
-    pay_product(result->total, scalar, arithmetic);
-    return weights.finish(*result);
+    auto result = elimination.sum_checked(detail);
+    pay_product(result.total, scalar, arithmetic);
+    return weights.finish(result);
 } catch (const circuit::affine::Inconsistent &) {
     return Answer{{0, 0}, false};
 } catch (const circuit::affine::Limit &) {

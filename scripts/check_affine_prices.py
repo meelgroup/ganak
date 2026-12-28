@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Cross-check Ganak's exact complex output for parity systems with small vertex covers.
+"""Cross-check exact complex outputs for parity systems with small covers or narrow tables.
 
 This independent checker accepts the MCC format with complete pairs of complex
 weights. It recognizes full forbidden parity classes directly, solves in descending
-variable order, conditions on a vertex cover, then sums each leaf independently.
+variable order, then uses vertex-cover conditioning or narrow factor tables.
 It does not use any Ganak library or its factor tables.
 """
 
@@ -86,6 +86,64 @@ def combine(values):
     return values[0] if values else (1, 0)
 
 
+def sparse_buckets(free, factors):
+    """Compute the sum by direct tables if the vertex cover is large."""
+    # Use a second coordinate order. Sweep the lightest columns first and
+    # change all improving targets at once. A column operation reindexes
+    # assignments, never the positions of the factor values.
+    rows = list(map(set, factors))
+    columns = {v: {r for r, s in enumerate(rows) if v in s} for v in free}
+    for _ in range(10):
+        changed = False
+        for v in sorted(free, key=lambda x: (len(columns[x]), -x)):
+            src = columns[v]
+            if len(src) < 2:
+                continue
+            for u, shared in Counter(x for i in src for x in rows[i]).items():
+                if u != v and len(columns[u]) >= len(src) and 2 * shared > len(src):
+                    columns[u] ^= src
+                    for i in src:
+                        rows[i] ^= {u}
+                    changed = True
+        if not changed:
+            break
+
+    tables = []
+    for row, pair in zip(rows, factors.values()):
+        assert len(row) <= 8
+        tables.append((sorted(row), [pair[bin(b).count("1") % 2] for b in range(1 << len(row))]))
+    neighbors = {v: set() for v in free}
+    for scope, _ in tables:
+        for v in scope:
+            neighbors[v].update(scope)
+    largest = 0
+    while neighbors:
+        v = min(neighbors, key=lambda x: (len(neighbors[x]), -x))
+        active = sorted(neighbors.pop(v) - {v})
+        largest = max(largest, len(active))
+        assert len(active) <= 12, "wide table"
+        for x in active:
+            neighbors[x].discard(v)
+            neighbors[x].update(active)
+        slots = {x: j for j, x in enumerate([v] + active)}
+        here = [([slots[x] for x in scope], t) for scope, t in tables if v in scope]
+        tables = [(s, t) for s, t in tables if v not in s]
+        out = []
+        for a in range(1 << len(active)):
+            re_sum, im_sum = 0, 0
+            for b in (2 * a, 2 * a + 1):
+                terms = []
+                for indices, values in here:
+                    index = sum(((b >> j) & 1) << p for p, j in enumerate(indices))
+                    terms.append(values[index])
+                x, y = combine(terms)
+                re_sum += x
+                im_sum += y
+            out.append((re_sum, im_sum))
+        tables.append((active, out))
+    return combine([t[0] for _, t in tables]), largest
+
+
 def alternate(path):
     n, groups, weights = parse(path)
     free, forms = coordinates(n, groups)
@@ -106,7 +164,10 @@ def alternate(path):
         if not freq:
             break
         cover.append(max(freq, key=freq.get))
-        assert len(cover) <= 8, "large cover"
+        if len(cover) > 8:
+            (real, imag), width = sparse_buckets(free, factors)
+            den = prod(divisors)
+            return Fraction(real, den), Fraction(imag, den), f"bucket width {width}"
     leaves = free - set(cover)
     real, imag = 0, 0
     for assignment in product((False, True), repeat=len(cover)):
@@ -130,7 +191,19 @@ def alternate(path):
         real += a
         imag += b
     den = prod(divisors)
-    return Fraction(real, den), Fraction(imag, den), len(cover)
+    return Fraction(real, den), Fraction(imag, den), f"cover {len(cover)}"
+
+
+def controls():
+    """Dense equality CNFs with and without a residual disjunction."""
+    for size in (48, 256):
+        rows = [f"{i} -{j} 0" for i in range(1, size + 1) for j in range(1, size + 1) if i != j]
+        weights = [f"c p weight {i} 1/2+1/3i 0" for i in range(1, size + 1)]
+        for residual in (False, True):
+            clauses = rows + (["1 2 3 0"] if residual else [])
+            lines = [f"p cnf {size} {len(clauses)}", "c t wmc", *weights, *clauses]
+            name = f"equal-{size}" + ("-residual" if residual else "")
+            yield name, "\n".join(lines) + "\n"
 
 
 def main():
@@ -145,7 +218,7 @@ def main():
     with args.log.open() as stream:
         assert [line.rstrip() for line in stream if line.startswith(("s ", "c s exact "))] == [
             "s SATISFIABLE", expected]
-    print(args.cnf.stem, "cover", cover, "exact match")
+    print(args.cnf.stem, cover, "exact match")
 
 
 if __name__ == "__main__":

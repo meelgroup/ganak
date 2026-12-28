@@ -210,10 +210,16 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
+    // A wide but highly redundant CNF can exhaust the normal route's
+    // budget. The retry has its own structural allowance, capped at the
+    // original limit even when its arithmetic allowance is much larger.
+    const auto limit = std::min(budget.remaining(), arithmetic.remaining());
     auto mass = priced::count(f.nVars(), rows, visible, prices, budget, detail);
-    if (mass || !arithmetic.remaining() || !budget.remaining())
-        return mass;
-    return priced::count_affine(f.nVars(), rows, visible, prices, budget, arithmetic, detail);
+    if (mass || !limit) return mass;
+    circuit::Budget structure(limit);
+    mass = priced::count_affine(f.nVars(), rows, visible, prices, structure, arithmetic, detail);
+    detail += " parity work=" + std::to_string(structure.used());
+    return mass;
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {

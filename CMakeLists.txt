@@ -742,6 +742,10 @@ if(ENABLE_TESTING)
   add_direct_test(priced-test priced)
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
+  add_executable(polarity-bound-test tests/polarity_bound.cpp)
+  target_include_directories(polarity-bound-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(polarity-bound-test PRIVATE PkgConfig::GMP)
+  add_test(NAME polarity_bound COMMAND polarity-bound-test)
   # Polarity private ranges, weighted joins and polynomial joins against
   # brute force, fixed seeds. The full runs use larger --num and --stress.
   add_test(NAME polarity_private COMMAND ${Python3_EXECUTABLE}

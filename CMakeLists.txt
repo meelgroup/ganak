@@ -752,7 +752,7 @@ if(ENABLE_TESTING)
   add_test(NAME polarity_private COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_polarity_private.py --ganak $<TARGET_FILE:ganak-bin> --num 60)
   add_test(NAME polarity_cardinality COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_polarity_cardinality.py --ganak $<TARGET_FILE:ganak-bin> --num 40)
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_polarity_cardinality.py --ganak $<TARGET_FILE:ganak-bin> --num 40 --stress)
   set_tests_properties(polarity_private polarity_cardinality PROPERTIES TIMEOUT 300)
   # Without Lean, certify_lean is reported as skipped
   if(TARGET cadical AND NOT WIN32)

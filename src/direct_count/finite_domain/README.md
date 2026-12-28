@@ -242,12 +242,19 @@ as well as successful ones.
 ## Projected and weighted colorings
 
 Before preprocessing, `color_projection.cpp` uses `--finitework` to try
-a connected graph with three to seven colors encoded by two or three bits
-per vertex. This route serves projected integer counts and rational counts.
+bit-encoded graphs with three to seven colors and two or three bits per
+vertex. This route serves projected integer counts and rational counts.
 It shares the eligibility restrictions of the corresponding root counters.
-There are at most 256 vertices (128 for six or seven colors) and 50,000 clauses. Above 24 vertices each
-degree must be at least the number of colors. Lower degrees can yield many
+Inputs can have up to 8,192 Boolean variables and 50,000 clauses. Each
+connected component can contain up to 256 vertices (128 for six or seven
+colors). Above 24 vertices each degree must be at least the number of colors. Lower degrees can yield many
 easy-to-factor assignments for ordinary search.
+
+The route checks all connected components before starting a search.
+Their visible coordinates are disjoint, so it multiplies their counts and
+masses, using the sum of literal prices for each free visible variable.
+A hidden free variable contributes one. All searches share one work
+allowance. Independent components need no common labeling of colors.
 
 Equal clause incidence proposes groups. The decoder tests all clauses,
 transports the local codebooks across a spanning tree, and checks the

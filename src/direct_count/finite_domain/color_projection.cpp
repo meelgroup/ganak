@@ -39,16 +39,9 @@ struct Graph {
 // clause deletes codes, while units will be applied after alignment.
 Graph decode(int nv, const circuit::Clauses &rows, const circuit::Projection &visible,
              const Prices &prices, circuit::Budget &work) {
-    require(nv > 0 && nv <= 768 && rows.size() <= 50000);
-    require(int(visible.size()) == nv + 1 && prices.size() == visible.size() && !visible[0]);
-    for (int x = 1; x <= nv; ++x) {
-        require(visible[x] <= 1);
-        require(visible[x] || (prices[x][0] == 1 && prices[x][1] == 1));
-    }
+    require(nv > 0 && nv <= 768);
     int width = 0;
     for (const auto &row : rows) {
-        require(!row.empty() && row.size() <= 6);
-        for (int x : row) require(x && x >= -nv && x <= nv);
         width = std::max(width, int(row.size()));
     }
     require(width == 4 || width == 6);
@@ -165,6 +158,71 @@ Graph decode(int nv, const circuit::Clauses &rows, const circuit::Projection &vi
             if ((code[u][c] >> offset[x]) & 1) g.image[u][c][j / 64] |= Word{1} << (j % 64);
     }
     return g;
+}
+
+// Distinct components have disjoint projection bits. Verify all of
+// them before searching any of them, then take the Cartesian product.
+// Return global price indices so the temporary local CNFs can be freed.
+std::vector<Graph> split(unsigned n, const circuit::Clauses &rows,
+                         const circuit::Projection &visible, const Prices &prices,
+                         circuit::Budget &work, Answer &total) {
+    require(n && n <= max_vars && !rows.empty() && rows.size() <= max_rows);
+    require(visible.size() == n + 1 && prices.size() == n + 1 && !visible[0]);
+    work.charge(6 * n + 15 * rows.size());
+    std::vector<std::vector<unsigned>> incident(n + 1);
+    for (unsigned j = 0; j < rows.size(); ++j) {
+        require(!rows[j].empty() && rows[j].size() <= 6);
+        for (int x : rows[j]) {
+            require(x && x >= -int(n) && x <= int(n));
+            incident[std::abs(x)].push_back(j);
+        }
+    }
+    std::vector<Graph> components;
+    std::vector<int> local(n + 1);
+    std::vector<bool> visited(rows.size());
+    for (unsigned root = 1; root <= n; ++root) {
+        require(visible[root] <= 1);
+        require(visible[root] || (prices[root][0] == 1 && prices[root][1] == 1));
+        if (local[root]) continue;
+        if (incident[root].empty()) {
+            if (visible[root]) {
+                total.models *= 2;
+                total.mass *= prices[root][0] + prices[root][1];
+            }
+            continue;
+        }
+        std::vector<int> vars{int(root)};
+        local[root] = -1;
+        circuit::Clauses block;
+        for (size_t j = 0; j < vars.size(); ++j) {
+            for (unsigned i : incident[vars[j]]) {
+                if (visited[i]) continue;
+                visited[i] = true;
+                block.push_back(rows[i]);
+                for (int x : rows[i]) {
+                    int v = std::abs(x);
+                    if (local[v]) continue;
+                    local[v] = -1;
+                    vars.push_back(v);
+                    require(vars.size() <= 768);
+                }
+            }
+        }
+        std::sort(vars.begin(), vars.end());
+        circuit::Projection show(vars.size() + 1);
+        Prices weights(vars.size() + 1);
+        for (int j = 0; j < int(vars.size()); ++j) {
+            local[vars[j]] = j + 1;
+            show[j + 1] = visible[vars[j]];
+            weights[j + 1] = prices[vars[j]];
+        }
+        for (auto &row : block)
+            for (int &x : row) x = x < 0 ? -local[-x] : local[x];
+        auto g = decode(int(vars.size()), block, show, weights, work);
+        for (auto &x : g.shown) x = vars[x - 1];
+        components.push_back(std::move(g));
+    }
+    return components;
 }
 
 struct Stats {
@@ -527,24 +585,31 @@ std::optional<Answer> count(unsigned n, const circuit::Clauses &rows,
                              const circuit::Projection &visible, const Prices &prices,
                              circuit::Budget &work, bool alternate, std::string &detail) {
     Stats stats;
-    Images images;
+    Answer total{1, 1};
     std::optional<Answer> answer;
     bool recognized = false;
     try {
-        auto g = decode(n, rows, visible, prices, work);
+        const auto blocks = split(n, rows, visible, prices, work, total);
         recognized = true;
-        if (g.k > 5) Search<2, true>(g, work, stats, images, alternate).run();
-        else if (g.n <= 128) Search<2>(g, work, stats, images, alternate).run();
-        else if (g.n <= 192) Search<3>(g, work, stats, images, alternate).run();
-        else Search<4>(g, work, stats, images, alternate).run();
-        answer.emplace(Answer{price(g, prices, images, work), images.models});
+        for (const auto &g : blocks) {
+            Images images;
+            if (g.k > 5) Search<2, true>(g, work, stats, images, alternate).run();
+            else if (g.n <= 128) Search<2>(g, work, stats, images, alternate).run();
+            else if (g.n <= 192) Search<3>(g, work, stats, images, alternate).run();
+            else Search<4>(g, work, stats, images, alternate).run();
+            total.mass *= price(g, prices, images, work);
+            total.models *= circuit::integer(images.models);
+            if (!images.models) break;
+        }
+        answer.emplace(std::move(total));
     } catch (const Unsupported &) {
     } catch (const circuit::OutOfBudget &) {
     }
     if (recognized) {
         std::ostringstream s;
         s << "decisions " << stats.decisions << " conflicts " << stats.conflicts
-          << " forced " << stats.forced << " models " << images.models;
+          << " forced " << stats.forced;
+        if (answer) s << " models " << answer->models;
         detail = s.str();
     }
     return answer;

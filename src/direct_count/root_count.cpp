@@ -243,7 +243,7 @@ std::optional<Answer> color_images(const SimplifiedCNF &f, int mode, const circu
                                             << " | work " << budget.used());
     if (!answer) return {};
     auto total = f.get_multiplier_weight()->dup();
-    if (mode == 0) *total *= ArjunNS::FMpz(circuit::integer(answer->models));
+    if (mode == 0) *total *= ArjunNS::FMpz(answer->models);
     else *total *= ArjunNS::FMpq(answer->mass);
     return Answer{std::move(total), answer->models != 0};
 }
@@ -496,8 +496,8 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         } else {
             circuit::Projection visible(n + 1);
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
-            if (mode <= 1 && limits.finite && n <= 768 &&
-                (f.get_sampl_vars().size() <= 256 || f.get_sampl_vars().size() == n))
+            if (mode <= 1 && limits.finite && n <= finite_domain::color_projection::max_vars &&
+                rows.size() <= finite_domain::color_projection::max_rows)
                 if (auto z = color_images(f, mode, rows, visible, limits.finite, conf)) return z;
             std::string detail;
             if (mode == 0) {

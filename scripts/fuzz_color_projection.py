@@ -13,8 +13,11 @@ import tempfile
 
 def instance(rng, index):
     k = rng.choice([3, 4, 5, 6, 7])
+    pair = index % 10 == 3
+    if pair:
+        k = rng.choice([3, 4])
     width = (k - 1).bit_length()
-    vertices = rng.randint(3, 14 // width)
+    vertices = 3 if pair else rng.randint(3, 14 // width)
     large = index % 20 == 7
     if large:
         vertices = (210 // k if k <= 5 else 3) * k
@@ -58,6 +61,14 @@ def instance(rng, index):
         show = rng.sample(range(1, n + 1), min(n - 1, 230))
     if index % 4 == 1 and index % 3:
         show = list(range(1, n + 1))
+    if pair:
+        # A second component, fully visible or fully hidden, and two
+        # isolated variables, one visible and one hidden.
+        clauses += [[(x + n if x > 0 else x - n) for x in row] for row in clauses]
+        if index % 20 == 3:
+            show += list(range(n + 1, 2 * n + 1))
+        n = 2 * n + 2
+        show.append(n)
     prices = {}
     if index % 3:
         for x in rng.sample(show, rng.randint(1, len(show))):

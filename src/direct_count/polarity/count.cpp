@@ -1156,6 +1156,8 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
             stats.polynomial = false;
             stats.shared = 0;
             stats.gates = 0;
+            // The forecast filled these in; report only the sweep's own.
+            stats.states = stats.peak = stats.slices = 0;
         }
     }
 

@@ -97,26 +97,25 @@ def main():
         print(f"{args.num} cases x 3 comparisons, {hits} polynomial joins", flush=True)
 
         def overlap(n, k, shared, own, sliced):
-            # Two positive clauses with an intersection. If a clause fails,
+            # Positive clauses with a common intersection. If a clause fails,
             # all its variables are false and never use the cardinality limit.
             def mass(fixed):
                 return sum(math.comb(n-fixed, d) for d in range(k+1))
 
             xs = list(range(1, n+1))
-            clauses = [xs[:shared+own], xs[:shared] + xs[shared+own:shared+2*own]]
-            if sliced:
-                # The two larger clauses are implied by the first pair.
-                clauses += [row + [n] for row in clauses]
+            m = 4 if sliced else 2
+            clauses = [xs[:shared] + xs[shared+i*own:shared+(i+1)*own] for i in range(m)]
             text = formula(xs, k, clauses)
-            want = 2 * (mass(0) - 2*mass(shared+own) + mass(shared+2*own))
+            want = 2 * (mass(0) + sum((-1)**i * math.comb(m, i) * mass(shared+i*own)
+                                     for i in range(1, m+1)))
             for trial in (text, permute(text, rng)):
                 if not run(trial, want, sliced=sliced):
                     raise RuntimeError("inclusion-exclusion test missed the route")
-            print(f"Two overlapping clauses on {n} bits, matched {want} in both orders", flush=True)
+            print(f"{m} overlapping clauses on {n} bits, matched {want} in both orders", flush=True)
 
         overlap(100, 36, 2, 38, False)
         if args.stress:
-            overlap(36, 9, 26, 1, True)
+            overlap(54, 10, 22, 8, True)
 
 
 if __name__ == "__main__":

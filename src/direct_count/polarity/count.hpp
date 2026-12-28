@@ -47,6 +47,7 @@ struct Stats {
     uint64_t work = 0;
     uint64_t build_work = 0; // of it, building the functions
     uint64_t slices = 0;    // layers cut for lack of memory
+    bool polynomial = false;
     bool shape = false;     // the formula has the shape; a decline is then for work or memory
 };
 

@@ -593,22 +593,28 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
     Clause image;
     if (std::count_if(p.rows.begin(), p.rows.end(), [](const auto &r) { return r.size() == 1; }) > max_tests)
         image = copies::suggest(c, visible).aliases(c.size);
-    Projection seeds;
     if (!image.empty()) {
-        seeds = visible;
-        for (int x = 1; x <= n; ++x)
-            if (image[x] != x) seeds[x] = 1;
-        c.inputs = &seeds;
-    }
-    c.orient(!image.empty());
-    if (!image.empty()) {
-        auto ext = copies::prepare(c, visible, std::move(image));
-        if (ext && links(*ext, s)) {
-            detail = "copied witnesses, components " + std::to_string(ext->parts) +
-                     ", distinct " + std::to_string(ext->distinct);
-            return mpz_class(1) << shown;
+        // Try copied witnesses on a separate circuit whose alias targets
+        // are inputs, so the methods below see the usual orientation.
+        try {
+            forward::Circuit copy(p, s.budget, &visible, n);
+            copy.recover(true);
+            Projection seeds = visible;
+            for (int x = 1; x <= n; ++x)
+                if (image[x] != x) seeds[x] = 1;
+            copy.inputs = &seeds;
+            copy.orient(true);
+            auto ext = copies::prepare(copy, visible, std::move(image));
+            if (ext && links(*ext, s)) {
+                detail = "copied witnesses, components " + std::to_string(ext->parts) +
+                         ", distinct " + std::to_string(ext->distinct);
+                return mpz_class(1) << shown;
+            }
+        } catch (const forward::Decline &) {
+            // A component outside the circuit model: fall through.
         }
     }
+    c.orient();
     if (c.tests.size() > max_tests) return guarded(n, c, visible, s, detail);
     if (c.tests.size() > 1)
         if (auto z = cover(n, c, visible, s, detail)) return z;
@@ -631,6 +637,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
         units += row.size() == 1;
         literals += row.size();
     }
+    b.charge(literals);
     const bool wide = width > (large && !oversized ? 4096u : 128u);
     if (oversized && !wide) return {};
     if ((wide || large) && literals > 1'048'576) return {};

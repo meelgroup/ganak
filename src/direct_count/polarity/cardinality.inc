@@ -55,6 +55,9 @@ CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u
         plan.order.push_back(v);
     }
     if (!plan.shared || global.support.size() - plan.loose > 160) return {};
+    // With few factors the ordinary sweep often needs very few states,
+    // even when a dense polynomial table would be expensive.
+    if (m <= 3 && plan.shared > 16) return {};
     for (u32 i = 0; i < m; i++) {
         if (priv[i] > 48 || std::popcount(masks[i]) > 31) return {};
         for (u32 v : fs[plan.factor[i]].support)
@@ -110,7 +113,18 @@ class PolynomialJoin {
     Stats &stats;
     const u64 limit;
     u32 degree = 0;
-    std::vector<char> accept;
+    std::vector<char> accept, wide;
+    struct Table {
+        std::vector<u64> narrow;
+        std::vector<__uint128_t> broad;
+        // An upper bound on the number of nonzero degrees including gaps.
+        // Zero marks a row with no possible completion.
+        std::vector<uint8_t> length;
+        template<class F> void with_data(F f) {
+            if (narrow.empty()) f(broad.data());
+            else f(narrow.data());
+        }
+    };
     std::vector<u32> index;
     using Poly = std::array<u64, 49>;
     std::vector<Poly> memo;
@@ -170,32 +184,34 @@ class PolynomialJoin {
     static constexpr u64 storage = 1050ull << 20;
     // Conditioning removes bits from every boundary. Minimize total table
     // storage and break ties with the number of cells to be visited.
-    std::pair<u64,u64> cost(u64 cut, u32 bytes) const {
+    std::pair<u64,u64> cost(u64 cut) const {
         u64 space = 0, work = 0;
+        u32 row = 0;
         for (auto [scope, l, r, n] : plan.tree) {
+            const u32 bytes = wide[row++] ? 16 : 8;
             const u64 both = r == UINT32_MAX ? scope : plan.tree[l].scope | plan.tree[r].scope;
-            space += cells(scope & ~cut) * (1 + std::min(n, degree)) * bytes;
+            space += cells(scope & ~cut) * (1 + (1 + std::min(n, degree)) * bytes);
             work += cells(both & ~cut);
         }
         return {space, work};
     }
-    u64 condition(u32 bytes) {
+    u64 condition() {
         u64 cut = 0;
-        while (cost(cut, bytes).first > storage) {
+        while (cost(cut).first > storage) {
             if (std::popcount(cut) >= 12) throw Decline("large polynomial tables");
             std::pair<u64,u64> best{UINT64_MAX, UINT64_MAX};
             u64 pick = 0;
             for (u32 j = 0; j < plan.shared; j++) {
                 const u64 bit = u64(1) << j;
                 if (cut & bit) continue;
-                const auto score = cost(cut | bit, bytes);
+                const auto score = cost(cut | bit);
                 if (score < best) best = score, pick = bit;
             }
             charge(plan.shared * plan.tree.size());
             if (!pick) throw Decline("large polynomial tables");
             cut |= pick;
         }
-        const u64 rows = cost(cut, bytes).second * cells(cut);
+        const u64 rows = cost(cut).second * cells(cut);
         if (rows > 5'000'000'000ull) throw Decline("large polynomial join");
         // Account for batches of four adjacent polynomial rows. Each
         // convolution is also bounded by the checked degree above.
@@ -207,7 +223,7 @@ class PolynomialJoin {
         return cut;
     }
     template<typename T>
-    void leaf(const CardPlan::Step &step, u64 cut, u64 slice, T *out) {
+    void leaf(const CardPlan::Step &step, u64 cut, u64 slice, T *out, uint8_t *length) {
         Poly free{1};
         for (u32 j = 1; j <= step.internal; j++)
             for (u32 k = j; k > 0; k--) free[k] += free[k-1];
@@ -216,7 +232,10 @@ class PolynomialJoin {
             if (!a) return;
             if (!left) {
                 const auto &poly = suffix(a, free);
-                std::copy_n(poly.begin(), stride, out + u64(at)*stride);
+                u32 len = stride;
+                while (len && !poly[len-1]) len--;
+                std::copy_n(poly.begin(), len, out + u64(at)*stride);
+                length[at] = len;
                 return;
             }
             const u32 bit = std::countr_zero(left);
@@ -229,8 +248,9 @@ class PolynomialJoin {
         };
         visit(visit, step.scope, roots[plan.factor[step.left]], 0, 1);
     }
-    template<typename T>
-    void join(const CardPlan::Step &step, u64 cut, u32 cap, const T *left, const T *right, T *out) const {
+    template<typename L, typename R, typename T>
+    void join(const CardPlan::Step &step, u64 cut, u32 cap, const L *left, const R *right, T *out,
+              const uint8_t *na, const uint8_t *nb, uint8_t *len) const {
         const auto &a = plan.tree[step.left], &b = plan.tree[step.right];
         const u32 da = std::min(a.internal, degree), db = std::min(b.internal, degree);
         const u32 stride = 1 + std::min(step.internal, degree);
@@ -248,14 +268,17 @@ class PolynomialJoin {
         const u64 size = cells(scope);
         for (u64 x = 0; ; ) {
             const u32 ones = std::popcount(x);
-            if (ones <= cap) {
+            if (ones <= cap && na[i] && nb[j]) {
                 const u32 room = cap - ones, shift = ones - std::popcount(h);
-                const T *p = left + u64(i)*(da+1), *q = right + u64(j)*(db+1);
+                const L *p = left + u64(i)*(da+1);
+                const R *q = right + u64(j)*(db+1);
+                const u32 ua = u32(na[i])-1, ub = u32(nb[j])-1;
+                len[h] = std::max<u32>(len[h], 1 + shift + std::min(room, ua + ub));
                 T *dst = out + u64(h)*stride + shift;
-                for (u32 u = 0; u <= std::min(da, room); u++) {
+                for (u32 u = 0; u <= std::min(ua, room); u++) {
                     if (!p[u]) continue;
-                    const u32 last = std::min(db, room-u);
-                    for (u32 v = 0; v <= last; v++) dst[u+v] += p[u] * q[v];
+                    const u32 last = std::min(ub, room-u);
+                    for (u32 v = 0; v <= last; v++) dst[u+v] += T(p[u]) * T(q[v]);
                 }
             }
             if (++x == size) break;
@@ -263,9 +286,8 @@ class PolynomialJoin {
             i ^= flip[0]; j ^= flip[1]; h ^= flip[2];
         }
     }
-    template<typename T>
     mpz_class run() {
-        const u64 cut = condition(sizeof(T));
+        const u64 cut = condition();
         mpz_class total = 0;
         std::vector<mpz_class> weight(degree+1);
         for (u32 d = 0; d <= degree; d++) {
@@ -284,27 +306,39 @@ class PolynomialJoin {
         do {
             const u32 fixed = std::popcount(slice);
             if (fixed <= degree) {
-                std::vector<std::vector<T>> tables(plan.tree.size());
+                std::vector<Table> tables(plan.tree.size());
                 for (u32 s = 0; s < plan.tree.size(); s++) {
                     const auto &step = plan.tree[s];
                     const u64 rows = cells(step.scope & ~cut);
                     stats.peak = std::max(stats.peak, rows);
                     auto &out = tables[s];
-                    out.resize(rows*(1 + std::min(degree, step.internal)));
-                    if (step.right == UINT32_MAX) leaf(step, cut, slice, out.data());
-                    else {
+                    const u64 size = rows*(1 + std::min(degree, step.internal));
+                    if (wide[s]) out.broad.resize(size);
+                    else out.narrow.resize(size);
+                    out.length.resize(rows);
+                    if (step.right == UINT32_MAX) {
+                        out.with_data([&](auto *z){ leaf(step, cut, slice, z, out.length.data()); });
+                    } else {
                         auto &a = tables[step.left], &b = tables[step.right];
-                        join(step, cut, degree-fixed, a.data(), b.data(), out.data());
-                        std::vector<T>().swap(a);
-                        std::vector<T>().swap(b);
+                        a.with_data([&](auto *x) {
+                            b.with_data([&](auto *y) {
+                                out.with_data([&](auto *z) {
+                                    join(step, cut, degree-fixed, x, y, z, a.length.data(), b.length.data(),
+                                         out.length.data());
+                                });
+                            });
+                        });
+                        a = Table{};
+                        b = Table{};
                     }
                 }
-                const auto &poly = tables.back();
-                for (u32 d = 0; d < poly.size() && d + fixed <= degree; d++) {
-                    mpz_class ways;
-                    mpz_import(ways.get_mpz_t(), 1, 1, sizeof(T), 0, 0, &poly[d]);
-                    total += ways * weight[d+fixed];
-                }
+                tables.back().with_data([&](auto *poly) {
+                    for (u32 d = 0; d < tables.back().length[0] && d + fixed <= degree; d++) {
+                        mpz_class ways;
+                        mpz_import(ways.get_mpz_t(), 1, 1, sizeof(*poly), 0, 0, &poly[d]);
+                        total += ways * weight[d+fixed];
+                    }
+                });
             }
             slice = (slice - cut) & cut;
         } while (slice);
@@ -318,12 +352,14 @@ class PolynomialJoin {
         check_global();
         // Every coefficient counts a subset of assignments on n or fewer
         // internal variables. A layer of the full Boolean cube bounds it.
-        const u32 n = plan.tree.back().internal;
-        mpz_class bound;
-        mpz_bin_uiui(bound.get_mpz_t(), n, std::min(n/2, degree));
-        const auto bits = mpz_sizeinbase(bound.get_mpz_t(), 2);
-        if (bits <= 64) return run<u64>();
-        if (bits <= 128) return run<__uint128_t>();
-        throw Decline("large polynomial coefficients");
+        for (const auto &step : plan.tree) {
+            const u32 n = step.internal;
+            mpz_class bound;
+            mpz_bin_uiui(bound.get_mpz_t(), n, std::min(n/2, degree));
+            const auto bits = mpz_sizeinbase(bound.get_mpz_t(), 2);
+            if (bits > 128) throw Decline("large polynomial coefficients");
+            wide.push_back(bits > 64);
+        }
+        return run();
     }
 };

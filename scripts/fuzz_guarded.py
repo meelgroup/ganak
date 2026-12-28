@@ -100,7 +100,7 @@ def pad(problem, projected, hidden):
     return n + projected + hidden, shown + free, clauses
 
 
-def run(binary, rng, path, n, shown, clauses, td, marker='[guarded] words', ordinary=False):
+def run(binary, rng, path, n, shown, clauses, reverse, marker='[guarded] words', ordinary=False):
     ids = list(range(1, n + 1))
     rng.shuffle(ids)
     ids = [0] + [rng.choice([x, -x]) for x in ids]
@@ -118,7 +118,7 @@ def run(binary, rng, path, n, shown, clauses, td, marker='[guarded] words', ordi
         if not ordinary:
             print('c p show', *(abs(ids[v]) for v in shown), 0, file=f)
     r = subprocess.run([binary, '--mode', '0', '--threads', '1', '--prob', '0',
-                        '--seed', '0', '--verb', '2', '--td', str(td), str(path)],
+                        '--seed', '0', '--verb', '2', '--guardedreverse', str(reverse), str(path)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     m = re.search(r'^c s exact arb int (\d+)$', r.stdout, re.M)
     if not m or marker not in r.stdout:
@@ -145,8 +145,8 @@ if __name__ == '__main__':
                 free = rng.choice([0, 1, 2, 65, 193])
                 problem = pad(problem, free, rng.randrange(1, 30))
                 expected <<= free
-            for td in [0, 1]:
-                got = run(args.binary, rng, path, *problem, td)
+            for reverse in [0, 1]:
+                got = run(args.binary, rng, path, *problem, reverse)
                 if got != expected:
                     raise AssertionError((i, got, expected, path.read_text()))
     print(f'{args.cases} formulas, both orders, all counts correct')

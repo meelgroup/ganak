@@ -262,11 +262,11 @@ if __name__ == '__main__':
                 free = rng.choice([0, 1, 2, 65, 193])
                 problem = pad(problem, free, 0 if args.ordinary else rng.randrange(1, 30))
                 expected <<= free
-            for td in [0, 1]:
+            for reverse in [0, 1]:
                 marker = '[guarded] words' if defect else '[guarded] schedule'
                 if defect == 3:
                     marker = '[guarded] decline'
-                got = run(args.binary, rng, path, *problem, td, marker, args.ordinary)
+                got = run(args.binary, rng, path, *problem, reverse, marker, args.ordinary)
                 if got != expected:
                     raise AssertionError((i, got, expected, spec, path.read_text()))
     print(f'{args.cases} schedules or restricted variants, both orders, all counts correct')

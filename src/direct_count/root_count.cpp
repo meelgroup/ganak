@@ -14,6 +14,7 @@
 #include "circuit/circuit_proof.hpp"
 #include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
+#include "circuit/products.hpp"
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
@@ -213,7 +214,12 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    auto z = priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    if (!z && mode == 1 && f.get_sampl_vars().size() < f.nVars() && budget.remaining()) {
+        auto q = circuit::count_products(f.nVars(), rows, visible, &prices, budget, detail);
+        if (q) return priced::Answer{{*q, 0}, *q != 0};
+    }
+    return z;
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -470,6 +476,13 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
+                if (used < limits.circuit) {
+                    circuit::Budget budget(limits.circuit - used);
+                    detail.clear();
+                    auto q = circuit::count_products(n, rows, visible, nullptr, budget, detail);
+                    report("products", bool(q), detail, budget.used());
+                    if (q) return integer_answer(q->get_num());
+                }
             } else {
                 circuit::Budget budget(options.priced_work);
                 auto mass = count_prices(f, mode, rows, visible, budget, detail);

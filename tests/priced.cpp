@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "src/direct_count/priced/count.hpp"
+#include "src/direct_count/circuit/products.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -29,7 +30,7 @@ Price multiply(const Price &x, const Price &y) {
 // directly in rational complex arithmetic.
 Answer oracle(const Clauses &rows, const Projection &visible, const Prices &prices) {
     const unsigned n = unsigned(visible.size() - 1);
-    check(n <= 12, "oracle bound");
+    check(n <= 14, "oracle bound");
     unsigned mask = 0;
     for (unsigned v = 1; v <= n; ++v)
         mask |= unsigned(visible[v]) << (v - 1);
@@ -378,6 +379,66 @@ void depth_limit() {
           "depth-limited partial count escaped");
 }
 
+void products_oracle() {
+    // Random acyclic Boolean circuits with overlapping fan-in, projected
+    // aliases and arbitrary extra clauses. Enumerate *all* witnesses.
+    std::mt19937 rng(154681);
+    unsigned hits = 0, expansions = 0;
+    for (unsigned trial = 0; trial < 500; ++trial) {
+        const int n = 14, leaves = 3 + int(rng() % 3);
+        Clause name;
+        for (int v = 1; v <= n; ++v) name.push_back(v);
+        std::shuffle(name.begin(), name.end(), rng);
+        auto p = units(n);
+        Projection visible(n + 1);
+        for (int i = 0; i < leaves; ++i) {
+            visible[name[i]] = 1;
+            if (trial % 2) {
+                for (auto &price : p[name[i]]) {
+                    price.real = mpq_class(1 + rng() % 7, 1 + rng() % 5);
+                    price.real.canonicalize();
+                }
+            }
+        }
+        Clauses rows;
+        if (trial % 5 == 0) {
+            rows.push_back({name[0], name[1]});
+            rows.push_back({-name[0], -name[1]});
+        }
+        for (int i = leaves; i < n; ++i) {
+            const int a = name[i - 1], b = name[i - 2], c = name[i - 3];
+            const unsigned table = trial % 4 == 0 ? 0x96u : rng() & 255;
+            for (int r = 0; r < 8; ++r) {
+                rows.push_back({r & 1 ? -a : a, r & 2 ? -b : b, r & 4 ? -c : c,
+                                (table >> r) & 1 ? name[i] : -name[i]});
+            }
+        }
+        rows.push_back({name.back(), -name[n - 2], name[0]});
+        if (trial % 3 == 0) rows.push_back({-name.back(), name[n - 2], name[0]});
+        if (trial % 7 == 0) {
+            visible[name[1]] = 0;
+            p[name[1]] = {Price{1, 0}, Price{1, 0}};
+        }
+        for (auto &row : rows) std::shuffle(row.begin(), row.end(), rng);
+        std::shuffle(rows.begin(), rows.end(), rng);
+        Budget budget(default_work);
+        std::string detail;
+        auto answer = GanakInt::circuit::count_products(n, rows, visible, trial % 2 ? &p : nullptr, budget, detail);
+        if (!answer) continue;
+        ++hits;
+        expansions += !detail.starts_with("signed products 1 terms");
+        const auto expected = oracle(rows, visible, p);
+        check(*answer == expected.total.real, "wrong projected product mass at " + std::to_string(trial));
+        // A smaller allowance can switch to a different factorization.
+        // Either decline or complete the alternative exactly.
+        Budget short_work(rng() % budget.used());
+        auto small = GanakInt::circuit::count_products(n, rows, visible, trial % 2 ? &p : nullptr, short_work, detail);
+        check(!small || *small == *answer, "partial sum escaped");
+    }
+    std::cout << "Projected products checked " << hits << ", including " << expansions << " expansions\n";
+    check(hits >= 50 && expansions >= 10, "insufficient product coverage");
+}
+
 void malformed() {
     auto reject = [](const Clauses &rows, const Projection &visible, const Prices &p, uint64_t limit = default_work) {
         Budget budget(limit);
@@ -410,6 +471,7 @@ int main() {
     coupled_blocks();
     wide_oracle();
     depth_limit();
+    products_oracle();
     malformed();
     std::cout << "Priced counts passed, including 1920 exhaustive CNFs\n";
 }

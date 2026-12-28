@@ -38,7 +38,8 @@ struct Circuit {
 
 // Any choice of definitions is exact. The heuristics only choose
 // definitions that orient the circuit from the constraints to the inputs.
-Circuit recover_gates(const Formula &formula, Budget &budget);
+// A non-null one-based leaves mask forbids the marked gate outputs.
+Circuit recover_gates(const Formula &formula, Budget &budget, const Projection *leaves = nullptr);
 
 // A parity gate defines any of its variables in terms of the others, and
 // recovery picks one by local readiness. That can make a primary input the

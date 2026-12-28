@@ -59,9 +59,9 @@ bool card_factors(const Problem &p, const std::vector<u32> &position, u32 nx, Ca
         plan.order.push_back(v);
     }
     if (!plan.shared || global.support.size() - plan.loose > 160) return false;
-    // With few factors the ordinary sweep often needs very few states,
-    // even when a dense polynomial table would be expensive.
-    if (m <= 3 && plan.shared > 16) return false;
+    // As with the private-range split, prefer the ordinary sweep if
+    // a large shared prefix leaves few unshared bits to sum out.
+    if (plan.shared > 16 && (m <= 3 || global.support.size() < 2 * plan.shared)) return false;
     for (u32 i = 0; i < m; i++) {
         if (priv[i] > 48 || std::popcount(masks[i]) > 31) return false;
         for (u32 v : fs[plan.factor[i]].support)
@@ -214,6 +214,14 @@ class PolynomialJoin {
         }
         return {space, work};
     }
+    static constexpr u32 block_bits = 8;
+    // A block visits the low coordinates once per high prefix. The
+    // number of coefficient products in each row is bounded by the
+    // number of lattice points u+v <= room in [0,a] x [0,b].
+    static u64 products(int room, int a, int b) {
+        auto tri = [](int x) { return x < 0 ? 0 : (x+1)*(x+2)/2; };
+        return tri(room) - tri(room-a-1) - tri(room-b-1) + tri(room-a-b-2);
+    }
     u64 condition() {
         u64 cut = 0;
         while (cost(cut).first > storage) {
@@ -234,25 +242,34 @@ class PolynomialJoin {
         // than k true variables. Its volume on m coordinates is the
         // truncated binomial sum. This includes the sliced coordinates,
         // even those not used by either child of this particular join.
-        u64 rows = 0;
+        u64 leaves = 0, rows = 0, groups = 0, terms = 0;
         for (auto [scope, l, r, n] : plan.tree) {
             if (r == UINT32_MAX) {
-                rows += cells(scope | cut);
+                leaves += cells(scope | cut);
                 continue;
             }
-            const u32 bits = std::popcount(plan.tree[l].scope | plan.tree[r].scope | cut);
-            u64 choose = 1;
+            const auto &a = plan.tree[l], &b = plan.tree[r];
+            const u64 both = a.scope | b.scope;
+            const u32 bits = std::popcount(both | cut);
+            const u32 high = bits - std::min<u32>(block_bits, std::popcount(both & ~cut));
+            u64 choose = 1, prefixes = 1;
             for (u32 j = 0; j <= std::min(bits, degree); j++) {
                 rows += choose;
+                terms += choose * products(degree-j, a.internal, b.internal);
+                groups += prefixes;
                 choose = choose * (bits - j) / (j + 1);
+                prefixes = j < high ? prefixes * (high - j) / (j + 1) : 0;
             }
         }
-        // One work unit per four polynomial rows, as for dense products.
-        charge((rows + 3) / 4);
         stats.slices = cells(cut);
-        stats.states = rows;
+        stats.states = leaves + rows;
         stats.shared = plan.shared;
         stats.polynomial = true;
+        // The dense plan has <= 2^40 cells and <= 2^12 slices. Even
+        // 49^2 products per cell therefore fit in a 64-bit total.
+        // Charge each prefix, batches of four BDD leaves and batches
+        // of 16 low offsets plus one unit per 512 coefficient products.
+        charge(groups + (leaves + 3)/4 + (rows + 15)/16 + (terms + 511)/512);
         return cut;
     }
     template<typename T>
@@ -297,21 +314,38 @@ class PolynomialJoin {
             flips[++k] = {u32(cells(low & a.scope)-1), u32(cells(low & b.scope)-1),
                           u32(cells(low & step.scope)-1)};
         }
+        // Reuse the three projections of a low block for all high
+        // prefixes. Sort by degree so a prefix only visits legal rows.
+        struct Offset { u32 i, j, h, used, shift; };
+        std::array<Offset, 1 << block_bits> low;
+        const u32 width = std::min(k, block_bits), count = 1u << width;
         u32 i = 0, j = 0, h = 0;
-        const u64 size = cells(scope);
+        for (u32 v = 0; v < count; v++) {
+            const auto &f = flips[v ? 1 + std::countr_zero(v) : 0];
+            i ^= f[0]; j ^= f[1]; h ^= f[2];
+            const u32 used = std::popcount(v);
+            low[v] = {i, j, h, used, used - std::popcount(h)};
+        }
+        std::sort(low.begin(), low.begin() + count, [](auto &x, auto &y){ return x.used < y.used; });
+        const u64 size = cells(scope) >> width;
+        i = j = h = 0;
         for (u64 x = 0; ; ) {
             const u32 ones = std::popcount(x);
-            if (na[i] && nb[j]) {
-                const u32 room = cap - ones, shift = ones - std::popcount(h);
-                const L *p = left + u64(i)*(da+1);
-                const R *q = right + u64(j)*(db+1);
-                const u32 ua = u32(na[i])-1, ub = u32(nb[j])-1;
-                len[h] = std::max<u32>(len[h], 1 + shift + std::min(room, ua + ub));
-                T *dst = out + u64(h)*stride + shift;
+            const u32 available = cap - ones, base = ones - std::popcount(h);
+            for (u32 v = 0; v < count && low[v].used <= available; v++) {
+                const auto &z = low[v];
+                const u32 li = i + z.i, ri = j + z.j, dst_row = h + z.h;
+                if (!na[li] || !nb[ri]) continue;
+                const u32 room = available - z.used, shift = base + z.shift;
+                const L *p = left + u64(li)*(da+1);
+                const R *q = right + u64(ri)*(db+1);
+                T *dst = out + u64(dst_row)*stride + shift;
+                const u32 ua = u32(na[li])-1, ub = u32(nb[ri])-1;
+                len[dst_row] = std::max<u32>(len[dst_row], 1 + shift + std::min(room, ua + ub));
                 for (u32 u = 0; u <= std::min(ua, room); u++) {
                     if (!p[u]) continue;
                     const u32 last = std::min(ub, room-u);
-                    for (u32 v = 0; v <= last; v++) dst[u+v] += T(p[u]) * T(q[v]);
+                    for (u32 v2 = 0; v2 <= last; v2++) dst[u+v2] += T(p[u]) * T(q[v2]);
                 }
             }
             // At the degree bound, setting any trailing zero to one
@@ -321,8 +355,8 @@ class PolynomialJoin {
             const u64 delta = ones == cap ? x & -x : 1;
             x += delta;
             if (x == size) break;
-            const auto &hi = flips[1 + std::countr_zero(x)];
-            const auto &lo = flips[std::countr_zero(delta)];
+            const auto &hi = flips[width + 1 + std::countr_zero(x)];
+            const auto &lo = flips[width + std::countr_zero(delta)];
             i ^= hi[0] ^ lo[0]; j ^= hi[1] ^ lo[1]; h ^= hi[2] ^ lo[2];
         }
     }

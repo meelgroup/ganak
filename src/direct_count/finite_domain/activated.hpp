@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "../circuit/formula.hpp"
+
+#include <bit>
+#include <map>
+#include <array>
+#include <unordered_map>
+
+namespace GanakInt::finite_domain::activated {
+
+// A signed variable is an option. Binary clauses must encode disjoint
+// at-most-one groups. Every other row either demands a disjunction of
+// options, or requires that disjunction only when one option is taken.
+// An assignment can leave a group idle. Each group is processed once,
+// after every group which can satisfy one of its guards.
+using Mask = uint64_t;
+struct Option {
+    Mask hits = 0;
+    Mask needs = 0;
+};
+
+struct Group {
+    std::vector<unsigned> members, next;
+    unsigned parents = 0;
+    Mask finish = 0; // no more occurrences, as either a hit or a guard
+};
+
+class Transfer {
+    circuit::Budget &work;
+    std::vector<Group> groups;
+    std::vector<Option> options;
+    std::vector<unsigned> group, order;
+    Mask required = 0, guards = 0;
+
+    bool partition(unsigned n, const circuit::Clauses &rows, std::vector<int> &positive) {
+        std::vector<std::vector<unsigned>> adjacent(n + 1);
+        bool any_pairs = false;
+        for (const auto &row : rows) {
+            if (row.size() < 2) return false;
+            if (row.size() != 2) continue;
+            unsigned a = circuit::var_of(row[0]), b = circuit::var_of(row[1]);
+            if (a == b) return false;
+            for (int l : row) {
+                int &p = positive[circuit::var_of(l)];
+                if (p && p != -l) return false;
+                p = -l;
+            }
+            any_pairs = true;
+            adjacent[a].push_back(b);
+            adjacent[b].push_back(a);
+        }
+        // Reject duplicate edges. With a simple graph, checking all
+        // neighbor lists proves the complete clique, not just its size.
+        if (!any_pairs) return false;
+        group.assign(n + 1, n);
+        std::vector<unsigned> seen(n + 1);
+        for (unsigned v = 1; v <= n; ++v) {
+            if (!positive[v]) positive[v] = int(v);
+            if (group[v] != n) continue;
+            auto id = unsigned(groups.size());
+            auto &members = groups.emplace_back().members;
+            members.push_back(v);
+            members.insert(members.end(), adjacent[v].begin(), adjacent[v].end());
+            for (unsigned u : members) {
+                if (group[u] != n || adjacent[u].size() + 1 != members.size()) return false;
+                group[u] = id;
+            }
+            work.charge(members.size() * members.size());
+            for (unsigned u : members)
+                for (unsigned x : adjacent[u]) {
+                    if (group[x] != id || seen[x] == u) return false;
+                    seen[x] = u;
+                }
+        }
+        return true;
+    }
+
+    bool decode(unsigned n, const circuit::Clauses &rows) {
+        std::vector<int> positive(n + 1);
+        if (!partition(n, rows, positive)) return false;
+        options.resize(n + 1);
+        std::map<std::vector<unsigned>, Mask> ids;
+        bool guarded = false;
+        for (const auto &row : rows) {
+            if (row.size() == 2) continue;
+            unsigned trigger = 0;
+            std::vector<unsigned> support;
+            for (int l : row) {
+                auto v = unsigned(circuit::var_of(l));
+                if (positive[v] == l) support.push_back(v);
+                else if (trigger) return false;
+                else trigger = v;
+            }
+            work.charge(support.size() * (16 + std::bit_width(support.size())));
+            std::sort(support.begin(), support.end());
+            auto [it, fresh] = ids.try_emplace(support, 0);
+            if (fresh) {
+                if (ids.size() > 64) return false;
+                it->second = Mask(1) << (ids.size() - 1);
+                for (unsigned v : support) options[v].hits |= it->second;
+            }
+            if (!trigger) {
+                required |= it->second;
+                continue;
+            }
+            guarded = true;
+            guards |= it->second;
+            options[trigger].needs |= it->second;
+            for (unsigned v : support) {
+                groups[group[v]].next.push_back(group[trigger]);
+                ++groups[group[trigger]].parents;
+            }
+        }
+        return guarded;
+    }
+
+    bool schedule(bool reverse) {
+        std::vector<unsigned> ready;
+        for (unsigned i = 0; i < groups.size(); ++i)
+            if (!groups[i].parents) ready.push_back(i);
+        // A second order can be selected with an odd solver seed.
+        for (size_t j = 0; j < ready.size(); ++j) {
+            work.charge(ready.size() - j);
+            auto pos = reverse ? std::max_element(ready.begin() + j, ready.end())
+                               : std::min_element(ready.begin() + j, ready.end());
+            std::iter_swap(ready.begin() + j, pos);
+            order.push_back(ready[j]);
+            for (unsigned k : groups[ready[j]].next)
+                if (--groups[k].parents == 0) ready.push_back(k);
+        }
+        if (order.size() != groups.size()) return false;
+        // Forget each support immediately after its last hit or use.
+        Mask later = 0;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            auto &g = groups[*it];
+            Mask here = 0;
+            for (unsigned v : g.members) here |= options[v].hits | options[v].needs;
+            g.finish = here & ~later;
+            later |= here;
+        }
+        return true;
+    }
+
+    // A group may offer one or more options per final requirement.
+    // If these menus are identical under all requirement permutations,
+    // a partial mask is characterized by how many have been hit. The
+    // bijection is local to each group and preserves the other hit bits
+    // and guards. In particular all these bits expire at the same time.
+    Mask interchangeable() {
+        Mask sinks = required & ~guards;
+        if (std::popcount(sinks) < 2) return 0;
+        work.charge(groups.size() * 128 + options.size());
+        for (const Group &g : groups) {
+            Option first{};
+            std::array<unsigned, 64> count{};
+            for (unsigned v : g.members) {
+                Option x = options[v];
+                Mask sink = x.hits & sinks;
+                if (!sink) continue;
+                if (!std::has_single_bit(sink)) return 0;
+                if (!first.hits) first = x;
+                if (first.needs != x.needs || ((first.hits ^ x.hits) & ~sinks)) return 0;
+                ++count[std::countr_zero(sink)];
+            }
+            if (!first.hits) continue;
+            for (Mask m = sinks; m; m &= m - 1)
+                if (count[std::countr_zero(m)] != count[std::countr_zero(sinks)]) return 0;
+        }
+        return sinks;
+    }
+
+public:
+    explicit Transfer(circuit::Budget &budget) : work(budget) {}
+
+    std::optional<mpz_class> count(unsigned n, const circuit::Clauses &rows,
+                                   bool reverse, std::string &detail, bool compress = true) {
+        if (!groups.empty() || !n || n > 2048 || rows.size() > 100000) return {};
+        work.charge(8 * n + 4 * rows.size());
+        for (const auto &row : rows) {
+            work.charge(6 * row.size());
+            for (int l : row)
+                if (!l || l < -int(n) || l > int(n)) return {};
+        }
+        if (!decode(n, rows) || !schedule(reverse)) return {};
+        Mask sinks = compress ? interchangeable() : 0;
+        std::array<Mask, 65> representative{};
+        unsigned rank = 0;
+        for (Mask m = sinks; m; m &= m - 1) {
+            representative[rank + 1] = representative[rank] | (m & -m);
+            ++rank;
+        }
+        detail = std::to_string(groups.size()) + " groups, interchangeable " + std::to_string(rank);
+        // An entry counts exactly the prefixes whose live disjunctions
+        // have these truth values. All tests read only earlier groups,
+        // so merging equal masks preserves every continuation.
+        using Table = std::unordered_map<Mask, mpz_class>;
+        Table states{{0, 1}};
+        size_t peak = 1;
+        uint64_t bits = 0;
+        for (unsigned i : order) {
+            const Group &g = groups[i];
+            bits += std::bit_width(g.members.size());
+            work.charge(states.size() * (1 + g.members.size()) * (1 + bits / 64));
+            Table next;
+            for (const auto &[mask, ways] : states) {
+                auto add = [&](Option x) {
+                    if (x.needs & ~mask) return;
+                    Mask after = mask | x.hits;
+                    if (g.finish & required & ~after) return;
+                    if (sinks)
+                        after = (after & ~sinks) | representative[std::popcount(after & sinks)];
+                    next[after & ~g.finish] += ways;
+                };
+                add({}); // all variables in this group off
+                for (unsigned v : g.members) add(options[v]);
+                // A prefix has at most 2^n assignments, n <= 2048.
+                if (next.size() > 750000) {
+                    detail += " state limit";
+                    return {};
+                }
+            }
+            peak = std::max(peak, next.size());
+            if (next.empty()) return mpz_class(0);
+            states.swap(next);
+        }
+        detail += " peak states " + std::to_string(peak);
+        return states.at(0);
+    }
+};
+
+inline std::optional<mpz_class> count(unsigned n, const circuit::Clauses &rows, circuit::Budget &work,
+                                      bool reverse, std::string &detail) {
+    return Transfer(work).count(n, rows, reverse, detail);
+}
+
+} // namespace GanakInt::finite_domain::activated

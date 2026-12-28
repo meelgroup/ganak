@@ -13,6 +13,7 @@
 #include "circuit/circuit_proof.hpp"
 #include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
+#include "finite_domain/activated.hpp"
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
@@ -425,6 +426,17 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                     return cliques::count(n, rows, work, detail);
                 });
                 if (z || used) report("cliques", bool(z), detail, used);
+                if (z) return integer_answer(*z);
+            }
+            if (limits.finite && n <= 2048 && rows.size() <= 100000) {
+                std::string detail;
+                uint64_t used = 0;
+                auto z = circuit::with_budget(std::min<uint64_t>(limits.finite, 3'000'000),
+                    detail, &used, [&](circuit::Budget &work) {
+                        return finite_domain::activated::count(n, rows, work, (conf.seed & 1) != 0, detail);
+                    });
+                limits.finite -= used;
+                report("activated", bool(z), detail, used);
                 if (z) return integer_answer(*z);
             }
             if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))

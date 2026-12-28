@@ -690,6 +690,7 @@ if(ENABLE_TESTING)
     add_test(NAME ${test} COMMAND ${target})
   endfunction()
   add_direct_test(coverage-test coverage_counts)
+  add_direct_test(activated-test activated)
   add_direct_test(soft-cliques-test soft_cliques)
   # Compile the counter itself with the portable accumulator, independent
   # of the native object in ganak-direct. Exercise it in every Linux CI run.

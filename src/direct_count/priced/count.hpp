@@ -22,6 +22,9 @@ inline constexpr unsigned transform_variables = 90000, transform_clauses = 60000
 inline constexpr size_t max_literals = 500000;
 inline constexpr uint64_t default_work = 100'000'000;
 inline constexpr uint64_t default_slice_work = 2'000'000'000'000ULL;
+// Per Walsh attempt, within the slice allowance. The largest Walsh solve
+// on the quantum set used 3.7e9 units (about 6 s).
+inline constexpr uint64_t walsh_work = 40'000'000'000ULL;
 
 // One-based signed DIMACS. Both arrays have n+1 entries, visible[0] = 0. Prices are
 // indexed by the variable and its Boolean value. A hidden variable must

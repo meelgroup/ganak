@@ -763,7 +763,17 @@ class Elimination {
                     Scope vars;
                     for (auto key : queue)
                         vars.push_back(std::get<2>(key));
-                    if (auto z = dual(vars, messages, tail)) {
+                    // A Walsh attempt runs at about 1-10 ns per unit, far
+                    // slower than slicing, so give it its own ceiling. Over
+                    // it, only this attempt declines; the messages are intact.
+                    auto z = tail.limited(walsh_work, [&](Budget &b) -> std::optional<mpz_class> {
+                        try {
+                            return dual(vars, messages, b);
+                        } catch (const circuit::OutOfBudget &) {
+                            return {};
+                        }
+                    });
+                    if (z) {
                         pay_product(answer, Gaussian{*z, 0}, tail);
                         break;
                     }

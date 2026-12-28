@@ -543,6 +543,11 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                     report("products", bool(q), detail, budget.used());
                     if (q) return integer_answer(q->get_num());
                 }
+                if (limits.coverage) {
+                    z = coverage::project_selectors(n, rows, visible, limits.coverage, detail, &used);
+                    report("projected-selectors", bool(z), detail, used);
+                    if (z) return integer_answer(*z);
+                }
             } else {
                 circuit::Budget budget(options.priced_work);
                 auto mass = count_prices(f, mode, rows, visible, budget, detail);

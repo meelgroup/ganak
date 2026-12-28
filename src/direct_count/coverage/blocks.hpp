@@ -124,6 +124,7 @@ struct Part {
     unsigned variables = 0;
     std::vector<unsigned> rows;
     std::vector<Guard> guards;
+    uint64_t visible_private = 0, visible_rows = 0;
 };
 // Arbitrary local constraints, with implication guards allowing optional
 // private witnesses. Enumerate 64 assignments per word. No assumption of
@@ -180,7 +181,8 @@ struct Layout {
 // Both kinds of cut use the same components, local numbering and private
 // clauses. A selector is an optional Boolean choice with implication guards.
 // A fixed fragment is already determined by the local assignment.
-inline Layout separate(const CNF &cnf, const Cut &cut, RowKind kind, Budget &budget) {
+inline Layout separate(const CNF &cnf, const Cut &cut, RowKind kind, Budget &budget,
+                       const circuit::Projection *visible = nullptr) {
     const bool optional = kind == RowKind::Selector;
     Layout layout(kind);
     DisjointSets sets(cnf.n + 1);
@@ -210,8 +212,16 @@ inline Layout separate(const CNF &cnf, const Cut &cut, RowKind kind, Budget &bud
                  "shared-row selectors within one component");
             slot[v] = int(part.rows.size());
             part.rows.push_back(row);
+            if (visible && (*visible)[v]) {
+                need(row < 64, "visible selector width");
+                part.visible_rows |= uint64_t(1) << row;
+            }
         } else {
             slot[v] = int(++part.variables);
+            if (visible && (*visible)[v]) {
+                need(part.variables <= 64, "visible private width");
+                part.visible_private |= uint64_t(1) << (part.variables - 1);
+            }
             need(optional || part.variables <= max_cut_variables, "cut components");
             layout.wide |= part.variables > max_private_variables;
         }

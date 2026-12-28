@@ -131,6 +131,7 @@ add_library(ganak-direct STATIC
     direct_count/relations/count.cpp
     direct_count/priced/count.cpp
     direct_count/coverage/count.cpp
+    direct_count/coverage/project_selectors.cpp
     direct_count/circuit/affine.cpp
     direct_count/circuit/affine_proof.cpp
     direct_count/selector/blocks_proof.cpp

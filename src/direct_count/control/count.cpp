@@ -512,7 +512,7 @@ std::optional<mpz_class> compile(unsigned n, const Clauses &clauses, Budget &bud
     } catch (const circuit::OutOfBudget &) {
         detail = "control work limit";
     } catch (const std::bad_alloc &) {
-        detail.clear();
+        detail = "out of memory";
     }
     return {};
 }

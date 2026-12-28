@@ -271,7 +271,7 @@ inline std::optional<mpz_class> count_backbone(const circuit::Formula &f, const 
         detail = "backbone work limit";
         return {};
     } catch (const std::bad_alloc &) {
-        detail.clear();
+        detail = "out of memory";
         return {};
     } catch (const backbone::Limit &) {
         detail = "backbone state limit";

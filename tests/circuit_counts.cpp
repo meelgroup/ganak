@@ -667,6 +667,19 @@ void input_guards() {
             gc::count_cnf(3, parity, used, detail, mask, &repeated) != exact || repeated != used)
             ++failures;
     }
+    // An allocation failure may precede the first charge. Report it
+    // without mislabelling ordinary, unannotated recognition declines.
+    for (uint64_t spent : {0, 7}) {
+        uint64_t used = UINT64_MAX;
+        auto failed = gc::with_budget(10, detail, &used, [&](gc::Budget &work) -> std::optional<mpz_class> {
+            work.charge(spent);
+            detail = "in progress";
+            throw std::bad_alloc{};
+        });
+        if (failed || used != spent || detail != "out of memory") ++failures;
+        auto skipped = gc::with_budget(10, detail, &used, [](gc::Budget &) { return std::nullopt; });
+        if (skipped || used || !detail.empty()) ++failures;
+    }
     gc::Budget tiny(5);
     tiny.charge(5);
     try {

@@ -95,6 +95,11 @@ Result methods(unsigned n, const Clauses &rows, Limits &left, Budget *parent, co
             answer = work.limited(parent ? std::min(quota, local_limit) : quota, method);
         } catch (const OutOfBudget &) {
             detail = "work limit";
+        } catch (const std::bad_alloc &) {
+            // Keep the existing root/component fallback, but identify the
+            // method before its stack frame is unwound.
+            if (report) report(name, false, "out of memory", work.used() - start);
+            throw;
         }
         const auto used = work.used() - start;
         quota -= used;

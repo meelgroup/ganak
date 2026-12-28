@@ -96,7 +96,7 @@ std::optional<mpz_class> with_budget(uint64_t limit, std::string &detail, uint64
     } catch (const OutOfBudget &) {
         detail = "work limit";
     } catch (const std::bad_alloc &) {
-        detail.clear();
+        detail = "out of memory";
     }
     if (work_used) *work_used = budget.used();
     return result;

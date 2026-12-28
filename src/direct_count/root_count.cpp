@@ -443,7 +443,7 @@ struct RootMethods {
                 Phase phase{conf, "cliques"};
                 return cliques::count(n, rows, work, detail);
             });
-            if (z || used) report("cliques", bool(z), detail, used);
+            if (z || used || !detail.empty()) report("cliques", bool(z), detail, used);
             if (z) return z;
         }
         if (limits.finite && n <= 2048 && rows.size() <= 100000) {
@@ -455,8 +455,6 @@ struct RootMethods {
                     return finite_domain::activated::count(n, rows, work, (conf.seed & 1) != 0, detail);
                 });
             limits.finite -= used;
-            // with_budget clears the detail when an allocation fails.
-            if (!z && detail.empty()) detail = "out of memory";
             report("activated", bool(z), detail, used);
             if (z) return z;
         }
@@ -490,7 +488,7 @@ struct RootMethods {
                     Phase phase{conf, "color-witness"};
                     return project_enum::color_witness(n, rows, visible, work);
                 });
-            if (witness || used)
+            if (witness || used || !detail.empty())
                 report("color witness", bool(witness), witness ? "verified row choices" : detail, used);
             if (witness) return witness;
         }

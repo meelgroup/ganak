@@ -47,7 +47,7 @@ static std::optional<mpz_class> unprojected(unsigned variables, const Clauses &c
         detail += " | components " + std::to_string(parts.size());
         return total;
     } catch (const std::bad_alloc &) {
-        detail += " | out of memory";
+        detail = "out of memory";
     }
     return {};
 }

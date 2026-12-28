@@ -660,7 +660,7 @@ std::optional<mpz_class> count(unsigned n, const circuit::Clauses &rows, Budget 
     } catch (const Decline &) {
         detail = "input or storage limit";
     } catch (const std::bad_alloc &) {
-        detail.clear();
+        detail = "out of memory";
     }
     return std::nullopt;
 }

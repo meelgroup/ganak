@@ -222,22 +222,8 @@ class PolynomialJoin {
         auto tri = [](int x) { return x < 0 ? 0 : (x+1)*(x+2)/2; };
         return tri(room) - tri(room-a-1) - tri(room-b-1) + tri(room-a-b-2);
     }
-    u64 condition() {
-        u64 cut = 0;
-        while (cost(cut).first > storage) {
-            if (std::popcount(cut) >= 12) throw Decline("large polynomial tables");
-            std::pair<u64,u64> best{UINT64_MAX, UINT64_MAX};
-            u64 pick = 0;
-            for (u32 j = 0; j < plan.shared; j++) {
-                const u64 bit = u64(1) << j;
-                if (cut & bit) continue;
-                const auto score = cost(cut | bit);
-                if (score < best) best = score, pick = bit;
-            }
-            charge(plan.shared * plan.tree.size());
-            if (!pick) throw Decline("large polynomial tables");
-            cut |= pick;
-        }
+    // Work for the sparse joins on all slices after conditioning on cut.
+    u64 predict(u64 cut) {
         // A degree-k global test excludes every join tuple with more
         // than k true variables. Its volume on m coordinates is the
         // truncated binomial sum. This includes the sliced coordinates,
@@ -269,10 +255,28 @@ class PolynomialJoin {
         // 49^2 products per cell therefore fit in a 64-bit total.
         // Charge each prefix, batches of four BDD leaves and batches
         // of 16 low offsets plus one unit per 512 coefficient products.
-        // This is a prediction: none of it has been spent yet, so the
-        // sweep may still finish within the budget. Decline under a name
-        // other than "work limit" so that count() falls back to it.
-        const u64 predicted = groups + (leaves + 3)/4 + (rows + 15)/16 + (terms + 511)/512;
+        return groups + (leaves + 3)/4 + (rows + 15)/16 + (terms + 511)/512;
+    }
+    u64 condition() {
+        u64 cut = 0;
+        while (cost(cut).first > storage) {
+            if (std::popcount(cut) >= 12) throw Decline("large polynomial tables");
+            std::pair<u64,u64> best{UINT64_MAX, UINT64_MAX};
+            u64 pick = 0;
+            for (u32 j = 0; j < plan.shared; j++) {
+                const u64 bit = u64(1) << j;
+                if (cut & bit) continue;
+                const auto score = cost(cut | bit);
+                if (score < best) best = score, pick = bit;
+            }
+            charge(plan.shared * plan.tree.size());
+            if (!pick) throw Decline("large polynomial tables");
+            cut |= pick;
+        }
+        // A prediction: none of it has been spent yet, so the sweep may
+        // still finish within the budget. Decline under a name other
+        // than "work limit" so that count() falls back to it.
+        const u64 predicted = predict(cut);
         if (predicted > limit - std::min(stats.work, limit)) throw Decline("large polynomial join");
         charge(predicted);
         return cut;
@@ -303,26 +307,28 @@ class PolynomialJoin {
         };
         visit(visit, step.scope, roots[plan.factor[step.left]], 0, 1);
     }
-    template<typename L, typename R, typename T>
-    void join(const CardPlan::Step &step, u64 cut, u32 cap, const L *left, const R *right, T *out,
-              const uint8_t *na, const uint8_t *nb, uint8_t *len) const {
-        const auto &a = plan.tree[step.left], &b = plan.tree[step.right];
-        const u32 da = std::min(a.internal, degree), db = std::min(b.internal, degree);
-        const u32 stride = 1 + std::min(step.internal, degree);
+    using Flips = std::array<std::array<u32, 3>, 64>;
+    struct Offset { u32 i, j, h, used, shift; };
+    using Block = std::array<Offset, 1 << block_bits>;
+    // A binary increment flips all low bits through the carry. Project
+    // this change onto each of the three compact table indices.
+    // flips[t] covers the t lowest bits of the join scope. Returns their number.
+    static u32 carry_flips(const CardPlan::Step &step, const CardPlan::Step &a, const CardPlan::Step &b,
+                           u64 cut, Flips &flips) {
         const u64 scope = (a.scope | b.scope) & ~cut;
-        // A binary increment flips all low bits through the carry. Project
-        // this change onto each of the three compact table indices.
-        std::array<std::array<u32, 3>, 64> flips{};
+        flips = {};
         u32 k = 0;
         for (u64 bits = scope; bits; bits &= bits - 1) {
             const u64 low = (bits ^ (bits - 1)) & ~cut;
             flips[++k] = {u32(cells(low & a.scope)-1), u32(cells(low & b.scope)-1),
                           u32(cells(low & step.scope)-1)};
         }
-        // Reuse the three projections of a low block for all high
-        // prefixes. Sort by degree so a prefix only visits legal rows.
-        struct Offset { u32 i, j, h, used, shift; };
-        std::array<Offset, 1 << block_bits> low;
+        return k;
+    }
+    // Reuse the three projections of a low block for all high
+    // prefixes. Sort by degree so a prefix only visits legal rows.
+    // Returns the number of low bits.
+    static u32 low_block(const Flips &flips, u32 k, Block &low) {
         const u32 width = std::min(k, block_bits), count = 1u << width;
         u32 i = 0, j = 0, h = 0;
         for (u32 v = 0; v < count; v++) {
@@ -332,8 +338,29 @@ class PolynomialJoin {
             low[v] = {i, j, h, used, used - std::popcount(h)};
         }
         std::sort(low.begin(), low.begin() + count, [](auto &x, auto &y){ return x.used < y.used; });
-        const u64 size = cells(scope) >> width;
-        i = j = h = 0;
+        return width;
+    }
+    // Add the product of two rows, truncated at degree room, to dst.
+    template<typename L, typename R, typename T>
+    static void multiply(const L *p, const R *q, u32 ua, u32 ub, u32 room, T *dst) {
+        for (u32 u = 0; u <= std::min(ua, room); u++) {
+            if (!p[u]) continue;
+            const u32 last = std::min(ub, room-u);
+            for (u32 v = 0; v <= last; v++) dst[u+v] += T(p[u]) * T(q[v]);
+        }
+    }
+    template<typename L, typename R, typename T>
+    void join(const CardPlan::Step &step, u64 cut, u32 cap, const L *left, const R *right, T *out,
+              const uint8_t *na, const uint8_t *nb, uint8_t *len) const {
+        const auto &a = plan.tree[step.left], &b = plan.tree[step.right];
+        const u32 da = std::min(a.internal, degree), db = std::min(b.internal, degree);
+        const u32 stride = 1 + std::min(step.internal, degree);
+        Flips flips;
+        const u32 k = carry_flips(step, a, b, cut, flips);
+        Block low;
+        const u32 width = low_block(flips, k, low), count = 1u << width;
+        const u64 size = u64(1) << (k - width);
+        u32 i = 0, j = 0, h = 0;
         for (u64 x = 0; ; ) {
             const u32 ones = std::popcount(x);
             const u32 available = cap - ones, base = ones - std::popcount(h);
@@ -342,16 +369,10 @@ class PolynomialJoin {
                 const u32 li = i + z.i, ri = j + z.j, dst_row = h + z.h;
                 if (!na[li] || !nb[ri]) continue;
                 const u32 room = available - z.used, shift = base + z.shift;
-                const L *p = left + u64(li)*(da+1);
-                const R *q = right + u64(ri)*(db+1);
-                T *dst = out + u64(dst_row)*stride + shift;
                 const u32 ua = u32(na[li])-1, ub = u32(nb[ri])-1;
                 len[dst_row] = std::max<u32>(len[dst_row], 1 + shift + std::min(room, ua + ub));
-                for (u32 u = 0; u <= std::min(ua, room); u++) {
-                    if (!p[u]) continue;
-                    const u32 last = std::min(ub, room-u);
-                    for (u32 v2 = 0; v2 <= last; v2++) dst[u+v2] += T(p[u]) * T(q[v2]);
-                }
+                multiply(left + u64(li)*(da+1), right + u64(ri)*(db+1), ua, ub, room,
+                         out + u64(dst_row)*stride + shift);
             }
             // At the degree bound, setting any trailing zero to one
             // would exceed it. Jump to the next carry through the

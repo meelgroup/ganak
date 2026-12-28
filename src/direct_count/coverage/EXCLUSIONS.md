@@ -1,7 +1,7 @@
 # Positive requirements and pairwise exclusions
 
 The whole-input route accepts monotone positive clauses and binary
-negative clauses. The latter form an exclusion graph. Each component of
+negative clauses, requiring both kinds. The latter form an exclusion graph. Each component of
 the graph supplies an independent set and hits the positive clauses
 incident on that set. Nothing requires a grid of variables or a common
 conflict pattern across components. Both modes support strictly positive

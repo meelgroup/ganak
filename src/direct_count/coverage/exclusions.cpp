@@ -180,7 +180,7 @@ std::optional<mpq_class> solve(const ArjunNS::SimplifiedCNF &f, bool weighted, B
             }
         }
     }
-    if (needs.empty()) return {};
+    if (needs.empty() || needs.size() == clauses.size()) return {};
 
     std::vector<bool> shown(n);
     for (auto v : f.get_sampl_vars()) shown[v] = true;

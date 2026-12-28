@@ -4,7 +4,7 @@
 
     python3 scripts/fuzz_polarity_cardinality.py --ganak build/ganak --num 200
 
-Use --stress for a wide, sliced join (up to 1 GiB of tables).
+Use --stress for wide, sliced joins (up to 1 GiB of tables).
 """
 import argparse
 import math
@@ -34,7 +34,12 @@ def formula(lits, limit, clauses):
             if j < len(last):
                 rows.append([-last[j], top])
         last = layer
-    rows.append([-last[-1]])
+    if limit:
+        rows.append([-last[-1]])
+    else:
+        # Together these imply the same negative output unit, without
+        # propagating every input to false before the join is tried.
+        rows.extend([[-last[-1], lits[0]], [-last[-1], -lits[0]]])
     show = " ".join(map(str, range(1, n+3)))
     header = [f"p cnf {top} {len(rows)}", "c t pmc", f"c p show {show} 0"]
     return "\n".join(header + [" ".join(map(str, row+[0])) for row in rows]) + "\n"
@@ -49,6 +54,43 @@ def brute(lits, limit, clauses):
         if sum(map(bit, lits)) <= limit and all(any(map(bit, row)) for row in clauses):
             count += 2
     return count
+
+
+def overlap_case(n, k, shared, own, m):
+    # Positive clauses with a common intersection. If a clause fails,
+    # all its variables are false and never use the cardinality limit.
+    def mass(fixed):
+        return sum(math.comb(n-fixed, d) for d in range(k+1))
+
+    xs = list(range(1, n+1))
+    clauses = [xs[:shared] + xs[shared+i*own:shared+(i+1)*own] for i in range(m)]
+    want = 2 * (mass(0) + sum((-1)**i * math.comb(m, i) * mass(shared+i*own)
+                             for i in range(1, m+1)))
+    return formula(xs, k, clauses), want
+
+
+def check_prediction(ganak, path, prefix):
+    # Four 20-bit boundaries alone cost at least 2^20 predicted units.
+    # The ordinary sweep can finish in less than half that budget.
+    text, want = overlap_case(40, 5, 20, 5, 4)
+    path.write_text(text)
+    budget = 500000
+    predicted = []
+    row = attempt(ganak, path, 0, budget, prefix=prefix, predictions=predicted)
+    route, status, prior, total, _, answer = row
+    if (len(predicted) != 1 or predicted[0] <= budget or route != "sweep-fallback"
+            or status != "counted" or int(answer) != want or not 0 < int(prior) < int(total) <= budget):
+        raise RuntimeError(f"expected over-budget prediction then exact sweep: {predicted}, {row}")
+    # Isolate the independent prediction cap with plenty of actual work.
+    capped = attempt(ganak, path, 0, 2500000000, prefix=prefix, join_work=predicted[0]-1)
+    if capped[:4] != row[:4] or capped[-1] != answer:
+        raise RuntimeError(f"prediction cap changed sweep work or result: {capped}, {row}")
+    # No headroom left after certification. The forecast must still hand
+    # off; only the sweep should decline on its first charged operation.
+    empty = attempt(ganak, path, 0, int(prior), prefix=prefix)
+    if empty[:3] != (route, "work limit", prior):
+        raise RuntimeError(f"expected sweep with no work left after {prior}: {empty}")
+    print(f"Predicted {predicted[0]} > {budget}, sweep {prior}..{total}, matched {answer}", flush=True)
 
 
 def main():
@@ -95,6 +137,19 @@ def main():
         if limited[:3] != (route, "work limit", prior):
             raise RuntimeError(f"expected a sweep decline after {prior} units, got {limited}")
 
+        check_prediction(args.ganak, path, prefix)
+        # Degree zero admits only the all-false assignment. Test both a
+        # nonzero constant coefficient and an empty product row. At degree
+        # one, the only satisfying shared assignment leaves zero room.
+        xs = list(range(1, 7))
+        for limit, clauses in ((0, [[-1, -2], [-1, -3]]), (0, extra), (1, extra)):
+            text = formula(xs, limit, clauses)
+            want = brute(xs, limit, clauses)
+            for trial in (text, permute(text, random.Random(args.seed))):
+                if not run(trial, want)[0]:
+                    raise RuntimeError(f"degree {limit} missed the polynomial route\n{trial}")
+            print(f"Degree {limit}, matched {want} in both orders", flush=True)
+
         hits = fallbacks = 0
         for i in range(args.num):
             n = rng.randint(6, 12)
@@ -123,17 +178,8 @@ def main():
         print(f"{args.num} cases x 3 comparisons, {hits} polynomial joins, {fallbacks} sweep fallbacks", flush=True)
 
         def overlap(n, k, shared, own, sliced):
-            # Positive clauses with a common intersection. If a clause fails,
-            # all its variables are false and never use the cardinality limit.
-            def mass(fixed):
-                return sum(math.comb(n-fixed, d) for d in range(k+1))
-
-            xs = list(range(1, n+1))
             m = 4 if sliced else 2
-            clauses = [xs[:shared] + xs[shared+i*own:shared+(i+1)*own] for i in range(m)]
-            text = formula(xs, k, clauses)
-            want = 2 * (mass(0) + sum((-1)**i * math.comb(m, i) * mass(shared+i*own)
-                                     for i in range(1, m+1)))
+            text, want = overlap_case(n, k, shared, own, m)
             for trial in (text, permute(text, rng)):
                 if not run(trial, want, sliced=sliced)[0]:
                     raise RuntimeError("inclusion-exclusion test missed the route")
@@ -166,6 +212,9 @@ def main():
 
         if args.stress:
             overlap(54, 10, 22, 8, True)
+            # A true sliced bit alone exhausts the degree. This slice
+            # has cap == 0 even though the unsliced degree is positive.
+            overlap(56, 1, 24, 8, True)
 
 
 if __name__ == "__main__":

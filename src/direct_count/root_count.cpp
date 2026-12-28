@@ -30,6 +30,7 @@
 #include <cryptominisat5/cryptominisat.h>
 
 #include <algorithm>
+#include <ctime>
 #include <functional>
 #include <numeric>
 #include <sstream>
@@ -39,6 +40,20 @@ namespace GanakInt::root {
 namespace {
 using ArjunNS::SimplifiedCNF;
 using Result = std::optional<mpz_class>;
+
+// Only diagnostic output reads this clock. No deadline or dispatch
+// decision depends on it. Phase times are nested in the total root time.
+struct Phase {
+    const CounterConfiguration &conf;
+    const char *name;
+    const std::clock_t start = conf.verb >= 2 ? std::clock() : std::clock_t(-1);
+    ~Phase() {
+        if (start == std::clock_t(-1)) return;
+        const auto end = std::clock();
+        if (end != std::clock_t(-1) && end >= start)
+            verb_print(2, "[root-cpu] " << name << " " << std::to_string((end - start) * 1.0 / CLOCKS_PER_SEC));
+    }
+};
 
 enum class Route { Threshold, Hamming, Search };
 
@@ -194,7 +209,8 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail, const Options &options, bool projected) {
+                                           std::string &detail, const Options &options, bool projected,
+                                           const CounterConfiguration &conf) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -213,22 +229,34 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    auto answer = priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    std::optional<priced::Answer> answer;
+    {
+        Phase timer{conf, "priced"};
+        answer = priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    }
     if (answer || projected || !options.placement || !options.placement_budget ||
         !options.placement_max_domain || f.nVars() > 2048) return answer;
     circuit::Budget join(options.placement_budget);
     std::string info;
     try {
-        auto placements = placement::decode(f.nVars(), f.get_clauses(), &join);
+        auto placements = [&] {
+            Phase timer{conf, "weighted-decode"};
+            return placement::decode(f.nVars(), f.get_clauses(), &join);
+        }();
         if (!placements) {
-            detail += " | placement decode work " + std::to_string(join.used());
+            if (!detail.empty()) detail += " | ";
+            detail += "placement decode work " + std::to_string(join.used());
             return {};
         }
+        Phase timer{conf, "weighted-join"};
+        verb_print(2, "[placement] decode work " << join.used());
         answer = priced::count_placements(*placements, visible, prices, options.placement_max_domain, join, info);
     } catch (const circuit::OutOfBudget &) {
         info = "decode work limit";
     }
-    detail = "weighted placements " + info + " | placement work " + std::to_string(join.used());
+    if (answer) detail.clear();
+    if (!detail.empty()) detail += " | ";
+    detail += "weighted placements " + info + " | placement work " + std::to_string(join.used());
     return answer;
 }
 
@@ -327,6 +355,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};
 
+    Phase timer{conf, "total"};
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
@@ -423,6 +452,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 std::string detail;
                 uint64_t used = 0;
                 auto z = circuit::with_budget(options.clique_work, detail, &used, [&](circuit::Budget &work) {
+                    Phase phase{conf, "cliques"};
                     return cliques::count(n, rows, work, detail);
                 });
                 if (z || used) report("cliques", bool(z), detail, used);
@@ -433,6 +463,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 uint64_t used = 0;
                 auto z = circuit::with_budget(std::min<uint64_t>(limits.finite, 3'000'000),
                     detail, &used, [&](circuit::Budget &work) {
+                        Phase phase{conf, "activated"};
                         return finite_domain::activated::count(n, rows, work, (conf.seed & 1) != 0, detail);
                     });
                 limits.finite -= used;
@@ -466,6 +497,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 if (limits.finite && n <= 16384) {
                     auto witness = circuit::with_budget(std::min<uint64_t>(limits.finite, 50'000'000),
                         detail, &used, [&](circuit::Budget &work) {
+                            Phase phase{conf, "color-witness"};
                             return project_enum::color_witness(n, rows, visible, work);
                         });
                     if (witness || used)
@@ -477,7 +509,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 if (z) return integer_answer(*z);
             } else {
                 circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail, options, projected);
+                auto mass = count_prices(f, mode, rows, visible, budget, detail, options, projected, conf);
                 report("priced", bool(mass), detail, budget.used());
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();

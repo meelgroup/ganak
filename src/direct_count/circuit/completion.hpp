@@ -11,145 +11,6 @@
 
 namespace GanakInt::circuit::completion {
 
-// The separate work budget still applies to every SAT call and formula copy.
-inline constexpr unsigned max_rounds = 32;
-
-struct Search {
-    Budget &budget;
-    int64_t decisions = 0, conflicts = 0;
-
-    int solve(CaDiCaL::Solver &s, int max_conflicts = 5000) {
-        const auto cap = int(std::min<uint64_t>(1'000'000, budget.remaining()));
-        if (cap < 16 || !s.limit("decisions", cap) ||
-            !s.limit("conflicts", std::min(max_conflicts, cap / 16)))
-            return 0;
-        const auto before = s.get_statistic_value("ticks");
-        const auto dec = s.get_statistic_value("decisions"), con = s.get_statistic_value("conflicts");
-        const int status = s.solve();
-        const auto d = s.get_statistic_value("decisions") - dec;
-        const auto k = s.get_statistic_value("conflicts") - con;
-        const auto after = s.get_statistic_value("ticks");
-        if (before < 0 || after < before || dec < 0 || con < 0 || d < 0 || k < 0) return 0;
-        decisions += d;
-        conflicts += k;
-        budget.charge(16 + after - before + d + 16 * k);
-        return status;
-    }
-};
-
-// A blocked clause with hidden pivot l can be restored by flipping l
-// when the clause is false. Every live clause containing -l then has
-// another true literal. Undo deletions in reverse, never flipping a
-// visible bit.
-inline std::vector<bool> unblocked(int n, const Clauses &rows, const Projection &visible, Budget &b) {
-    std::vector<std::vector<unsigned>> occurrence(2 * n + 1);
-    std::vector<bool> live(rows.size(), true), queued(rows.size(), true);
-    std::vector<int> marks(n + 1);
-    std::vector<unsigned> pending;
-    for (unsigned i = 0; i < rows.size(); ++i) {
-        b.charge(1 + rows[i].size());
-        for (int l : rows[i])
-            if (!visible[var_of(l)]) occurrence[n + l].push_back(i);
-        pending.push_back(i);
-    }
-    while (!pending.empty()) {
-        const unsigned i = pending.back();
-        pending.pop_back();
-        queued[i] = false;
-        const auto &c = rows[i];
-        b.charge(1 + 3 * c.size());
-        for (int x : c) marks[var_of(x)] = x;
-        for (int x : c) {
-            if (visible[var_of(x)]) continue;
-            bool blocked = true;
-            for (unsigned j : occurrence[n - x]) {
-                b.charge();
-                if (!live[j]) continue;
-                b.charge(rows[j].size());
-                if (std::none_of(rows[j].begin(), rows[j].end(),
-                                 [&](int y) { return y != -x && marks[var_of(y)] == -y; })) {
-                    blocked = false;
-                    break;
-                }
-            }
-            if (!blocked) continue;
-            live[i] = false;
-            for (int y : c)
-                for (unsigned j : occurrence[n - y]) {
-                    b.charge();
-                    if (live[j] && !queued[j]) {
-                        pending.push_back(j);
-                        queued[j] = true;
-                    }
-                }
-            break;
-        }
-        for (int x : c) marks[var_of(x)] = 0;
-    }
-
-    return live;
-}
-
-// Strengthen the residual by dropping every visible literal. Any one
-// model of that stronger CNF works for every projection.
-inline bool uniform(int n, const Clauses &rows, const Projection &visible, Search &s) {
-    auto live = unblocked(n, rows, visible, s.budget);
-    CaDiCaL::Solver sat;
-    sat.set("quiet", 1);
-    for (unsigned i = 0; i < rows.size(); ++i)
-        if (live[i]) {
-            s.budget.charge(1 + rows[i].size());
-            for (int l : rows[i])
-                if (!visible[var_of(l)]) sat.add(l);
-            sat.add(0);
-        }
-    return s.solve(sat) == 10;
-}
-
-// Excluded cubes may overlap. Add the signed size of each nonempty
-// intersection to the full domain. A conflicting literal prunes all
-// supersets. Both the recursion depth and intersection count are bounded.
-inline std::optional<mpz_class> complement(int n, size_t shown, const Clauses &excluded, Budget &b) {
-    if (excluded.size() > max_rounds) return {};
-    b.charge(n);
-    Clause assigned(n + 1), trail;
-    unsigned intersections = 0;
-    mpz_class answer = mpz_class(1) << shown;
-    auto visit = [&](auto &self, size_t start, bool subtract) -> bool {
-        for (size_t i = start; i < excluded.size(); ++i) {
-            b.charge(1 + excluded[i].size());
-            size_t before = trail.size();
-            bool compatible = true;
-            for (int l : excluded[i]) {
-                int &mark = assigned[var_of(l)];
-                if (mark == -l) {
-                    compatible = false;
-                    break;
-                }
-                if (!mark) {
-                    mark = l;
-                    trail.push_back(var_of(l));
-                }
-            }
-            if (compatible) {
-                if (++intersections > 65536) return false;
-                b.charge(1 + shown / 64);
-                mpz_class size = mpz_class(1) << (shown - trail.size());
-                if (subtract) answer -= size;
-                else answer += size;
-                if (!self(self, i + 1, !subtract)) return false;
-            }
-            while (trail.size() > before) {
-                assigned[trail.back()] = 0;
-                trail.pop_back();
-            }
-        }
-        return true;
-    };
-    if (!visit(visit, 0, true)) return {};
-    return answer;
-}
-
 // Cover visible tuples by several fixed assignments to hidden leaves.
 // Each new copy in 'open' asserts failure of one assignment, with fresh
 // gate variables and shared visible bits. SAT in 'exact' proposes a new
@@ -209,7 +70,7 @@ inline std::optional<mpz_class> cover(int n, const forward::Circuit &c, const Pr
             }
             // A failed assumption set can contain irrelevant coordinates.
             // Shrink short cores. Each reduction requires its own UNSAT.
-            if (excluded.size() <= 512) {
+            if (excluded.size() <= s.limits.shrink_core) {
                 for (size_t j = 0; j < excluded.size();) {
                     b.charge(excluded.size());
                     for (size_t i = 0; i < excluded.size(); ++i)
@@ -393,9 +254,9 @@ inline std::optional<Relation> relation(Clauses rows, const Projection &shared, 
 // Restrict the residual to a comparison branch. If it realizes the same
 // shared tuples as the active guard, every such tuple has a witness.
 inline bool matches(const forward::Circuit &c, const Projection &visible, const Projection &shared,
-                    const std::vector<bool> &covered, int guard) {
+                    const std::vector<bool> &covered, int guard, const Limits &limits) {
     const auto choices = copies::suggest(c, visible).tests;
-    if (choices.empty() || choices.size() > 16) return false;
+    if (choices.empty() || choices.size() > limits.choices) return false;
     auto &b = c.budget;
     Clauses left{{-guard}}, right;
     size_t cost = 0;
@@ -501,10 +362,18 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
         else
             ++free;
     }
-    if (local.size() > 512) {
-        if (matches(c, visible, shared, covered, guard)) {
-            detail = "matching projections across guard";
-            return mpz_class(1) << (split.size() + local.size() + free);
+    if (local.size() > s.limits.local_bits) {
+        const auto limit = std::min(s.limits.relation_work, b.remaining() / 2);
+        try {
+            if (b.limited(limit, [&](Budget &) {
+                    return matches(c, visible, shared, covered, guard, s.limits);
+                })) {
+                detail = "matching projections across guard";
+                return mpz_class(1) << (split.size() + local.size() + free);
+            }
+        } catch (const OutOfBudget &) {
+            detail = "guard comparison work limit";
+            return {};
         }
         detail = "wide guard BDD, local bits " + std::to_string(local.size());
         return {};
@@ -535,7 +404,7 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
                      std::to_string(rejected) + ", split " + std::to_string(split.size());
             return answer;
         }
-        if (status != 10 || accepted + rejected == 4096) return {};
+        if (status != 10 || accepted + rejected == s.limits.tuples) return {};
         b.charge(3 * split.size());
         Clause tuple;
         for (int x : split) {
@@ -549,7 +418,7 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
             for (int l : tuple)
                 if (shared[var_of(l)]) left.add(-l);
         } else if (status == 20) {
-            if (++rejected > 256) return {};
+            if (++rejected > s.limits.rejected) return {};
             auto count = multiplicity(c, guard, group, tuple, local, b);
             if (!count) return {};
             answer -= *count << free;
@@ -558,21 +427,6 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
             return {};
         left.add(0);
     }
-}
-
-// A total extension over the fixed bits is useful only if it satisfies
-// the linking test. Prove the implication separately by refutation.
-inline bool links(const copies::Extension &ext, Search &s) {
-    if (!uniform(int(ext.fixed.size()) - 1, ext.rows, ext.fixed, s)) return false;
-    CaDiCaL::Solver sat;
-    sat.set("quiet", 1);
-    for (const auto &row : ext.rows) {
-        s.budget.charge(1 + row.size());
-        for (int l : row) sat.add(l);
-        sat.add(0);
-    }
-    for (int l : ext.test) sat.clause(-l);
-    return s.solve(sat) == 20;
 }
 
 // A successful orientation leaves all visible bits free. These
@@ -586,12 +440,10 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
         detail = "too few gate candidates";
         return {};
     }
-    constexpr unsigned max_tests = 64;
-    // Above this many pins the methods copying whole circuits would
-    // already decline. Try copying matched inputs and witnesses instead.
+    // Repeated pins can profit from sharing matched inputs and witnesses.
     s.budget.charge(p.rows.size());
     Clause image;
-    if (std::count_if(p.rows.begin(), p.rows.end(), [](const auto &r) { return r.size() == 1; }) > max_tests)
+    if (std::count_if(p.rows.begin(), p.rows.end(), [](const auto &r) { return r.size() == 1; }) > s.limits.copy_units)
         image = copies::suggest(c, visible).aliases(c.size);
     if (!image.empty()) {
         // Try copied witnesses on a separate circuit whose alias targets
@@ -605,7 +457,7 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
             copy.inputs = &seeds;
             copy.orient(true);
             auto ext = copies::prepare(copy, visible, std::move(image));
-            if (ext && links(*ext, s)) {
+            if (ext && check_extension(*ext, s)) {
                 detail = "copied witnesses, components " + std::to_string(ext->parts) +
                          ", distinct " + std::to_string(ext->distinct);
                 return mpz_class(1) << shown;
@@ -615,7 +467,7 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
         }
     }
     c.orient();
-    if (c.tests.size() > max_tests) return guarded(n, c, visible, s, detail);
+    if (c.tests.size() > s.limits.residual_tests) return guarded(n, c, visible, s, detail);
     if (c.tests.size() > 1)
         if (auto z = cover(n, c, visible, s, detail)) return z;
     unsigned rounds = 0;
@@ -625,7 +477,7 @@ inline std::optional<mpz_class> synthesize(int n, const count_proof::Problem &p,
 }
 
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Projection &visible, Budget &b,
-                                      std::string &detail) {
+                                      std::string &detail, const Limits &limits = {}) {
     detail = "input size or projection";
     if (!n || n > 131072 || rows.size() > 524288 || visible.size() != n + 1 || visible[0]) return {};
     const bool large = n > 20000 || rows.size() > 65536;
@@ -638,10 +490,10 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
         literals += row.size();
     }
     b.charge(literals);
-    const bool wide = width > (large && !oversized ? 4096u : 128u);
+    const bool wide = width > (large && !oversized ? limits.link_width : limits.width);
     if (oversized && !wide) return {};
     if ((wide || large) && literals > 1'048'576) return {};
-    if (wide && (width > 8192 || !units || units > 64)) {
+    if (wide && (width > limits.max_width || !units || units > limits.wide_units)) {
         detail = "wide clause or unit count";
         return {};
     }
@@ -653,7 +505,8 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
         b.charge(1 + 8 * row.size());
         Clause c = row;
         for (int l : c)
-            if (!l || l < -int(n) || l > int(n) || (!large && !wide && ++occurrences[var_of(l)] > 512)) {
+            if (!l || l < -int(n) || l > int(n) ||
+                (!large && !wide && ++occurrences[var_of(l)] > limits.occurrences)) {
                 detail = "literal range or high occurrence";
                 return {};
             }
@@ -664,16 +517,15 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
         }
         p.rows.push_back(std::move(c));
     }
-    Search s{b};
+    Search s{b, limits};
     std::optional<mpz_class> covered;
     auto try_link = [&](Budget &work) {
-        return link::count(int(n), p.rows, visible, work, detail, [&](auto &solver) { return s.solve(solver); });
+        return link::count(int(n), p.rows, visible, work, detail, [&](auto &solver) { return s.solve(solver); }, limits);
     };
     if (wide) {
         p.vars.resize(n);
         std::iota(p.vars.begin(), p.vars.end(), 1);
-        auto solve = [&](auto &solver, int limit) { return s.solve(solver, limit); };
-        if (!cofactor::prove(int(n), p, visible, b, detail, solve)) return {};
+        if (!cofactor::prove(int(n), p, visible, s, detail)) return {};
     } else if (large) {
         covered = try_link(b);
         if (!covered) return {};
@@ -682,7 +534,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, const Pro
     else {
         // Leave most of the allowance for the circuit certificates.
         try {
-            covered = b.limited(std::min<uint64_t>(8'000'000, b.remaining() / 4), try_link);
+            covered = b.limited(std::min(limits.link_work, b.remaining() / 4), try_link);
         } catch (const OutOfBudget &) {
             // Only the link sublimit was exhausted. Continue with the remaining work.
         }

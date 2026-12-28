@@ -3,6 +3,7 @@
 
 // A binary link can rule out a large cube or many related tuples.
 // Certify its exact effect by two inclusions, without enumerating them.
+#include "complement.hpp"
 #include "simplify.hpp"
 
 #include <bit>
@@ -12,11 +13,11 @@ namespace GanakInt::circuit::completion::link {
 
 using Incidence = std::vector<std::vector<unsigned>>;
 
-// Seek one binary row whose variables never occur together elsewhere.
+// Seek binary rows whose variables never occur together elsewhere.
 // A reverse implication in an AND definition would have another row
 // containing the pair. Uniqueness is only a recognition heuristic.
-inline std::optional<unsigned> link_row(int n, const Clauses &rows, const Incidence &occ, Budget &b) {
-    std::optional<unsigned> link;
+inline std::vector<unsigned> link_rows(int n, const Clauses &rows, const Incidence &occ, Budget &b) {
+    std::vector<unsigned> links;
     for (unsigned i = 0; i < rows.size(); ++i) {
         if (rows[i].size() != 2) continue;
         int x = var_of(rows[i][0]), y = var_of(rows[i][1]);
@@ -36,11 +37,11 @@ inline std::optional<unsigned> link_row(int n, const Clauses &rows, const Incide
             if (paired) break;
         }
         if (!paired) {
-            if (link) return {};
-            link = i;
+            if (links.size() == max_rounds) return {};
+            links.push_back(i);
         }
     }
-    return link;
+    return links;
 }
 
 // If all cross-resolvents on a hidden variable are tautologies, its
@@ -48,22 +49,24 @@ inline std::optional<unsigned> link_row(int n, const Clauses &rows, const Incide
 // variables can require both polarities. Restore in reverse. Remember
 // a pair preventing a deletion until one of its rows disappears.
 inline bool total_without(int n, const Clauses &rows, const Projection &visible, const Incidence &occ,
-                          unsigned link, Budget &b) {
+                          const std::vector<unsigned> &links, unsigned max_degree, Budget &b) {
     b.charge(10 * n + 2 * rows.size());
     std::vector<bool> live(rows.size(), true), queued(n + 1);
-    live[link] = false;
-    size_t left = rows.size() - 1;
+    size_t left = rows.size() - links.size();
     std::vector<unsigned> degree(2 * n + 1);
     std::vector<uint64_t> mark(2 * n + 1);
     for (int l = -n; l <= n; ++l) degree[n + l] = unsigned(occ[n + l].size());
-    for (int l : rows[link]) --degree[n + l];
-    std::vector<std::pair<unsigned, unsigned>> clash(n + 1, {link, link});
+    for (unsigned i : links) {
+        live[i] = false;
+        for (int l : rows[i]) --degree[n + l];
+    }
+    std::vector<std::pair<unsigned, unsigned>> clash(n + 1, {links.front(), links.front()});
     Clause pending;
     auto schedule = [&](int x) {
         if (visible[x] || queued[x]) return;
         auto [i, j] = clash[x];
         if (live[i] && live[j]) return;
-        if (std::min(degree[n + x], degree[n - x]) > 4) return;
+        if (std::min(degree[n + x], degree[n - x]) > max_degree) return;
         queued[x] = true;
         pending.push_back(x);
     };
@@ -114,14 +117,14 @@ inline bool total_without(int n, const Clauses &rows, const Projection &visible,
 // Linear propagation before simplification, including long chains.
 // Only necessary conditions on rejected projections are needed.
 inline std::optional<Clause> propagate_link(int n, const Clauses &rows, const Incidence &occ,
-                                          unsigned link, int pin, Budget &b) {
+                                          const std::vector<bool> &removed, Clause pending, Budget &b) {
     b.charge(n + 2 * rows.size());
     // After crossing off false literals, the XOR of all remaining
     // literals gives the last one when the count reaches one. True
     // literals need not be crossed off, so they can be queued again.
-    Clause values(n + 1), pending{pin}, size(rows.size()), sum(rows.size());
+    Clause values(n + 1), size(rows.size()), sum(rows.size());
     for (unsigned i = 0; i < rows.size(); ++i) {
-        if (i == link) continue;
+        if (removed[i]) continue;
         size[i] = int(rows[i].size());
         b.charge(rows[i].size());
         for (int l : rows[i]) sum[i] ^= l;
@@ -136,7 +139,7 @@ inline std::optional<Clause> propagate_link(int n, const Clauses &rows, const In
         v = l;
         b.charge(1 + occ[n - l].size());
         for (unsigned i : occ[n - l]) {
-            if (i == link) continue;
+            if (removed[i]) continue;
             sum[i] ^= -l;
             if (--size[i] == 0) return {};
             if (size[i] == 1) pending.push_back(sum[i]);
@@ -145,34 +148,21 @@ inline std::optional<Clause> propagate_link(int n, const Clauses &rows, const In
     return values;
 }
 
-// With the link deleted, every projection has a witness. Therefore
-// every excluded projection has a witness falsifying both link literals.
-// Pin either literal false in the relaxed formula. Every constraint
-// obtained below on visible bits is necessary for exclusion.
-template <class Solve>
-inline std::optional<mpz_class> count(int n, const Clauses &rows, const Projection &visible, Budget &b,
-                                      std::string &detail, Solve solve) {
-    b.charge(2 * n + rows.size());
-    Incidence occ(2 * n + 1);
-    for (unsigned i = 0; i < rows.size(); ++i) {
-        b.charge(1 + rows[i].size());
-        for (int l : rows[i]) occ[n + l].push_back(i);
-    }
-    const auto link = link_row(n, rows, occ, b);
-    detail = "no single binary link";
-    if (!link) return {};
-    detail = "unproved coverage without link";
-    if (!total_without(n, rows, visible, occ, *link, b)) return {};
+// A relaxed witness falsifying this link must obey the propagated pins
+// and every visible consequence of the residual. With multiple links
+// both endpoints matter, so propagate their joint failure. Keep the
+// cheaper one-sided consequences for single links with complex residuals.
+inline std::optional<Clauses> conditions(int n, const Clauses &rows, const Projection &visible,
+                                         const Incidence &occ, const std::vector<bool> &removed,
+                                         const Clause &link, bool single, Budget &b) {
     Clause best;
     unsigned fixed = 0;
     const unsigned shown = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
-    const mpz_class full = mpz_class(1) << shown;
-    for (int l : rows[*link]) {
-        auto pin = propagate_link(n, rows, occ, *link, -l, b);
-        if (!pin) {
-            detail = "redundant link";
-            return full;
-        }
+    for (unsigned j = 0; j < (single ? 2u : 1u); ++j) {
+        Clause pins{-link[j]};
+        if (!single) pins.push_back(-link[1]);
+        auto pin = propagate_link(n, rows, occ, removed, std::move(pins), b);
+        if (!pin) return {};
         b.charge(n);
         unsigned score = 0;
         for (int x = 1; x <= n; ++x) score += visible[x] && (*pin)[x];
@@ -181,14 +171,13 @@ inline std::optional<mpz_class> count(int n, const Clauses &rows, const Projecti
             best = std::move(*pin);
         }
     }
-    detail = "uncertified link exclusion";
     Clauses necessary;
     for (int x = 1; x <= n; ++x)
         if (visible[x] && best[x]) necessary.push_back({best[x]});
     if (fixed < shown) {
         Clauses residual;
         for (unsigned i = 0; i < rows.size(); ++i) {
-            if (i == *link) continue;
+            if (removed[i]) continue;
             b.charge(1 + 2 * rows[i].size());
             Clause row;
             bool satisfied = false;
@@ -199,48 +188,89 @@ inline std::optional<mpz_class> count(int n, const Clauses &rows, const Projecti
             if (!satisfied) residual.push_back(std::move(row));
         }
         auto f = simplify_preserving_projection(n, std::move(residual), visible, b);
-        if (f.unsatisfiable) {
-            detail = "redundant link";
-            return full;
-        }
+        if (f.unsatisfiable) return {};
         for (auto &row : f.formula.clauses) {
             b.charge(1 + row.size());
             if (std::all_of(row.begin(), row.end(), [&](int l) { return visible[var_of(l)]; }))
                 necessary.push_back(std::move(row));
         }
     }
-    // Prove the reverse inclusion using the untouched original rows.
-    // Only UNSAT makes these necessary conditions sufficient as well.
-    CaDiCaL::Solver sat;
-    sat.set("quiet", 1);
-    auto add = [&](const Clauses &part) {
-        for (const auto &row : part) {
-            b.charge(1 + row.size());
-            for (int l : row) sat.add(l);
-            sat.add(0);
-        }
-    };
-    add(rows);
-    add(necessary);
-    if (solve(sat) != 20) return {};
+    return necessary;
+}
 
-    // This is now ordinary counting over exactly the visible universe.
-    // Accept only when simplification leaves no residual clauses.
-    b.charge(n);
-    Clause name(n + 1);
-    unsigned id = 0;
-    for (int x = 1; x <= n; ++x)
-        if (visible[x]) name[x] = ++id;
-    for (auto &row : necessary)
-        for (int &l : row) l = l > 0 ? name[l] : -name[-l];
-    auto g = simplify({shown, std::move(necessary)}, b);
-    if (!g.formula.clauses.empty()) return {};
-    if (g.unsatisfiable) {
-        detail = "redundant link";
-        return full;
+// Each set is a CNF on the same densely numbered visible coordinates.
+// Keep aliases and signs until AFTER intersection: two equally sized
+// sets need not pin the same bits or the same parity.
+struct Exclusions {
+    Formula intersection;
+    std::vector<Clauses> sets;
+    Budget &b;
+
+    size_t size() const { return intersection.clauses.size(); }
+    void restore(size_t before) { intersection.clauses.resize(before); }
+
+    std::optional<mpz_class> intersect(size_t i) {
+        b.charge(intersection.n + 1);
+        for (const auto &row : sets[i]) {
+            b.charge(1 + row.size());
+            intersection.clauses.push_back(row);
+        }
+        auto g = simplify(intersection, b);
+        if (g.unsatisfiable) return mpz_class(0);
+        if (!g.formula.clauses.empty()) return {};
+        return mpz_class(1) << g.free;
     }
-    detail = "binary link, excluded free " + std::to_string(g.free);
-    return full - (mpz_class(1) << g.free);
+};
+
+// Removing every link gives at least one witness for every projection.
+// A rejected tuple must falsify SOME link in that witness, hence lie in
+// the union. Conversely, refute each set against the complete original
+// formula. This also handles incompatible choices of hidden witnesses.
+template <class Solve>
+inline std::optional<mpz_class> count(int n, const Clauses &rows, const Projection &visible, Budget &b,
+                                      std::string &detail, Solve solve, const Limits &limits = {}) {
+    b.charge(2 * n + rows.size());
+    Incidence occ(2 * n + 1);
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        b.charge(1 + rows[i].size());
+        for (int l : rows[i]) occ[n + l].push_back(i);
+    }
+    auto links = link_rows(n, rows, occ, b);
+    detail = "no bounded set of binary links";
+    if (links.empty()) return {};
+    detail = "unproved coverage without links";
+    if (!total_without(n, rows, visible, occ, links, limits.degree, b)) return {};
+    b.charge(n + rows.size());
+    std::vector<bool> removed(rows.size());
+    for (auto i : links) removed[i] = true;
+    Clause name(n + 1);
+    unsigned shown = 0;
+    for (int x = 1; x <= n; ++x)
+        if (visible[x]) name[x] = ++shown;
+    Exclusions rejected{{shown, {}}, {}, b};
+    detail = "uncertified link exclusion";
+    for (auto i : links) {
+        auto necessary = conditions(n, rows, visible, occ, removed, rows[i], links.size() == 1, b);
+        if (!necessary) continue;
+        CaDiCaL::Solver sat;
+        sat.set("quiet", 1);
+        auto add = [&](const Clauses &part) {
+            for (const auto &row : part) {
+                b.charge(1 + row.size());
+                for (int l : row) sat.add(l);
+                sat.add(0);
+            }
+        };
+        add(rows);
+        add(*necessary);
+        if (solve(sat) != 20) return {};
+        for (auto &row : *necessary)
+            for (int &l : row) l = l > 0 ? name[l] : -name[-l];
+        rejected.sets.push_back(std::move(*necessary));
+    }
+    auto result = complement(shown, rejected.sets.size(), b, rejected);
+    if (result) detail = "binary links " + std::to_string(links.size());
+    return result;
 }
 
 } // namespace GanakInt::circuit::completion::link

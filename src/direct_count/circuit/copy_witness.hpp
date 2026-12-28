@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bdd.hpp"
+#include "witness_check.hpp"
 #include "disjoint_sets.hpp"
 #include "forward_circuit.hpp"
 
@@ -271,13 +272,6 @@ inline void share(const forward::Circuit &c, const Projection &fixed, Clause &im
         if (!added) image[x] = out > 0 ? it->second : -it->second;
     }
 }
-
-struct Extension {
-    Projection fixed;
-    Clauses rows;
-    Clause test;
-    size_t parts = 0, distinct = 0;
-};
 
 // One test links many pinned circuits. Partition the definitions feeding
 // the pins by hidden variables after imposing the visible aliases. Each

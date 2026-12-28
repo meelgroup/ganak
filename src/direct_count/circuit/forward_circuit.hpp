@@ -10,6 +10,7 @@
 #include "truth_table.hpp"
 
 #include <bit>
+#include <cassert>
 #include <functional>
 #include <map>
 #include <numeric>
@@ -91,6 +92,22 @@ struct Circuit {
             }
     }
 
+    // A gate may be evaluated with only these wires available, even
+    // when other known variables are outside the cone being counted.
+    void cover(const Gate &g, int output, std::vector<char> &covered) const {
+#ifndef NDEBUG
+        auto in_scope = [&](int l) {
+            return var_of(l) == output || std::any_of(g.args.begin(), g.args.end(),
+                [&](int a) { return var_of(a) == var_of(l); });
+        };
+        for (auto i : g.help)
+            assert(std::all_of(p.rows[i].begin(), p.rows[i].end(), in_scope));
+#else
+        (void)output;
+#endif
+        for (auto i : g.help) covered[i] = 1;
+    }
+
     // When requested, prefer seeds that are neither directed outputs
     // nor endpoints of an equivalence. The choice only affects coverage.
     void orient(bool prefer_sources = false, bool allow_tables = true) {
@@ -161,7 +178,7 @@ struct Circuit {
                 known[v] = 1;
                 queue.push_back(v);
                 order.emplace_back(v, j);
-                for (auto i : g.help) covered[i] = 1;
+                cover(g, v, covered);
             }
         }
         for (unsigned i = 0; i < covered.size(); ++i)
@@ -209,8 +226,8 @@ struct Circuit {
             auto table = definition(x, ready, g.help);
             if (!table) continue;
             g.args = std::move(table->inputs);
+            cover(g, x, covered);
             for (unsigned i : g.help) {
-                covered[i] = 1;
                 if (std::find(p.rows[i].begin(), p.rows[i].end(), x) == p.rows[i].end()) continue;
                 Clause cube;
                 for (int l : p.rows[i])

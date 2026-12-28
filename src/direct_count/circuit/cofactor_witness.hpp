@@ -7,6 +7,7 @@
 #include "copy_witness.hpp"
 
 #include <cadical.hpp>
+#include <limits>
 #include <set>
 
 namespace GanakInt::circuit::completion::cofactor {
@@ -190,7 +191,7 @@ struct Graph {
     }
 
     // Rebuild only the nodes that can change between parameter choices.
-    Clause expand(int top, const Projection &visible) {
+    Clause expand(int top, const Projection &visible, const Limits &limits) {
         const auto used = live({top});
         Projection changed(nodes.size());
         Clause hidden, order, image(nodes.size());
@@ -200,7 +201,8 @@ struct Graph {
                 hidden.push_back(x);
                 changed[x] = 1;
             }
-        if (hidden.size() > 5) return {};
+        if (hidden.size() > limits.hidden || hidden.size() >= std::numeric_limits<unsigned>::digits) return {};
+        b.charge(1u << hidden.size());
         for (int x = one + 1; x < int(nodes.size()); ++x) {
             if (!used[x]) continue;
             b.charge(nodes[x].size());
@@ -219,26 +221,29 @@ struct Graph {
     }
 
     // Ask whether all proposed witnesses can fail together.
-    template <class Solve> bool covered(const Clause &goals, Solve solve) {
+    bool covered(const Clause &goals, Search &s) {
         if (goals.empty()) return false;
         const auto used = live(goals);
         Clause name(nodes.size());
         int count = 0;
-        CaDiCaL::Solver sat;
-        sat.set("quiet", 1);
+        Extension ext;
+        ext.fixed.push_back(0);
         for (int x = 1; x < int(nodes.size()); ++x) {
             if (!used[x]) continue;
             name[x] = ++count;
-            if (x == one) sat.clause(count);
-            if (x <= one) continue;
-            b.charge(1 + 5 * nodes[x].size());
-            for (int l : nodes[x]) sat.clause(-count, copies::rename(l, name));
-            sat.add(count);
-            for (int l : nodes[x]) sat.add(-copies::rename(l, name));
-            sat.add(0);
+            if (x < one) {
+                ext.fixed.push_back(1);
+                continue;
+            }
+            b.charge(1 + nodes[x].size());
+            auto &args = ext.definitions.emplace_back();
+            for (int l : nodes[x]) args.push_back(copies::rename(l, name));
         }
-        for (int l : goals) sat.clause(-copies::rename(l, name));
+        for (int l : goals) ext.test.push_back(copies::rename(l, name));
+        return check_extension(ext, s, [&](auto &sat) { return refute(sat, goals, name, s); });
+    }
 
+    bool refute(CaDiCaL::Solver &sat, const Clause &goals, const Clause &name, Search &s) {
         // If a negative goal fails, its AND must hold. Each negative
         // input of that AND then names a failed conjunction. For two
         // wide ones, first learn easy units from the larger. Partition
@@ -247,11 +252,11 @@ struct Graph {
         for (int g : goals)
             if (g < 0)
                 for (int l : nodes[-g]) {
-                    if (l > 0 || nodes[-l].size() < 128) continue;
+                    if (l > 0 || -l <= one || nodes[-l].size() < s.limits.split_width) continue;
                     if (!small || nodes[-l].size() < nodes[small].size()) small = -l;
                     if (!large || nodes[-l].size() > nodes[large].size()) large = -l;
                 }
-        if (small == large) return solve(sat, 5000) == 20;
+        if (small == large) return s.solve(sat) == 20;
         for (int v : {large, small})
             for (int l : nodes[v]) sat.freeze(var_of(copies::rename(l, name)));
         for (int v : {large, small})
@@ -261,7 +266,7 @@ struct Graph {
                 if (sat.fixed(y) > 0) continue;
                 sat.reset_assumptions();
                 sat.assume(-y);
-                const int status = solve(sat, v == large ? 16 : 500);
+                const int status = s.solve(sat, v == large ? s.limits.probe_conflicts : s.limits.case_conflicts);
                 if (status == 20) sat.clause(y);
                 else if (status == 10 || v == small) return false;
             }
@@ -269,9 +274,9 @@ struct Graph {
     }
 };
 
-template <class Solve>
-inline bool prove(int n, const count_proof::Problem &p, const Projection &visible, Budget &b,
-                  std::string &detail, Solve solve) {
+inline bool prove(int n, const count_proof::Problem &p, const Projection &visible, Search &s,
+                  std::string &detail) {
+    auto &b = s.budget;
     detail = "unrecognized wide circuit";
     try {
         Projection source(n + 1, 1);
@@ -280,9 +285,9 @@ inline bool prove(int n, const count_proof::Problem &p, const Projection &visibl
         if (!recover(c, source, visible)) return false;
         Graph graph(n, b);
         int root = graph.circuit(c, visible);
-        auto goals = graph.expand(graph.substitute(root, visible), visible);
+        auto goals = graph.expand(graph.substitute(root, visible), visible, s.limits);
         detail = "unproved cofactor cover";
-        if (!graph.covered(goals, solve)) return false;
+        if (!graph.covered(goals, s)) return false;
         detail = "cofactor cover, choices " + std::to_string(goals.size());
         return true;
     } catch (const forward::Decline &) {

@@ -1090,7 +1090,7 @@ class Sweep {
 
 std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> &input,
                                const std::vector<char> &visible, const u64 limit, Stats &stats,
-                               std::string &detail, const Prices *prices, PlanObserver on_plan) try {
+                               std::string &detail, const Prices *prices, PlanObserver on_plan, u64 join_limit) try {
     u64 &work = stats.work;
     Problem p{n, visible, {}, {}, {}, {}, {}};
     if (!analyse(p, input, work, detail)) return {};
@@ -1113,7 +1113,7 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
     CardPlan card;
     const char *method = "split";
     if (!prices && plan.start.empty()) card = card_plan(p, position, nx, work, limit, method);
-    if (on_plan) on_plan(method, work);
+    if (on_plan) on_plan(Stage::Plan, method, work);
     if (card.valid())
         for (u32 j = 0; j < nx; j++) position[card.order[j]] = j;
     stats.visible = nx;
@@ -1142,7 +1142,7 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
                 answer <<= free_vars;
                 return answer;
             }
-            PolynomialJoin counter(card, bdd.nodes, roots, stats, limit);
+            PolynomialJoin counter(card, bdd.nodes, roots, stats, limit, join_limit, on_plan);
             mpz_class answer = counter.count();
             answer <<= free_vars;
             return answer;
@@ -1160,6 +1160,7 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
     }
 
     stats.before_sweep = work;
+    if (on_plan) on_plan(Stage::Sweep, stats.fallback ? "sweep-fallback" : "direct-sweep", work);
     Bdd bdd(work, limit);
     std::vector<u32> roots;
     if (!build_bdds(p, arranged, bdd, stats, roots, false, false, limit)) return mpz_class(0);

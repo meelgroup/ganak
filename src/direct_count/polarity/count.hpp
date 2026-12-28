@@ -55,9 +55,9 @@ struct Stats {
     bool shape = false;     // the formula has the shape; a decline is then for work or memory
 };
 
-// Called before the expensive BDD build. The second argument is the
-// cumulative work to this point, including analysis and ordering.
-using PlanObserver = void (*)(const char *, uint64_t);
+// A prediction is future work. Plan and sweep events report work spent.
+enum class Stage { Plan, Prediction, Sweep };
+using PlanObserver = void (*)(Stage, const char *, uint64_t);
 
 // One clause per row, literals as signed one-based integers. visible[v] for
 // v in 1..n. Returns the number of visible assignments that extend to a
@@ -67,6 +67,6 @@ using PlanObserver = void (*)(const char *, uint64_t);
 std::optional<mpz_class> count(uint32_t n, const std::vector<std::vector<int>> &clauses,
                                const std::vector<char> &visible, uint64_t work_limit, Stats &stats,
                                std::string &detail, const Prices *prices = nullptr,
-                               PlanObserver on_plan = nullptr);
+                               PlanObserver on_plan = nullptr, uint64_t join_limit = UINT64_MAX);
 
 } // namespace GanakInt::polarity

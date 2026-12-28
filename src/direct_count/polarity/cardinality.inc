@@ -138,7 +138,8 @@ class PolynomialJoin {
     const std::vector<Node> &nodes;
     const std::vector<u32> &roots;
     Stats &stats;
-    const u64 limit;
+    const u64 limit, join_limit;
+    PlanObserver on_plan;
     u32 degree = 0;
     std::vector<char> accept, wide;
     struct Table {
@@ -285,7 +286,9 @@ class PolynomialJoin {
         // still finish within the budget. Decline under a name other
         // than "work limit" so that count() falls back to it.
         const u64 predicted = predict(cut);
-        if (predicted > limit - std::min(stats.work, limit)) throw Decline("large polynomial join");
+        if (on_plan) on_plan(Stage::Prediction, "polynomial", predicted);
+        if (predicted > join_limit || predicted > limit - std::min(stats.work, limit))
+            throw Decline("large polynomial join");
         charge(predicted);
         return cut;
     }
@@ -454,8 +457,9 @@ class PolynomialJoin {
     }
   public:
     PolynomialJoin(const CardPlan &plan_, const std::vector<Node> &nodes_, const std::vector<u32> &roots_,
-                   Stats &stats_, u64 limit_)
-        : plan(plan_), nodes(nodes_), roots(roots_), stats(stats_), limit(limit_) {}
+                   Stats &stats_, u64 limit_, u64 join_limit_, PlanObserver observer)
+        : plan(plan_), nodes(nodes_), roots(roots_), stats(stats_), limit(limit_),
+          join_limit(join_limit_), on_plan(observer) {}
     mpz_class count() {
         check_global();
         // Every coefficient counts a subset of assignments on n or fewer

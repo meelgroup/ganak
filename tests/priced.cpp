@@ -378,6 +378,89 @@ void depth_limit() {
           "depth-limited partial count escaped");
 }
 
+void adaptive_oracle() {
+    // All 20 primary variables are adjacent, forcing a static width of at
+    // least 19. Each extra output is exactly the AND of a pair of inputs.
+    // Unpriced outputs contribute constant messages. Only the first k
+    // inputs interact after those messages are reduced.
+    std::mt19937 gen(729123);
+    for (unsigned trial = 0; trial < 160; ++trial) {
+        constexpr unsigned inputs = 20;
+        const unsigned k = trial < 6 ? 12 : 5 + gen() % 4;
+        const unsigned n = inputs + inputs * (inputs - 1) / 2;
+        Projection visible(n + 1, 1);
+        visible[0] = 0;
+        auto p = units(n);
+        Clauses rows;
+        std::vector<std::array<unsigned, 3>> gates;
+        unsigned next = inputs;
+        for (unsigned a = 1; a <= inputs; ++a) {
+            for (unsigned b = 1; b < a; ++b) {
+                unsigned v = ++next;
+                rows.push_back({-int(v), int(a)});
+                rows.push_back({-int(v), int(b)});
+                rows.push_back({int(v), -int(a), -int(b)});
+                if (a > k)
+                    continue;
+                gates.push_back({a, b, v});
+                if (trial < 6)
+                    p[v][1] = {2 + int(gen() % 4), 0};
+                else if (gen() % 4)
+                    p[v][1] = {mpq_class(int(gen() % 7) - 3, 5), int(gen() % 3) - 1};
+            }
+        }
+        for (unsigned v = 1; v <= k; ++v)
+            p[v][1] = {mpq_class(-int(gen() % 5), 7), int(gen() % 3) - 1};
+        for (auto &pair : p)
+            pair[1].real.canonicalize();
+        if (trial % 9 == 0)
+            p[inputs][1] = {-1, 0}; // exact cancellation, still SAT
+        Price sum{0, 0};
+        for (unsigned m = 0; m < (1u << k); ++m) {
+            auto bit = [&](unsigned v) { return (m >> (v - 1)) & 1u; };
+            Price term{1, 0};
+            for (unsigned v = 1; v <= k; ++v)
+                term = multiply(term, p[v][bit(v)]);
+            for (auto [a, b, v] : gates)
+                if (bit(a) && bit(b))
+                    term = multiply(term, p[v][1]);
+            sum.real += term.real;
+            sum.imag += term.imag;
+        }
+        // Sum the unused inputs independently, including the cancelling bit.
+        for (unsigned v = k + 1; v <= inputs; ++v)
+            sum = multiply(sum, Price{1 + p[v][1].real, p[v][1].imag});
+
+        std::vector<int> rename(n + 1);
+        for (unsigned v = 1; v <= n; ++v)
+            rename[v] = int(v);
+        std::shuffle(rename.begin() + 1, rename.end(), gen);
+        auto permuted = units(n);
+        for (unsigned v = 1; v <= n; ++v)
+            permuted[rename[v]] = p[v];
+        for (auto &row : rows) {
+            for (int &x : row)
+                x = x > 0 ? rename[x] : -rename[-x];
+            std::shuffle(row.begin(), row.end(), gen);
+        }
+        std::shuffle(rows.begin(), rows.end(), gen);
+        const Answer expected{sum, true};
+        const auto work = compare(rows, visible, permuted, expected, "priced adaptive");
+        if (trial == 1) {
+            Budget normal(default_work), slices(default_slice_work);
+            std::string detail;
+            auto got = count(n, rows, visible, permuted, normal, detail, &slices);
+            check(got && normal.used() == work && slices.used() > 0, "missing or unstable sliced retry");
+            Budget second(default_work), short_slices(slices.used() - 1);
+            auto retry = count(n, rows, visible, permuted, second, detail, &short_slices);
+            check(!detail.starts_with("priced adaptive"), "partial slices escaped");
+            if (retry)
+                check(retry->feasible && retry->total.real == sum.real && retry->total.imag == sum.imag,
+                      "wrong fallback after slice exhaustion");
+        }
+    }
+}
+
 void malformed() {
     auto reject = [](const Clauses &rows, const Projection &visible, const Prices &p, uint64_t limit = default_work) {
         Budget budget(limit);
@@ -410,6 +493,7 @@ int main() {
     coupled_blocks();
     wide_oracle();
     depth_limit();
+    adaptive_oracle();
     malformed();
-    std::cout << "Priced counts passed, including 1920 exhaustive CNFs\n";
+    std::cout << "Priced counts passed, including 1920 exhaustive CNFs and 160 adaptive weighted gate systems\n";
 }

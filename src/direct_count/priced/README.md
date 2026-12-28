@@ -75,3 +75,40 @@ equality graphs, cancellation, contradictions and deterministic exhaustion.
 To exercise conditioning, it expands small oracle inputs with unique signed
 copies that force a wide graph. A connected 253-variable case checks that a
 single selector can release twelve independent weighted components.
+
+## Exact reduction of weighted messages
+
+A static elimination order may create fill edges for a message that turns
+out to be constant. After the ordinary planner and the sparse-price tests,
+a fully visible problem can instead eliminate a variable of minimum current
+degree and immediately reduce the resulting factor. A coordinate can be
+removed from its scope only if every pair of values differing there is
+equal in both integer coordinates. The variable itself is still summed and
+priced once. This can remove edges as well as preventing new fill.
+
+This retry requires a checked all-false witness. Consequently a missing
+entry and a feasible zero-weight entry can both be treated as numerical
+zero, even for signed prices. Feasibility of the final result does not
+depend on the sum. There are no hidden variables in the retry.
+
+If only messages remain on at most 40 variables with minimum degree at
+least eight, a second plan can slice a dense residual. At each step, fix
+a bit present in many expensive tables and replan until each slice has
+width at most ten. Each assignment to the fixed bits is a disjoint
+subproblem. Multiply their literal weights once, restrict every original
+message to those bits and sum over the remaining variables as usual.
+The separate slice allowance, `--pricedslicework` (default 2 trillion
+work units, zero disables slicing), pays for copied entries, contractions
+and products including their integer sizes. Plans exceeding twelve cut
+bits or eight million output cells across all slices decline. Input
+messages and temporary tables each retain a 96 MiB table limit.
+
+The ordinary priced budget pays for adaptive planning and reduction,
+reserving the prior conditioning allowance for a possible fallback.
+Exhausting either budget discards the entire retry. Setting
+`--pricedwork 0` still disables the whole weighted route.
+
+The adaptive cases in `tests/priced.cpp` verify signed and complex
+prices, exact cancellation and an interrupted slice sum. They shuffle
+the inputs and compare against direct enumeration of the primary bits
+of random systems with uniquely determined AND outputs.

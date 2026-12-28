@@ -4,10 +4,12 @@
 #include "../circuit/simplify.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <new>
 #include <queue>
 #include <set>
+#include <tuple>
 #include <utility>
 
 namespace GanakInt::priced {
@@ -361,6 +363,48 @@ class Elimination {
             out.mass.resize(cells);
     }
 
+    void contract(Bucket &bucket, Table &out, Scope &slots, uint64_t &live, unsigned v) {
+        reserve(bucket, out, live, v);
+        slots[v] = 0;
+        for (unsigned j = 0; j < out.vars.size(); ++j)
+            slots[out.vars[j]] = j + 1;
+        std::vector<Exclusion> exclusions;
+        for (const auto &row : bucket.local) {
+            auto &e = exclusions.emplace_back();
+            for (int x : row) {
+                const unsigned bit = 1u << slots[var_of(x)];
+                e.mask |= bit;
+                if (x < 0)
+                    e.forbidden |= bit;
+            }
+        }
+        for (auto &t : bucket.incoming) {
+            live -= t.bytes;
+            // Convert a child scope to offsets in this bucket once.
+            for (auto &x : t.vars)
+                x = slots[x];
+        }
+        for (unsigned m = 0; m < out.support.size(); ++m) {
+            for (unsigned b = 0; b < 2; ++b) {
+                const unsigned row = 2 * m + b;
+                if (std::any_of(exclusions.begin(), exclusions.end(), [&](Exclusion e) {
+                        return (row & e.mask) == e.forbidden;
+                    }))
+                    continue;
+                Gaussian value;
+                if (visible[v])
+                    value = v < weights.pairs.size() ? weights.pairs[v][b] : Gaussian{1, 0};
+                if (!std::all_of(bucket.incoming.begin(), bucket.incoming.end(),
+                                 [&](const Table &t) { return t.apply(row, value); }))
+                    continue;
+                out.support[m] = true;
+                if (!visible[v])
+                    break;
+                out.mass[m].add(value);
+            }
+        }
+    }
+
     IntegerAnswer evaluate() {
         std::vector<Bucket> buckets(visible.size());
         for (auto &row : clauses) {
@@ -376,45 +420,7 @@ class Elimination {
             auto &bucket = buckets[v];
             Table out;
             out.vars.assign(neighbors[v].begin(), neighbors[v].end());
-            reserve(bucket, out, live, v);
-            slots[v] = 0;
-            for (unsigned j = 0; j < out.vars.size(); ++j)
-                slots[out.vars[j]] = j + 1;
-            std::vector<Exclusion> exclusions;
-            for (const auto &row : bucket.local) {
-                auto &e = exclusions.emplace_back();
-                for (int x : row) {
-                    const unsigned bit = 1u << slots[var_of(x)];
-                    e.mask |= bit;
-                    if (x < 0)
-                        e.forbidden |= bit;
-                }
-            }
-            for (auto &t : bucket.incoming) {
-                live -= t.bytes;
-                // Convert a child scope to offsets in this bucket once.
-                for (auto &x : t.vars)
-                    x = slots[x];
-            }
-            for (unsigned m = 0; m < out.support.size(); ++m) {
-                for (unsigned b = 0; b < 2; ++b) {
-                    const unsigned row = 2 * m + b;
-                    if (std::any_of(exclusions.begin(), exclusions.end(), [&](Exclusion e) {
-                            return (row & e.mask) == e.forbidden;
-                        }))
-                        continue;
-                    Gaussian value;
-                    if (visible[v])
-                        value = v < weights.pairs.size() ? weights.pairs[v][b] : Gaussian{1, 0};
-                    if (!std::all_of(bucket.incoming.begin(), bucket.incoming.end(),
-                                     [&](const Table &t) { return t.apply(row, value); }))
-                        continue;
-                    out.support[m] = true;
-                    if (!visible[v])
-                        break;
-                    out.mass[m].add(value);
-                }
-            }
+            contract(bucket, out, slots, live, v);
             bucket = {};
             if (out.vars.empty()) {
                 if (!out.support.front())
@@ -435,9 +441,295 @@ class Elimination {
         return {std::move(answer), true};
     }
 
+    // Remove a bit from a factor iff *every* pair of its cofactors
+    // agrees, including at assignments with zero mass. This is a
+    // representation change, not summation: the bit keeps its own
+    // bucket and is priced exactly once when we reach that bucket.
+    void shrink(Table &t) {
+        unsigned end = unsigned(t.mass.size());
+        for (unsigned j = unsigned(t.vars.size()); j-- > 0;) {
+            const unsigned bit = 1u << j;
+            budget.charge(end * (2 + 2 * words(t.length)));
+            unsigned k = 0;
+            while (k < end && ((k & bit) || t.mass[k] == t.mass[k | bit]))
+                ++k;
+            if (k != end)
+                continue;
+            unsigned dest = 0;
+            for (unsigned i = 0; i < end; ++i) {
+                if (i & bit)
+                    continue;
+                if (dest != i)
+                    t.mass[dest] = std::move(t.mass[i]);
+                ++dest;
+            }
+            t.vars.erase(t.vars.begin() + j);
+            end = dest;
+        }
+        t.mass.resize(end);
+        // A missing value is numerically zero. This retry has an
+        // independent SAT witness and never projects a hidden variable.
+        t.support.assign(end, 1);
+        t.length = 1;
+        for (const auto &x : t.mass)
+            t.length = std::max(t.length, x.length());
+        // Retain the original memory charge even after shrinking.
+    }
+
+    // Small residuals can have enormous entries. Re-plan after fixing
+    // separator bits until each slice has narrow tables. Every remaining
+    // variable is visible and all factors are exact integer messages.
+    struct SlicePlan {
+        Scope fixed, pivots;
+        std::vector<Scope> scopes;
+        uint64_t cells = 0;
+    };
+
+    SlicePlan slice_plan(Scope vars) {
+        SlicePlan p;
+        for (;;) {
+            const unsigned n = unsigned(vars.size());
+            budget.charge(uint64_t(n) * n * (n + 1));
+            std::vector<uint64_t> graph(n);
+            for (unsigned i = 0; i < n; ++i)
+                for (unsigned j = 0; j < n; ++j)
+                    if (neighbors[vars[i]].count(vars[j]))
+                        graph[i] |= uint64_t(1) << j;
+            p.pivots.clear();
+            p.scopes.clear();
+            p.cells = 0;
+            unsigned peak = 0;
+            std::vector<uint64_t> cover(n);
+            uint64_t open = (uint64_t(1) << n) - 1;
+            while (open) {
+                unsigned v = 0;
+                std::pair<unsigned, unsigned> best{n, 0};
+                for (uint64_t m = open; m; m &= m - 1) {
+                    const unsigned i = std::countr_zero(m);
+                    unsigned fill = 0;
+                    for (auto k = graph[i]; k; k &= k - 1)
+                        fill += std::popcount(graph[i] & ~graph[std::countr_zero(k)]);
+                    std::pair<unsigned, unsigned> key{std::popcount(graph[i]), fill};
+                    if (key < best) {
+                        best = key;
+                        v = i;
+                    }
+                }
+                peak = std::max(peak, best.first);
+                const uint64_t cells = uint64_t(1) << best.first;
+                p.cells += cells;
+                open &= ~(uint64_t(1) << v);
+                p.pivots.push_back(vars[v]);
+                auto &out = p.scopes.emplace_back();
+                for (auto k = graph[v]; k; k &= k - 1) {
+                    const unsigned i = std::countr_zero(k);
+                    out.push_back(vars[i]);
+                    graph[i] = (graph[i] | graph[v]) & open & ~(uint64_t(1) << i);
+                    cover[i] += cells;
+                }
+            }
+            if (peak <= 10)
+                return p;
+            require(p.fixed.size() < 12);
+            const auto idx = std::max_element(cover.begin(), cover.end()) - cover.begin();
+            p.fixed.push_back(vars[idx]);
+            vars.erase(vars.begin() + idx);
+        }
+    }
+
+    Table restrict_to(const Table &src, const Scope &fixed) {
+        Table dst;
+        dst.length = src.length;
+        unsigned base = 0;
+        Scope bits;
+        for (unsigned j = 0; j < src.vars.size(); ++j) {
+            unsigned x = src.vars[j];
+            if (fixed[x] < 2)
+                base |= fixed[x] << j;
+            else {
+                dst.vars.push_back(x);
+                bits.push_back(j);
+            }
+        }
+        const unsigned cells = 1u << bits.size();
+        budget.charge(cells * (2 + 2 * words(dst.length) + bits.size()));
+        dst.support.assign(cells, 1);
+        dst.mass.reserve(cells);
+        dst.bytes = cells * (128 + 16 * words(dst.length));
+        for (unsigned i = 0; i < cells; ++i) {
+            unsigned index = base;
+            for (unsigned j = 0; j < bits.size(); ++j)
+                index |= ((i >> j) & 1u) << bits[j];
+            dst.mass.push_back(src.mass[index]);
+        }
+        return dst;
+    }
+
+    Gaussian sliced(const SlicePlan &p, const std::vector<Table> &factors) {
+        const unsigned slices = 1u << p.fixed.size();
+        require(p.cells * slices <= max_cells);
+        Scope slots(visible.size()), fixed(visible.size(), 2);
+        rank.assign(visible.size(), unsigned(visible.size()));
+        for (unsigned i = 0; i < p.pivots.size(); ++i)
+            rank[p.pivots[i]] = i;
+        Gaussian sum;
+        for (unsigned i = 0; i < slices; ++i) {
+            Gaussian term{1, 0};
+            uint64_t live = 0;
+            std::vector<Bucket> buckets(p.pivots.size());
+            for (unsigned j = 0; j < p.fixed.size(); ++j) {
+                const auto v = p.fixed[j];
+                fixed[v] = (i >> j) & 1u;
+                pay_product(term, weights.pairs[v][fixed[v]], budget);
+            }
+            auto emit = [&](Table t) {
+                if (t.vars.empty()) {
+                    pay_product(term, t.mass.front(), budget);
+                    return;
+                }
+                const auto next = *std::min_element(t.vars.begin(), t.vars.end(),
+                    [&](unsigned a, unsigned b) { return rank[a] < rank[b]; });
+                live += t.bytes;
+                require(live <= max_bytes);
+                buckets[rank[next]].incoming.push_back(std::move(t));
+            };
+            for (const auto &t : factors)
+                emit(restrict_to(t, fixed));
+            for (unsigned j = 0; j < p.pivots.size(); ++j) {
+                Table out;
+                out.vars = p.scopes[j];
+                contract(buckets[j], out, slots, live, p.pivots[j]);
+                buckets[j] = {};
+                emit(std::move(out));
+            }
+            budget.charge(1 + 2 * (words(sum.length()) + words(term.length())));
+            sum.add(term);
+        }
+        return sum;
+    }
+
+    // The static planner can fill the graph long before the table
+    // that would have caused that fill turns out to be constant.
+    // Index each live clause or message at every variable in its
+    // actual scope, refreshing only the neighbors of the last pivot.
+    IntegerAnswer adaptive(const Clauses &rows, Budget &tail, unsigned &cut) {
+        const unsigned n = unsigned(visible.size() - 1);
+        const unsigned first = unsigned(rows.size());
+        budget.charge(n + first);
+        std::vector<std::set<unsigned>> incident(n + 1);
+        std::vector<Table> messages(n + 1);
+        for (unsigned i = 0; i < first; ++i) {
+            budget.charge(1 + 2 * rows[i].size());
+            require(rows[i].size() <= max_width + 1);
+            // A uniform witness lets us represent an impossible
+            // separator tuple by the same zero as a cancellation.
+            require(std::any_of(rows[i].begin(), rows[i].end(), [](int x) { return x < 0; }));
+            for (int x : rows[i])
+                incident[var_of(x)].insert(i);
+        }
+        using Key = std::tuple<size_t, size_t, unsigned>;
+        std::set<Key> queue;
+        std::vector<Key> keys(n + 1);
+        auto refresh = [&](unsigned v) {
+            queue.erase(keys[v]);
+            auto &near = neighbors[v];
+            near.clear();
+            budget.charge(1 + incident[v].size());
+            for (auto i : incident[v]) {
+                if (i < first) {
+                    budget.charge(rows[i].size());
+                    for (int x : rows[i])
+                        near.insert(var_of(x));
+                } else {
+                    const auto &vars = messages[i - first].vars;
+                    budget.charge(vars.size());
+                    near.insert(vars.begin(), vars.end());
+                }
+            }
+            near.erase(v);
+            keys[v] = {near.size(), incident[v].size(), v};
+            queue.insert(keys[v]);
+        };
+        for (unsigned v = 1; v <= n; ++v)
+            refresh(v);
+        Scope slots(n + 1);
+        Gaussian answer{1, 0};
+        uint64_t live = 0;
+        unsigned clauses_left = first;
+        while (!queue.empty()) {
+            if (tail.remaining() && !clauses_left && queue.size() <= 40 && std::get<0>(*queue.begin()) >= 8) {
+                Scope vars;
+                for (auto key : queue)
+                    vars.push_back(std::get<2>(key));
+                std::sort(vars.begin(), vars.end());
+                const auto p = slice_plan(vars);
+                cut = 1u << p.fixed.size();
+                budget.charge(messages.size());
+                std::vector<Table> factors;
+                for (auto &t : messages)
+                    if (!t.mass.empty())
+                        factors.push_back(std::move(t));
+                auto sum = Elimination(tail, weights, visible).sliced(p, factors);
+                pay_product(answer, sum, budget);
+                break;
+            }
+            const unsigned v = std::get<2>(*queue.begin());
+            queue.erase(queue.begin());
+            const auto &near = neighbors[v];
+            require(near.size() <= max_width);
+            width = std::max(width, unsigned(near.size()));
+            Bucket bucket;
+            for (auto i : incident[v]) {
+                if (i < first) {
+                    budget.charge(1 + rows[i].size());
+                    --clauses_left;
+                    bucket.local.push_back(rows[i]);
+                    for (int x : rows[i])
+                        if (unsigned(var_of(x)) != v)
+                            incident[var_of(x)].erase(i);
+                } else {
+                    auto &t = messages[i - first];
+                    budget.charge(1 + t.vars.size());
+                    for (unsigned x : t.vars)
+                        if (x != v)
+                            incident[x].erase(i);
+                    bucket.incoming.push_back(std::move(t));
+                    t = {};
+                }
+            }
+            auto &out = messages[v];
+            out.vars.assign(near.begin(), near.end());
+            contract(bucket, out, slots, live, v);
+            shrink(out);
+            if (out.vars.empty()) {
+                pay_product(answer, out.mass.front(), budget);
+                out = {};
+            } else {
+                live += out.bytes;
+                for (auto x : out.vars)
+                    incident[x].insert(first + v);
+            }
+            for (auto x : near)
+                refresh(x);
+        }
+        return {std::move(answer), true};
+    }
+
 public:
     Elimination(Budget &work, const Scaled &weights_, const Projection &mask)
         : budget(work), weights(weights_), visible(mask), neighbors(mask.size()) {}
+
+    std::optional<IntegerAnswer> retry(const Clauses &rows, Budget &tail, std::string &detail) try {
+        unsigned cut = 0;
+        require(std::find(visible.begin() + 1, visible.end(), 0) == visible.end());
+        auto result = adaptive(rows, tail, cut);
+        detail = "priced adaptive width=" + std::to_string(width) + " slices=" + std::to_string(cut);
+        return result;
+    } catch (const Unsupported &) {
+        return {};
+    } catch (const circuit::OutOfBudget &) {
+        return {};
+    }
 
     std::optional<IntegerAnswer> run(const Clauses &rows, std::string &detail) try {
         encode(rows);
@@ -657,7 +949,7 @@ struct Conditioning {
 } // namespace
 
 std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &visible, const Prices &prices,
-                            Budget &budget, std::string &detail) {
+                            Budget &budget, std::string &detail, Budget *slices) {
     detail.clear();
     if (n > max_variables || input.size() > max_clauses || visible.size() != n + 1 || visible[0] ||
         prices.size() != n + 1)
@@ -685,6 +977,14 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         }
         if (sparse(weights, budget))
             return weights.finish(condition(f.clauses, visible, weights, budget, detail));
+        if (budget.remaining() > conditioning_work) {
+            Budget fallback(default_slice_work);
+            auto result = budget.limited(budget.remaining() - conditioning_work, [&](Budget &trial) {
+                return Elimination(trial, weights, visible).retry(f.clauses, slices ? *slices : fallback, detail);
+            });
+            if (result)
+                return weights.finish(*result);
+        }
         return budget.limited(conditioning_work, [&](Budget &trial) {
             Conditioning search{trial};
             auto result = search.solve(std::move(f.clauses), visible, weights, 0);

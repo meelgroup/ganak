@@ -28,6 +28,10 @@ struct Options {
     // its copy and the threshold counter within its limit, about a second.
     uint64_t hamming_work = 20'000'000'000;
     uint64_t threshold_work = 100'000'000;
+    // Projected finite-domain search (128 units per node). A recognised formula
+    // with many full solutions can use all of it and then decline, so this is
+    // far below limits.finite; the hardest solve seen needs 2.5e10.
+    uint64_t projected_csp_work = 30'000'000'000;
     uint64_t priced_work = priced::default_work;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;

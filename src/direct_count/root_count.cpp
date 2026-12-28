@@ -315,8 +315,8 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
     if (projected && mode <= 1) {
-        if (options.limits.finite)
-            if (auto z = projected_csp::count(f, mode, options.limits.finite, conf))
+        if (options.projected_csp_work)
+            if (auto z = projected_csp::count(f, mode, options.projected_csp_work, conf))
                 return z;
         std::optional<project_enum::CanonicalFormula> canonical;
         if (options.hamming_work) {

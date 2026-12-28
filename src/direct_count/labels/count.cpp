@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "anchored.hpp"
+#include "comparisons.hpp"
 #include "decode.hpp"
 #include "histogram.hpp"
 #include "orbits.hpp"
@@ -20,8 +21,9 @@ std::optional<mpz_class> count(unsigned n, const circuit::Clauses &rows, circuit
     // Keep unit eligibility lists intact and certify the entire layout
     // again after substitution. Each removed bit has one extension.
     auto compact = circuit::coalesce_aliases(n, rows, budget);
-    if (!compact) return {};
+    if (!compact) return comparisons::count(n, rows, budget, detail);
     auto z = count_raw(compact->n, compact->clauses, budget, detail);
+    if (!z) z = comparisons::count(compact->n, compact->clauses, budget, detail);
     if (z) detail += " aliases=" + std::to_string(n - compact->n);
     return z;
 }

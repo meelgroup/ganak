@@ -24,7 +24,7 @@ Note that Ganak employs many ideas by many people. See AUTHORS for a list.
 
 ## Getting Ganak
 You can use Ganak online, straight [from your
-browser](https://www.msoos.org/ganak/)
+browser](https://meelgroup.github.io/ganak/)
 
 Use of the [release binaries](https://github.com/meelgroup/ganak/releases) is
 _strongly_ encouraged, as Ganak requires a specific set of libraries to be
@@ -153,6 +153,10 @@ unweighted, w = weighted, proj = projected):
 
 | Option | Input | Counts |
 | --- | --- | --- |
+| [`--hammingwork`](src/direct_count/project/project_hamming.hpp) | unw, w, proj | Projections confined to a certified Hamming-distance range |
+| [`--thresholdwork`](src/direct_count/project/project_threshold.hpp) | unw, w, proj | Projections that reach the rest of the CNF through a few threshold outputs |
+| [`--projectwork`](src/direct_count/project/project_enum.hpp) | unw, w, proj | At most 8192 projected models, by enumeration (off by default) |
+| [`--comparisonwork`](src/direct_count/labels/README.md#signed-comparisons) | unw | Complementary four-literal clauses with verified reflections |
 | [`--placementcnt`](src/direct_count/placement/placement_count.hpp) | unw | Labeled exact covers: Sudoku, Latin squares |
 | [`--groupedsweep`](src/direct_count/frontier/grouped_sweep.hpp) | unw | Selector blocks, clause groups with equal scope |
 | [`--relationwork`](src/direct_count/relations/README.md) | unw | Set-valued choices, label symmetries |
@@ -278,36 +282,22 @@ to those of [ddnnife](https://github.com/practical-kc/ddnnife).
 
 ### Certified counts: `certify`
 
-Ganak can write a proof of its count. A small checker, proven correct in
-[Lean 4](https://lean-lang.org), checks it, so you don't have to trust Ganak:
+Ganak can prove its count. A small checker, itself proven correct in
+[Lean 4](https://lean-lang.org), verifies the proof, so you don't have to trust Ganak:
 
 ```bash
 (cd lean && lake build)     # once: builds the checker
-./ganak --arjun 0 --compile circuit.bdnnf --uncompressed --certify circuit.proof input.cnf.gz
-lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof
+./ganak --compile out.bdnnf --uncompressed --certify out.proof in.cnf
+lean/.lake/build/bin/certify in.cnf out.bdnnf out.proof out.proof.arjun
 ```
 
-This prints `s CERTIFIED` and the count, the projected one if the CNF has a `c p show` line.
-With weights and `--mode 1` or `2`, it is the exact weighted count. The circuit and its proof do not
-depend on the weights: you can change them in the CNF and check it with the same proof.
+The checker prints `s CERTIFIED` and the count. Projected counts work, and so do weighted
+ones, with `--mode 1` or `2`. The proof does not depend on the weights: change them in the
+CNF, and the same proof still checks.
 
-Without `--arjun 0`, Ganak also writes `circuit.proof.arjun`: that the preprocessing kept the
-projected models, and that the circuit's definitions are right. Give it to the checker as well:
-
-```bash
-./ganak --compile circuit.bdnnf --uncompressed --certify circuit.proof input.cnf.gz
-lean/.lake/build/bin/certify input.cnf.gz circuit.bdnnf circuit.proof circuit.proof.arjun
-```
-
-Without `--compile`, only the count is proven, with no circuit. This works only for some kinds of
-CNFs, for example parity equations, projected or not. For all others, Ganak stops with an error:
-
-```bash
-./ganak --arjun 0 --certify count.proof input.cnf.gz
-lean/.lake/build/bin/certify --count input.cnf.gz count.proof
-```
-
-Proof formats: [spec-proof.md](spec-proof.md), [spec-count-proof.md](spec-count-proof.md).
+There are two proofs: `out.proof` shows that the circuit misses no model of the preprocessed
+CNF ([format](spec-proof.md)), and `out.proof.arjun` that preprocessing kept the models of the
+input ([format](https://github.com/meelgroup/arjun/blob/master/spec-certify.md)).
 
 ## Probabilistic models: `ganak-model`
 

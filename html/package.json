@@ -3,7 +3,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
-    "test": "npm run build && rm -rf test && tsc -p tsconfig.test.json && node --test test/"
+    "test": "npm run build && rm -rf test && tsc -p tsconfig.test.json && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

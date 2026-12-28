@@ -80,3 +80,58 @@ and normalize the rows. Then verify the whole layout again. Keeping
 unit eligibility clauses preserves the information needed for deadlines.
 The retry uses the original label work allowance. The large streaming
 path avoids the extra materialization and skips this retry.
+
+## Signed comparisons
+
+Another useful symmetry occurs when every four-literal clause has its
+complement. The two clauses say that the four literal values are not all
+equal. For example, they can forbid the two checkerboards of a binary
+matrix, or opposite choices on pairs with the same coordinate sum. The
+counter uses only the signed occurrences. It needs no ordering of the
+variables, matrix dimensions or fixed coordinate system.
+
+For a signed pair (a,b), give it score [a] + [b] - 1. Complementing the
+pair negates the score. The four-literal constraint says that (a,b) and
+(!c,!d) cannot have opposite nonzero scores. Make a comparison edge for
+each of the three pairings, together with the reversed edge. Each edge
+on its own is equivalent to that constraint. Remove duplicate clauses
+before computing degrees. Retain a connected component only if it is a
+clique, then verify every input constraint still has a retained edge.
+Now all nonzero scores in each class agree in sign. A path alone would
+be insufficient because a zero score can separate opposite signs.
+
+For a class of disjoint pairs, exchanging a with !b and b with !a in
+every pair reverses its direction. Verify that this signed permutation
+preserves the complete classes and every binary or unit constraint.
+When a class has zero total score all its pairs tie, and the reflection
+fixes the assignment. Otherwise the two signs are in bijection.
+
+1. Choose nonnegative directions in sequence. Each new reflection fixes
+   the preceding directions. Count a strict direction twice and a tie once.
+2. Further reflections may permute the chosen directions. Look for a
+   chain whose score changes are those of adjacent exchanges in an
+   ordered list. A swap negates its own difference, adds that difference
+   to each adjacent one and fixes the rest. The counter checks these
+   identities on signed coefficients. Sorting the list preserves the
+   previous multiplicity. For each distinct ordering the exchanges give
+   a bijection to the sorted assignments. The remaining multiplier is
+   the number of permutations divided by the factorial of each tie length.
+3. Enforce each chosen nonnegative class by adding its pairs as binary
+   disjunctions. Propagate their implications and reject a partial
+   assignment as soon as it gives a class both strict signs. Restore
+   multiplicities at complete assignments and free variables at the end.
+
+This runs first on the whole ordinary unweighted input, reading its
+clauses in place, so a complete system may exceed the row-copy limit
+of the other direct counters. Its own allowance, `--comparisonwork`,
+defaults to 600 billion units. Only a verified certificate reaches the
+search. For example, the 2,388,480 clauses over the nine-dimensional
+cube need 317 billion units, about 13 minutes. It runs again after the
+other label methods within `--labelwork`, on components and after a
+proved signed-alias substitution. It accepts up to 512 variables and four
+million clauses, including up to four unit or binary clauses per declared
+variable in aggregate. It tries at most 160 candidate
+reflections and up to 15 adjacent swaps. Without a verified reflection
+it proceeds only for up to 20 variables with a class of three or more
+pairs. This leaves uncompressed bit encodings to finite-domain tables.
+A failed certificate or exhausted label budget discards the attempt.

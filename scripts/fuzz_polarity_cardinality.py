@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import tempfile
 
-from check_polarity_sweeps import attempt
+from check_polarity_sweeps import CAP, attempt
 from fuzz_polarity_private import permute
 
 
@@ -59,17 +59,17 @@ def main():
     parser.add_argument("--stress", action="store_true")
     args = parser.parse_args()
     rng = random.Random(args.seed)
+    # The small CTest fixtures also run on systems without Linux prlimit.
+    prefix = CAP if shutil.which("prlimit") else ()
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "card.cnf"
 
         def run(text, want, low=False, sliced=False):
             path.write_text(text)
-            cmd = [args.ganak, "--mode", "0", "--seed", "0",
+            cmd = [*prefix, args.ganak, "--mode", "0", "--seed", "0",
                    "--threads", "1", "--prob", "0", "--verb", "2", "--thresholdwork", "0",
                    "--circuitwork", "0", "--polaritywork", "1" if low else "2500000000",
                    "--polaritydec", "0", str(path)]
-            if shutil.which("prlimit"):
-                cmd[:0] = ["prlimit", "--as=3758096384"]
             out = subprocess.check_output(cmd, text=True, timeout=180)
             got = next((int(s.split()[-1]) for s in out.splitlines() if s.startswith("c s exact arb int ")), None)
             used = next((s for s in out.splitlines() if "[polarity] counted" in s and " polynomial" in s), "")
@@ -87,11 +87,11 @@ def main():
         lits = [-1, 2, 3, 4, 5, 6]
         extra = [[1, 2], [1, 3]]
         path.write_text(formula(lits, 3, extra))
-        route, status, prior, total, _, answer = attempt(args.ganak, path, 0, 2500000000)
+        route, status, prior, total, _, answer = attempt(args.ganak, path, 0, 2500000000, prefix=prefix)
         if (route != "sweep-fallback" or status != "counted" or int(answer) != brute(lits, 3, extra)
                 or not 0 < int(prior) < int(total)):
             raise RuntimeError(f"missing fallback or bad work counters: {route} {status} {prior} {total}")
-        limited = attempt(args.ganak, path, 0, int(prior))
+        limited = attempt(args.ganak, path, 0, int(prior), prefix=prefix)
         if limited[:3] != (route, "work limit", prior):
             raise RuntimeError(f"expected a sweep decline after {prior} units, got {limited}")
 

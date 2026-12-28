@@ -91,12 +91,16 @@ def brute(n, show, clauses, prices):
     return total, bool(seen)
 
 
-def run(ganak, path, mode, budget, require_slicing=False, decline=None):
+def run(ganak, path, mode, budget, require_slicing=False, decline=None, isolate=False):
     cmd = [ganak, "--mode", str(mode), "--seed", "0", "--threads", "1",
            "--prob", "0", "--verb", "2" if decline else "1", "--circuitwork", "0", "--pricedwork", "0",
            "--polaritywork", str(budget), "--polaritydec", "0", str(path)]
-    if decline:
+    if decline or isolate:
         cmd[1:1] = ["--thresholdwork", "0", "--hammingwork", "0", "--projectwork", "0"]
+    return check_run(cmd, path, require_slicing, decline)
+
+
+def check_run(cmd, path, require_slicing=False, decline=None):
     out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True, timeout=40).stdout
     if decline:
         message = next((line for line in out.splitlines() if "[polarity] weighted declined" in line), "")
@@ -116,7 +120,8 @@ def run(ganak, path, mode, budget, require_slicing=False, decline=None):
 def edge_prices(ganak, path, rng):
     # y = a OR b, y implies c. The fourth visible bit is free. Put y
     # in optshow or input cleanup would discard its price before the test.
-    # As y is defined, enumerating all five bits counts each projection once.
+    # As y is defined, enumerating every bit counts each projection once.
+    # Vary the size across the Puura threshold in the hidden-price tests.
     for i in range(8):
         a, b, c, free, y = [rng.choice((-v, v)) for v in range(1, 6)]
         clauses = [[y, -a], [y, -b], [-y, a, b], [-y, c]]
@@ -125,15 +130,33 @@ def edge_prices(ganak, path, rng):
                               ({free: -1, -free: 1}, "nonpositive weight"),
                               ({y: Fraction(3, 5), -y: Fraction(1, 5)}, "hidden weight")):
             prices = {**weights, **extra}
-            text = ["p cnf 5 4", "c t pwmc", "c p show 1 2 3 4 0", "c p optshow 1 2 3 4 5 0"]
+            n = 11 if y in prices and i % 2 else 5
+            show = [v for v in range(1, n+1) if v != abs(y)]
+            text = [f"p cnf {n} 4", "c t pwmc", "c p show " + " ".join(map(str, show)) + " 0"]
+            if y in prices:
+                text.append("c p optshow " + " ".join(map(str, range(1, n+1))) + " 0")
             text.extend(f"c p weight {x} {w} 0" for x, w in prices.items())
             text.extend(" ".join(map(str, row + [0])) for row in clauses)
             path.write_text(permute("\n".join(text), rng))
-            want, _ = brute(5, range(1, 6), clauses, prices)
-            got, hit = run(ganak, path, 1, 2500000000, decline=reason)
+            want, _ = brute(n, range(1, n+1), clauses, prices)
+            if y in prices:
+                check_optional_price(ganak, path, want)
+                continue
+            got, hit = run(ganak, path, 1, 2500000000, decline=reason, isolate=True)
             if got != want or hit != (reason is None):
                 raise RuntimeError(f"edge prices {i}: {got} expected {want} hit={hit}\n{path.read_text()}")
-    print("8 positive controls and 24 weight declines matched exhaustive counts and SAT on fallback")
+    print("8 positive controls and 32 weight declines matched exhaustive counts and SAT on fallback")
+
+
+def check_optional_price(ganak, path, want):
+    # Keep earlier direct routes enabled. The full CLI must reach polarity,
+    # decline and include the defined price once, with or without Arjun.
+    for flags in ([], ["--arjun", "0"]):
+        cmd = [ganak, "--mode", "1", "--threads", "1", "--seed", "0",
+               "--prob", "0", "--verb", "2", *flags, str(path)]
+        got, hit = check_run(cmd, path, decline="hidden weight")
+        if hit or got != want:
+            raise RuntimeError(f"optional price {flags}: got {got} expected {want}\n{path.read_text()}")
 
 
 def decline_checks(ganak, path):

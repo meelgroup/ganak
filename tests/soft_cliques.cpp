@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "src/direct_count/cliques/count.hpp"
 
+#if defined(GANAK_PORTABLE_CLIQUE_TEST) && defined(__SIZEOF_INT128__)
+#error "the portable clique test must build without __int128"
+#endif
+
 #include <bit>
 #include <cstdlib>
 #include <iostream>

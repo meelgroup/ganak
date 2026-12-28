@@ -1091,6 +1091,78 @@ class Sweep {
     }
 };
 
+// Keep the original sweep order for declines that can still afford a retry.
+struct Route {
+    std::vector<u32> arranged, position;
+    Split split;
+    CardPlan card;
+    u32 free_vars = 0;
+    bool join() const { return !split.start.empty() || card.valid(); }
+};
+
+Route prepare(const Problem &p, Stats &stats, u64 limit, bool weighted, PlanObserver on_plan) {
+    Route route;
+    auto &work = stats.work;
+    route.arranged = arrange(p, stats.visible, work);
+    stats.functions = p.functions.size();
+    route.split = split_order(p, route.arranged, stats.visible, weighted, work);
+    if (work > limit) throw Decline("work limit");
+    const char *method = "split";
+    if (route.split.start.empty()) {
+        if (weighted) throw Decline("large shared support");
+        route.card = card_plan(p, route.arranged, stats.visible, work, limit, method);
+    }
+    if (on_plan) on_plan(Stage::Plan, method, work);
+    if (route.join()) {
+        const auto &order = route.card.valid() ? route.card.order : route.split.order;
+        route.position = route.arranged;
+        for (u32 j = 0; j < stats.visible; j++) route.position[order[j]] = j;
+    }
+    // A reordering only permutes placed variables.
+    for (u32 v = 1; v <= p.n; v++)
+        if (p.visible[v] && route.arranged[v] == UINT32_MAX) route.free_vars++;
+    return route;
+}
+
+void clear_join_stats(Stats &stats) {
+    stats.polynomial = false;
+    stats.shared = 0;
+    stats.states = stats.peak = stats.slices = 0;
+}
+
+mpz_class count_join(const Problem &p, const Route &route, Stats &stats, u64 limit,
+                     const Prices *prices, PlanObserver on_plan, u64 join_limit) {
+    Bdd bdd(stats.work, limit);
+    std::vector<u32> roots;
+    const bool selectors = route.card.valid() || route.split.block;
+    if (!build_bdds(p, route.position, bdd, stats, roots, true, selectors, limit)) return 0;
+    stats.nodes = bdd.nodes.size();
+    stats.build_work = stats.work;
+    bdd.release_tables();
+    if (!route.split.start.empty()) {
+        stats.shared = route.split.shared;
+        SplitCounter counter{route.split, bdd.nodes, roots, stats, limit};
+        if (prices) return counter.weighted(*prices, p.visible, route.position);
+        return counter.blocks();
+    }
+    PolynomialJoin counter(route.card, bdd.nodes, roots, stats, limit, join_limit, on_plan);
+    return counter.count();
+}
+
+mpz_class count_sweep(const Problem &p, const Route &route, Stats &stats, u64 limit, PlanObserver on_plan) {
+    stats.before_sweep = stats.work;
+    if (on_plan) on_plan(Stage::Sweep, stats.fallback ? "sweep-fallback" : "direct-sweep", stats.work);
+    Bdd bdd(stats.work, limit);
+    std::vector<u32> roots;
+    if (!build_bdds(p, route.arranged, bdd, stats, roots, false, false, limit)) return 0;
+    stats.nodes = bdd.nodes.size();
+    stats.build_work = stats.work;
+    bdd.release_tables();
+    std::vector<u32> first, last;
+    variable_ranges(bdd, roots, stats.work, limit, first, last);
+    return Sweep(bdd, roots, first, last, stats.visible, stats.work, limit, stats).run();
+}
+
 } // namespace
 
 std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> &input,
@@ -1107,77 +1179,24 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
         throw Decline("no constrained hidden group");
     stats.shape = true;
     if (work > limit) throw Decline("work limit");
-    u32 nx = 0;
-    auto position = arrange(p, nx, work);
-    const auto arranged = position;
-    const auto plan = split_order(p, position, nx, prices != nullptr, work);
-    if (work > limit) throw Decline("work limit");
-    if (prices && plan.start.empty()) throw Decline("large shared support");
-    if (!plan.start.empty())
-        for (u32 j = 0; j < nx; j++) position[plan.order[j]] = j;
-    CardPlan card;
-    const char *method = "split";
-    if (!prices && plan.start.empty()) card = card_plan(p, position, nx, work, limit, method);
-    if (on_plan) on_plan(Stage::Plan, method, work);
-    if (card.valid())
-        for (u32 j = 0; j < nx; j++) position[card.order[j]] = j;
-    stats.visible = nx;
-    stats.functions = p.functions.size();
-
-    // Free variables: visible, in no function. Reordering only permutes the
-    // placed variables, so this is the same for every order.
-    u32 free_vars = 0;
-    for (u32 v = 1; v <= n; v++)
-        if (visible[v] && position[v] == UINT32_MAX) free_vars++;
-
-    if (!plan.start.empty() || card.valid()) {
+    const auto route = prepare(p, stats, limit, prices != nullptr, on_plan);
+    if (route.join()) {
         try {
-            Bdd bdd(work, limit);
-            std::vector<u32> roots;
-            if (!build_bdds(p, position, bdd, stats, roots, true, card.valid() || plan.block, limit))
-                return mpz_class(0);
-            stats.nodes = bdd.nodes.size();
-            stats.build_work = work;
-            bdd.release_tables();
-            if (!plan.start.empty()) {
-                stats.shared = plan.shared;
-                SplitCounter counter{plan, bdd.nodes, roots, stats, limit};
-                if (prices) return counter.weighted(*prices, visible, position);
-                mpz_class answer = counter.blocks();
-                answer <<= free_vars;
-                return answer;
-            }
-            PolynomialJoin counter(card, bdd.nodes, roots, stats, limit, join_limit, on_plan);
-            mpz_class answer = counter.count();
-            answer <<= free_vars;
+            mpz_class answer = count_join(p, route, stats, limit, prices, on_plan, join_limit);
+            // The weighted split already sums the prices of free variables.
+            if (!prices) answer <<= route.free_vars;
             return answer;
         } catch (const Decline &e) {
-            // The weighted route has no sweep to fall back to, and over the
-            // work limit the sweep could not finish either. Otherwise count
-            // with the sweep in the original order, on the remaining budget.
+            // Weighted joins have no sweep fallback. Never retry spent work.
             if (prices || work > limit || std::string_view(e.what()) == "work limit") throw;
             detail = e.what();
             stats.fallback = true;
-            stats.polynomial = false;
-            stats.shared = 0;
             stats.gates = 0;
-            // The forecast filled these in; report only the sweep's own.
-            stats.states = stats.peak = stats.slices = 0;
+            clear_join_stats(stats);
         }
     }
-
-    stats.before_sweep = work;
-    if (on_plan) on_plan(Stage::Sweep, stats.fallback ? "sweep-fallback" : "direct-sweep", work);
-    Bdd bdd(work, limit);
-    std::vector<u32> roots;
-    if (!build_bdds(p, arranged, bdd, stats, roots, false, false, limit)) return mpz_class(0);
-    stats.nodes = bdd.nodes.size();
-    stats.build_work = work;
-    bdd.release_tables();
-    std::vector<u32> first, last;
-    variable_ranges(bdd, roots, work, limit, first, last);
-    mpz_class result = Sweep(bdd, roots, first, last, nx, work, limit, stats).run();
-    result <<= free_vars;
+    mpz_class result = count_sweep(p, route, stats, limit, on_plan);
+    result <<= route.free_vars;
     return result;
 } catch (const Decline &e) {
     detail = e.what();

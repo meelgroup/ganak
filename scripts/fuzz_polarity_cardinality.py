@@ -104,6 +104,9 @@ def main():
 
             xs = list(range(1, n+1))
             clauses = [xs[:shared+own], xs[:shared] + xs[shared+own:shared+2*own]]
+            if sliced:
+                # The two larger clauses are implied by the first pair.
+                clauses += [row + [n] for row in clauses]
             text = formula(xs, k, clauses)
             want = 2 * (mass(0) - 2*mass(shared+own) + mass(shared+2*own))
             for trial in (text, permute(text, rng)):

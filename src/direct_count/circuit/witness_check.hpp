@@ -119,6 +119,10 @@ struct Extension {
 template <class Refute>
 inline bool check_extension(const Extension &ext, Search &s, Refute refute) {
     if (ext.fixed.empty() || ext.test.empty()) return false;
+    // Rows may only mention base variables; uniform() indexes by them.
+    for (const auto &row : ext.rows)
+        for (int l : row)
+            if (!l || l <= -int(ext.fixed.size()) || l >= int(ext.fixed.size())) return false;
     if (!ext.rows.empty() && !uniform(int(ext.fixed.size()) - 1, ext.rows, ext.fixed, s)) return false;
     CaDiCaL::Solver sat;
     sat.set("quiet", 1);

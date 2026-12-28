@@ -404,7 +404,7 @@ inline std::optional<mpz_class> guarded(int n, const forward::Circuit &c, const 
                      std::to_string(rejected) + ", split " + std::to_string(split.size());
             return answer;
         }
-        if (status != 10 || accepted + rejected == s.limits.tuples) return {};
+        if (status != 10 || accepted + rejected >= s.limits.tuples) return {};
         b.charge(3 * split.size());
         Clause tuple;
         for (int x : split) {

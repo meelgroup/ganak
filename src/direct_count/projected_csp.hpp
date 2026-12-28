@@ -72,14 +72,12 @@ inline bool decode(const ArjunNS::SimplifiedCNF &f, Search &s) {
     }
     // Require a partial matching in both directions. Each singleton
     // removes at most one label per neighbour, as in graph colouring.
-    unsigned largest = 0;
+    // The byte masks represent all eight labels of a three-bit code.
     for (int u = 0; u < s.n; ++u) {
-        largest = std::max(largest,unsigned(std::popcount(s.initial[u])));
         for (const auto &e : s.adj[u])
             for (auto m : e.forbid)
                 if (m & (m-1)) return false;
     }
-    if (largest > 5) return false;
     for (auto i : f.get_sampl_vars()) s.show.emplace_back(vertex[i],bit[i]);
     return true;
 }
@@ -87,6 +85,8 @@ inline bool decode(const ArjunNS::SimplifiedCNF &f, Search &s) {
 inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, uint64_t work,
                                     const CounterConfiguration &conf) try {
     const auto &show = f.get_sampl_vars();
+    // The fallback deduplicates images as single uint64_t keys. The
+    // color orbit counter handles wider images in a multiword array.
     if (show.empty() || show.size() > 64 || show.size() >= f.nVars()) return {};
     Search s;
     if (!decode(f,s)) return {};
@@ -100,8 +100,9 @@ inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, ui
             if (pos->val != 1 || neg->val != 1) return {};
         } else price[show.end()-it-1] = {neg->val,pos->val};
     }
-    if (!s.run(work / 128, !conf.do_td)) {
-        verb_print(2, "[projected CSP] declined after " << s.nodes << " nodes");
+    if (!s.run(work, conf.seed & 1)) {
+        verb_print(2, "[projected CSP] declined " << s.reason << " nodes " << s.nodes
+                                                    << " | work " << s.used);
         return {};
     }
     auto total = f.get_multiplier_weight()->dup();
@@ -120,7 +121,7 @@ inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, ui
         *total *= ArjunNS::FMpq(mass);
     }
     verb_print(1, "[projected CSP] nodes " << s.nodes << " conflicts " << s.conflicts
-                                           << " projections " << s.seen.size());
+                                           << " projections " << s.seen.size() << " | work " << s.used);
     return Answer{std::move(total), !s.seen.empty()};
 } catch (const std::bad_alloc &) {
     return {};

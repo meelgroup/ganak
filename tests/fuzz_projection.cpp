@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Build with -std=c++17 -Isrc -lgmpxx -lgmp.
+// Build with -std=c++20 -Isrc -lgmpxx -lgmp.
 #include "direct_count/symbolic_projection.hpp"
 #include <iostream>
 #include <random>
@@ -55,6 +55,45 @@ int main() {
                 }
             }
         }
+    }
+    // The XOR of p independent inputs is balanced. All intermediate
+    // gates must be forced before the terminal constraint is decided.
+    for (int p : {31,32,60,64,96,127}) {
+        Clause show(p);
+        std::iota(show.begin(), show.end(), 1);
+        Clauses rows;
+        int prev = 1;
+        for (int v=2; v<=p; ++v) {
+            int out = p + v - 1;
+            rows.push_back({prev, v, -out});
+            rows.push_back({-prev, -v, -out});
+            rows.push_back({prev, -v, out});
+            rows.push_back({-prev, v, out});
+            prev = out;
+        }
+        // The extra copy supplies a redundant clause over roots and
+        // does not change parity. Exercise the high half of the sum.
+        rows.push_back({prev, 1});
+        rows.push_back({prev, -1});
+        mpz_class answer;
+        std::string reason;
+        if (!symbolic_projection::count(prev, rows, show, answer, 10000000, &reason)
+            || answer != (mpz_class(1) << (p-1))) {
+            std::cerr << "parity failed at " << p << " " << reason << '\n';
+            return 3;
+        }
+        if (!symbolic_projection::count(p+1, {{p+1}}, show, answer)
+            || answer != (mpz_class(1) << p)) return 4;
+    }
+    {
+        Clause show(128);
+        std::iota(show.begin(), show.end(), 1);
+        mpz_class answer;
+        std::string reason;
+        if (symbolic_projection::count(129, {{129}}, show, answer, 10000, &reason)
+            || reason.find("visible count")==std::string::npos) return 5;
+        if (symbolic_projection::count(3, {{1,2,-3},{-1,-2,3}}, {1}, answer, 10000, &reason)
+            || reason!="no first-round certificate") return 6;
     }
     mpz_class z;
     try {

@@ -18,6 +18,7 @@ using Stop = circuit::OutOfBudget;
 // order. It does not preserve the number of unprojected witnesses.
 struct Counter {
     circuit::Budget work;
+    std::string reason = "input limits";
 
     explicit Counter(uint64_t limit = 60'000'000) : work(limit) {}
 
@@ -87,7 +88,10 @@ struct Counter {
 
         // Retry only after substantial reduction. Keep projected variables
         // absent from the residual, since they still contribute a factor two.
-        if (remaining * 2 >= rows.size()) return false;
+        if (remaining * 2 >= rows.size()) {
+            reason = "at least half the clauses remain";
+            return false;
+        }
         circuit::Clauses reduced;
         reduced.reserve(remaining);
         for (size_t i = 0; i < rows.size(); ++i) {
@@ -101,7 +105,10 @@ struct Counter {
         }
         std::string detail;
         auto z = circuit::count_cnf(n, reduced, work, detail, &visible);
-        if (!z) return false;
+        if (!z) {
+            reason = "residual circuit declined " + detail;
+            return false;
+        }
         answer = *z;
         return true;
     }

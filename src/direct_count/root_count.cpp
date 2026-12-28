@@ -360,9 +360,6 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
     if (projected && mode <= 1) {
-        if (options.projected_csp_work)
-            if (auto z = projected_csp::count(f, mode, options.projected_csp_work, conf))
-                return z;
         std::optional<project_enum::CanonicalFormula> canonical;
         if (options.hamming_work) {
             if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, canonical, conf))
@@ -421,15 +418,23 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                     verb_print(1, "[projected-forcing] counted " << models);
                     return integer_answer(models);
                 }
+                verb_print(2, "[projected-forcing] declined " << reduction.reason << " | work "
+                                                             << reduction.work.used());
             } catch (const projected_forcing::Stop &) {
-                verb_print(2, "[projected-forcing] work limit");
+                verb_print(2, "[projected-forcing] declined work limit");
             }
-            if (show.size() >= 32 && show.size() <= 127 && n >= 8 * show.size() &&
-                symbolic_projection::count(n, rows, show, models,
-                    std::min<uint64_t>(1000000000, options.limits.circuit))) {
-                verb_print(1, "[symbolic-projection] counted " << models);
-                return integer_answer(models);
+            uint64_t used = 0;
+            std::string reason;
+            try {
+                if (symbolic_projection::count(n, rows, show, models,
+                        std::min<uint64_t>(200'000'000, options.limits.circuit), &reason, &used)) {
+                    verb_print(1, "[symbolic-projection] counted " << models << " | work " << used);
+                    return integer_answer(models);
+                }
+            } catch (const projected_forcing::Stop &) {
+                reason = "work limit";
             }
+            verb_print(2, "[symbolic-projection] declined " << reason << " | work " << used);
         } catch (const std::bad_alloc &) {
             verb_print(2, "[projection] allocation failed");
         } catch (const projected_forcing::Stop &) {
@@ -534,6 +539,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             if (mode <= 1 && limits.finite && n <= finite_domain::color_projection::max_vars &&
                 rows.size() <= finite_domain::color_projection::max_rows)
                 if (auto z = finite_mass(f, mode, rows, visible, limits.finite, conf)) return z;
+            if (projected && mode <= 1 && options.projected_csp_work)
+                if (auto z = projected_csp::count(f, mode, options.projected_csp_work, conf))
+                    return z;
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;

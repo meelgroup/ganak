@@ -2,6 +2,7 @@
 #pragma once
 #include "circuit/bdd.hpp"
 #include <array>
+#include <bit>
 
 namespace GanakInt::symbolic_projection {
 using namespace circuit;
@@ -74,29 +75,138 @@ public:
             masks.push_back(mask);
             if (masks.size()>12) return false;
         }
-        memo.resize(size_t(1)<<std::min(23u,bdd.levels()));
+        // Direct mapped, full keys checked. Limiting the table changes
+        // hit rate only. Do not allocate 2^levels cells for tiny roots.
+        size_t slots = std::min(std::bit_ceil(bdd.size()), size_t{1} << std::min(18u,bdd.levels()));
+        budget.charge(slots);
+        memo.resize(slots);
         Count z=visit(roots,0);
         models=(integer(uint64_t(z>>64))<<64)+integer(uint64_t(z));
         return true;
     }
 };
 
+// A row with exactly one hidden literal forces it whenever the
+// visible tail is false. Use one 64-bit truth table per hidden variable
+// to certify that these events cover the entire first round for at
+// least one variable. Skipping tails that would add a seventh coordinate
+// can only miss a certificate. No table is used to infer a model count.
+inline bool first_round(unsigned n, const Clauses &rows, const Projection &visible, Budget &budget) {
+    constexpr uint64_t bit[] = {0xaaaaaaaaaaaaaaaaULL, 0xccccccccccccccccULL,
+        0xf0f0f0f0f0f0f0f0ULL, 0xff00ff00ff00ff00ULL, 0xffff0000ffff0000ULL,
+        0xffffffff00000000ULL};
+    struct Table { int vars[6]{}; uint64_t covered = 0; };
+    budget.charge(n+rows.size());
+    std::vector<Table> table(n+1);
+    for (const auto &row : rows) {
+        budget.charge(row.size());
+        if (row.size()>7) continue;
+        int pivot=0;
+        for (int x : row) {
+            if (visible[var_of(x)]) continue;
+            if (pivot) { pivot=0; break; }
+            pivot=var_of(x);
+        }
+        if (!pivot) continue;
+        auto &t=table[pivot];
+        uint64_t hit=UINT64_MAX;
+        for (int x : row) {
+            int v=var_of(x);
+            if (v==pivot) continue;
+            unsigned j=0;
+            while (j<6 && t.vars[j] && t.vars[j]!=v) ++j;
+            if (j==6) { hit=0; break; }
+            t.vars[j]=v;
+            hit &= x>0 ? ~bit[j] : bit[j];
+        }
+        t.covered |= hit;
+        if (t.covered==UINT64_MAX) return true;
+    }
+    return false;
+}
+
+// Process the incidence graph in waves starting where a single
+// hidden variable remains. Inputs encountered together tend to feed
+// the same stage. Reverse the order so a late gate can short-circuit
+// the computation of earlier stages. This only orders BDD variables:
+// no guessed relation is ever used as a gate definition.
+inline Clause level_order(int n, const Clauses &rows, const Clause &show,
+                          Projection visible, Budget &budget) {
+    budget.charge(n+rows.size());
+    std::vector<std::vector<unsigned>> occ(n+1);
+    std::vector<unsigned> pending(rows.size()), queue;
+    for (unsigned j=0; j<rows.size(); ++j) {
+        budget.charge(2*rows[j].size());
+        for (int x : rows[j]) {
+            int v=var_of(x);
+            if (visible[v]) continue;
+            occ[v].push_back(j);
+            ++pending[j];
+        }
+        if (pending[j]==1) queue.push_back(j);
+    }
+    Clause order;
+    Projection picked(n+1);
+    for (size_t i=0; i<queue.size(); ++i) {
+        unsigned j=queue[i];
+        if (pending[j]!=1) continue;
+        budget.charge(rows[j].size());
+        for (int x : rows[j]) {
+            int v=var_of(x);
+            if (visible[v]) continue;
+            visible[v]=1;
+            for (unsigned k : occ[v]) {
+                budget.charge(1+rows[k].size());
+                for (int y : rows[k]) {
+                    int w=var_of(y);
+                    if (occ[w].empty() && !picked[w]) {
+                        picked[w]=1;
+                        order.push_back(w);
+                    }
+                }
+                if (--pending[k]==1) queue.push_back(k);
+            }
+            break;
+        }
+    }
+    for (int v : show)
+        if (!picked[v]) order.push_back(v);
+    std::reverse(order.begin(),order.end());
+    return order;
+}
+
 // For each hidden variable v, accumulate the two sets of assignments
 // that currently force each value. When their union covers all inputs,
 // v must equal the positive forcing function on all feasible inputs.
 // Exclude the overlap and remove exactly the clauses that forced v.
 inline bool count(int n, const Clauses &input, const Clause &show, mpz_class &models,
-                  uint64_t limit=default_work_limit) {
-    if (show.empty() || show.size()>127 || n<1 || n>10000 || input.size()>50000) return false;
+                  uint64_t limit=default_work_limit, std::string *reason=nullptr,
+                  uint64_t *used=nullptr) {
+    auto decline=[&](const char *why) {
+        if (reason) *reason=why;
+        return false;
+    };
+    // A terminal at level zero can contribute 2^levels. A 128-bit
+    // accumulator cannot represent the 128-level all-true count.
+    if (show.empty() || show.size()>127) return decline("visible count outside 1..127");
+    if (n<1 || n>10000 || input.size()>50000) return decline("input size limit");
     Budget budget(limit);
-    Bdd bdd(show.size(),1u<<23,budget);
+    struct Record {
+        Budget &work;
+        uint64_t *out;
+        ~Record() { if (out) *out=work.used(); }
+    } record{budget,used};
+    Projection visible(n+1);
+    for (int v:show) {
+        if (v<=0 || v>n || visible[v]) return decline("invalid projection");
+        visible[v]=1;
+    }
+    if (!first_round(n,input,visible,budget)) return decline("no first-round certificate");
+    auto order = level_order(n,input,show,visible,budget);
+    Bdd bdd(show.size(),1u<<20,budget);
     constexpr Ref unknown=UINT32_MAX;
     std::vector<Ref> values(n+1,unknown);
-    for (size_t j=0;j<show.size();++j) {
-        int v=show[j];
-        if (v<=0 || v>n || values[v]!=unknown) return false;
-        values[v]=bdd.variable(j);
-    }
+    for (size_t j=0;j<show.size();++j) values[order[j]]=bdd.variable(j);
     Clauses rows=input;
     std::vector<std::vector<Ref>> residual;
     Ref valid=1;
@@ -124,7 +234,7 @@ inline bool count(int n, const Clauses &input, const Clause &show, mpz_class &mo
                 auto &f=force[var_of(lit)][lit>0];
                 f=bdd.lor(f,needed);
             }
-            if (bdd.over()) return false;
+            if (bdd.over()) return decline("BDD node limit");
         }
         bool progress=false;
         for (int v=1;v<=n;++v) {
@@ -135,7 +245,7 @@ inline bool count(int n, const Clauses &input, const Clause &show, mpz_class &mo
             valid=bdd.land(valid,bdd.lnot(bdd.land(neg,pos)));
             values[v]=pos;
         }
-        if (bdd.over()) return false;
+        if (bdd.over()) return decline("BDD node limit");
         size_t k=0;
         for (size_t i=0;i<rows.size();++i) {
             int v=last[i];
@@ -145,9 +255,10 @@ inline bool count(int n, const Clauses &input, const Clause &show, mpz_class &mo
             }
         }
         rows.resize(k);
-        if (!progress && k) return false;
+        if (!progress && k) return decline("incomplete forcing");
     }
     residual.push_back({valid});
-    return Join(bdd,budget).run(residual,models);
+    if (!Join(bdd,budget).run(residual,models)) return decline("residual exceeds six roots or twelve rows");
+    return true;
 }
 }

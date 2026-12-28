@@ -12,6 +12,7 @@ namespace GanakInt::finite_domain::color_projection {
 namespace {
 using Word = uint64_t;
 struct Unsupported {};
+struct DenseImages {};
 void require(bool condition) {
     if (!condition) throw Unsupported{};
 }
@@ -327,6 +328,8 @@ template<int W, bool Wide = false> class Search {
     std::vector<int> observed;
     std::vector<std::array<int, 7>> permutations;
     struct Saturated {};
+    unsigned pilot = 0, deep = 0;
+
 
     // Renaming unfixed colors need not preserve the projection or its
     // price. Restore *all* names, deduplicate images, price only once.
@@ -418,7 +421,7 @@ template<int W, bool Wide = false> class Search {
         return core;
     }
 
-    bool solve(State<W, Wide> &s) {
+    bool solve(State<W, Wide> &s, unsigned depth = 0) {
         int v;
         unsigned forced = 0;
         while ((v = s.pending.pop()) >= 0) {
@@ -439,6 +442,14 @@ template<int W, bool Wide = false> class Search {
         work.charge(12 + forced * W);
         if (!s.open.any()) {
             model(s.used);
+            // Once all color names are in use, each non-forced decision
+            // has at least two children. Many long successful paths in
+            // the first few branches predict an expensive enumeration.
+            // This heuristic can only abandon the whole attempt.
+            if (!g.full && st.decisions <= 2048 && ++pilot <= 128) {
+                deep += depth >= 36;
+                if (pilot == 128 && deep >= 96) throw DenseImages{};
+            }
             return true;
         }
 
@@ -486,6 +497,7 @@ template<int W, bool Wide = false> class Search {
         // Below the last visible assignment, any one witness suffices.
         bool hidden = !g.full && !(s.open & projected).any();
         bool found = false;
+        depth += !hidden && s.used == (1u << g.k) - 1;
         for (int c = 0; c < g.k; ++c) {
             if (!s.avail[c].has(best)) continue;
             // Keep only the first unused color. All pinned colors are in
@@ -493,7 +505,7 @@ template<int W, bool Wide = false> class Search {
             if (!(s.used & (1u << c)) && (~s.used & ((1u << c) - 1))) continue;
             auto child = s;
             paint[best] = c;
-            if (child.assign(best, c, adj[best]) && solve(child)) {
+            if (child.assign(best, c, adj[best]) && solve(child, depth)) {
                 if (hidden) return true;
                 found = true;
             }
@@ -602,6 +614,9 @@ std::optional<Answer> count(unsigned n, const circuit::Clauses &rows,
             if (!images.models) break;
         }
         answer.emplace(std::move(total));
+    } catch (const DenseImages &) {
+        detail = "many deep successful paths in pilot";
+        return {};
     } catch (const Unsupported &) {
     } catch (const circuit::OutOfBudget &) {
     }

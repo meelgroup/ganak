@@ -74,6 +74,7 @@ def main():
             output = subprocess.check_output(
                 [sys.argv[1], "--mode", str(mode), "--td", str((index//2) % 2),
                  "--threads", "1", "--prob", "0", "--seed", "0", "--verb", "1",
+                 "--finitework", "0", "--circuitwork", "1", "--thresholdwork", "0", "--hammingwork", "0",
                  str(path)], text=True)
             match = re.search(r"^c s exact arb (?:int|frac) (\S+)", output, re.M)
             if "[projected CSP] nodes" not in output or not match or Fraction(match[1]) != expect:

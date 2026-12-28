@@ -706,6 +706,12 @@ if(ENABLE_TESTING)
   add_direct_test(project-order-test project_order)
   add_direct_test(projection-fuzz-test fuzz_projection)
   add_direct_test(projected-forcing-fuzz-test fuzz_projected_forcing)
+  add_test(NAME fuzz_projected_csp COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_projected_csp.py $<TARGET_FILE:ganak-bin> 20)
+  foreach(method color_projection flat_ternary tight_domains exclusions projected_selectors wide_matching)
+    add_test(NAME fuzz_${method} COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_${method}.py --ganak $<TARGET_FILE:ganak-bin> --num 20)
+  endforeach()
   target_include_directories(projected-forcing-fuzz-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/direct_count)
   target_link_libraries(project-order-test PRIVATE cryptominisat5)
   # The headers are copied into the build tree by a separate target.

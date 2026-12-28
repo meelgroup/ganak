@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Check polynomial joins against visible enumeration and inclusion-exclusion.
+
+    python3 scripts/fuzz_polarity_cardinality.py --ganak build/ganak --num 200
+
+Use --stress for a wide, sliced join (up to 1 GiB of tables).
+"""
+import argparse
+import math
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+from fuzz_polarity_private import permute
+
+
+def formula(lits, limit, clauses):
+    # At most 'limit' selected literals. Internal unary gates need only be
+    # forced one way. Include a forced visible bit and an unused visible bit.
+    n = len(lits)
+    rows = clauses + [[n + 1]]
+    last = []
+    top = n + 2
+    for i, x in enumerate(lits):
+        layer = []
+        for j in range(min(i+1, limit+1)):
+            top += 1
+            layer.append(top)
+            rows.append([-x, top] if not j else [-x, -last[j-1], top])
+            if j < len(last):
+                rows.append([-last[j], top])
+        last = layer
+    rows.append([-last[-1]])
+    show = " ".join(map(str, range(1, n+3)))
+    header = [f"p cnf {top} {len(rows)}", "c t pmc", f"c p show {show} 0"]
+    return "\n".join(header + [" ".join(map(str, row+[0])) for row in rows]) + "\n"
+
+
+def brute(lits, limit, clauses):
+    def bit(v):
+        return bool(bits & (1 << (abs(v)-1))) == (v > 0)
+
+    count = 0
+    for bits in range(1 << len(lits)):
+        if sum(map(bit, lits)) <= limit and all(any(map(bit, row)) for row in clauses):
+            count += 2
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ganak", default="build/ganak")
+    parser.add_argument("--num", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=233)
+    parser.add_argument("--stress", action="store_true")
+    args = parser.parse_args()
+    rng = random.Random(args.seed)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "card.cnf"
+
+        def run(text, want, low=False, sliced=False):
+            path.write_text(text)
+            cmd = ["prlimit", "--as=3758096384", args.ganak, "--mode", "0", "--seed", "0",
+                   "--threads", "1", "--prob", "0", "--verb", "2", "--thresholdwork", "0",
+                   "--circuitwork", "0", "--polaritywork", "1" if low else "2500000000",
+                   "--polaritydec", "0", str(path)]
+            out = subprocess.check_output(cmd, text=True, timeout=180)
+            got = next((int(s.split()[-1]) for s in out.splitlines() if s.startswith("c s exact arb int ")), None)
+            used = next((s for s in out.splitlines() if "[polarity] counted" in s and " polynomial" in s), "")
+            if got != want or (low and used):
+                raise RuntimeError(f"got {got} expected {want} budget={low}\n{text}\n{out}")
+            if sliced and (not used or int(used.split(" slices ")[1].split()[0]) < 2):
+                raise RuntimeError(f"expected slices\n{out}")
+            return bool(used)
+
+        hits = 0
+        for i in range(args.num):
+            n = rng.randint(6, 12)
+            lits = list(range(1, n+1))
+            rng.shuffle(lits)
+            if i % 4 == 3:
+                # A non-symmetric near miss must not be reduced to a degree.
+                lits[0] = -lits[0]
+            limit = rng.randint(2, n-2)
+            clauses = []
+            for _ in range(rng.randint(2, 6)):
+                vs = [1] + rng.sample(range(2, n+1), rng.randint(1, min(5, n-2)))
+                clauses.append([rng.choice((-v, v)) for v in vs])
+            text = formula(lits, limit, clauses)
+            want = brute(lits, limit, clauses)
+            for shuffled, low in ((False, False), (True, False), (True, True)):
+                hits += run(permute(text, rng) if shuffled else text, want, low)
+        if args.num >= 10 and not hits:
+            raise RuntimeError("no polynomial join hit")
+        print(f"{args.num} cases x 3 comparisons, {hits} polynomial joins", flush=True)
+
+        def overlap(n, k, shared, own, sliced):
+            # Two positive clauses with an intersection. If a clause fails,
+            # all its variables are false and never use the cardinality limit.
+            def mass(fixed):
+                return sum(math.comb(n-fixed, d) for d in range(k+1))
+
+            xs = list(range(1, n+1))
+            clauses = [xs[:shared+own], xs[:shared] + xs[shared+own:shared+2*own]]
+            text = formula(xs, k, clauses)
+            want = 2 * (mass(0) - 2*mass(shared+own) + mass(shared+2*own))
+            for trial in (text, permute(text, rng)):
+                if not run(trial, want, sliced=sliced):
+                    raise RuntimeError("inclusion-exclusion test missed the route")
+            print(f"Two overlapping clauses on {n} bits, matched {want} in both orders", flush=True)
+
+        overlap(100, 36, 2, 38, False)
+        if args.stress:
+            overlap(36, 9, 26, 1, True)
+
+
+if __name__ == "__main__":
+    main()

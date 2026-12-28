@@ -748,11 +748,12 @@ std::vector<u32> arrange(const Problem &p, u32 &placed, u64 &work) {
 }
 
 #include "split.inc"
+#include "cardinality.inc"
 
 // Build a BDD for each function over the visible positions. Preserve true
 // roots when matching one private range to each function.
 bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, Stats &stats,
-                std::vector<u32> &roots, const Split &plan, u64 limit) {
+                std::vector<u32> &roots, bool retain, bool selectors, u64 limit) {
     u64 &work = stats.work;
     const auto &visible = p.visible;
     const u32 n = p.n;
@@ -815,7 +816,7 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
     };
     // A wide private suffix can make intermediate gate BDDs much larger
     // than the final functions. Do not retain a gate beyond its last use.
-    std::vector<u32> uses(plan.block == 0 ? 0 : n + 1, 0);
+    std::vector<u32> uses(selectors ? n + 1 : 0, 0);
     for (const auto &f : p.functions) {
         auto references = [&](u32 y, u32 c, bool adding) {
             work += p.clauses[c].size();
@@ -842,7 +843,7 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
             bdd.collect(live);
         };
         for (u32 y : f.gates) {
-            const auto direct = plan.block ? selector(y) : std::nullopt;
+            const auto direct = selectors ? selector(y) : std::nullopt;
             u32 r = direct.value_or(0);
             if (!direct) {
                 for (u32 c : p.forcing[y]) {
@@ -865,7 +866,7 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
         }
         for (u32 y : f.gates) value[y] = 0;
         if (!r) return false;
-        if (r != 1 || !plan.start.empty()) roots.push_back(r);
+        if (r != 1 || retain) roots.push_back(r);
         collect(nullptr);
     }
     {
@@ -1095,12 +1096,17 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
     if (prices && plan.start.empty()) throw Decline("large shared support");
     if (!plan.start.empty())
         for (u32 j = 0; j < nx; j++) position[plan.order[j]] = j;
+    CardPlan card;
+    if (!prices && plan.start.empty()) card = card_plan(p, position, nx, work, limit);
+    if (card.valid())
+        for (u32 j = 0; j < nx; j++) position[card.order[j]] = j;
     stats.visible = nx;
     stats.functions = p.functions.size();
 
     Bdd bdd(work, limit);
     std::vector<u32> roots;
-    if (!build_bdds(p, position, bdd, stats, roots, plan, limit)) return mpz_class(0);
+    if (!build_bdds(p, position, bdd, stats, roots, card.valid() || !plan.start.empty(),
+                    card.valid() || plan.block, limit)) return mpz_class(0);
     stats.nodes = bdd.nodes.size();
     stats.build_work = work;
     bdd.release_tables();
@@ -1114,6 +1120,12 @@ std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> 
         SplitCounter counter{plan, bdd.nodes, roots, stats, limit};
         if (prices) return counter.weighted(*prices, visible, position);
         mpz_class answer = counter.blocks();
+        answer <<= free_vars;
+        return answer;
+    }
+    if (card.valid()) {
+        PolynomialJoin counter(card, bdd.nodes, roots, stats, limit);
+        mpz_class answer = counter.count();
         answer <<= free_vars;
         return answer;
     }

@@ -87,7 +87,9 @@ bool card_tree(CardPlan &plan, const std::vector<u64> &masks, const std::vector<
         touched[q] = touched[q & (q - 1)] | masks[i];
         count[q] = count[q & (q - 1)] + priv[i];
     }
-    constexpr u64 max_cells = 5'000'000'000ull;
+    // The actual bound is applied after certifying the global degree.
+    // Avoid large speculative BDD builds for very wide joins.
+    constexpr u64 max_cells = u64(1) << 40;
     for (u32 q = 1; q <= all; q++) {
         boundary[q] = touched[q] & touched[all ^ q];
         if (std::has_single_bit(q)) best[q] = u64(1) << std::popcount(boundary[q]);
@@ -228,10 +230,24 @@ class PolynomialJoin {
             if (!pick) throw Decline("large polynomial tables");
             cut |= pick;
         }
-        const u64 rows = cost(cut).second * cells(cut);
-        if (rows > 5'000'000'000ull) throw Decline("large polynomial join");
-        // Account for batches of four adjacent polynomial rows. Each
-        // convolution is also bounded by the checked degree above.
+        // A degree-k global test excludes every join tuple with more
+        // than k true variables. Its volume on m coordinates is the
+        // truncated binomial sum. This includes the sliced coordinates,
+        // even those not used by either child of this particular join.
+        u64 rows = 0;
+        for (auto [scope, l, r, n] : plan.tree) {
+            if (r == UINT32_MAX) {
+                rows += cells(scope | cut);
+                continue;
+            }
+            const u32 bits = std::popcount(plan.tree[l].scope | plan.tree[r].scope | cut);
+            u64 choose = 1;
+            for (u32 j = 0; j <= std::min(bits, degree); j++) {
+                rows += choose;
+                choose = choose * (bits - j) / (j + 1);
+            }
+        }
+        // One work unit per four polynomial rows, as for dense products.
         charge((rows + 3) / 4);
         stats.slices = cells(cut);
         stats.states = rows;
@@ -274,18 +290,18 @@ class PolynomialJoin {
         const u64 scope = (a.scope | b.scope) & ~cut;
         // A binary increment flips all low bits through the carry. Project
         // this change onto each of the three compact table indices.
-        std::array<std::array<u32, 3>, 64> flips;
+        std::array<std::array<u32, 3>, 64> flips{};
         u32 k = 0;
         for (u64 bits = scope; bits; bits &= bits - 1) {
             const u64 low = (bits ^ (bits - 1)) & ~cut;
-            flips[k++] = {u32(cells(low & a.scope)-1), u32(cells(low & b.scope)-1),
+            flips[++k] = {u32(cells(low & a.scope)-1), u32(cells(low & b.scope)-1),
                           u32(cells(low & step.scope)-1)};
         }
         u32 i = 0, j = 0, h = 0;
         const u64 size = cells(scope);
         for (u64 x = 0; ; ) {
             const u32 ones = std::popcount(x);
-            if (ones <= cap && na[i] && nb[j]) {
+            if (na[i] && nb[j]) {
                 const u32 room = cap - ones, shift = ones - std::popcount(h);
                 const L *p = left + u64(i)*(da+1);
                 const R *q = right + u64(j)*(db+1);
@@ -298,9 +314,16 @@ class PolynomialJoin {
                     for (u32 v = 0; v <= last; v++) dst[u+v] += T(p[u]) * T(q[v]);
                 }
             }
-            if (++x == size) break;
-            const auto &flip = flips[std::countr_zero(x)];
-            i ^= flip[0]; j ^= flip[1]; h ^= flip[2];
+            // At the degree bound, setting any trailing zero to one
+            // would exceed it. Jump to the next carry through the
+            // lowest set bit. The two prefixes give the flipped range.
+            if (!cap) break;
+            const u64 delta = ones == cap ? x & -x : 1;
+            x += delta;
+            if (x == size) break;
+            const auto &hi = flips[1 + std::countr_zero(x)];
+            const auto &lo = flips[std::countr_zero(delta)];
+            i ^= hi[0] ^ lo[0]; j ^= hi[1] ^ lo[1]; h ^= hi[2] ^ lo[2];
         }
     }
     mpz_class run() {

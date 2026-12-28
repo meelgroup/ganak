@@ -56,17 +56,26 @@ def brute(lits, limit, clauses):
     return count
 
 
-def overlap_case(n, k, shared, own, m):
-    # Positive clauses with a common intersection. If a clause fails,
-    # all its variables are false and never use the cardinality limit.
-    def mass(fixed):
-        return sum(math.comb(n-fixed, d) for d in range(k+1))
+def overlap_case(n, k, shared, own, m, patterns=1):
+    # A failed clause fixes the shared bits and one private block to the
+    # same binary pattern. Different patterns are disjoint. With i failed
+    # clauses of one pattern, i+1 copies of its true bits use the limit.
+    def mass(fixed, used):
+        return sum(math.comb(n-fixed, d) for d in range(k-used+1))
 
-    xs = list(range(1, n+1))
-    clauses = [xs[:shared] + xs[shared+i*own:shared+(i+1)*own] for i in range(m)]
-    want = 2 * (mass(0) + sum((-1)**i * math.comb(m, i) * mass(shared+i*own)
-                             for i in range(1, m+1)))
-    return formula(xs, k, clauses), want
+    def row(start, size, pattern):
+        return [(-v if (pattern >> j) & 1 else v)
+                for j, v in enumerate(range(start+1, start+size+1))]
+
+    clauses = []
+    want = mass(0, 0)
+    for pattern in range(patterns):
+        ones = bin(pattern).count("1")
+        common = row(0, shared, pattern)
+        for i in range(1, m+1):
+            clauses.append(common + row(shared+(i-1)*own, own, pattern))
+            want += (-1)**i * math.comb(m, i) * mass(shared+i*own, (i+1)*ones)
+    return formula(list(range(1, n+1)), k, clauses), 2 * want
 
 
 def check_prediction(ganak, path, prefix):
@@ -91,6 +100,32 @@ def check_prediction(ganak, path, prefix):
     if empty[:3] != (route, "work limit", prior):
         raise RuntimeError(f"expected sweep with no work left after {prior}: {empty}")
     print(f"Predicted {predicted[0]} > {budget}, sweep {prior}..{total}, matched {answer}", flush=True)
+
+    # With room for either route, sweep the existing BDDs in join order.
+    # Check the layer bound against the actual sweep, including a renaming.
+    for trial in (text, permute(text, random.Random(233))):
+        path.write_text(trial)
+        bounds = []
+        reused = attempt(ganak, path, 0, 2500000000, prefix=prefix, predictions=bounds)
+        if (len(bounds) != 2 or reused[:2] != ("sweep-reuse", "counted") or int(reused[-1]) != want
+                or not 0 < int(reused[3])-int(reused[2]) <= bounds[1] < bounds[0]
+                or int(reused[3]) >= bounds[0]):
+            raise RuntimeError(f"expected a cheaper sweep of the join BDDs: {bounds}, {reused}")
+
+    # Leave one unit less than the forecast after setup, even though the
+    # initial limit exceeds it. With exactly the join's total charge,
+    # avoid spending any of it on a speculative sweep estimate. Each of
+    # four private suffixes has five nodes and six coefficient slots.
+    path.write_text(text)
+    fixed = int(prior) + predicted[0]
+    short = attempt(ganak, path, 0, fixed-1, prefix=prefix)
+    if short[:4] != row[:4] or short[-1] != answer:
+        raise RuntimeError(f"missed the remaining-budget boundary: {short}, {row}")
+    exact = fixed + 4*5*6
+    tight = attempt(ganak, path, 0, exact, prefix=prefix)
+    if tight[:2] != ("polynomial", "counted") or int(tight[3]) != exact or int(tight[-1]) != want:
+        raise RuntimeError(f"probe displaced a viable join: {tight}")
+    print(f"Compared both routes, exact join budget {exact}, matched {want}", flush=True)
 
 
 def main():
@@ -179,7 +214,9 @@ def main():
 
         def overlap(n, k, shared, own, sliced):
             m = 4 if sliced else 2
-            text, want = overlap_case(n, k, shared, own, m)
+            # With one pattern the reused sweep now wins easily. Keep
+            # exercising the sliced join with wider residual functions.
+            text, want = overlap_case(n, k, shared, own, m, patterns=64 if sliced else 1)
             for trial in (text, permute(text, rng)):
                 if not run(trial, want, sliced=sliced)[0]:
                     raise RuntimeError("inclusion-exclusion test missed the route")

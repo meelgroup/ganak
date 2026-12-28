@@ -3,6 +3,7 @@
 #include "projected_forcing.hpp"
 #include "symbolic_projection.hpp"
 #include "projected_csp.hpp"
+#include "coverage/exclusions.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -487,6 +488,19 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         circuit::Clauses rows;
         if (auto z = read_rows(f, sweep, retain ? &rows : nullptr, conf)) return integer_answer(*z);
         if (!retain) return {};
+        if (mode <= 1 && options.exclusion_work && conf.grouped_sweep) {
+            uint64_t used = 0;
+            unsigned required = 0;
+            auto mass = coverage::exclusions(f, mode == 1, options.exclusion_work, used, required);
+            verb_print((mass ? 1 : 2), "[exclusions] " << (mass ? "counted" : "declined")
+                                                    << " rows " << required << " | work " << used);
+            if (mass) {
+                if (mode == 0) return integer_answer(mass->get_num());
+                auto total = f.get_multiplier_weight()->dup();
+                *total *= ArjunNS::FMpq(*mass);
+                return Answer{std::move(total), *mass != 0};
+            }
+        }
         auto report = [&](const char *name, bool success, const std::string &detail, uint64_t used) {
             verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
                                               << detail << " | work " << used);

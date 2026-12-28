@@ -32,6 +32,7 @@ struct Options {
     // with many full solutions can use all of it and then decline, so this is
     // far below limits.finite; the hardest solve seen needs 2.5e10.
     uint64_t projected_csp_work = 30'000'000'000;
+    uint64_t exclusion_work = 60'000'000;
     uint64_t priced_work = priced::default_work;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;

@@ -112,21 +112,25 @@ std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit
     return {};
 }
 
-void report_polarity_plan(const char *plan, uint64_t work) {
-    cout << "c o [polarity] plan " << plan << " | work " << work << endl;
+void report_polarity_plan(polarity::Stage stage, const char *plan, uint64_t work) {
+    if (stage == polarity::Stage::Plan)
+        cout << "c o [polarity] plan " << plan << " | work " << work << endl;
+    else if (stage == polarity::Stage::Prediction)
+        cout << "c o [polarity] " << plan << " | predicted work " << work << endl;
+    else
+        cout << "c o [polarity] " << plan << " | prior work " << work << endl;
 }
 
 // Hidden variables forced one way only: see polarity/count.hpp.
-std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const CounterConfiguration &conf, bool &shape) try {
+std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const CounterConfiguration &conf,
+                                     bool &shape, uint64_t join_limit = UINT64_MAX) try {
     polarity::Stats stats;
     std::string detail;
     const auto z = polarity::count(f.n, f.rows, f.visible, limit, stats, detail, nullptr,
-                                   conf.verb >= 2 ? report_polarity_plan : nullptr);
+                                   conf.verb >= 2 ? report_polarity_plan : nullptr, join_limit);
     shape = stats.shape;
-    if (stats.before_sweep) {
-        verb_print((stats.fallback ? 1 : 2), "[polarity] " << (stats.fallback ? "sweep-fallback" : "direct-sweep")
-                                                        << " | prior work " << *stats.before_sweep);
-    }
+    if (conf.verb == 1 && stats.fallback)
+        verb_print(1, "[polarity] sweep-fallback | prior work " << *stats.before_sweep);
     if (!z) {
         verb_print(2, "[polarity] declined " << detail << " functions " << stats.functions << " variables "
                                                << stats.visible << " nodes " << stats.nodes << " peak states "
@@ -210,7 +214,7 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
     // The search counts a small formula fast, whatever its shape: the short
     // attempt gets work in proportion to the clauses. The long one is as before.
     const uint64_t short_work = std::min<uint64_t>(options.polarity_work, polarity_clause_work * input.size());
-    auto z = polarity_count(*copy, short_work, conf, shape);
+    auto z = polarity_count(*copy, short_work, conf, shape, options.polarity_join_work);
     if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > short_work)
         *later = std::move(copy);
     return z;

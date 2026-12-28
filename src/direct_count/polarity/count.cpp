@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <map>
 #include <numeric>
@@ -95,12 +96,32 @@ class Bdd {
     }
     u32 disj(u32 a, u32 b) { return neg(conj(neg(a), neg(b))); }
 
+    // Compose an encoded selector in one pass. Its successors may test
+    // earlier variables (or even the selector itself) in this BDD order.
+    u32 choose(u32 select, u32 lo, u32 hi) {
+        if (lo == hi) return lo;
+        if (mux.empty()) mux.resize(1u << 20);
+        auto &slot = mux[mix(select, lo, hi) & (mux.size() - 1)];
+        if (slot[0] == select + 1 && slot[1] == lo && slot[2] == hi) return slot[3];
+        charge();
+        const auto x = nodes[lo], y = nodes[hi];
+        const u32 v = std::min({select, x.var, y.var});
+        u32 a = x.var == v ? x.lo : lo, b = y.var == v ? y.hi : hi;
+        if (v != select) {
+            a = choose(select, a, y.var == v ? y.lo : hi);
+            b = choose(select, x.var == v ? x.hi : lo, b);
+        }
+        const u32 result = make(v, a, b);
+        slot = {select + 1, lo, hi, result};
+        return result;
+    }
+
     bool wants_collection() const { return nodes.size() > threshold; }
     // Keeps what the roots reach and renumbers the roots.
     void collect(const std::vector<u32 *> &roots) {
         std::vector<u32> map(nodes.size(), 0);
         std::vector<u32> stack;
-        map[0] = map[1] = 1;
+        map.at(0) = map.at(1) = 1;
         for (u32 *r : roots) stack.push_back(*r);
         while (!stack.empty()) {
             const u32 a = stack.back();
@@ -131,6 +152,7 @@ class Bdd {
         for (u32 i = 2; i < nodes.size(); i++) insert(i);
         std::fill(and_cache.begin(), and_cache.end(), std::array<u32, 3>{0, 0, 0});
         std::fill(not_cache.begin(), not_cache.end(), std::array<u32, 2>{0, 0});
+        std::fill(mux.begin(), mux.end(), std::array<u32, 4>{});
         threshold = std::max<u64>(GANAK_POLARITY_COLLECT, 2 * nodes.size());
     }
 
@@ -139,6 +161,7 @@ class Bdd {
         std::vector<u32>().swap(table);
         std::vector<std::array<u32, 3>>().swap(and_cache);
         std::vector<std::array<u32, 2>>().swap(not_cache);
+        std::vector<std::array<u32, 4>>().swap(mux);
         nodes.shrink_to_fit();
     }
 
@@ -147,6 +170,7 @@ class Bdd {
     const u64 limit, live_limit;
     u64 threshold = GANAK_POLARITY_COLLECT;
     std::vector<u32> table;
+    std::vector<std::array<u32, 4>> mux;
     std::vector<std::array<u32, 3>> and_cache;
     std::vector<std::array<u32, 2>> not_cache;
 
@@ -723,26 +747,91 @@ std::vector<u32> arrange(const Problem &p, u32 &placed, u64 &work) {
     return position;
 }
 
-// The BDD of each function over the visible positions. Constant true ones
-// are left out of roots. False: a function is unsatisfiable.
-bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, Stats &stats, std::vector<u32> &roots) {
-    std::vector<u32> value(p.n + 1, 0); // BDD of a gate while its function is built
+#include "split.inc"
+
+// Build a BDD for each function over the visible positions. Preserve true
+// roots when matching one private range to each function.
+bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, Stats &stats,
+                std::vector<u32> &roots, const Split &plan, u64 limit) {
+    u64 &work = stats.work;
+    const auto &visible = p.visible;
+    const u32 n = p.n;
+    std::vector<u32> value(n + 1, 0); // BDD of a gate while its function is built
     roots.reserve(p.functions.size());
-    // The assignments under which every literal of the clause but skip is false.
+    auto false_when = [&](int l) {
+        const u32 v = std::abs(l);
+        if (visible[v]) return bdd.literal(position[v], l < 0);
+        return (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
+    };
     auto refute = [&](const std::vector<int> &clause, u32 skip) {
+        // The assignments under which every other literal is false.
         u32 a = 1;
         for (int l : clause) {
             const u32 v = std::abs(l);
             if (v == skip) continue;
             // A hidden literal of the forced sign is false where it is not forced.
-            const u32 x = p.visible[v] ? bdd.literal(position[v], l < 0)
-                          : (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
-            a = bdd.conj(a, x);
+            a = bdd.conj(a, false_when(l));
             if (!a) break;
         }
         return a;
     };
+    // After omitting the forced head, (x | a), (!x | b) force it
+    // on ITE(x,!b,!a). The optional resolvent (a | b) adds no cases.
+    // Missing a or b is the constant false. Require an exact clause match.
+    auto selector = [&](u32 y) -> std::optional<u32> {
+        const auto &cs = p.forcing[y];
+        if (cs.size() < 2 || cs.size() > 3) return {};
+        std::array<std::array<int, 2>, 3> other{};
+        for (u32 j = 0; j < cs.size(); j++) {
+            const auto &c = p.clauses[cs[j]];
+            if (c.size() > 3) return {};
+            u32 k = 0;
+            for (int l : c) {
+                if (u32(std::abs(l)) == y) continue;
+                if (k >= 2) return {};
+                other[j][k++] = l;
+            }
+        }
+        for (u32 j = 0; j < cs.size(); j++) {
+            for (u32 k = j + 1; k < cs.size(); k++) {
+                for (u32 i = 0; i < 2; i++) {
+                    const int x = other[j][i];
+                    if (!x || !visible[std::abs(x)]) continue;
+                    const u32 t = other[k][0] == -x ? 0 : 1;
+                    if (other[k][t] != -x) continue;
+                    int a = other[j][1 - i], b = other[k][1 - t];
+                    if (cs.size() == 3) {
+                        auto [left, right] = other[3 - j - k];
+                        if (!((left == a && right == b) || (left == b && right == a))) continue;
+                    }
+                    if (x < 0) std::swap(a, b);
+                    const u32 lo = a ? false_when(a) : 1;
+                    const u32 hi = b ? false_when(b) : 1;
+                    return bdd.choose(position[std::abs(x)], lo, hi);
+                }
+            }
+        }
+        return {};
+    };
+    // A wide private suffix can make intermediate gate BDDs much larger
+    // than the final functions. Do not retain a gate beyond its last use.
+    std::vector<u32> uses(plan.block == 0 ? 0 : n + 1, 0);
     for (const auto &f : p.functions) {
+        auto references = [&](u32 y, u32 c, bool adding) {
+            work += p.clauses[c].size();
+            if (work > limit) throw Decline("work limit");
+            for (int l : p.clauses[c]) {
+                const u32 v = std::abs(l);
+                if (v == y || visible[v]) continue;
+                if (adding) uses[v]++;
+                else if (!--uses[v]) value[v] = 0;
+            }
+        };
+        if (!uses.empty()) {
+            for (u32 y : f.gates)
+                for (u32 c : p.forcing[y]) references(y, c, true);
+            for (u32 c : f.tests) references(0, c, true);
+        }
         std::vector<u32 *> live;
         auto collect = [&](u32 *extra) {
             if (!bdd.wants_collection()) return;
@@ -753,12 +842,17 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
             bdd.collect(live);
         };
         for (u32 y : f.gates) {
-            u32 r = 0;
-            for (u32 c : p.forcing[y]) {
-                r = bdd.disj(r, refute(p.clauses[c], y));
-                if (r == 1) break;
+            const auto direct = plan.block ? selector(y) : std::nullopt;
+            u32 r = direct.value_or(0);
+            if (!direct) {
+                for (u32 c : p.forcing[y]) {
+                    r = bdd.disj(r, refute(p.clauses[c], y));
+                    if (r == 1) break;
+                }
             }
             value[y] = r;
+            if (!uses.empty())
+                for (u32 c : p.forcing[y]) references(y, c, false);
             stats.gates++;
             collect(nullptr);
         }
@@ -766,16 +860,19 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
         for (u32 c : f.tests) {
             r = bdd.conj(r, bdd.neg(refute(p.clauses[c], 0)));
             if (!r) break;
+            if (!uses.empty()) references(0, c, false);
             collect(&r);
         }
         for (u32 y : f.gates) value[y] = 0;
         if (!r) return false;
-        if (r != 1) roots.push_back(r);
+        if (r != 1 || !plan.start.empty()) roots.push_back(r);
         collect(nullptr);
     }
-    std::vector<u32 *> live;
-    for (u32 &r : roots) live.push_back(&r);
-    bdd.collect(live);
+    {
+        std::vector<u32 *> live;
+        for (u32 &r : roots) live.push_back(&r);
+        bdd.collect(live);
+    }
     return true;
 }
 
@@ -979,32 +1076,50 @@ class Sweep {
 
 std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> &input,
                                const std::vector<char> &visible, const u64 limit, Stats &stats,
-                               std::string &detail) try {
+                               std::string &detail, const Prices *prices) try {
     u64 &work = stats.work;
     Problem p{n, visible, {}, {}, {}, {}, {}};
     if (!analyse(p, input, work, detail)) return {};
     if (p.unsat) return mpz_class(0);
+    // Leave ordinary weighted formulas to preprocessing when the hidden
+    // groups impose no conditions and only visible clauses remain.
+    if (prices && std::none_of(p.functions.begin(), p.functions.end(),
+                               [](const auto &f) { return !f.gates.empty(); }))
+        throw Decline("no constrained hidden group");
     stats.shape = true;
     if (work > limit) throw Decline("work limit");
     u32 nx = 0;
-    const auto position = arrange(p, nx, work);
+    auto position = arrange(p, nx, work);
+    const auto plan = split_order(p, position, nx, prices != nullptr, work);
+    if (work > limit) throw Decline("work limit");
+    if (prices && plan.start.empty()) throw Decline("large shared support");
+    if (!plan.start.empty())
+        for (u32 j = 0; j < nx; j++) position[plan.order[j]] = j;
     stats.visible = nx;
     stats.functions = p.functions.size();
 
     Bdd bdd(work, limit);
-    std::vector<u32> roots; // one per function that is not constant
-    if (!build_bdds(p, position, bdd, stats, roots)) return mpz_class(0);
+    std::vector<u32> roots;
+    if (!build_bdds(p, position, bdd, stats, roots, plan, limit)) return mpz_class(0);
     stats.nodes = bdd.nodes.size();
     stats.build_work = work;
     bdd.release_tables();
 
-    std::vector<u32> first, last;
-    variable_ranges(bdd, roots, work, limit, first, last);
-    mpz_class result = Sweep(bdd, roots, first, last, nx, work, limit, stats).run();
     // Free variables: visible, in no function.
     u32 free_vars = 0;
     for (u32 v = 1; v <= n; v++)
         if (visible[v] && position[v] == UINT32_MAX) free_vars++;
+    if (!plan.start.empty()) {
+        stats.shared = plan.shared;
+        SplitCounter counter{plan, bdd.nodes, roots, stats, limit};
+        if (prices) return counter.weighted(*prices, visible, position);
+        mpz_class answer = counter.blocks();
+        answer <<= free_vars;
+        return answer;
+    }
+    std::vector<u32> first, last;
+    variable_ranges(bdd, roots, work, limit, first, last);
+    mpz_class result = Sweep(bdd, roots, first, last, nx, work, limit, stats).run();
     result <<= free_vars;
     return result;
 } catch (const Decline &e) {

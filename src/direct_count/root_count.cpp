@@ -125,14 +125,14 @@ std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const Count
     if (!z) {
         verb_print(2, "[polarity] declined " << detail << " functions " << stats.functions << " variables "
                                                << stats.visible << " nodes " << stats.nodes << " peak states "
-                                               << stats.peak << " states " << stats.states << " slices "
+                                               << stats.peak << " states " << stats.states << " shared " << stats.shared << " slices "
                                                << stats.slices << " | build work " << stats.build_work
                                                << " work " << stats.work);
         return {};
     }
     verb_print(1, "[polarity] counted functions " << stats.functions << " gates " << stats.gates << " variables "
                                                    << stats.visible << " nodes " << stats.nodes << " peak states "
-                                                   << stats.peak << " states " << stats.states << " slices "
+                                                   << stats.peak << " states " << stats.states << " shared " << stats.shared << " slices "
                                                    << stats.slices << " | work " << stats.work);
     auto total = f.multiplier->dup();
     *total *= ArjunNS::FMpz(*z);
@@ -145,7 +145,7 @@ std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const Count
 constexpr uint64_t polarity_clause_work = 100'000;
 
 std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf,
-                                     std::unique_ptr<Later> *later) try {
+                                     std::unique_ptr<Later> *later, int mode) try {
     const uint32_t n = f.nVars();
     const auto &input = f.get_clauses();
     if (f.get_sampl_vars().size() >= n || input.size() > 20'000'000) return {};
@@ -160,6 +160,39 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
         for (auto l : clause) row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
     }
     copy->multiplier = f.get_multiplier_weight()->dup();
+    if (mode == 1) {
+        // Scale each visible pair by a common denominator. Every visible
+        // assignment picks exactly one of the two weights. With strictly
+        // positive prices a zero sum also certifies infeasibility.
+        polarity::Prices prices;
+        mpz_class denominator = 1;
+        for (const auto &[v, price] : f.get_weights()) {
+            if (v >= n || !copy->visible[v+1]) return {};
+            const auto *pos = dynamic_cast<const ArjunNS::FMpq *>(price.pos.get());
+            const auto *neg = dynamic_cast<const ArjunNS::FMpq *>(price.neg.get());
+            if (!pos || !neg || pos->val <= 0 || neg->val <= 0) return {};
+            mpz_class scale;
+            mpz_lcm(scale.get_mpz_t(), pos->val.get_den_mpz_t(), neg->val.get_den_mpz_t());
+            denominator *= scale;
+            if (mpz_sizeinbase(denominator.get_mpz_t(), 2) > 8192) return {};
+            prices[v+1] = {neg->val.get_num() * (scale / neg->val.get_den()),
+                           pos->val.get_num() * (scale / pos->val.get_den())};
+        }
+        polarity::Stats stats;
+        std::string detail;
+        const auto z = polarity::count(n, copy->rows, copy->visible, options.polarity_work, stats, detail, &prices);
+        if (!z) {
+            verb_print(2, "[polarity] weighted declined " << detail << " | work " << stats.work);
+            return {};
+        }
+        verb_print(1, "[polarity] weighted counted functions " << stats.functions << " shared " << stats.shared
+                          << " states " << stats.states << " peak " << stats.peak << " slices " << stats.slices
+                          << " | build work " << stats.build_work << " work " << stats.work);
+        mpq_class mass(*z, denominator);
+        mass.canonicalize();
+        *copy->multiplier *= ArjunNS::FMpq(mass);
+        return Answer{std::move(copy->multiplier), *z != 0};
+    }
     bool shape = false;
     // The search counts a small formula fast, whatever its shape: the short
     // attempt gets work in proportion to the clauses. The long one is as before.
@@ -441,10 +474,11 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     if (auto z = count_known(f, mode, options, conf)) return z;
     // Last: the circuit counter is much cheaper where both apply (few
     // functions that share few variables).
-    if (mode != 0 || !options.polarity_work || f.get_weighted() || f.get_num_no_touch() ||
+    if ((mode != 0 && mode != 1) || !options.polarity_work || (mode == 0 && f.get_weighted()) ||
+        (mode == 1 && f.get_sampl_vars().size() > 512) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};
-    return polarity_route(f, options, conf, later);
+    return polarity_route(f, options, conf, later, mode);
 }
 
 std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf) {

@@ -96,7 +96,7 @@ def oracle(n, clauses, show, prices):
     return bool(seen), total
 
 
-def run(binary, path, case, rng, scramble, budget):
+def run(binary, path, case, rng, scramble, budget, route='[color-projection] counted'):
     n, clauses, show, prices = case
     rename = list(range(1, n + 1))
     if scramble:
@@ -124,7 +124,7 @@ def run(binary, path, case, rng, scramble, budget):
     output = subprocess.check_output(cmd, text=True, timeout=30)
     (sat,) = re.findall(r'^s (\S+)$', output, re.M)
     (mass,) = re.findall(r'^c s exact arb (?:int|frac) (\S+)$', output, re.M)
-    return (sat == 'SATISFIABLE', Fraction(mass)), '[color-projection] counted' in output
+    return (sat == 'SATISFIABLE', Fraction(mass)), route in output
 
 
 def main():

@@ -288,3 +288,34 @@ denominators. Report feasibility separately from mass.
 Run `scripts/fuzz_color_projection.py --ganak build/ganak` for direct
 Boolean enumeration with arbitrary codebooks, renaming, sign changes,
 clause mutations, signed rational prices and forced fallback.
+
+## Weighted regular ternary clauses
+
+The separate `flat_ternary.cpp` counter recognizes connected 3-CNFs with
+positive rational prices and full visibility. Each triple of variables
+may appear only once. The occurrence counts must lie in 5–12 and differ
+by at most one. Limits are 96 variables and 320 clauses. Above 32
+variables the counter leaves inputs having a greedy minimum-degree order
+of width at most half the variable count to ordinary counting.
+
+DPLL first propagates units. Forced and newly free variables are priced
+when they leave the active set. On residual formulas below 64 variables,
+a bit-set minimum-degree elimination tries to form bags of at most six
+variables. When a wider core remains, branch on a core variable. The
+heuristic counts occurrences of both signs, emphasizing binary clauses
+and the opposite occurrences of neighboring literals. Odd seeds change
+the binary weight and reverse ties.
+
+When all variables peel, each clause restricts a 64-bit truth mask in
+the bag of its first eliminated variable. Multiplying incoming messages
+and summing out that variable gives a table of at most 32 entries. The
+scope fits in the bag of the earliest remaining neighbor by construction
+of the fill edges. Multiply scalar results across components. Clear
+denominators up front and use GMP throughout. Positivity makes the
+result nonzero exactly when a witness exists. The `--finitework` limit
+charges clause scans, variable scans and local assignments. A failed
+recognition or exhausted allowance leaves the ordinary pipeline intact.
+
+Run `scripts/fuzz_flat_ternary.py --ganak build/ganak` for direct Boolean
+enumeration with randomized signs and prices, permutations, malformed
+inputs and low budgets.

@@ -18,6 +18,7 @@
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "finite_domain/color_projection.hpp"
+#include "finite_domain/flat_ternary.hpp"
 #include "relations/proof.hpp"
 #include "labels/comparisons.hpp"
 #include "labels/decode.hpp"
@@ -223,7 +224,7 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
     return z;
 }
 
-std::optional<Answer> color_images(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
+std::optional<Answer> finite_mass(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                    const circuit::Projection &visible, uint64_t limit,
                                    const CounterConfiguration &conf) {
     namespace color = finite_domain::color_projection;
@@ -237,10 +238,26 @@ std::optional<Answer> color_images(const SimplifiedCNF &f, int mode, const circu
     }
     circuit::Budget budget(limit);
     std::string detail;
+    namespace flat = finite_domain::flat_ternary;
+    if (mode == 1 && f.nVars() <= flat::max_variables && rows.size() <= flat::max_rows &&
+        std::all_of(rows.begin(), rows.end(), [](const auto &row) { return row.size() == 3; })) {
+        auto z = flat::count(f.nVars(), rows, visible, prices, budget, conf.seed & 1, detail);
+        if (!detail.empty())
+            verb_print(1, "[flat-ternary] " << (z ? "counted " : "declined ") << detail
+                                             << " | work " << budget.used());
+        else
+            verb_print(2, "[flat-ternary] declined | work " << budget.used());
+        if (!z) return {};
+        auto total = f.get_multiplier_weight()->dup();
+        *total *= ArjunNS::FMpq(*z);
+        return Answer{std::move(total), *z != 0}; // strictly positive literal prices
+    }
     auto answer = color::count(f.nVars(), rows, visible, prices, budget, conf.seed & 1, detail);
     if (!detail.empty())
         verb_print(1, "[color-projection] " << (answer ? "counted " : "declined ") << detail
                                             << " | work " << budget.used());
+    else
+        verb_print(2, "[color-projection] declined | work " << budget.used());
     if (!answer) return {};
     auto total = f.get_multiplier_weight()->dup();
     if (mode == 0) *total *= ArjunNS::FMpz(answer->models);
@@ -498,7 +515,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
             if (mode <= 1 && limits.finite && n <= finite_domain::color_projection::max_vars &&
                 rows.size() <= finite_domain::color_projection::max_rows)
-                if (auto z = color_images(f, mode, rows, visible, limits.finite, conf)) return z;
+                if (auto z = finite_mass(f, mode, rows, visible, limits.finite, conf)) return z;
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;

@@ -162,6 +162,7 @@ add_library(ganak-direct STATIC
     direct_count/finite_domain/count.cpp
     direct_count/finite_domain/lift.cpp
     direct_count/finite_domain/color_projection.cpp
+    direct_count/finite_domain/flat_ternary.cpp
     direct_count/finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
 add_executable(ganak-bin main.cpp direct_count/root_count.cpp)

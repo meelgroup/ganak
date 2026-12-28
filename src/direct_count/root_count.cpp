@@ -157,6 +157,57 @@ std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const Count
 // Work of the short polarity attempt for each clause of the formula.
 constexpr uint64_t polarity_clause_work = 100'000;
 
+// Scale each visible pair by a common denominator. Every visible
+// assignment picks exactly one of the two weights. With strictly positive
+// prices a zero sum also certifies infeasibility.
+bool scale_prices(const SimplifiedCNF &f, const Later &copy, const CounterConfiguration &conf,
+                  polarity::Prices &prices, mpz_class &denominator) {
+    for (const auto &[v, price] : f.get_weights()) {
+        if (v >= copy.n || !copy.visible[v+1]) {
+            verb_print(2, "[polarity] weighted declined hidden weight");
+            return false;
+        }
+        const auto *pos = dynamic_cast<const ArjunNS::FMpq *>(price.pos.get());
+        const auto *neg = dynamic_cast<const ArjunNS::FMpq *>(price.neg.get());
+        if (!pos || !neg) return false;
+        if (pos->val <= 0 || neg->val <= 0) {
+            verb_print(2, "[polarity] weighted declined nonpositive weight");
+            return false;
+        }
+        mpz_class scale;
+        mpz_lcm(scale.get_mpz_t(), pos->val.get_den_mpz_t(), neg->val.get_den_mpz_t());
+        denominator *= scale;
+        if (mpz_sizeinbase(denominator.get_mpz_t(), 2) > 8192) return false;
+        prices[v+1] = {neg->val.get_num() * (scale / neg->val.get_den()),
+                       pos->val.get_num() * (scale / pos->val.get_den())};
+    }
+    return true;
+}
+
+// Mode 1: count with the scaled prices. There is no sweep fallback or
+// long attempt for the weighted counter.
+std::optional<Answer> weighted_polarity(const SimplifiedCNF &f, Later &copy, const Options &options,
+                                        const CounterConfiguration &conf) {
+    polarity::Prices prices;
+    mpz_class denominator = 1;
+    if (!scale_prices(f, copy, conf, prices, denominator)) return {};
+    polarity::Stats stats;
+    std::string detail;
+    const auto z = polarity::count(copy.n, copy.rows, copy.visible, options.polarity_work, stats, detail, &prices,
+                                   conf.verb >= 2 ? report_polarity_plan : nullptr);
+    if (!z) {
+        verb_print(2, "[polarity] weighted declined " << detail << " | work " << stats.work);
+        return {};
+    }
+    verb_print(1, "[polarity] weighted counted functions " << stats.functions << " shared " << stats.shared
+                      << " states " << stats.states << " peak " << stats.peak << " slices " << stats.slices
+                      << " | build work " << stats.build_work << " work " << stats.work);
+    mpq_class mass(*z, denominator);
+    mass.canonicalize();
+    *copy.multiplier *= ArjunNS::FMpq(mass);
+    return Answer{std::move(copy.multiplier), *z != 0};
+}
+
 std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf,
                                      std::unique_ptr<Later> *later, int mode) try {
     const uint32_t n = f.nVars();
@@ -173,47 +224,7 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
         for (auto l : clause) row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
     }
     copy->multiplier = f.get_multiplier_weight()->dup();
-    if (mode == 1) {
-        // Scale each visible pair by a common denominator. Every visible
-        // assignment picks exactly one of the two weights. With strictly
-        // positive prices a zero sum also certifies infeasibility.
-        polarity::Prices prices;
-        mpz_class denominator = 1;
-        for (const auto &[v, price] : f.get_weights()) {
-            if (v >= n || !copy->visible[v+1]) {
-                verb_print(2, "[polarity] weighted declined hidden weight");
-                return {};
-            }
-            const auto *pos = dynamic_cast<const ArjunNS::FMpq *>(price.pos.get());
-            const auto *neg = dynamic_cast<const ArjunNS::FMpq *>(price.neg.get());
-            if (!pos || !neg) return {};
-            if (pos->val <= 0 || neg->val <= 0) {
-                verb_print(2, "[polarity] weighted declined nonpositive weight");
-                return {};
-            }
-            mpz_class scale;
-            mpz_lcm(scale.get_mpz_t(), pos->val.get_den_mpz_t(), neg->val.get_den_mpz_t());
-            denominator *= scale;
-            if (mpz_sizeinbase(denominator.get_mpz_t(), 2) > 8192) return {};
-            prices[v+1] = {neg->val.get_num() * (scale / neg->val.get_den()),
-                           pos->val.get_num() * (scale / pos->val.get_den())};
-        }
-        polarity::Stats stats;
-        std::string detail;
-        const auto z = polarity::count(n, copy->rows, copy->visible, options.polarity_work, stats, detail, &prices,
-                                       conf.verb >= 2 ? report_polarity_plan : nullptr);
-        if (!z) {
-            verb_print(2, "[polarity] weighted declined " << detail << " | work " << stats.work);
-            return {};
-        }
-        verb_print(1, "[polarity] weighted counted functions " << stats.functions << " shared " << stats.shared
-                          << " states " << stats.states << " peak " << stats.peak << " slices " << stats.slices
-                          << " | build work " << stats.build_work << " work " << stats.work);
-        mpq_class mass(*z, denominator);
-        mass.canonicalize();
-        *copy->multiplier *= ArjunNS::FMpq(mass);
-        return Answer{std::move(copy->multiplier), *z != 0};
-    }
+    if (mode == 1) return weighted_polarity(f, *copy, options, conf);
     bool shape = false;
     // The search counts a small formula fast, whatever its shape: the short
     // attempt gets work in proportion to the clauses. The long one is as before.

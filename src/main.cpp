@@ -597,9 +597,10 @@ static void shuffle_vars(ArjunNS::SimplifiedCNF& cnf, uint32_t seed) {
 // take effect. Keep Puura's simplification and weight accounting in place.
 static bool skip_support_search(const ArjunNS::SimplifiedCNF& cnf) {
   const auto& show = cnf.get_sampl_vars();
-  // Backward support minimization exits when optshow strictly extends
-  // show. Preserve that input support and its projection-defined prices.
-  if (mode == 1 && cnf.get_weighted() && cnf.get_opt_sampl_vars().size() > show.size()) return true;
+  // Arjun's backward support minimization exits the program whenever an
+  // optshow line differs from show, in every mode. Keep the given support,
+  // and with it any prices on optshow variables. Same test as Arjun's.
+  if (cnf.get_opt_sampl_vars_set() && cnf.get_opt_sampl_vars() != show) return true;
   return arjun_skip_dup_min_vars && cnf.nVars() >= arjun_skip_dup_min_vars &&
          (mode == 0 || mode == 1) && !etof_conf.all_indep &&
          !show.empty() && show.size() <= 256 && show.size() < cnf.nVars() &&

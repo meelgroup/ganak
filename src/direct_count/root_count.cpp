@@ -219,7 +219,8 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
     copy->multiplier = f.get_multiplier_weight()->dup();
     if (mode == 1) return weighted_polarity(f, *copy, options, conf);
     bool shape = false;
-    auto z = polarity_count(*copy, options.polarity_work, conf, shape, options.polarity_join_work);
+    const uint64_t join_limit = options.polarity_join_work ? options.polarity_join_work : UINT64_MAX;
+    auto z = polarity_count(*copy, options.polarity_work, conf, shape, join_limit);
     if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > options.polarity_work)
         *later = std::move(copy);
     return z;

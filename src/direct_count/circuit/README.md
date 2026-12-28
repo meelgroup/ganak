@@ -219,3 +219,32 @@ choose one mask per block before taking their union. Taking a union over
 different hidden witnesses in the same block would accept incompatible
 choices. The projected counter also caps partition attempts and work on
 these retries.
+
+## Compiled projected witnesses
+
+If the earlier unweighted projected counters decline, the CLI can call
+`count_witness` with its own `--witnesswork` budget (zero disables the
+call). The compiler accepts at most 32 visible inputs. It uses the
+existing projection-preserving simplification and dense renumbering.
+Up to 32 million work units are available for this phase and orientation.
+
+View a clause as ready for hidden variable v when every other variable in
+the clause already has a value or a function of the visible inputs. A
+conjunction with all reverse implications or a small complete function
+table among these clauses proves v uniquely. Extra clauses still have to
+be tested. The compiler also accepts one-sided steps. For example, when
+all positive occurrences are ready, choose v true exactly when a positive
+clause needs it. Whenever a satisfying extension chooses true and the
+compiler chooses false, changing v to false still satisfies every positive
+clause and can only help its negative occurrences. Reversing the signs
+gives the other case. Thus any feasible projection has a witness agreeing
+with each successive choice. Each defining clause is satisfied by
+construction. Testing all remaining clauses suffices, even if a projection
+had many witnesses.
+
+If the process stalls, the route declines. Otherwise one circuit over
+the visible bits decides feasibility. Only gates reaching a remaining test
+are live. Try a reduced diagram for a small live circuit and otherwise
+use the same 8,192-assignment forward simulation and prefix specialization
+as for ordinary gates. The budget accounts for compilation and processed
+blocks. The ordinary forward counter retains its existing traversal cap.

@@ -4,6 +4,7 @@
 #include "symbolic_projection.hpp"
 #include "projected_csp.hpp"
 #include "coverage/exclusions.hpp"
+#include "circuit/forward.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -546,6 +547,13 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 if (limits.coverage) {
                     z = coverage::project_selectors(n, rows, visible, limits.coverage, detail, &used);
                     report("projected-selectors", bool(z), detail, used);
+                    if (z) return integer_answer(*z);
+                }
+                if (options.witness_work) {
+                    z = circuit::with_budget(options.witness_work, detail, &used, [&](circuit::Budget &work) {
+                        return circuit::count_witness(n, rows, visible, work, detail);
+                    });
+                    report("witness", bool(z), detail, used);
                     if (z) return integer_answer(*z);
                 }
             } else {

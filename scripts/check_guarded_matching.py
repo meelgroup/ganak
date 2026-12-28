@@ -113,7 +113,7 @@ def main():
                 print('p cnf', n, len(clauses), file=f)
                 for row in clauses:
                     print(*row, 0, file=f)
-            cmd = [args.binary, '--seed', str(seed), '--threads', '1', '--prob', '0',
+            cmd = [args.binary, '--groupedsweep', '0', '--seed', str(seed), '--threads', '1', '--prob', '0',
                    '--verb', '1', '--mode', '0'] + (['--td', '0'] if seed else [])
             proc = subprocess.run(cmd + [path], text=True, capture_output=True, timeout=60)
             route = re.search(r'\[activated\] counted .+', proc.stdout)

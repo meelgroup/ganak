@@ -1,57 +1,96 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Check large unweighted MCC projections in two distinct variable orders."""
+"""Check unweighted projected MCC inputs with full, reproducible relabellings."""
 import argparse
 import lzma
 from pathlib import Path
+import random
 import re
 import subprocess
 import tempfile
 
 
-def transform(source, dest):
-    # The release format has one clause per line. Relabel the visible
-    # variables while leaving the visible set and its declared order intact.
-    with lzma.open(source, 'rt') as stream:
-        show = [int(x) for line in stream if line.startswith('c p show ')
-                for x in line.split()[3:-1]]
-    if not show or len(set(show)) != len(show):
-        raise ValueError('Expected a nonempty projection without duplicates')
-    rename = {str(s*a): str(s*b) for a, b in zip(show, show[len(show)//2:] + show[:len(show)//2]) for s in (1, -1)}
-    with lzma.open(source, 'rt') as stream, dest.open('w') as out:
+def generated(path):
+    # Two independent chains transmit a and b. The final clause requires
+    # a or b. Cross the production size gate without a large truth table.
+    n = 100001
+    with path.open('w') as f:
+        print('p cnf', n, 2 * (n - 2) + 1, file=f)
+        print('c t pmc\nc p show 1 2 0', file=f)
+        for i in range(3, n + 1):
+            print(2-i, i, 0, file=f)
+            print(i-2, -i, 0, file=f)
+        print(n, 2, 0, file=f)
+
+
+def transform(source, dest, seed, mixed):
+    rng = random.Random(seed)
+    rows, show = [], []
+    with source.open() as stream:
         for line in stream:
-            if line.startswith('c p weight'):
+            if line.startswith('p cnf '):
+                _, _, n, m = line.split()
+            elif line.startswith('c p show '):
+                show.extend(map(int, line.split()[3:-1]))
+            elif line.startswith('c p weight'):
                 raise ValueError('Only unweighted inputs are supported')
-            if line.startswith(('c', 'p')):
-                out.write(line)
-            else:
-                print(*(rename.get(x, x) for x in line.split()), file=out)
+            elif line.strip() and not line.startswith('c'):
+                rows.append(line.split())
+    if not show or len(set(show)) != len(show) or len(rows) != int(m):
+        raise ValueError('Expected one clause per line and a valid projection')
+    permutation = list(range(1, int(n) + 1))
+    rng.shuffle(permutation)
+    if mixed:
+        rng.shuffle(rows)
+        permutation = [v if rng.getrandbits(1) else -v for v in permutation]
+    mapping = {'0': '0'}
+    for i, v in enumerate(permutation, 1):
+        mapping[str(i)] = str(v)
+        mapping[str(-i)] = str(-v)
+    with dest.open('w') as out:
+        print('p cnf', n, m, file=out)
+        print('c t pmc', file=out)
+        print('c p show', *sorted(abs(permutation[i-1]) for i in show), 0, file=out)
+        for row in rows:
+            print(' '.join(map(mapping.__getitem__, row)), file=out)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('solver')
-    parser.add_argument('inputs', type=Path, nargs='+')
+    parser.add_argument('inputs', type=Path, nargs='*')
+    parser.add_argument('--verifier')
+    parser.add_argument('--generate', action='store_true')
     args = parser.parse_args()
+    if not args.inputs and not args.generate:
+        parser.error('provide .cnf.xz inputs or --generate')
     with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / 'projection.cnf'
-        for source in args.inputs:
-            answers = []
-            for alternate in (False, True):
-                if alternate:
-                    transform(source, path)
-                else:
-                    path.write_bytes(lzma.decompress(source.read_bytes()))
+        original = Path(directory) / 'original.cnf'
+        for source in args.inputs + ([None] if args.generate else []):
+            if source:
+                original.write_bytes(lzma.decompress(source.read_bytes()))
+                expected = None
+            else:
+                generated(original)
+                expected = '3'
+            for seed, mixed in [(0, False), (17, False), (83, False), (29, True)]:
+                path = original
+                if seed:
+                    path = Path(directory) / 'variant.cnf'
+                    transform(original, path, seed, mixed)
                 out = subprocess.check_output([args.solver, '--mode', '0', '--threads', '1',
-                    '--prob', '0', '--seed', '0', '--verb', '2', '--td', str(int(not alternate)),
-                    str(path)], text=True)
+                    '--prob', '0', '--seed', '0', '--verb', '2', str(path)], text=True, timeout=180)
                 match = re.search(r'^c s exact arb int (\d+)$', out, re.M)
-                if not match:
-                    raise RuntimeError(f'Missing exact result for {source}')
-                answers.append(match[1])
-                print(source.name, alternate, match[1], flush=True)
-            if answers[0] != answers[1]:
-                raise RuntimeError(f'Projection order discrepancy for {source}')
+                route = re.search(r'\[queued-projection\] counted .*work (\d+)', out)
+                if not match or not route or (expected is not None and match[1] != expected):
+                    raise RuntimeError(f'{source} seed={seed} mixed={mixed}\n{out[-2000:]}')
+                expected = match[1]
+                if args.verifier:
+                    with path.open() as stream:
+                        result = subprocess.check_output([args.verifier], stdin=stream, text=True, timeout=180)
+                    if result.strip() != expected:
+                        raise RuntimeError(f'Verifier mismatch for {source} seed={seed}')
+                print(source.name if source else 'generated', seed, mixed, expected, route[1], flush=True)
 
 
 if __name__ == '__main__':

@@ -322,7 +322,7 @@ inputs and low budgets.
 
 ## Restrictive binary tables
 
-Before the ordinary dense search, `TightSearch` in `count.cpp` checks
+Before the ordinary dense search, `TightSearch` in `tight_search.hpp` checks
 whether every domain has at least nine labels within a 32-bit mask,
 whether the graph is connected, and whether each vertex has at least
 three neighbors and at least one eighth of the graph (rounded down).
@@ -343,3 +343,11 @@ finite-domain budget still applies.
 
 Use `scripts/fuzz_tight_domains.py --ganak build/ganak` for direct
 enumeration of one-hot choices, relabeling, sign flips and fallback.
+
+On x86-64 with GCC or Clang, a runtime AVX2 check selects a filter
+that processes eight neighbour domains at a time. Both paths use the
+same pending sets and charge visits to active neighbours, regardless
+of vector width. Only the filter uses an AVX2 target attribute. Set
+`-DGANAK_ENABLE_AVX2=OFF` at configure time to compile it out.
+CTest `tight_avx2` compares results, decisions, conflicts and charged work
+with scalar search, including interrupted searches.

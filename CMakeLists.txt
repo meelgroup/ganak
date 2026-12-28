@@ -649,6 +649,10 @@ message(STATUS "PROJECT_VERSION_PATCH: ${PROJECT_VERSION_PATCH}")
 # -----------------------------------------------------------------------------
 set(GANAK_EXPORT_NAME "ganakTargets")
 
+option(GANAK_ENABLE_AVX2 "Enable runtime-dispatched AVX2 finite-domain propagation" ON)
+if(NOT GANAK_ENABLE_AVX2)
+  add_compile_definitions(GANAK_DISABLE_AVX2)
+endif()
 add_subdirectory(src)
 
 # -----------------------------------------------------------------------------
@@ -705,6 +709,13 @@ if(ENABLE_TESTING)
   add_direct_test(word-order-test word_order)
   add_direct_test(project-order-test project_order)
   add_direct_test(queued-projection-test fuzz_queued_projection)
+  add_direct_test(tight-avx2-test tight_avx2)
+  add_executable(verify_queued_projection tests/verify_queued_projection.cpp)
+  target_include_directories(verify_queued_projection PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(verify_queued_projection PRIVATE ganak-direct)
+  add_test(NAME large_projection COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_large_projection.py $<TARGET_FILE:ganak-bin>
+    --generate --verifier $<TARGET_FILE:verify_queued_projection>)
   add_test(NAME projected_csp_fallback COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projected_csp_fallback.py $<TARGET_FILE:ganak-bin>)
   add_direct_test(projection-fuzz-test fuzz_projection)

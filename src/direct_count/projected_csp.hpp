@@ -83,7 +83,8 @@ inline bool decode(const ArjunNS::SimplifiedCNF &f, Search &s) {
 }
 
 inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, uint64_t work,
-                                    const CounterConfiguration &conf, bool *exhausted = nullptr) try {
+                                    const CounterConfiguration &conf, bool *exhausted = nullptr,
+                                    uint64_t total_work = 0) try {
     if (exhausted) *exhausted = false;
     const auto &show = f.get_sampl_vars();
     // The fallback deduplicates images as single uint64_t keys. The
@@ -101,7 +102,7 @@ inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, ui
             if (pos->val != 1 || neg->val != 1) return {};
         } else price[show.end()-it-1] = {neg->val,pos->val};
     }
-    if (!s.run(work, conf.seed & 1)) {
+    if (!s.run(work, conf.seed & 1, total_work)) {
         if (exhausted) *exhausted = s.exhausted;
         verb_print(2, "[projected CSP] declined " << s.reason << " nodes " << s.nodes
                                                     << " | work " << s.used);

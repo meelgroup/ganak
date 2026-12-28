@@ -29,13 +29,15 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp)/"cycle.cnf"
 
-        def run(weighted, visible, *extra):
-            path.write_text(instance(36, visible, weighted))
+        def run(weighted, visible, *extra, n=36, isolate=True):
+            path.write_text(instance(n, visible, weighted))
             cmd = [sys.argv[1], "--mode", str(int(weighted)), "--seed", "0",
-                   "--threads", "1", "--prob", "0", "--arjun", "0", "--verb", "2",
-                   "--thresholdwork", "0", "--hammingwork", "0", "--circuitwork", "1",
-                   "--coveragework", "0", "--witnesswork", "0", "--exclusionwork", "0",
-                   *extra, str(path)]
+                   "--threads", "1", "--prob", "0", "--verb", "2"]
+            if isolate:
+                cmd += ["--arjun", "0", "--thresholdwork", "0", "--hammingwork", "0",
+                        "--circuitwork", "1", "--coveragework", "0", "--witnesswork", "0",
+                        "--exclusionwork", "0"]
+            cmd += [*extra, str(path)]
             out = subprocess.check_output(cmd, text=True)
             match = re.search(r"^c s exact arb (?:int|frac) (\S+)", out, re.M)
             expected = (1 << visible) * (Fraction(5, 12) if weighted else 1)
@@ -60,7 +62,16 @@ def main():
             raise AssertionError(lines)
         if run(False, 5, "--projcspwork", "0"):
             raise AssertionError("disabled CSP route ran")
-        print("Projected CSP fallback and shared budget checked")
+        # On larger images a full retry wastes the 30B budget. Require
+        # an early decline and the exact answer from ordinary search.
+        # Also exercise a direct fallback with no preliminary trial.
+        for n, visible, extra in [(60, 20, []), (100, 21, []), (200, 23, []),
+                                  (60, 20, ["--circuitwork", "0"])]:
+            lines = run(False, visible, *extra, n=n, isolate=False)
+            if (len(lines) != 1 or "declined path estimate nodes 32768" not in lines[0]
+                    or not 0 < int(lines[0].split()[-1]) <= 16_000_000):
+                raise AssertionError((n, visible, extra, lines))
+        print("Projected CSP fallback, path estimate and shared budget checked")
 
 
 if __name__ == "__main__":

@@ -562,9 +562,9 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             if (csp_left) {
                 const auto trial = std::min<uint64_t>(csp_left, 100'000'000);
                 bool exhausted = false;
-                if (auto z = projected_csp::count(f, mode, trial, conf, &exhausted)) return z;
-                // A failed decode, image cap or allocation failure cannot
-                // benefit from retrying with a larger search budget.
+                if (auto z = projected_csp::count(f, mode, trial, conf, &exhausted, csp_left)) return z;
+                // Retry only on budget exhaustion. A path estimate already
+                // considered the full allowance, including the retry.
                 csp_left = exhausted ? csp_left - trial : 0;
             }
             std::string detail;

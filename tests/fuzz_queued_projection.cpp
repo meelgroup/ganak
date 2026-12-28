@@ -52,6 +52,39 @@ int main() {
     }
     auto wide = run(65, equal, bits, 1000000, detail);
     if (!wide || *wide != (mpz_class(1) << 32)) return 1;
+    // Prefix AND chains expose successive stages through ternary clauses.
+    // Equality of the visible words still has exactly 2^32 projections.
+    // Separate the input IDs from their stage order and flip both hidden
+    // and shown literals. A numeric order would exhaust the small budget.
+    {
+        Clauses ripple = equal;
+        int n = 65;
+        for (int first : {1, 33}) {
+            int prefix = first;
+            for (int bit = first + 1; bit < first + 32; ++bit) {
+                int out = ++n;
+                ripple.push_back({out, -prefix, -bit});
+                ripple.push_back({-out, prefix});
+                ripple.push_back({-out, bit});
+                prefix = out;
+            }
+        }
+        std::mt19937 gen(823);
+        Clause perm(n+1);
+        std::iota(perm.begin(), perm.end(), 0);
+        std::shuffle(perm.begin()+1, perm.end(), gen);
+        Clause shown;
+        for (int v : bits) shown.push_back(perm[v]);
+        std::sort(shown.begin(), shown.end());
+        for (int &v : perm) if (gen() % 2) v = -v;
+        for (auto &row : ripple) {
+            for (int &x : row) x = x > 0 ? perm[x] : -perm[-x];
+            std::shuffle(row.begin(), row.end(), gen);
+        }
+        std::shuffle(ripple.begin(), ripple.end(), gen);
+        auto result = run(n, ripple, shown, 1000000, detail);
+        if (!result || *result != *wide) return 1;
+    }
 
     std::mt19937 rnd(19709);
     int completed = 0, stopped = 0;

@@ -47,9 +47,39 @@ struct Search {
         }
         return true;
     }
+    // Estimate DFS progress once, after a prefix of actual search. At
+    // each choice give its children equal shares of the parent's interval.
+    // The left endpoint of the current path is the share already closed.
+    // A skewed tree can make this estimate wrong. Use it only to decline
+    // a long retry, never to prune branches or return partial counts.
+    struct Step { unsigned char done, choices; };
+    std::array<Step,256> path{};
+    static constexpr uint64_t sample = 32'768;
+    uint64_t forecast_limit = 0;
+    bool unlikely_to_fit(int depth, circuit::Budget &budget) const {
+        budget.charge(depth);
+        constexpr uint64_t scale = 1u << 30;
+        uint64_t progress = 0;
+        while (depth) {
+            const auto [done, choices] = path[--depth];
+            progress = (done * scale + progress) / choices;
+        }
+        // Allow an eightfold overestimate for expensive first witnesses.
+        // Multiply after dividing to avoid overflow at large work limits.
+        const uint64_t limit = forecast_limit;
+        const uint64_t expected = (limit / scale) * progress
+                                + (limit % scale) * progress / scale;
+        return budget.used() / 8 > expected;
+    }
+
     // A false return means stop searching, never a proof of UNSAT.
-    bool visit(const Masks &d, circuit::Budget &budget) {
+    bool visit(const Masks &d, circuit::Budget &budget, int depth = 0) {
         ++nodes;
+        if (nodes == sample && forecast_limit > 100'000'000
+            && unlikely_to_fit(depth, budget)) {
+            reason = "path estimate";
+            return false;
+        }
         budget.charge(n);
         int u = -1, best = 9;
         for (int i : order) {
@@ -77,20 +107,24 @@ struct Search {
             return seen.size() <= 4'000'000;
         }
         if (fixed && seen.contains(code)) return true;
+        unsigned char done = 0;
         for (unsigned m = d[u]; m; m &= m-1) {
+            if (nodes < sample) path[depth] = {done++, static_cast<unsigned char>(best)};
             budget.charge(n);
             Masks child;
             std::copy_n(d.begin(), n, child.begin());
             child[u] = m & -m;
             if (!propagate(child,u,budget)) ++conflicts;
-            else if (!visit(child,budget)) return false;
+            else if (!visit(child,budget,depth + 1)) return false;
             if (fixed && seen.contains(code)) return true;
             if (show.size() < 64 && seen.size() == (uint64_t{1} << show.size())) return true;
         }
         return true;
     }
 
-    bool run(uint64_t limit, bool reverse) {
+    bool run(uint64_t limit, bool reverse, uint64_t total_work = 0) {
+        // Even during a short trial, forecast against the entire allowance.
+        forecast_limit = std::max(limit, total_work);
         circuit::Budget budget(limit);
         try {
             for (int i = 0; i < n; ++i) {

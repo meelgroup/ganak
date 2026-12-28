@@ -6,6 +6,101 @@
 
 namespace GanakInt::queued_projection {
 
+// In a ripple of small gates, a carry or prefix bit touches only a few
+// consecutive visible inputs in ternary clauses. Join those inputs and
+// visit the resulting paths in parallel, starting at gates fed directly
+// by two visible inputs. This interleaves corresponding stages of separate
+// operands without relying on signs, clause order or consecutive IDs.
+// These edges never justify a substitution. They only set BDD levels.
+template<class Rows, class Decode>
+circuit::Clause stage_order(int n, const Rows &rows, const circuit::Clause &show,
+                            const std::vector<uint8_t> &flags, Decode decode,
+                            circuit::Budget &work) {
+    using namespace circuit;
+    struct Neighbors {
+        int input[3]{};
+        unsigned size = 0;
+        void add(int v) {
+            if (size > 3) return;
+            for (unsigned i = 0; i < size; ++i)
+                if (input[i] == v) return;
+            if (size < 3) input[size] = v;
+            ++size; // four marks a hub, which would shortcut the paths
+        }
+    };
+    work.charge(2 * n + rows.size() + 16 * show.size());
+    std::vector<Neighbors> neighbors(n+1);
+    std::vector<unsigned> degree(n+1);
+    std::vector<int> mate(n+1);
+    for (const auto &row : rows) {
+        if (row.size() == 2) {
+            work.charge(2);
+            int a = var_of(decode(row[0])), b = var_of(decode(row[1]));
+            if (a != b && flags[a] == 4 && flags[b] == 4) {
+                if (!mate[a] || mate[a] == b) mate[a] = b;
+                else mate[a] = -1;
+                if (!mate[b] || mate[b] == a) mate[b] = a;
+                else mate[b] = -1;
+            }
+        }
+        if (row.size() != 3) continue;
+        work.charge(3);
+        int vars[3], i = 0;
+        for (auto lit : row) vars[i++] = var_of(decode(lit));
+        for (int v : vars) {
+            if (flags[v] != 4) continue;
+            ++degree[v];
+            for (int w : vars)
+                if (w != v) neighbors[w].add(v);
+        }
+    }
+
+    Clause queue;
+    std::vector<int> depth(n+1, n+1);
+    for (int v : show)
+        if (neighbors[v].size) {
+            depth[v] = 0;
+            queue.push_back(v);
+        }
+    // With no visible ternary seeds, group isolated binary pairs.
+    // Equality of two wide words is exponential under a separated order.
+    if (queue.empty()) {
+        for (int v : show) {
+            if (depth[v] == 0) continue;
+            queue.push_back(v);
+            int w = mate[v];
+            if (w > 0 && mate[w] == v) {
+                queue.push_back(w);
+                depth[w] = 0;
+            }
+        }
+        return queue;
+    }
+    std::vector<Clause> edges(n+1);
+    for (int h = 1; h <= n; ++h) {
+        const auto &adj = neighbors[h];
+        if (flags[h] == 4 || adj.size < 2 || adj.size > 3) continue;
+        work.charge(2 * adj.size * (adj.size - 1));
+        for (unsigned i = 0; i < adj.size; ++i)
+            for (unsigned j = 0; j < adj.size; ++j)
+                if (i != j) edges[adj.input[i]].push_back(adj.input[j]);
+    }
+    for (size_t i = 0; i < queue.size(); ++i) {
+        int v = queue[i];
+        for (int w : edges[v])
+            if (depth[w] == n+1) {
+                depth[w] = depth[v] + 1;
+                queue.push_back(w);
+            }
+    }
+    Clause order = show;
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        if (depth[a] != depth[b]) return depth[a] < depth[b];
+        return degree[a] > degree[b];
+    });
+    return order;
+}
+
 // Work directly on the caller's rows. Decode maps a literal to signed,
 // one-based DIMACS numbering. The raw rows and projection remain unchanged.
 template<class Rows, class Decode>
@@ -57,14 +152,10 @@ std::optional<mpz_class> count(int n, const Rows &rows, const circuit::Clause &s
     constexpr unsigned max_bits = 23;
     Bdd bdd(show.size(), 1u << max_bits, work);
     std::vector<Ref> value(n+1, unknown), forced(2*n+1);
-    // Reading separated operands for equality can require 2^width
-    // distinct states at the midpoint. Interleave corresponding bits
-    // if those states alone would exceed the node allowance.
-    const bool paired = show.size() % 2 == 0 && show.size() / 2 > max_bits;
-    for (unsigned i = 0; i < show.size(); ++i) {
-        int v = show[paired ? (i % 2) * (show.size()/2) + i/2 : i];
-        value[v] = bdd.variable(i);
-    }
+    const auto order = show.size() > max_bits
+        ? stage_order(n, rows, show, flags, decode, work) : show;
+    for (unsigned i = 0; i < order.size(); ++i)
+        value[order[i]] = bdd.variable(i);
 
     std::vector<Clause> occ(n+1);
     std::vector<unsigned> pending(rows.size());

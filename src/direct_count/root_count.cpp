@@ -112,12 +112,21 @@ std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit
     return {};
 }
 
+void report_polarity_plan(const char *plan, uint64_t work) {
+    cout << "c o [polarity] plan " << plan << " | work " << work << endl;
+}
+
 // Hidden variables forced one way only: see polarity/count.hpp.
 std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const CounterConfiguration &conf, bool &shape) try {
     polarity::Stats stats;
     std::string detail;
-    const auto z = polarity::count(f.n, f.rows, f.visible, limit, stats, detail);
+    const auto z = polarity::count(f.n, f.rows, f.visible, limit, stats, detail, nullptr,
+                                   conf.verb >= 2 ? report_polarity_plan : nullptr);
     shape = stats.shape;
+    if (stats.before_sweep) {
+        verb_print((stats.fallback ? 1 : 2), "[polarity] " << (stats.fallback ? "sweep-fallback" : "direct-sweep")
+                                                        << " | prior work " << *stats.before_sweep);
+    }
     if (!z) {
         verb_print(2, "[polarity] declined " << detail << " functions " << stats.functions << " variables "
                                                << stats.visible << " nodes " << stats.nodes << " peak states "
@@ -180,7 +189,8 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
         }
         polarity::Stats stats;
         std::string detail;
-        const auto z = polarity::count(n, copy->rows, copy->visible, options.polarity_work, stats, detail, &prices);
+        const auto z = polarity::count(n, copy->rows, copy->visible, options.polarity_work, stats, detail, &prices,
+                                       conf.verb >= 2 ? report_polarity_plan : nullptr);
         if (!z) {
             verb_print(2, "[polarity] weighted declined " << detail << " | work " << stats.work);
             return {};

@@ -99,10 +99,18 @@ The extra attempt requires both `--pricedwork` and `--placementcnt`.
 It charges `--placementbudget` for input clauses and literals, generated
 pairs, variables per cell-search node, arithmetic, enumeration, mask
 operations, probes and histogram entries. Before joining, 64 deterministic
-random descents estimate the tree size by multiplying successive live
-domain sizes and summing over depths. An estimate above four times the
+random descents sample the charged work in eight groups of eight.
+At uncompressed nodes the estimate weights word scans and candidate
+intersections by the product of earlier live domain sizes. A packed
+four-domain finish contributes only its scans, live candidates and
+pair checks. The probe skips data-dependent triples and histogram
+updates in that case. If three or more domains require more than one
+word, the probe continues into the ordinary subtree, as the join does.
+
+The lower median of group means, capped at the overall mean, limits the
+influence of one unusually deep path. An estimate above four times the
 remaining allowance declines early. The actual join still checks its
-budget. The route supports up to 16 labels, 128 cells
+budget independently. The route supports up to 16 labels, 128 cells
 and 20 nonconstant bits. Each domain is limited by `--placementdomain`
 and a storage cap of 16,384 placements, reduced to 2,048 for all domains
 except the one saved for last. Over-limit cases return no partial count.

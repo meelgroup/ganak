@@ -570,6 +570,12 @@ void weighted_placements() {
                     auto z = count_placements(*square, visible, units(n), 1000, budget, info);
                     check(plain && *plain == feasible * (3 - banned) / 3 && z && z->feasible &&
                           z->total.real == *plain && z->total.imag == 0, "wide group count mismatch");
+                    // At the root all four groups fit finish(). The probe
+                    // charges just the words + live candidates + pairs.
+                    // It skips all deeper levels, including the histogram.
+                    const unsigned setup = banned ? 5 + 168 + 9792 : 6 + 192 + 12672;
+                    check(info.find("estimated work " + std::to_string(setup) + ".") != std::string::npos,
+                          "packed tail overcounted: " + info);
                 }
             }
             if (!clues) {

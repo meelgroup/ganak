@@ -92,6 +92,12 @@ class ProfileJoin {
     using Options = std::vector<Option>;
     std::array<Options, 4> tail;
 
+    static size_t score(size_t n) { return n <= 64 ? n : 0; }
+
+    static uint64_t pairs(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+        return a * b + (a + b) * (c + d) + c * d;
+    }
+
     // Compress the final two live domains into single words. For
     // every compatible pair in the first two domains, the remaining
     // alternatives are determined by just three mask intersections.
@@ -119,8 +125,7 @@ class ProfileJoin {
         // Keep wide domains outside the masks. If three are too
         // wide, the general join handles this subtree.
         std::sort(groups.begin(), groups.end(), [](auto a, auto b) {
-            auto rank = [](auto x) { return x->size() <= 64 ? x->size() : 0; };
-            return rank(a) < rank(b);
+            return score(a->size()) < score(b->size());
         });
         auto &a = *groups[0], &b = *groups[1], &c = *groups[2], &d = *groups[3];
         if (c.size() > 64) return false;
@@ -130,7 +135,7 @@ class ProfileJoin {
                 bits |= uint64_t(x.cells.disjoint(row[i].cells)) << i;
             return bits;
         };
-        work.charge(a.size() * b.size() + (a.size() + b.size()) * (c.size() + d.size()) + c.size() * d.size());
+        work.charge(pairs(a.size(), b.size(), c.size(), d.size()));
         for (auto list : {&a, &b})
             for (auto &row : *list) {
                 row.third = support(row, c);
@@ -163,23 +168,47 @@ class ProfileJoin {
             next[w] = level.live[level.words + w] & level.compatible[p * next.size() + w];
     }
 
-    // Knuth's estimate of the number of nodes in the uncompressed tree.
-    // Probe the same suffix masks as visit(), leaving the root untouched.
-    // The packed finish changes costs, so this is only an early rejection.
+    // Estimate the cost charged by finish(), excluding the data-dependent
+    // triples and histogram increments. There is no descent into a packed
+    // tail. In particular a pair with empty last intersection costs only
+    // the pair check. On a wide tail finish() falls back to visit().
+    bool estimate_finish(unsigned depth, double weight, double &cost) {
+        const auto &live = levels[depth].live;
+        work.charge(live.size() + 16);
+        cost += weight * live.size();
+        std::array<unsigned, 4> count{};
+        unsigned start = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            for (unsigned j = 0; j < levels[depth + i].words; ++j)
+                count[i] += std::popcount(live[start++]);
+            cost += weight * count[i];
+            if (!count[i]) return true;
+        }
+        std::sort(count.begin(), count.end(), [](unsigned x, unsigned y) { return score(x) < score(y); });
+        if (count[2] > 64) return false;
+        cost += weight * pairs(count[0], count[1], count[2], count[3]);
+        return true;
+    }
+
+    // Knuth sampling of visit()'s charged work. Probe the same suffix
+    // masks, leaving the root untouched. Use a lower median of means
+    // capped at the overall mean to weaken outlier-driven rejections.
     double estimate() {
-        constexpr unsigned probes = 64;
+        std::array<double, 8> groups{};
+        constexpr unsigned samples = 8;
         uint64_t rng = 0x2545F4914F6CDD1DULL;
-        double total = 0;
-        for (unsigned trial = 0; trial < probes; ++trial) {
+        for (double &group : groups) for (unsigned trial = 0; trial < samples; ++trial) {
             double weight = 1;
             for (unsigned depth = 0; depth < levels.size(); ++depth) {
+                if (depth + 4 == levels.size() && estimate_finish(depth, weight, group)) break;
                 const auto &level = levels[depth];
                 work.charge(level.words);
                 unsigned count = 0;
                 for (unsigned i = 0; i < level.words; ++i) count += std::popcount(level.live[i]);
+                group += weight * level.words;
                 if (!count) break;
                 weight *= count;
-                total += weight;
+                group += weight * (level.live.size() - level.words + 1);
                 if (depth + 1 == levels.size()) break;
 
                 // Choose by rank across all words, including a partial last word.
@@ -199,7 +228,11 @@ class ProfileJoin {
                 descend(depth, 64 * word + std::countr_zero(bits));
             }
         }
-        return total / probes;
+        work.charge(64);
+        double total = 0;
+        for (double g : groups) total += g;
+        std::sort(groups.begin(), groups.end());
+        return std::min(groups[3], total / groups.size()) / samples;
     }
 
     void visit(unsigned depth, unsigned key) {
@@ -259,7 +292,7 @@ public:
             }
             order.push_back(i);
         }
-        std::sort(order.begin(), order.end(), [&](unsigned i, unsigned j) {
+        std::stable_sort(order.begin(), order.end(), [&](unsigned i, unsigned j) {
             return domains[i].size() < domains[j].size();
         });
         // Save the widest eligible domain for last. Its placement
@@ -292,9 +325,11 @@ public:
             return {};
         }
         const unsigned initial = prepare(s, forced);
-        const double nodes = estimate();
-        detail += ", estimated nodes " + std::to_string(nodes);
-        if (nodes > 4.0 * work.remaining()) {
+        const auto before = work.used();
+        const double cost = estimate();
+        detail += ", estimated work " + std::to_string(cost) + ", probe work " +
+                  std::to_string(work.used() - before);
+        if (cost > 4.0 * work.remaining()) {
             detail += " (estimated join too large)";
             return {};
         }

@@ -25,12 +25,34 @@ def instance(n, visible, weighted):
     return "\n".join(lines)+"\n"
 
 
+def skewed():
+    # 31 two-bit domains each restricted to {0, 1}. The first 16 form
+    # an implication chain ending at the only shown domain. The other
+    # links forbid (2, 2), so they make the incidence a cycle without
+    # restricting either value. Both constant assignments work.
+    n = 31
+    rows = [[-2*(i+1)] for i in range(n)]
+
+    def forbid(i, a, j, b):
+        rows.append([(2*v+k+1)*(-1 if c & (1 << k) else 1)
+                     for v, c in ((i, a), (j, b)) for k in range(2)])
+
+    for i in range(16):
+        forbid(i, 1, i+1 if i < 15 else n-1, 0)
+    for i in range(16, n-1):
+        forbid(i, 2, i+1, 2)
+    forbid(0, 2, 16, 2)
+    lines = [f"p cnf {2*n} {len(rows)}", "c t pmc", f"c p show {2*n-1} {2*n} 0"]
+    lines += [" ".join(map(str, row))+" 0" for row in rows]
+    return "\n".join(lines)+"\n"
+
+
 def main():
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp)/"cycle.cnf"
 
-        def run(weighted, visible, *extra, n=36, isolate=True):
-            path.write_text(instance(n, visible, weighted))
+        def run(weighted, visible, *extra, n=36, isolate=True, formula=None):
+            path.write_text(formula or instance(n, visible, weighted))
             cmd = [sys.argv[1], "--mode", str(int(weighted)), "--seed", "0",
                    "--threads", "1", "--prob", "0", "--verb", "2"]
             if isolate:
@@ -45,11 +67,18 @@ def main():
                 raise AssertionError((expected, out))
             return [line for line in out.splitlines() if "[projected CSP]" in line]
 
+        # The all-zero prefix branches on all 14 free domains, whereas
+        # any 1 in the chain immediately fixes the shown value. At node
+        # 32,768 the old forecast discarded this small skewed tree.
+        lines = run(False, 1, "--finitework", "0", formula=skewed())
+        if (len(lines) != 1 or "CSP] nodes 65567" not in lines[0]
+                or int(lines[0].split()[-1]) >= 100_000_000):
+            raise AssertionError(lines)
         lines = run(False, 13)
         if len(lines) != 2 or "declined work limit" not in lines[0] or "CSP] nodes" not in lines[1]:
             raise AssertionError(lines)
         charges = [int(line.split()[-1]) for line in lines]
-        if charges[0] != 100_000_000 or charges[1] <= charges[0]:
+        if not 100_000_000 <= charges[0] <= 100_000_256 or charges[1] <= charges[0]:
             raise AssertionError(lines)
         # One unit above the quick allowance must leave just one for
         # the second attempt. An exhausted search never returns an answer.
@@ -62,15 +91,19 @@ def main():
             raise AssertionError(lines)
         if run(False, 5, "--projcspwork", "0"):
             raise AssertionError("disabled CSP route ran")
-        # On larger images a full retry wastes the 30B budget. Require
-        # an early decline and the exact answer from ordinary search.
-        # Also exercise a direct fallback with no preliminary trial.
+        # On larger images, finish the trial but skip the long retry.
+        # A direct fallback with no trial still samples at 32,768 nodes.
         for n, visible, extra in [(60, 20, []), (100, 21, []), (200, 23, []),
                                   (60, 20, ["--circuitwork", "0"])]:
             lines = run(False, visible, *extra, n=n, isolate=False)
-            if (len(lines) != 1 or "declined path estimate nodes 32768" not in lines[0]
-                    or not 0 < int(lines[0].split()[-1]) <= 16_000_000):
+            if len(lines) != 1:
                 raise AssertionError((n, visible, extra, lines))
+            used = int(lines[0].split()[-1])
+            if extra:
+                if "declined path estimate nodes 32768" not in lines[0] or not 0 < used <= 16_000_000:
+                    raise AssertionError(lines)
+            elif "retry skipped by path estimate" not in lines[0] or not 100_000_000 <= used <= 100_000_256:
+                raise AssertionError(lines)
         print("Projected CSP fallback, path estimate and shared budget checked")
 
 

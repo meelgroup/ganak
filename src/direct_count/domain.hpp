@@ -9,6 +9,8 @@
 #include <unordered_set>
 
 namespace GanakInt::root::projected_csp {
+inline constexpr uint64_t trial_limit = 100'000'000;
+
 struct Edge {
     unsigned char v;
     std::array<unsigned char,8> forbid{};
@@ -25,7 +27,7 @@ struct Search {
     std::unordered_set<uint64_t> seen;
 
     uint64_t used = 0;
-    bool exhausted = false;
+    uint64_t retry = 0;
     const char *reason = "image limit";
     // A branch copies one byte per domain. An assignment can enqueue a
     // vertex only once, on the transition to a singleton.
@@ -55,9 +57,10 @@ struct Search {
     struct Step { unsigned char done, choices; };
     std::array<Step,256> path{};
     static constexpr uint64_t sample = 32'768;
-    uint64_t forecast_limit = 0;
-    bool unlikely_to_fit(int depth, circuit::Budget &budget) const {
-        budget.charge(depth);
+    uint64_t sample_work = 0;
+    int sample_depth = 0;
+    bool unlikely_to_fit(uint64_t limit) const {
+        int depth = sample_depth;
         constexpr uint64_t scale = 1u << 30;
         uint64_t progress = 0;
         while (depth) {
@@ -66,19 +69,28 @@ struct Search {
         }
         // Allow an eightfold overestimate for expensive first witnesses.
         // Multiply after dividing to avoid overflow at large work limits.
-        const uint64_t limit = forecast_limit;
         const uint64_t expected = (limit / scale) * progress
                                 + (limit % scale) * progress / scale;
-        return budget.used() / 8 > expected;
+        return sample_work / 8 > expected;
     }
 
     // A false return means stop searching, never a proof of UNSAT.
     bool visit(const Masks &d, circuit::Budget &budget, int depth = 0) {
         ++nodes;
-        if (nodes == sample && forecast_limit > 100'000'000
-            && unlikely_to_fit(depth, budget)) {
-            reason = "path estimate";
-            return false;
+        if (nodes == sample) {
+            // The path freezes here. A cheap trial only records its prefix,
+            // so even its last work unit remains available to the search.
+            sample_depth = depth;
+            sample_work = budget.used();
+            const uint64_t limit = budget.used() + budget.remaining();
+            if (limit > trial_limit) {
+                // A long fallback can also run without a preliminary trial.
+                budget.charge(depth);
+                if (unlikely_to_fit(limit)) {
+                    reason = "path estimate";
+                    return false;
+                }
+            }
         }
         budget.charge(n);
         int u = -1, best = 9;
@@ -122,9 +134,7 @@ struct Search {
         return true;
     }
 
-    bool run(uint64_t limit, bool reverse, uint64_t total_work = 0) {
-        // Even during a short trial, forecast against the entire allowance.
-        forecast_limit = std::max(limit, total_work);
+    bool run(uint64_t limit, bool reverse, uint64_t reserve = 0) {
         circuit::Budget budget(limit);
         try {
             for (int i = 0; i < n; ++i) {
@@ -143,8 +153,18 @@ struct Search {
             return ok;
         } catch (const circuit::OutOfBudget &) {
             used = budget.used();
-            exhausted = true;
             reason = "work limit";
+            retry = reserve;
+            if (nodes >= sample && retry > trial_limit) {
+                // Charge the forecast to the retry, after the trial has
+                // exhausted its allowance. No partial images escape.
+                retry -= sample_depth;
+                used += sample_depth;
+                if (unlikely_to_fit(retry)) {
+                    reason = "work limit, retry skipped by path estimate";
+                    retry = 0;
+                }
+            }
             return false;
         }
     }

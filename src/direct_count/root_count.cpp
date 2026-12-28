@@ -560,12 +560,11 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 rows.size() <= finite_domain::color_projection::max_rows)
                 if (auto z = finite_mass(f, mode, rows, visible, limits.finite, conf)) return z;
             if (csp_left) {
-                const auto trial = std::min<uint64_t>(csp_left, 100'000'000);
-                bool exhausted = false;
-                if (auto z = projected_csp::count(f, mode, trial, conf, &exhausted, csp_left)) return z;
-                // Retry only on budget exhaustion. A path estimate already
-                // considered the full allowance, including the retry.
-                csp_left = exhausted ? csp_left - trial : 0;
+                const auto trial = std::min(csp_left, projected_csp::trial_limit);
+                csp_left -= trial;
+                // Keep the reserve only if the trial exhausts its budget
+                // and its sample permits a retry after the other routes.
+                if (auto z = projected_csp::count(f, mode, trial, conf, &csp_left)) return z;
             }
             std::string detail;
             if (mode == 0) {

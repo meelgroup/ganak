@@ -269,7 +269,12 @@ class PolynomialJoin {
         // 49^2 products per cell therefore fit in a 64-bit total.
         // Charge each prefix, batches of four BDD leaves and batches
         // of 16 low offsets plus one unit per 512 coefficient products.
-        charge(groups + (leaves + 3)/4 + (rows + 15)/16 + (terms + 511)/512);
+        // This is a prediction: none of it has been spent yet, so the
+        // sweep may still finish within the budget. Decline under a name
+        // other than "work limit" so that count() falls back to it.
+        const u64 predicted = groups + (leaves + 3)/4 + (rows + 15)/16 + (terms + 511)/512;
+        if (predicted > limit - std::min(stats.work, limit)) throw Decline("large polynomial join");
+        charge(predicted);
         return cut;
     }
     template<typename T>

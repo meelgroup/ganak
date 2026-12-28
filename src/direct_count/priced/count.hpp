@@ -18,6 +18,7 @@ struct Answer {
 };
 
 inline constexpr unsigned max_variables = 32768, max_clauses = 120000;
+inline constexpr unsigned transform_variables = 90000, transform_clauses = 600000;
 inline constexpr size_t max_literals = 500000;
 inline constexpr uint64_t default_work = 100'000'000;
 inline constexpr uint64_t default_slice_work = 2'000'000'000'000ULL;

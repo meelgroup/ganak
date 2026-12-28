@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "count.hpp"
+#include "walsh.hpp"
 #include "../circuit/gates.hpp"
 #include "../circuit/simplify.hpp"
 
@@ -75,6 +76,7 @@ struct Scaled {
     std::vector<std::array<Gaussian, 2>> pairs;
     mpz_class divisor = 1;
 
+    Scaled() = default;
     Scaled(const Projection &visible, const Prices &prices, Budget &budget) : pairs(prices.size()) {
         uint64_t volume = 0;
         for (size_t i = 1; i < prices.size(); ++i) {
@@ -186,13 +188,13 @@ bool propagate(unsigned n, Clauses &rows, Budget &budget) {
     return true;
 }
 
-Formula normalize(unsigned n, const Clauses &input, Budget &budget) {
+Formula normalize(unsigned n, const Clauses &input, Budget &budget, size_t limit = max_literals) {
     Formula f{n, {}};
     f.clauses.reserve(input.size());
     std::vector<int> seen(n + 1);
     size_t terms = 0;
     for (const auto &c : input) {
-        require(c.size() <= max_literals - terms);
+        require(c.size() <= limit - terms);
         terms += c.size();
         budget.charge(1 + 3 * c.size());
         for (int x : c)
@@ -221,6 +223,7 @@ class Elimination {
     Clauses clauses;
     Scope order, rank;
     unsigned width = 0;
+    std::string transform;
     uint64_t edges = 0;
 
     void connect(unsigned x, unsigned y) {
@@ -405,7 +408,7 @@ class Elimination {
         }
     }
 
-    IntegerAnswer evaluate() {
+    IntegerAnswer evaluate(std::vector<Table> initial = {}) {
         std::vector<Bucket> buckets(visible.size());
         for (auto &row : clauses) {
             int x = *std::min_element(row.begin(), row.end(), [&](int a, int b) {
@@ -415,6 +418,13 @@ class Elimination {
         }
         Gaussian answer{1, 0};
         uint64_t live = 0;
+        for (auto &t : initial) {
+            unsigned next = *std::min_element(t.vars.begin(), t.vars.end(), [&](unsigned a, unsigned b) {
+                return rank[a] < rank[b];
+            });
+            live += t.bytes;
+            buckets[next].incoming.push_back(std::move(t));
+        }
         Scope slots(visible.size());
         for (unsigned v : order) {
             auto &bucket = buckets[v];
@@ -608,6 +618,92 @@ class Elimination {
         return sum;
     }
 
+    // Build factors on the free bits of the frequency equations.
+    // These are plain integer sums without additional literal prices.
+    mpz_class frequency_sum(walsh::Expansion &e) {
+        uint64_t live = 0;
+        std::vector<Table> tables;
+        for (auto &f : e.factors) {
+            budget.charge(1 + (e.basis.size() + 1) * (f.size + 1));
+            const unsigned start = e.extract(f, e.particular);
+            Scope vars, masks;
+            for (unsigned j = 0; j < e.basis.size(); ++j) {
+                unsigned mask = e.extract(f, e.basis[j]);
+                if (mask) {
+                    vars.push_back(j + 1);
+                    masks.push_back(mask);
+                }
+            }
+            uint64_t length = 1;
+            for (const auto &x : f.values)
+                length = std::max(length, bits(x));
+            if (vars.empty()) {
+                budget.charge(1 + words(length) * words(bits(e.scalar)));
+                e.scalar *= f.values[start];
+                continue;
+            }
+            require(vars.size() <= max_width);
+            budget.charge(vars.size() * vars.size());
+            for (auto a : vars)
+                for (auto b : vars)
+                    if (a < b) connect(a, b);
+            auto &t = tables.emplace_back();
+            t.vars = std::move(vars);
+            t.length = length;
+            const unsigned cells = 1u << t.vars.size();
+            t.bytes = cells * (128 + 16 * words(length));
+            live += t.bytes;
+            require(live <= max_bytes);
+            budget.charge(cells * (words(length) + 2 + masks.size()));
+            t.support.assign(cells, 1);
+            t.mass.resize(cells);
+            for (unsigned i = 0; i < cells; ++i) {
+                unsigned idx = start;
+                for (unsigned j = 0; j < masks.size(); ++j)
+                    if ((i >> j) & 1u) idx ^= masks[j];
+                t.mass[i].real = f.values[idx];
+            }
+        }
+        plan();
+        return e.finish(evaluate(std::move(tables)).total.real);
+    }
+
+    std::optional<mpz_class> dual(const Scope &vars, const std::vector<Table> &messages, Budget &tail) try {
+        tail.charge(1 + vars.size() + messages.size());
+        for (unsigned v : vars)
+            for (const auto &p : weights.pairs[v])
+                require(p == Gaussian{1, 0});
+        walsh::Expansion expansion(unsigned(messages.size() - 1), unsigned(vars.size()), tail);
+        for (const auto &t : messages) {
+            if (t.vars.empty()) continue;
+            require(t.vars.size() <= 8);
+            std::vector<mpz_class> values;
+            for (const auto &x : t.mass) {
+                require(x.imag == 0);
+                values.push_back(x.real);
+            }
+            expansion.add(t.vars, std::move(values), t.length);
+        }
+        expansion.solve();
+        if (expansion.scalar == 0) {
+            transform = " Walsh bits=" + std::to_string(expansion.basis.size()) + " cancellation";
+            return mpz_class(0);
+        }
+        expansion.sparsify();
+        Projection mask(expansion.basis.size() + 1, 1);
+        mask.front() = 0;
+        Scaled unit;
+        Elimination reduced(tail, unit, mask);
+        auto z = reduced.frequency_sum(expansion);
+        transform = " Walsh bits=" + std::to_string(expansion.basis.size()) +
+                    " width=" + std::to_string(reduced.width);
+        return z;
+    } catch (const walsh::Decline &) {
+        return {};
+    } catch (const Unsupported &) {
+        return {};
+    }
+
     // The static planner can fill the graph long before the table
     // that would have caused that fill turns out to be constant.
     // Index each live clause or message at every variable in its
@@ -656,7 +752,24 @@ class Elimination {
         Gaussian answer{1, 0};
         uint64_t live = 0;
         unsigned clauses_left = first;
+        // Degree seven often leaves only small messages. One more
+        // elimination round may expose the same structure on a tie.
+        unsigned next_transform = 7;
         while (!queue.empty()) {
+            const auto degree = std::get<0>(*queue.begin());
+            if (next_transform <= 8 && tail.remaining() && degree >= next_transform) {
+                next_transform = unsigned(degree) + 1;
+                if (!clauses_left && queue.size() >= 64) {
+                    Scope vars;
+                    for (auto key : queue)
+                        vars.push_back(std::get<2>(key));
+                    if (auto z = dual(vars, messages, tail)) {
+                        pay_product(answer, Gaussian{*z, 0}, tail);
+                        break;
+                    }
+                }
+                if (degree >= 8 && (n > 8192 || first > 50000)) throw Unsupported{};
+            }
             if (tail.remaining() && !clauses_left && queue.size() <= 40 && std::get<0>(*queue.begin()) >= 8) {
                 Scope vars;
                 for (auto key : queue)
@@ -723,7 +836,7 @@ public:
         unsigned cut = 0;
         require(std::find(visible.begin() + 1, visible.end(), 0) == visible.end());
         auto result = adaptive(rows, tail, cut);
-        detail = "priced adaptive width=" + std::to_string(width) + " slices=" + std::to_string(cut);
+        detail = "priced adaptive width=" + std::to_string(width) + " slices=" + std::to_string(cut) + transform;
         return result;
     } catch (const Unsupported &) {
         return {};
@@ -951,12 +1064,25 @@ struct Conditioning {
 std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &visible, const Prices &prices,
                             Budget &budget, std::string &detail, Budget *slices) {
     detail.clear();
-    if (n > max_variables || input.size() > max_clauses || visible.size() != n + 1 || visible[0] ||
+    if (n > transform_variables || input.size() > transform_clauses || visible.size() != n + 1 || visible[0] ||
         prices.size() != n + 1)
         return {};
     try {
         budget.charge(1 + n + input.size());
-        auto f = normalize(n, input, budget);
+        const bool large = n > 8192 || input.size() > 50000;
+        const bool original = n <= max_variables && input.size() <= max_clauses;
+        Budget fallback(default_slice_work);
+        Budget &tail = slices ? *slices : fallback;
+        bool transform = large && tail.remaining() && input.size() >= 3 * n;
+        if (transform) {
+            budget.charge(n + 7 * input.size());
+            transform = std::all_of(visible.begin() + 1, visible.end(), [](auto b) { return b == 1; }) &&
+                std::all_of(input.begin(), input.end(), [](const Clause &row) {
+                    return row.size() <= 6 && std::any_of(row.begin(), row.end(), [](int x) { return x < 0; });
+                });
+        }
+        require(original || transform);
+        auto f = normalize(n, input, budget, original ? max_literals : 2400000);
         Scaled weights(visible, prices, budget);
         if (std::any_of(f.clauses.begin(), f.clauses.end(), [](const Clause &c) { return c.empty(); }) ||
             !propagate(n, f.clauses, budget)) {
@@ -966,8 +1092,14 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         auto eliminate = [&](const Projection &mask) {
             return Elimination(budget, weights, mask).run(f.clauses, detail);
         };
-        if (auto answer = eliminate(visible))
-            return weights.finish(*answer);
+        if (original) {
+            if (auto answer = eliminate(visible))
+                return weights.finish(*answer);
+        }
+        if (transform) {
+            if (auto result = Elimination(tail, weights, visible).retry(f.clauses, tail, detail))
+                return weights.finish(*result);
+        }
         require(n && n <= 8192 && f.clauses.size() <= 50000);
         if (auto extended = functional(f, visible, budget)) {
             if (auto answer = eliminate(*extended)) {
@@ -978,9 +1110,8 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         if (sparse(weights, budget))
             return weights.finish(condition(f.clauses, visible, weights, budget, detail));
         if (budget.remaining() > conditioning_work) {
-            Budget fallback(default_slice_work);
             auto result = budget.limited(budget.remaining() - conditioning_work, [&](Budget &trial) {
-                return Elimination(trial, weights, visible).retry(f.clauses, slices ? *slices : fallback, detail);
+                return Elimination(trial, weights, visible).retry(f.clauses, tail, detail);
             });
             if (result)
                 return weights.finish(*result);

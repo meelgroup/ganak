@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "src/direct_count/priced/count.hpp"
+#include "src/direct_count/priced/walsh.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -461,6 +462,142 @@ void adaptive_oracle() {
     }
 }
 
+void walsh_tables() {
+    // Directly compare sums in the two bases. Include affine slices
+    // missing the origin, phase signs, empty support and free bits.
+    std::mt19937 gen(190873);
+    constexpr unsigned n = 7;
+    for (unsigned trial = 0; trial < 240; ++trial) {
+        Budget work(default_work);
+        walsh::Expansion e(n, n, work);
+        std::vector<mpz_class> terms(1u << n, 1);
+        for (unsigned j = 0; j < 3; ++j) {
+            walsh::Row vars;
+            for (unsigned i = 1; i <= n; ++i)
+                if (gen() % 2 && vars.size() < 4)
+                    vars.push_back(i);
+            const unsigned size = 1u << vars.size();
+            unsigned mask = gen() % size;
+            std::vector<mpz_class> values;
+            for (unsigned m = 0; m < size; ++m) {
+                int weight = int(gen() % 9) - 4;
+                bool odd = std::popcount(m & mask) & 1;
+                if (j == 0) weight = odd ? 1 : -1;
+                if (j == 1 && odd != bool(trial % 2)) weight = 0;
+                values.emplace_back(weight);
+            }
+            e.add(vars, values, 3);
+            for (unsigned m = 0; m < terms.size(); ++m) {
+                unsigned index = 0;
+                for (unsigned i = 0; i < vars.size(); ++i)
+                    index |= ((m >> (vars[i] - 1)) & 1u) << i;
+                terms[m] *= values[index];
+            }
+        }
+        e.solve();
+        e.sparsify();
+        mpz_class expected, result;
+        for (auto &t : terms)
+            expected += t;
+        check(e.basis.size() <= 12, "too many bits in Walsh oracle");
+        for (unsigned m = 0; m < (1u << e.basis.size()); ++m) {
+            mpz_class point = e.particular;
+            for (unsigned j = 0; j < e.basis.size(); ++j)
+                if (m >> j & 1u) point ^= e.basis[j];
+            mpz_class term = 1;
+            for (const auto &f : e.factors)
+                term *= f.values[e.extract(f, point)];
+            result += term;
+        }
+        check(e.finish(result) == expected, "Walsh table mismatch");
+    }
+}
+
+void walsh_oracle() {
+    // All 64 primary bits have only unit literal prices. Their priced
+    // XOR outputs enforce equality inside each class on every term of
+    // nonzero mass. Thus enumerating class bits alone gives an oracle.
+    // Unpriced gates make a clique forcing the initial planner to stop.
+    std::mt19937 gen(827341);
+    for (unsigned trial = 0; trial < 96; ++trial) {
+        constexpr unsigned inputs = 64;
+        unsigned k = 4 + gen() % 4;
+        Clauses rows;
+        auto prices = units(inputs);
+        auto gate = [&](unsigned a, unsigned b, bool parity, Price price) {
+            int v = int(prices.size());
+            prices.push_back({Price{1, 0}, price});
+            int x = int(a), y = int(b);
+            if (parity) {
+                rows.insert(rows.end(), {{x, y, -v}, {-x, y, v}, {x, -y, v}, {-x, -y, -v}});
+            } else {
+                rows.insert(rows.end(), {{-x, -y, v}, {x, -v}, {y, -v}});
+            }
+        };
+        for (unsigned a = 1; a <= inputs; ++a)
+            for (unsigned b = 1; b < a; ++b) {
+                if ((a - b) % k == 0)
+                    gate(a, b, true, {0, 0});
+                else if (a <= 20)
+                    gate(a, b, false, {1, 0});
+            }
+        std::vector<mpq_class> terms(1u << k, 1);
+        for (unsigned i = 0; i < 6; ++i) {
+            unsigned a = 1 + gen() % inputs, b = 1 + gen() % inputs;
+            if (a == b) b = b % inputs + 1;
+            bool parity = (gen() % 2) != 0;
+            mpq_class q(int(gen() % 13) - 6, 5);
+            q.canonicalize();
+            if (trial % 8 == 0) {
+                // A lone negative character between distinct classes
+                // cancels on the whole assignment space.
+                parity = true;
+                a = 1;
+                b = 2;
+                q = i ? 1 : -1;
+            }
+            gate(a, b, parity, {q, 0});
+            for (unsigned m = 0; m < terms.size(); ++m) {
+                const auto x = (m >> ((a - 1) % k)) & 1u;
+                const auto y = (m >> ((b - 1) % k)) & 1u;
+                if (parity ? x != y : x && y)
+                    terms[m] *= q;
+            }
+        }
+        mpq_class expected;
+        for (auto &value : terms)
+            expected += value;
+        unsigned n = unsigned(prices.size() - 1);
+        Projection visible(n + 1, 1);
+        visible[0] = 0;
+        std::vector<unsigned> rename(n + 1);
+        for (unsigned j = 1; j <= n; ++j)
+            rename[j] = j;
+        std::shuffle(rename.begin() + 1, rename.end(), gen);
+        auto permuted = units(n);
+        for (unsigned j = 1; j <= n; ++j)
+            permuted[rename[j]] = prices[j];
+        for (auto &c : rows) {
+            for (int &x : c)
+                x = x > 0 ? int(rename[x]) : -int(rename[-x]);
+            std::shuffle(c.begin(), c.end(), gen);
+        }
+        std::shuffle(rows.begin(), rows.end(), gen);
+        Budget normal(default_work), tail(default_slice_work);
+        std::string info;
+        auto got = count(n, rows, visible, permuted, normal, info, &tail);
+        check(got && got->feasible && got->total.real == expected && got->total.imag == 0,
+              "bad Walsh result " + info);
+        check(info.find("Walsh bits=") != std::string::npos && tail.used(), "missed Walsh test " + info);
+        if (trial < 10) {
+            Budget limit(default_work), short_tail(tail.used() - 1);
+            auto retry = count(n, rows, visible, permuted, limit, info, &short_tail);
+            check(!retry || (retry->total.real == expected && retry->total.imag == 0 && retry->feasible),
+                  "partial Walsh result escaped");
+        }
+    }
+}
+
 void malformed() {
     auto reject = [](const Clauses &rows, const Projection &visible, const Prices &p, uint64_t limit = default_work) {
         Budget budget(limit);
@@ -494,6 +631,8 @@ int main() {
     wide_oracle();
     depth_limit();
     adaptive_oracle();
+    walsh_tables();
+    walsh_oracle();
     malformed();
-    std::cout << "Priced counts passed, including 1920 exhaustive CNFs and 160 adaptive weighted gate systems\n";
+    std::cout << "Priced counts passed, including 1920 exhaustive CNFs, 160 adaptive systems and 96 Walsh systems plus 240 tables\n";
 }

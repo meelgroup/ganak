@@ -112,3 +112,60 @@ The adaptive cases in `tests/priced.cpp` verify signed and complex
 prices, exact cancellation and an interrupted slice sum. They shuffle
 the inputs and compare against direct enumeration of the primary bits
 of random systems with uniquely determined AND outputs.
+
+## Walsh transform of small signed factors
+
+A different retry handles wide networks of small integer tables. As in
+the slice retry, the formula must be fully visible with a verified
+all-false model. When the live minimum degree reaches seven and then
+eight, check whether at least 64 variables remain, all original clauses
+have been consumed, all remaining literal prices are one and every
+message is a real table of at most eight axes. A decline leaves the
+messages unchanged.
+
+For a factor `f` on `m` bits compute its integer Walsh coefficients
+by addition and subtraction. The inverse expansion uses characters
+`(-1)^(a dot x)` and one factor `2^-m`. On multiplying expansions
+and summing over the original variables, a term survives exactly when
+the XOR of the selected frequency masks, embedded in the global bit
+positions, is zero. A surviving term contributes one factor of two
+per original bit.
+
+A local mask orthogonal to every nonzero row of `f` is a period of its
+Walsh table. Split off a basis of these periods and represent the other
+nonzero frequencies in affine coordinates, keeping the exact table
+value at every point even when it is zero. First insert the global
+period masks in a binary row basis. If the total number of period
+coordinates is `p` and their global rank is `r`, any feasible choice
+of the other frequencies has exactly `2^(p-r)` completions.
+
+Reduce the other frequency masks and their affine offset against that
+same basis. The resulting dependencies give one particular solution
+and independent free bits, or certify cancellation. Exchanging a
+basis vector for its XOR with another can make these vectors sparse
+without changing the solutions. Expand each local coefficient table
+on the free bits it depends on, then run integer elimination with unit
+prices. Combine the exact powers of two above, checking divisibility
+before any right shift. The input multiplier and the original price
+denominator are still applied only once.
+
+The transform permits 3,072 nonperiod coordinates and 1,024 free
+bits. Sparse pivots hold at most eight million indices. The transformed
+tables have the same 96 MiB and eight-million-cell planning limits as
+ordinary elimination. The slice allowance pays for this retry, including
+the large-input reduction, sparse row operations and integer arithmetic.
+Setting `--pricedslicework 0` turns off both the transform and slicing.
+
+For larger fully visible inputs this retry accepts up to 90,000
+variables and 600,000 clauses, with at least three clauses per variable.
+Each original clause must contain a negative literal and at most six
+literals. The ordinary planner keeps its original limits, including
+the 500,000-literal cap for its input range. Beyond that range the
+retry allows 2.4 million literals and stops at degree eight if the
+transform cannot finish.
+
+The weighted tests compare 240 random factor systems in the original
+and transformed coordinates. Another 96 shuffled CNFs have 64 primary
+bits, signed rational output prices, and equality classes on every
+term of nonzero mass. Brute force over those classes checks the
+end-to-end count, including cancellation and an exhausted allowance.

@@ -1,0 +1,14 @@
+c c First hidden guess 2=true conflicts. Both shown values admit 1=true, 2=false.
+c c RUN: %solver --mode 1 --projectwork 100000 %s | %OutputCheck %s
+p cnf 5 4
+c t pwmc
+c p show 4 0
+c p weight 4 2/7 0
+c p weight -4 1/7 0
+1 2 0
+-2 3 0
+-2 -3 0
+4 5 0
+c c CHECK: ^c o \[project\] counted 2 models
+c c CHECK: ^s SATISFIABLE$
+c c CHECK: ^c s exact arb frac 3/7$

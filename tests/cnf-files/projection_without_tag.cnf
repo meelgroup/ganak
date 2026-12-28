@@ -1,6 +1,9 @@
 c c The show set alone requests projection. A selected item has one
 c c hidden color and both colors must occur. Count all subsets of size >= 2.
 c c RUN: %solver --prob 0 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --circuitwork 0 --skipdupminvars 30 %s | %OutputCheck %s --check-prefix=KEEP
+c c KEEP: ^c o \[arjun\] keeping projection of 10 out of 30 variables$
+c c KEEP: ^c s exact arb int 1013$
 c c CHECK: ^c o \[circuit\] counted projected separators, 2 cut clauses
 c c CHECK: ^c s exact arb int 1013$
 p cnf 30 42

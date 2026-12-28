@@ -461,13 +461,17 @@ struct Residual {
     // have to satisfy every clause containing v even after deleting
     // both polarities of v. Refuting that conjunction proves uniqueness.
     // Ignore activated clauses to make the proof hold for every mask.
+    // Own counter: metrics.proof is shared with control guessing and
+    // local checks, which must not use up the uniqueness allowance.
+    uint64_t uniqueness_work = 0;
     bool refute(const Clauses &cs, Row &val, int depth) {
         for (;;) {
             bool changed = false;
             int split = 0;
             for (const auto &cl : cs) {
                 metrics.proof += cl.size() + 1;
-                require(metrics.proof <= 20'000'000, "uniqueness-limit");
+                uniqueness_work += cl.size() + 1;
+                require(uniqueness_work <= 20'000'000, "uniqueness-limit");
                 int unit = 0, free = 0;
                 bool sat = false;
                 for (int x : cl) {
@@ -487,7 +491,7 @@ struct Residual {
             return refute(cs,val,depth-1) && refute(cs,other,depth-1);
         }
     }
-    void unique_extension(int v) {
+    bool unique_extension(int v) {
         Clauses cs;
         std::map<int,int> vars;
         for (int lit : {v,-v}) for (int id : list(lit)) {
@@ -499,7 +503,7 @@ struct Residual {
             }
         }
         Row val(vars.size()+1);
-        require(refute(cs,val,5), "unproved-elimination");
+        return refute(cs,val,5);
     }
     std::vector<bool> eliminated;
     void eliminate(int v, bool tautologies_only = false) {
@@ -522,7 +526,9 @@ struct Residual {
             if (resolvents.size() > count) return;
         }
         if (metrics.count_all) {
-            unique_extension(v);
+            // An unproved elimination is optional: keep v in the pool,
+            // where the forced-wire checks still have to determine it.
+            if (!unique_extension(v)) return;
             eliminated[v] = true;
         }
         // No non-tautological resolvent was skipped. In particular,

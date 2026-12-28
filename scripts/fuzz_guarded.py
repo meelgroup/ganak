@@ -118,7 +118,7 @@ def run(binary, rng, path, n, shown, clauses, td, marker='[guarded] words', ordi
         if not ordinary:
             print('c p show', *(abs(ids[v]) for v in shown), 0, file=f)
     r = subprocess.run([binary, '--mode', '0', '--threads', '1', '--prob', '0',
-                        '--seed', '0', '--verb', '1', '--td', str(td), str(path)],
+                        '--seed', '0', '--verb', '2', '--td', str(td), str(path)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     m = re.search(r'^c s exact arb int (\d+)$', r.stdout, re.M)
     if not m or marker not in r.stdout:

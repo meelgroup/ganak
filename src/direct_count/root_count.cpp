@@ -356,7 +356,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             verb_print(1, "[guarded] " << detail);
             return integer_answer(*z);
         }
-        verb_print(1, "[guarded] " << detail);
+        verb_print(2, "[guarded] declined: " << detail);
     }
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;

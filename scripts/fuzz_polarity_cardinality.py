@@ -10,6 +10,7 @@ import argparse
 import math
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import tempfile
 
@@ -62,10 +63,12 @@ def main():
 
         def run(text, want, low=False, sliced=False):
             path.write_text(text)
-            cmd = ["prlimit", "--as=3758096384", args.ganak, "--mode", "0", "--seed", "0",
+            cmd = [args.ganak, "--mode", "0", "--seed", "0",
                    "--threads", "1", "--prob", "0", "--verb", "2", "--thresholdwork", "0",
                    "--circuitwork", "0", "--polaritywork", "1" if low else "2500000000",
                    "--polaritydec", "0", str(path)]
+            if shutil.which("prlimit"):
+                cmd[:0] = ["prlimit", "--as=3758096384"]
             out = subprocess.check_output(cmd, text=True, timeout=180)
             got = next((int(s.split()[-1]) for s in out.splitlines() if s.startswith("c s exact arb int ")), None)
             used = next((s for s in out.splitlines() if "[polarity] counted" in s and " polynomial" in s), "")
@@ -85,7 +88,7 @@ def main():
             if i % 4 == 3:
                 # A non-symmetric near miss must not be reduced to a degree.
                 lits[0] = -lits[0]
-            limit = rng.randint(2, n-2)
+            limit = rng.randint(1, n-2)
             clauses = []
             for _ in range(rng.randint(2, 6)):
                 vs = [1] + rng.sample(range(2, n+1), rng.randint(1, min(5, n-2)))
@@ -122,6 +125,30 @@ def main():
             print(f"{m} overlapping clauses on {n} bits, matched {want} in both orders", flush=True)
 
         overlap(100, 36, 2, 38, False)
+        # Interleaved separators spanning multiple low blocks. For
+        # inclusion-exclusion, falsifying a clause fixes each of its
+        # literals. Two contradictory fixes leave no assignments.
+        xs = list(range(1, 49))
+        clauses = []
+        for i in range(4):
+            common = [(-v if (v+i) % 5 == 0 else v) for v in xs[:20]
+                      if (v+i) % 4 < 2 or v % 7 == 0]
+            clauses.append(common + xs[20+7*i:27+7*i])
+        for limit in (1, 3, 10):
+            want = 0
+            for mask in range(1 << len(clauses)):
+                off = {v for i, row in enumerate(clauses) if mask >> i & 1 for v in row}
+                if any(-v in off for v in off):
+                    continue
+                left = limit - sum(v < 0 for v in off)
+                ways = sum(math.comb(len(xs) - len(off), j) for j in range(left+1))
+                want += (-1)**bin(mask).count("1") * ways
+            text = formula(xs, limit, clauses)
+            for trial in (text, permute(text, rng)):
+                if not run(trial, 2 * want)[0]:
+                    raise RuntimeError("interleaved join missed the route")
+            print(f"Interleaved clauses, degree {limit}, matched {2 * want} in both orders", flush=True)
+
         if args.stress:
             overlap(54, 10, 22, 8, True)
 

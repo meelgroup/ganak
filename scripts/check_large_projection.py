@@ -11,16 +11,37 @@ import tempfile
 
 
 def generated(path):
-    # Two independent chains transmit a and b. The final clause requires
-    # a or b. Cross the production size gate without a large truth table.
+    # Two prefix-AND chains model 32-bit operands. Require their last
+    # bits to agree. Each operand has one all-true word and 2^32-1 others.
+    # Copies keep the generated problem inside the large-CNF dispatch.
+    width = 32
+    shown = 2 * width
     n = 100001
+    last = shown + 2 * (width - 1)
+    clauses = 6 * (width - 1) + 2 + 2 * (n - last)
     with path.open('w') as f:
-        print('p cnf', n, 2 * (n - 2) + 1, file=f)
-        print('c t pmc\nc p show 1 2 0', file=f)
-        for i in range(3, n + 1):
-            print(2-i, i, 0, file=f)
-            print(i-2, -i, 0, file=f)
-        print(n, 2, 0, file=f)
+        print('p cnf', n, clauses, file=f)
+        print('c t pmc', file=f)
+        print('c p show', *range(1, shown + 1), 0, file=f)
+        gate = shown
+        ends = []
+        for first in (1, width + 1):
+            prefix = first
+            for bit in range(first + 1, first + width):
+                gate += 1
+                print(-prefix, -bit, gate, 0, file=f)
+                print(prefix, -gate, 0, file=f)
+                print(bit, -gate, 0, file=f)
+                prefix = gate
+            ends.append(prefix)
+        a, b = ends
+        print(-a, b, 0, file=f)
+        print(a, -b, 0, file=f)
+        for i in range(last + 1, n + 1):
+            bit = 1 + i % shown
+            print(-bit, i, 0, file=f)
+            print(bit, -i, 0, file=f)
+    return str(1 + ((1 << width) - 1) ** 2)
 
 
 def transform(source, dest, seed, mixed):
@@ -79,8 +100,7 @@ def main():
                 original.write_bytes(lzma.decompress(source.read_bytes()))
                 expected = None
             else:
-                generated(original)
-                expected = '3'
+                expected = generated(original)
             for seed, mixed in [(0, False), (17, False), (83, False), (29, True)]:
                 path = original
                 if seed:

@@ -62,10 +62,36 @@ void narrow_neighbor() {
         throw std::runtime_error("inactive neighbor affected the order");
 }
 
+// Independent fixed-order enumeration. Inspect each original edge only
+// when both endpoints have been assigned. No propagation or scoring.
+Word enumerate(const Problem &p, Domains &assignment, int u = 0) {
+    if (u == p.n) return 1;
+    Word total = 0;
+    for (Word labels = p.domain[u]; labels;) {
+        const int a = take(labels);
+        bool valid = true;
+        for (int v : p.adj[u])
+            if (v < u && (p.row[u][v][a] & assignment.at(v))) {
+                valid = false;
+                break;
+            }
+        if (valid) {
+            assignment[u] = bit(a);
+            total += enumerate(p, assignment, u + 1);
+        }
+    }
+    return total;
+}
+
 void compare(const Problem &p, bool equality) {
     const auto exact = run(p, 10000000, false);
     if (!exact.count || (equality && *exact.count != 32))
         throw std::runtime_error("unexpected scalar result");
+    if (p.n <= 7 && !equality) {
+        Domains assignment{};
+        if (*exact.count != enumerate(p, assignment))
+            throw std::runtime_error("tight search differs from enumeration");
+    }
     if (exact != run(p, exact.work, true))
         throw std::runtime_error("tight search result, decisions, conflicts or work differs");
     const auto short_run = run(p, exact.work / 2, false);

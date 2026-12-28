@@ -42,6 +42,16 @@ int main() {
     if (queued_projection::eligible(100000, 200000, 1) ||
         queued_projection::eligible(100001, 199999, 1) ||
         !queued_projection::eligible(100001, 200000, 1)) return 1;
+    // Adding unused hidden IDs changes eligibility but never the projected
+    // answer. Distinguish the density boundary from the variable ceiling.
+    using queued_projection::eligible;
+    if (!eligible(100001, 199998, 2) || eligible(100002, 199998, 2) ||
+        !eligible(200000, 500001, 2) || eligible(200001, 500001, 2)) return 1;
+    // The counter itself is independent of the caller's dispatch heuristic.
+    // Move the hidden bit and both shown bits to opposite ends of the range.
+    auto padded = run(100002, {{100002, 431}, {-431, 1}}, {100002, 1},
+                      1000000, detail);
+    if (!padded || *padded != 3) return 1;
     // In the first two cases a hidden bit is not functionally determined.
     // The third case has conflicting requirements only when bit 1 is false.
     auto pure = run(2, {{1, -2}}, {1}, 10000, detail);

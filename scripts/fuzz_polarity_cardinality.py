@@ -73,9 +73,11 @@ def main():
                 raise RuntimeError(f"got {got} expected {want} budget={low}\n{text}\n{out}")
             if sliced and (not used or int(used.split(" slices ")[1].split()[0]) < 2):
                 raise RuntimeError(f"expected slices\n{out}")
-            return bool(used)
+            counted = any("[polarity] counted" in s for s in out.splitlines())
+            fallback = any("[polarity] counted" in s and " sweep-fallback" in s for s in out.splitlines())
+            return bool(used), counted, fallback
 
-        hits = 0
+        hits = fallbacks = 0
         for i in range(args.num):
             n = rng.randint(6, 12)
             lits = list(range(1, n+1))
@@ -91,10 +93,16 @@ def main():
             text = formula(lits, limit, clauses)
             want = brute(lits, limit, clauses)
             for shuffled, low in ((False, False), (True, False), (True, True)):
-                hits += run(permute(text, rng) if shuffled else text, want, low)
+                used, counted, fallback = run(permute(text, rng) if shuffled else text, want, low)
+                hits += used
+                fallbacks += fallback
+                # A declined polynomial join must still be counted by the
+                # sweep rather than left to the search.
+                if not low and not counted:
+                    raise RuntimeError(f"case {i} not counted by the polarity counter\n{text}")
         if args.num >= 10 and not hits:
             raise RuntimeError("no polynomial join hit")
-        print(f"{args.num} cases x 3 comparisons, {hits} polynomial joins", flush=True)
+        print(f"{args.num} cases x 3 comparisons, {hits} polynomial joins, {fallbacks} sweep fallbacks", flush=True)
 
         def overlap(n, k, shared, own, sliced):
             # Positive clauses with a common intersection. If a clause fails,
@@ -109,7 +117,7 @@ def main():
             want = 2 * (mass(0) + sum((-1)**i * math.comb(m, i) * mass(shared+i*own)
                                      for i in range(1, m+1)))
             for trial in (text, permute(text, rng)):
-                if not run(trial, want, sliced=sliced):
+                if not run(trial, want, sliced=sliced)[0]:
                     raise RuntimeError("inclusion-exclusion test missed the route")
             print(f"{m} overlapping clauses on {n} bits, matched {want} in both orders", flush=True)
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "src/direct_count/priced/count.hpp"
+#include "src/direct_count/priced/integer.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -491,6 +492,119 @@ void affine_oracle() {
 
 }
 
+// Brute force operates on independent bits, never on a table, a cardinality
+// kernel or a chosen separator. Generate both odd and even clique orders,
+// missing edges, overlapping cliques, and random negative and zero prices.
+void clique_oracle() {
+    using integer::Factor;
+    using integer::Gaussian;
+    std::mt19937 gen(311369);
+    auto pick = [&](unsigned maximum) { return unsigned(gen() % maximum); };
+    auto number = [&] { return Gaussian{int(pick(7)) - 3, int(pick(7)) - 3}; };
+    unsigned completed = 0, declined = 0;
+    for (unsigned trial = 0; trial < 400; ++trial) {
+        const unsigned n = 6 + pick(6);
+        std::vector<int> labels;
+        for (unsigned i = 1; i <= n; ++i) labels.push_back(int(i));
+        std::shuffle(labels.begin(), labels.end(), gen);
+        std::vector<Factor> factors;
+        auto add = [&](Clause vars, Gaussian a, Gaussian b) {
+            std::sort(vars.begin(), vars.end());
+            factors.push_back({std::move(vars), {std::move(a), std::move(b)}});
+        };
+        auto clique = [&](unsigned begin, unsigned size, bool gap) {
+            auto a = number(), b = number();
+            if (trial % 13 == 0) a = {0, 0};
+            if (trial % 17 == 0) b = {0, 0};
+            for (unsigned i = begin; i < begin + size; ++i)
+                for (unsigned j = i + 1; j < begin + size; ++j)
+                    if (!gap || i != begin || j != i + 1)
+                        add({labels[i], labels[j]}, a, b);
+        };
+        unsigned first = n >= 9 ? 4 : n - 2;
+        clique(0, first, trial % 7 == 0);
+        if (n >= 9) clique(n - 6, 4, false);
+        if (pick(2)) add({}, number(), number());
+        for (unsigned i = 0; i < n; ++i) {
+            if (pick(2)) add({labels[i]}, number(), number());
+            if (i + 2 < n && pick(2))
+                add({labels[i], labels[n - 1], labels[n - 2]}, number(), number());
+        }
+        if (pick(2)) add({labels[n - 1], labels[n - 2]}, number(), number());
+        if (trial % 3 && n > 6)
+            add({labels[0], labels[1], labels[2]}, number(), number());
+        std::shuffle(factors.begin(), factors.end(), gen);
+        std::string info;
+        auto attempt = [&](Budget &s, Budget &a) -> std::optional<Gaussian> {
+            try {
+                return integer::sum_cliques(n, factors, s, a, info);
+            } catch (const integer::Unsupported &) {
+                return {};
+            } catch (const GanakInt::circuit::OutOfBudget &) {
+                return {};
+            }
+        };
+        Budget structure(default_work), arithmetic(default_affine_work);
+        auto answer = attempt(structure, arithmetic);
+        if (!answer) {
+            ++declined;
+            continue;
+        }
+        ++completed;
+        mpz_class real = 0, imag = 0;
+        for (unsigned m = 0; m < (1u << n); ++m) {
+            mpz_class r = 1, i = 0;
+            for (const auto &f : factors) {
+                unsigned bit = 0;
+                for (int v : f.vars) bit ^= (m >> (v - 1)) & 1;
+                const auto &z = f.prices[bit];
+                mpz_class t = r * z.real - i * z.imag;
+                i = r * z.imag + i * z.real;
+                r.swap(t);
+            }
+            real += r;
+            imag += i;
+        }
+        check(answer->real == real && answer->imag == imag, "clique sum differs from enumeration");
+        Budget s1(structure.used() - 1), a1(default_affine_work), s2(default_work), a2(arithmetic.used() - 1);
+        check(!attempt(s1, a1) && !attempt(s2, a2), "clique budget overrun");
+    }
+    check(completed >= 250 && declined, "clique test coverage");
+    std::cout << "Clique sums: " << completed << " exhaustive comparisons, " << declined << " declines\n";
+
+    // Complete dual parity encodings test the integration from CNF.
+    // Two independent bits are unpriced and must contribute a factor four.
+    constexpr unsigned size = 20, edges = size * (size - 1) / 2;
+    constexpr unsigned n = size + 2 + edges;
+    auto p = units(n);
+    Projection visible(n + 1, 1);
+    visible[0] = 0;
+    Clauses rows;
+    int v = size + 2;
+    for (int x = 1; x <= int(size); ++x) {
+        for (int y = x + 1; y <= int(size); ++y) {
+            ++v;
+            p[v] = {Price{0, 1}, Price{-1, 0}};
+            rows.insert(rows.end(), {{-x, y, v}, {x, -y, v}, {x, y, -v}, {-x, -y, -v}});
+        }
+    }
+    Price expected{0, 0};
+    for (unsigned k = 0; k <= size; ++k) {
+        mpz_class binomial;
+        mpz_bin_uiui(binomial.get_mpz_t(), size, k);
+        Price t{4 * binomial, 0};
+        for (unsigned j = 0; j < edges; ++j)
+            t = multiply(t, p[v][j < k * (size - k)]);
+        expected.real += t.real;
+        expected.imag += t.imag;
+    }
+    Budget s(default_work), a(default_affine_work);
+    std::string info;
+    auto ans = count_affine(n, rows, visible, p, s, a, info);
+    check(ans && ans->feasible && ans->total.real == expected.real && ans->total.imag == expected.imag &&
+          info.find("cliques=1") != std::string::npos, "CNF clique sum " + info);
+}
+
 void malformed() {
     auto reject = [](const Clauses &rows, const Projection &visible, const Prices &p, uint64_t limit = default_work) {
         Budget budget(limit);
@@ -524,6 +638,7 @@ int main() {
     wide_oracle();
     depth_limit();
     affine_oracle();
+    clique_oracle();
     malformed();
     std::cout << "Priced counts passed, including 1920 exhaustive CNFs\n";
 }

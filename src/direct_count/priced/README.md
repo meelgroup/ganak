@@ -117,3 +117,50 @@ and run Ganak with `--td 0` on new.cnf. The permutation changes the
 pivot and elimination tie order even when the direct count finishes
 before tree decomposition. The option `--controls new-directory` writes
 four generated CLI controls.
+
+### Symmetric cliques in the affine factors
+
+If planning the compact affine graph fails, a final retry can use exact
+cardinality factors. For each distinct pair of integer prices, find the
+connected components of its two-variable parity edges. A component of
+size m qualifies only if every unordered pair occurs exactly once. Its
+product on assignments with k ones is
+
+    u^(m(m-1)/2 - k(m-k)) v^k(m-k)
+
+where u is the equal-bit price and v is the unequal-bit price. The
+implementation extracts the minimum common power of u without dividing.
+Zero and negative prices work without special cases.
+
+Delete just these edges and find two ordinary (non-clique) bits whose
+removal separates the remaining primal graph. Partition whole components
+between the two sides. Each local factor is assigned to one side or is
+left for the separator alone. For each assignment to the two retained
+bits, a side produces a polynomial. Its exponent on axis j is the number
+of eliminated ones from clique j. Multiplication convolves disjoint sums,
+and eliminating a bit shifts the term for one on each applicable axis.
+The separator-only product is paid exactly once.
+
+For each axis independently, apply the matrix K[a+b] to the first side's
+coefficient lines, where K is the residual clique product at Hamming
+weight a+b. Then take the dot product with the second side. This computes
+all cross-side interactions without expanding the full count tensor.
+Since K[r] = K[m-r], reversing both indices preserves each entry. Sum
+and difference vectors halve the number of large products for paired
+indices. The only divisions are exact halvings, checked on both integer
+coordinates. Summing the four disjoint separator assignments and restoring
+the common factor completes the integer total.
+
+The retry shares both affine budgets. Entry limits are 512 free bits and
+10,000 factors. The polynomial plan allows up to six cliques of order
+4–64, eight live neighbors per eliminated bit and 65,536 coefficients per
+line of the Boolean table. A dry pass over table dimensions
+charges all convolution, transformation and dot-product work before the
+first coefficient array is built. The live table cap remains 1,536 MiB.
+Every refusal discards the attempt. The original affine plan has priority.
+
+The test in tests/priced.cpp compares generated clique systems to direct
+enumeration, including odd and even orders, overlapping memberships, missing
+edges, free bits and complex prices. Each completed instance is retried
+one unit below the observed structural and arithmetic allowances. A CNF
+with 190 parity outputs also checks the integration against a binomial sum.

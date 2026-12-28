@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "count.hpp"
+#include "integer.hpp"
 #include "../circuit/affine_basis.hpp"
 #include "../circuit/affine_recovery.hpp"
 #include "../circuit/gates.hpp"
@@ -27,50 +28,17 @@ using circuit::Projection;
 using circuit::var_of;
 using Scope = std::vector<unsigned>;
 
-struct Unsupported {};
-void require(bool condition) {
-    if (!condition)
-        throw Unsupported{};
-}
-
-// Use mathematical bit counts and fixed 64-bit units even on a different
-// GMP build. In particular no plan depends on sizeof(mp_limb_t).
-uint64_t bits(const mpz_class &v) { return mpz_sizeinbase(v.get_mpz_t(), 2); }
-uint64_t words(uint64_t length) { return (length + 63) / 64; }
-
-struct Gaussian {
-    mpz_class real, imag;
-
-    bool operator==(const Gaussian &) const = default;
-    uint64_t length() const { return std::max(bits(real), bits(imag)); }
-    void add(const Gaussian &b) {
-        real += b.real;
-        imag += b.imag;
-    }
-
-    void multiply(const Gaussian &b) {
-        if (b.imag == 0) {
-            if (b.real != 1) {
-                real *= b.real;
-                imag *= b.real;
-            }
-        } else {
-            mpz_class r = real * b.real - imag * b.imag;
-            imag = real * b.imag + imag * b.real;
-            real.swap(r);
-        }
-    }
-};
+using integer::Gaussian;
+using integer::Unsupported;
+using integer::bits;
+using integer::pay_product;
+using integer::require;
+using integer::words;
 
 struct IntegerAnswer {
     Gaussian total;
     bool feasible = false;
 };
-
-void pay_product(Gaussian &a, const Gaussian &b, Budget &budget) {
-    budget.charge(1 + 4 * words(a.length()) * words(b.length()));
-    a.multiply(b);
-}
 
 // The two coordinates and both polarities of one variable share a
 // denominator. Every visible tuple pays that denominator exactly once.
@@ -942,7 +910,26 @@ std::optional<Answer> count_affine(unsigned n, const Clauses &rows, const Projec
     Projection mask(compact.pairs.size(), 1);
     mask.at(0) = 0;
     Elimination elimination(arithmetic, compact, mask, 1536ull << 20);
-    elimination.prepare(factors);
+    try {
+        elimination.prepare(factors);
+    } catch (const Unsupported &) {
+        // Only a failed compact plan enters this retry. No successful
+        // width-bounded elimination changes order or arithmetic.
+        require(free >= 6 && free <= 512 && groups.size() <= 10000);
+        Scaled weights(visible, prices, arithmetic, 1u << 25);
+        std::vector<integer::Factor> terms;
+        terms.reserve(groups.size());
+        for (const auto &[vars, literals] : groups) {
+            structure.charge(1 + vars.size() + literals.size());
+            auto &t = terms.emplace_back();
+            t.vars = vars;
+            for (unsigned b : {0, 1})
+                t.prices[b] = product(weights, literals, b, arithmetic);
+        }
+        auto total = integer::sum_cliques(free, terms, structure, arithmetic, detail);
+        // All free assignments have unique extensions, even at zero mass.
+        return weights.finish({std::move(total), true});
+    }
     Scaled weights(visible, prices, arithmetic, 1u << 25);
     Gaussian scalar{1, 0};
     unsigned next = free + 1;

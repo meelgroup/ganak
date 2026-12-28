@@ -319,3 +319,27 @@ recognition or exhausted allowance leaves the ordinary pipeline intact.
 Run `scripts/fuzz_flat_ternary.py --ganak build/ganak` for direct Boolean
 enumeration with randomized signs and prices, permutations, malformed
 inputs and low budgets.
+
+## Restrictive binary tables
+
+Before the ordinary dense search, `TightSearch` in `count.cpp` checks
+whether every domain has at least nine labels within a 32-bit mask,
+whether the graph is connected, and whether each vertex has at least
+three neighbors and at least one eighth of the graph (rounded down).
+It multiplies all domain sizes by the fractions of pairs allowed on
+each edge. A product at most 2^20 suggests a small number of solutions
+under independent restrictions. This heuristic only chooses a search
+order. It never removes an assignment or determines the answer.
+
+The search processes singletons first, then domains of size two. It
+removes neighbor values forbidden by every label in the current domain.
+Branching maximizes the cube of a weighted degree plus one, divided by
+the current domain size. Each active neighbor contributes one, with
+additional votes for tables forbidding more than 3/8 and more than 1/2
+of their pairs. The weights stay fixed throughout the search. Counts
+use the usual promoted subtotals. Each recursive call charges a unit
+and each group of three 32-bit mask visits another unit. The shared
+finite-domain budget still applies.
+
+Use `scripts/fuzz_tight_domains.py --ganak build/ganak` for direct
+enumeration of one-hot choices, relabeling, sign flips and fallback.

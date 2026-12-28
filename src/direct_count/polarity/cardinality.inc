@@ -116,11 +116,19 @@ bool card_tree(CardPlan &plan, const std::vector<u64> &masks, const std::vector<
     return true;
 }
 
-CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u64 &work, u64 limit) {
+CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u64 &work, u64 limit,
+                   const char *&method) {
     CardPlan plan;
     std::vector<u64> masks;
     std::vector<u32> priv;
-    if (!card_factors(p, position, nx, plan, masks, priv) || !card_tree(plan, masks, priv, work, limit)) return {};
+    if (!card_factors(p, position, nx, plan, masks, priv)) {
+        // Whether the shape failed before or after assigning shared bits.
+        method = plan.shared ? "sweep-scope" : "sweep-layout";
+        return {};
+    }
+    method = "sweep-tree";
+    if (!card_tree(plan, masks, priv, work, limit)) return {};
+    method = "polynomial";
     return plan;
 }
 

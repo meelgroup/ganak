@@ -50,6 +50,21 @@ int main() {
     if (!chain || *chain != 2) return 1;
     auto overlap = run(2, {{1, 2}, {1, -2}}, {1}, 10000, detail);
     if (!overlap || *overlap != 1) return 1;
+    // A one-sided choice can expose another hidden literal. In the
+    // chain (a OR x), (NOT x OR y), (NOT y OR b), only a=b=0 fails.
+    // Reversing the chain or flipping hidden polarities cannot change it.
+    for (int x : {3, -3}) for (int y : {4, -4}) {
+        Clauses implication{{1, x}, {-x, y}, {-y, 2}};
+        for (int direction = 0; direction < 2; ++direction) {
+            auto result = run(4, implication, {1, 2}, 10000, detail);
+            if (!result || *result != 3) return 1;
+            std::reverse(implication.begin(), implication.end());
+        }
+    }
+    // Duplicate occurrences can drive a pending row through one to zero
+    // in a single assignment. It must still be checked exactly once.
+    auto duplicate = run(2, {{2}, {-2, -2, 1}}, {1}, 10000, detail);
+    if (!duplicate || *duplicate != 1) return 1;
     auto cycle = run(3, {{2, -3}, {-2, 3}}, {1}, 10000, detail);
     if (cycle || detail != "unresolved hidden variables 2") return 1;
     if (run(2, {{1}}, {1, 1}, 10000, detail) || run(2, {{3}}, {1}, 10000, detail)) return 1;

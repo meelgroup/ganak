@@ -858,7 +858,8 @@ std::optional<mpz_class> count_witness(unsigned n, const Clauses &rows, Projecti
         Program p;
         unsigned free = 0;
         int root = -1;
-        auto result = budget.limited(32'000'000, [&](Budget &work) -> std::optional<mpz_class> {
+        const uint64_t limit = shown > 32 ? 320'000'000 : 32'000'000;
+        auto result = budget.limited(limit, [&](Budget &work) -> std::optional<mpz_class> {
             for (const auto &row : rows) {
                 work.charge(row.size() + 1);
                 for (int l : row)

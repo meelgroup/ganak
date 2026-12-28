@@ -60,9 +60,6 @@ inline bool probe(Formula &f, const Projection &visible, Budget &budget) {
     return changed;
 }
 
-// Every row is sorted and has distinct variables after simplification.
-// Only hidden pivots can be removed. Use exact sets of active occurrences
-// because a deleted row can expose new blocked clauses.
 struct Residual {
     const int n;
     const Projection &visible;
@@ -139,7 +136,7 @@ struct Residual {
     bool resolve(int v) {
         budget.charge();
         const auto &a = use[n + v], &b = use[n - v];
-        if (a.empty() || b.empty() || a.size() * b.size() > 32) return false;
+        if (a.empty() || b.empty() || a.size() * b.size() > 512) return false;
         std::set<Clause> out;
         for (unsigned i : a)
             for (unsigned j : b) {
@@ -152,7 +149,7 @@ struct Residual {
                 std::erase(r, -v);
                 if (r.size() > 256) return false;
                 out.insert(std::move(r));
-                if (out.size() > (remaining < 1500 ? 32u : 4u) || out.size() > a.size() + b.size()) return false;
+                if (out.size() > (remaining < 1500 ? 40u : 6u) || out.size() > a.size() + b.size()) return false;
             }
         while (!a.empty()) erase(*a.begin());
         while (!b.empty()) erase(*b.begin());
@@ -160,7 +157,85 @@ struct Residual {
         return true;
     }
 
-    std::optional<mpz_class> count(std::string &detail) {
+    using Ref = Bdd::Ref;
+
+    // Propagate branch assumptions and proved units. Visible assignments
+    // are put back as unit clauses because we return a Boolean function
+    // over the original prefix, including all its fixed coordinates.
+    static bool propagate(Formula &f, const Projection &mask, Budget &budget) {
+        const int n = int(f.n);
+        auto &rows = f.clauses;
+        std::vector<std::vector<unsigned>> use(2 * n + 1);
+        std::vector<int8_t> value(n + 1);
+        Clause trail;
+        auto push = [&](int x) {
+            int v = var_of(x), sign = x < 0 ? -1 : 1;
+            if (value[v]) return value[v] == sign;
+            value[v] = sign;
+            trail.push_back(x);
+            return true;
+        };
+        budget.charge(n);
+        for (unsigned i = 0; i < rows.size(); ++i) {
+            const auto &row = rows[i];
+            budget.charge(row.size() + 1);
+            if (row.empty() || (row.size() == 1 && !push(row.front()))) return false;
+            for (int l : row) use[n + l].push_back(i);
+        }
+        auto eval = [&](int l) { return l < 0 ? -value[-l] : value[l]; };
+        for (size_t j = 0; j < trail.size(); ++j)
+            for (unsigned i : use[n - trail[j]]) {
+                int last = 0;
+                bool ready = true;
+                for (int l : rows[i]) {
+                    budget.charge();
+                    int y = eval(l);
+                    if (y < 0) continue;
+                    if (y > 0 || last) {
+                        ready = false;
+                        break;
+                    }
+                    last = l;
+                }
+                if (ready && (!last || !push(last))) return false;
+            }
+        for (auto &row : rows) {
+            budget.charge(row.size());
+            if (std::any_of(row.begin(), row.end(), [&](int l) { return eval(l) > 0; }))
+                row.clear();
+            else {
+                std::erase_if(row, [&](int l) { return eval(l) < 0; });
+                if (row.empty()) return false;
+            }
+        }
+        std::erase_if(rows, [](const auto &row) { return row.empty(); });
+        for (int x : trail)
+            if (mask[var_of(x)]) rows.push_back({x});
+        return true;
+    }
+
+    // Compact the hidden suffix as the formula shrinks. Every branch
+    // must keep the same visible order for union in the shared diagram.
+    std::optional<Ref> branch(int pin, const std::vector<unsigned> &rank, unsigned hidden,
+                              Bdd &projected, std::string &detail, unsigned depth, unsigned &calls) {
+        Formula next{projected.levels() + hidden, {}};
+        Projection mask(next.n + 1);
+        for (unsigned i = 1; i <= projected.levels(); ++i) mask[i] = 1;
+        auto renamed = [&](int x) { return (x < 0 ? -1 : 1) * int(1 + rank[var_of(x)]); };
+        next.clauses.push_back({renamed(pin)});
+        budget.charge(cs.size());
+        for (unsigned i = 0; i < cs.size(); ++i) {
+            if (!alive[i]) continue;
+            budget.charge(cs[i].size());
+            Clause &row = next.clauses.emplace_back();
+            for (int x : cs[i]) row.push_back(renamed(x));
+        }
+        if (!propagate(next, mask, budget)) return Bdd::False;
+        if (probe(next, mask, budget) && !propagate(next, mask, budget)) return Bdd::False;
+        return Residual(std::move(next), mask, budget).diagram(projected, detail, depth + 1, calls);
+    }
+
+    void shrink() {
         for (int pass = 0; ; ++pass) {
             blocked();
             if (pass == 8 || remaining == 0) break;
@@ -171,17 +246,47 @@ struct Residual {
             }
             if (!changed) break;
         }
-        detail = "residual clauses " + std::to_string(remaining);
-        if (remaining > 1500) return {};
+    }
+
+    std::optional<Ref> diagram(Bdd &projections, std::string &detail, unsigned depth, unsigned &calls) {
+        ++calls;
+        if (depth > 64 || calls > 12000) return {};
+
+        if (depth) shrink();
+        if (remaining > 12000) return {};
         std::vector<unsigned> rank(n + 1);
         unsigned shown = 0, hidden = 0;
         for (int v = 1; v <= n; ++v)
             if (visible[v]) rank[v] = shown++;
         for (int v = 1; v <= n; ++v)
             if (!visible[v] && (!use[n - v].empty() || !use[n + v].empty())) rank[v] = shown + hidden++;
-        detail += " hidden " + std::to_string(hidden);
-        if (hidden > 64) return {};
-        Bdd all(shown + hidden, 250000, budget), projections(shown, 250000, budget);
+        if (!depth) detail = "residual clauses " + std::to_string(remaining) + " hidden " + std::to_string(hidden);
+        if (hidden > 2048) return {};
+        if (hidden > 12) {
+            int pivot = 0;
+            size_t best = 0;
+            for (int v = 1; v <= n; ++v) {
+                size_t weight = use[n - v].size() + use[n + v].size();
+                if (!visible[v] && weight > best) {
+                    best = weight;
+                    pivot = v;
+                }
+            }
+            // Limit the expensive split to remainders with a prominent
+            // hidden pivot. This is only a cost filter at the root.
+            if (!depth && best * 16 < remaining) return {};
+            // Existential alternatives can have overlapping projections.
+            // OR their functions and count once, after all such unions.
+            auto a = branch(pivot, rank, hidden, projections, detail, depth, calls);
+            if (!a || *a == Bdd::True) return a;
+            auto b = branch(-pivot, rank, hidden, projections, detail, depth, calls);
+            if (!b) return {};
+            Ref root = projections.lor(*a, *b);
+            if (projections.over()) return {};
+            return root;
+        }
+        budget.charge(5000);
+        Bdd all(shown + hidden, 250000, budget);
         auto root = Bdd::True;
         for (unsigned i = 0; i < cs.size(); ++i) {
             if (!alive[i]) continue;
@@ -204,8 +309,17 @@ struct Residual {
         // away before counting, even when it admits several witnesses.
         root = projections.project_prefix(all, root);
         if (projections.over()) return {};
-        detail += " BDD " + std::to_string(all.size());
-        return projections.count(root);
+        return root;
+    }
+
+    std::optional<mpz_class> count(std::string &detail) {
+        unsigned shown = std::count_if(visible.begin(), visible.end(), [](auto b) { return b != 0; });
+        Bdd projections(shown, 500000, budget);
+        unsigned calls = 0;
+        auto root = diagram(projections, detail, 0, calls);
+        detail += " calls " + std::to_string(calls) + " BDD " + std::to_string(projections.size());
+        if (!root || projections.over()) return {};
+        return projections.count(*root);
     }
 };
 } // namespace detail
@@ -215,15 +329,22 @@ struct Residual {
 // aliases and unused classes each time it renumbers.
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows, Projection visible,
                                       Budget &budget, std::string &detail) {
-    auto q = simplify({n, rows}, budget, &visible);
-    if (q.unsatisfiable) return mpz_class(0);
-    unsigned free = q.free;
-    if (detail::probe(q.formula, visible, budget)) {
-        q = simplify(q.formula, budget, &visible);
-        if (q.unsatisfiable) return mpz_class(0);
-        free += q.free;
-    }
-    auto z = detail::Residual(std::move(q.formula), visible, budget).count(detail);
+    unsigned free = 0;
+    auto reduced = budget.limited(32'000'000, [&](Budget &work) -> std::optional<detail::Residual> {
+        auto q = simplify({n, rows}, work, &visible);
+        if (q.unsatisfiable) return {};
+        free = q.free;
+        if (detail::probe(q.formula, visible, work)) {
+            q = simplify(q.formula, work, &visible);
+            if (q.unsatisfiable) return {};
+            free += q.free;
+        }
+        detail::Residual problem(std::move(q.formula), visible, work);
+        problem.shrink();
+        return problem;
+    });
+    if (!reduced) return mpz_class(0);
+    auto z = reduced->count(detail);
     if (z) *z <<= free;
     return z;
 }

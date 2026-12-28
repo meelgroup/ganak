@@ -65,6 +65,34 @@ unsigned trial(unsigned n, Clauses cs, Projection visible) {
     return hits;
 }
 
+void splits() {
+    // More than twelve hidden variables force the residual method to
+    // consider a split. Both branches can witness the same projection.
+    unsigned hits = 0;
+    constexpr int n = 18;
+    Projection visible(n + 1);
+    for (int v = 1; v <= 4; ++v) visible[v] = 1;
+    for (int i = 0; i < 16; ++i) {
+        Clauses cs;
+        for (int j = 0; j < 56; ++j) {
+            Clause row;
+            while (row.size() < 3) {
+                int v = 1 + rng() % n;
+                if (std::none_of(row.begin(), row.end(), [&](int x) { return var_of(x) == v; }))
+                    row.push_back(rng() % 2 ? v : -v);
+            }
+            cs.push_back(std::move(row));
+        }
+        std::string detail;
+        auto got = with_budget(32'000'000, detail, nullptr, [&](Budget &b) {
+            return peel::count(n, cs, visible, b, detail);
+        });
+        require(got && *got == brute(n, cs, visible), "hidden split mismatch " + detail);
+        if (detail.find(" calls 1 ") == std::string::npos) ++hits;
+    }
+    require(hits > 0, "no hidden split tested");
+}
+
 void large() {
     // All five-subsets must contain a true bit, so at most four zeros
     // are possible. A separate wide disjunction keeps 26 visible inputs
@@ -131,6 +159,7 @@ int main() {
         hits += trial(n, std::move(cs), std::move(visible));
     }
     require(hits >= 500, "insufficient successful compilations");
+    splits();
     large();
     std::cout << hits << " exhaustive checks and packed specialization passed\n";
 }

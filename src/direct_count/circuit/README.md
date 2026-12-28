@@ -252,9 +252,10 @@ blocks. The ordinary forward counter retains its existing traversal cap.
 ### Wide projection by shrinking the hidden part
 
 With 33–256 visible inputs the same entry point tries a bounded
-simplification instead of truth-table simulation. It keeps the 32 million
-unit allowance for the entire call. Neither this route nor compilation
-changes the original formula.
+simplification instead of truth-table simulation. It caps the initial
+reductions at 32 million units. The overall allowance, including optional
+splits, is bounded by both 320 million units and the configured budget.
+Both routes leave the original formula unchanged.
 
 Probe each hidden literal with a short implication search. Only a
 propagation conflict proves a new unit. Then iterate two reductions on
@@ -268,5 +269,13 @@ any increase in the number of clauses.
 
 For a sufficiently small remainder, conjoin all clauses in a BDD ordered
 with visible variables first. Any non-false suffix admits some hidden
-witness, so replace those suffixes by true and count the visible diagram.
-The ordinary solver takes over when either diagram grows too large.
+witness, so replace those suffixes by true.
+
+For more than twelve remaining hidden variables, try a split only if
+the busiest hidden pivot touches at least one sixteenth of the remaining
+clauses. Both branches retain every assigned visible literal as a unit.
+Keep all visible coordinates in the same order, even during renumbering.
+Combine the branch projections by Boolean OR since different witnesses
+may give the same visible assignment. Count the resulting diagram once.
+If a probe, split or diagram exceeds its limits the ordinary solver can
+still take over.

@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 
-def transform(source, target, rng):
+def transform(source, target, rng, pairs=False):
     with (lzma.open if source.suffix == '.xz' else open)(source, 'rt') as stream:
         lines = [line.split() for line in stream if line.strip()]
     header, = [line for line in lines if line[0] == 'p']
@@ -23,7 +23,11 @@ def transform(source, target, rng):
         raise ValueError(f'Unsupported task or header in {source}')
     n, m = map(int, header[2:])
     names = list(range(1, n + 1))
-    rng.shuffle(names)
+    if pairs:
+        for i in range(0, n - 1, 2):
+            names[i], names[i + 1] = names[i + 1], names[i]
+    else:
+        rng.shuffle(names)
 
     def rename(raw):
         x = int(raw)
@@ -34,7 +38,10 @@ def transform(source, target, rng):
     metadata, clauses = [], []
     for row in lines:
         if row[:3] == ['c', 'p', 'show'] and row[-1] == '0':
-            metadata.append(row[:3] + list(map(rename, row[3:-1])) + ['0'])
+            projection = list(map(rename, row[3:-1]))
+            if pairs:
+                rng.shuffle(projection)
+            metadata.append(row[:3] + projection + ['0'])
         elif row[:3] == ['c', 'p', 'weight'] and len(row) == 6 and row[-1] == '0':
             metadata.append(row[:3] + [rename(row[3])] + row[4:])
         elif row[:2] == ['c', 'p']:
@@ -45,11 +52,17 @@ def transform(source, target, rng):
             if row[-1] != '0':
                 raise ValueError(f'Expected one clause per line in {source}')
             clause = list(map(rename, row[:-1]))
-            rng.shuffle(clause)
+            if not pairs:
+                rng.shuffle(clause)
             clauses.append(clause + ['0'])
     if len(clauses) != m:
         raise ValueError(f'Clause count mismatch in {source}')
     rng.shuffle(clauses)
+    if pairs:
+        for i, row in enumerate(clauses):
+            clause = row[:-1]
+            rng.shuffle(clause)
+            clauses[i] = clause + ['0']
     with target.open('w') as stream:
         for row in metadata + clauses:
             print(*row, file=stream)
@@ -68,13 +81,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ganak', default='build/ganak')
     parser.add_argument('--seed', type=int, default=78, help='seed for permutations')
+    parser.add_argument('--pairs', action='store_true', help='swap neighboring IDs and shuffle projection order')
     parser.add_argument('inputs', nargs='+', type=Path)
     args = parser.parse_args()
     rng = random.Random(args.seed)
     with tempfile.TemporaryDirectory() as temp:
         shuffled = Path(temp) / 'shuffled.cnf'
         for path in args.inputs:
-            mode = transform(path, shuffled, rng)
+            mode = transform(path, shuffled, rng, args.pairs)
             original = path
             if path.suffix == '.xz':
                 original = Path(temp) / 'original.cnf'

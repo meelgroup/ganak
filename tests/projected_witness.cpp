@@ -128,6 +128,49 @@ void large() {
     });
     require(got && *got == (mpz_class(1) << 96) - 1, "wide projection mismatch " + detail);
 }
+
+void batched() {
+    // Independent unused visible coordinates lift the brute force
+    // answer by a power of two. Unused hidden coordinates do not.
+    constexpr unsigned bound = 16400;
+    unsigned accepted = 0;
+    for (unsigned attempt = 0; attempt < 128; ++attempt) {
+        Clauses cs;
+        Projection active(11);
+        for (int i = 1; i <= 5; ++i) active[i] = 1;
+        for (int y = 6; y <= 10; ++y) {
+            int a = 1 + rng() % (y-1), b = 1 + rng() % (y-1);
+            cs.insert(cs.end(), {{-y, a}, {-y, b}, {y, -a, -b}});
+        }
+        for (int j = 0; j < 5; ++j) {
+            Clause clause;
+            for (int k = 0; k < 3; ++k)
+                clause.push_back((rng()%2 ? 1 : -1) * int(1 + rng()%10));
+            cs.push_back(std::move(clause));
+        }
+        if (!attempt) cs = {{6, 1}, {-6, -1}};
+        if (attempt == 1) cs = {{6}, {-6}};
+        mpz_class expect = mpz_class(brute(10, cs, active)) << 59;
+        Projection visible(bound + 1);
+        std::copy(active.begin(), active.end(), visible.begin());
+        std::fill(visible.begin() + 11, visible.begin() + 70, 1);
+        std::string detail;
+        for (uint64_t cap : {1u, 32'000'000u}) {
+            auto result = with_budget(cap, detail, nullptr, [&](Budget &b) {
+                return count_witness(bound, cs, visible, b, detail);
+            });
+            if (cap == 1) require(!result, "ignored batched witness work limit");
+            if (cap > 1 && attempt < 2) require(bool(result), "constant witness declined");
+            if (result) {
+                require(*result == expect, "batched witness count mismatch at " +
+                        std::to_string(attempt) + " got " + result->get_str() + " expected " + expect.get_str() + " " + detail);
+                accepted += detail.find("batched witness") != std::string::npos;
+            }
+        }
+    }
+    require(accepted >= 64, "insufficient batched witness coverage");
+    std::cout << accepted << " batched witnesses checked\n";
+}
 } // namespace
 
 int main() {
@@ -161,5 +204,6 @@ int main() {
     require(hits >= 500, "insufficient successful compilations");
     splits();
     large();
+    batched();
     std::cout << hits << " exhaustive checks and packed specialization passed\n";
 }

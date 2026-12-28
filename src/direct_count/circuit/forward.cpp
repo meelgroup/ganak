@@ -241,7 +241,7 @@ struct Program {
 // its reverse implications. Otherwise, when every occurrence of one
 // sign is ready, make this sign true only if a ready clause needs it.
 // With that sign false all outstanding uses of the opposite sign hold.
-int witness(const Formula &f, const Projection &visible, Program &p, Budget &budget, std::string &detail) {
+int witness(const Formula &f, const Projection &visible, Program &p, Budget &budget, std::string &detail, bool batch = false) {
     const auto &cs = f.clauses;
     const int n = int(f.n);
     using Rows = std::vector<uint32_t>;
@@ -279,58 +279,91 @@ int witness(const Formula &f, const Projection &visible, Program &p, Budget &bud
         return fail;
     };
     unsigned left = work.size();
-    for (size_t head = 0; head < work.size(); ++head) {
-        const int v = work[head];
-        if (id[v]) continue;
-        Rows positive, negative, ready;
-        bool pos = true, neg = true;
-        for (auto i : occurs[v]) {
-            budget.charge(cs[i].size() + 1);
-            const bool sign = std::find(cs[i].begin(), cs[i].end(), v) != cs[i].end();
-            if (pending[i] == 1) {
-                (sign ? positive : negative).push_back(i);
-                ready.push_back(i);
-            } else {
-                (sign ? pos : neg) = false;
+    std::vector<uint8_t> queued;
+    std::vector<unsigned> attempts;
+    if (batch) {
+        queued.assign(n + 1, 1);
+        attempts.resize(n + 1);
+    }
+    while (left) {
+        unsigned before = left;
+        bool deferred = false;
+        for (size_t head = 0; head < work.size(); ++head) {
+            const int v = work[head];
+            if (id[v]) continue;
+            if (batch) {
+                queued[v] = false;
+                // Each retry scans the fan-out. After four tries, check
+                // only at geometrically increasing numbers of events.
+                if (++attempts[v] > 4 && !std::has_single_bit(attempts[v])) {
+                    deferred = true;
+                    continue;
+                }
             }
-        }
+            Rows positive, negative, ready;
+            bool pos = true, neg = true;
+            for (auto i : occurs[v]) {
+                budget.charge(cs[i].size() + 1);
+                const bool sign = std::find(cs[i].begin(), cs[i].end(), v) != cs[i].end();
+                if (pending[i] == 1) {
+                    (sign ? positive : negative).push_back(i);
+                    ready.push_back(i);
+                } else {
+                    (sign ? pos : neg) = false;
+                }
+            }
 
-        int target = 0;
-        Rows proof;
-        // A wide AND need not fit in a small truth table.
-        for (auto i : ready) {
-            const auto &c = cs[i];
-            budget.charge(c.size() + 1);
-            const int output = std::find(c.begin(), c.end(), v) == c.end() ? -v : v;
-            Clause args;
-            proof.clear();
-            if (prove_and(pairs, c, output, args, proof)) {
-                target = output;
-                (target > 0 ? positive : negative) = Rows{i};
-                for (auto j : proof) used[j] = true;
-                break;
+            int target = 0;
+            Rows proof;
+            // A wide AND need not fit in a small truth table.
+            for (auto i : ready) {
+                const auto &c = cs[i];
+                budget.charge(c.size() + 1);
+                const int output = std::find(c.begin(), c.end(), v) == c.end() ? -v : v;
+                Clause args;
+                proof.clear();
+                if (prove_and(pairs, c, output, args, proof)) {
+                    target = output;
+                    (target > 0 ? positive : negative) = Rows{i};
+                    for (auto j : proof) used[j] = true;
+                    break;
+                }
             }
+            if (!target && table_definition(cs, v, ready, budget)) {
+                target = positive.size() <= negative.size() ? v : -v;
+                for (auto j : ready) used[j] = true;
+            }
+            if (!target) {
+                if (!pos && !neg) continue;
+                target = pos && (!neg || positive.size() <= negative.size()) ? v : -v;
+            }
+            int value = -1;
+            for (auto i : target > 0 ? positive : negative) {
+                value = -p.add(-value, -fails(i, target), false);
+                used[i] = true;
+            }
+            id[v] = target > 0 ? value : -value;
+            --left;
+            for (auto i : occurs[v])
+                if (--pending[i] == 1) {
+                    budget.charge(cs[i].size());
+                    for (int l : cs[i])
+                        if (!id[var_of(l)] && (!batch || !queued[var_of(l)])) {
+                            if (batch) queued[var_of(l)] = true;
+                            work.push_back(var_of(l));
+                        }
+                }
         }
-        if (!target && table_definition(cs, v, ready, budget)) {
-            target = positive.size() <= negative.size() ? v : -v;
-            for (auto j : ready) used[j] = true;
-        }
-        if (!target) {
-            if (!pos && !neg) continue;
-            target = pos && (!neg || positive.size() <= negative.size()) ? v : -v;
-        }
-        int value = -1;
-        for (auto i : target > 0 ? positive : negative) {
-            value = -p.add(-value, -fails(i, target), false);
-            used[i] = true;
-        }
-        id[v] = target > 0 ? value : -value;
-        --left;
-        for (auto i : occurs[v])
-            if (--pending[i] == 1) {
-                budget.charge(cs[i].size());
-                for (int l : cs[i])
-                    if (!id[var_of(l)]) work.push_back(var_of(l));
+        if (!left || !deferred || left == before) break;
+        // Pending clauses and already certified definitions survive a
+        // new sweep. Only restart if some variable was actually assigned.
+        budget.charge(n);
+        work.clear();
+        for (int v = 1; v <= n; ++v)
+            if (!id[v]) {
+                work.push_back(v);
+                queued[v] = true;
+                attempts[v] = 0;
             }
     }
     if (left) {
@@ -513,6 +546,7 @@ mpz_class diagram(const Program &p, int root, const std::vector<int> &order, siz
     const unsigned n = unsigned(order.size());
     Bdd bdd(n, cap, budget);
     std::vector<Bdd::Ref> refs(p.op.size());
+    refs.at(1) = Bdd::True; // A verified witness can leave a constant test.
     std::vector<bool> live(p.op.size());
     live[var_of(root)] = true;
     for (int i = int(p.op.size()) - 1; i >= 2; --i) {
@@ -853,7 +887,10 @@ std::optional<mpz_class> count_witness(unsigned n, const Clauses &rows, Projecti
     if (!within_limits(n, rows) || n > 100000 || rows.size() > 500000 ||
         visible.size() != n + 1 || visible[0]) return {};
     const auto shown = std::count_if(visible.begin(), visible.end(), [](uint8_t b) { return b != 0; });
-    if (shown > 256 || (shown > 32 && (n > 16384 || rows.size() > 60000))) return {};
+    if (shown > 256) return {};
+    // Avoid repeated copies and pivot splits on a large residual. If a
+    // complete witness exists, try its live operations as one diagram.
+    const bool wide = shown > 32 && (n > 16384 || rows.size() > 60000);
     try {
         Program p;
         unsigned free = 0;
@@ -865,11 +902,26 @@ std::optional<mpz_class> count_witness(unsigned n, const Clauses &rows, Projecti
                 for (int l : row)
                     if (!l || l < -int(n) || l > int(n)) throw Decline{};
             }
-            if (shown > 32) return peel::count(n, rows, visible, work, detail);
+            if (shown > 32 && !wide) return peel::count(n, rows, visible, work, detail);
             auto q = simplify({n, rows}, work, &visible);
             if (q.unsatisfiable) return mpz_class(0);
             free = q.free;
-            root = witness(q.formula, visible, p, work, detail);
+            if (wide) detail = "batched witness proof or operation limit";
+            root = witness(q.formula, visible, p, work, detail, wide);
+            if (wide) {
+                detail = "batched witness, operations " + std::to_string(p.op.size());
+                std::reverse(p.leaves.begin(), p.leaves.end());
+                work.charge(p.op.size());
+                mpz_class total;
+                try {
+                    total = diagram(p, root, p.leaves, 1u << 22, work, detail);
+                } catch (const Decline &) {
+                    detail += " BDD node limit";
+                    throw;
+                }
+                total <<= free;
+                return total;
+            }
             return {};
         });
         if (shown > 32 || result) return result;

@@ -282,14 +282,6 @@ class PolynomialJoin {
             if (!pick) throw Decline("large polynomial tables");
             cut |= pick;
         }
-        // A prediction: none of it has been spent yet, so the sweep may
-        // still finish within the budget. Decline under a name other
-        // than "work limit" so that count() falls back to it.
-        const u64 predicted = predict(cut);
-        if (on_plan) on_plan(Stage::Prediction, "polynomial", predicted);
-        if (predicted > join_limit || predicted > limit - std::min(stats.work, limit))
-            throw Decline("large polynomial join");
-        charge(predicted);
         return cut;
     }
     template<typename T>
@@ -397,8 +389,7 @@ class PolynomialJoin {
             i ^= hi[0] ^ lo[0]; j ^= hi[1] ^ lo[1]; h ^= hi[2] ^ lo[2];
         }
     }
-    mpz_class run() {
-        const u64 cut = condition();
+    mpz_class run(u64 cut) {
         mpz_class total = 0;
         std::vector<mpz_class> weight(degree+1);
         for (u32 d = 0; d <= degree; d++) {
@@ -460,7 +451,10 @@ class PolynomialJoin {
                    Stats &stats_, u64 limit_, u64 join_limit_, PlanObserver observer)
         : plan(plan_), nodes(nodes_), roots(roots_), stats(stats_), limit(limit_),
           join_limit(join_limit_), on_plan(observer) {}
-    mpz_class count() {
+    struct Forecast {
+        u64 cut, work, suffix_bound;
+    };
+    Forecast forecast() {
         check_global();
         // Every coefficient counts a subset of assignments on n or fewer
         // internal variables. A layer of the full Boolean cube bounds it.
@@ -472,6 +466,18 @@ class PolynomialJoin {
             if (bits > 128) throw Decline("large polynomial coefficients");
             wide.push_back(bits > 64);
         }
-        return run();
+        const u64 cut = condition();
+        const u64 predicted = predict(cut);
+        if (on_plan) on_plan(Stage::Prediction, "polynomial", predicted);
+        // No rows have been visited yet. Keep the remaining budget for the
+        // ordinary sweep on a forecast miss, including a user-specified cap.
+        if (predicted > join_limit || predicted > limit - std::min(stats.work, limit))
+            throw Decline("large polynomial join");
+        // suffix() charges each memoized private node at most once.
+        return {cut, predicted, u64(nodes.size()) * (degree + 1)};
+    }
+    mpz_class count(const Forecast &estimate) {
+        charge(estimate.work);
+        return run(estimate.cut);
     }
 };

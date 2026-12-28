@@ -1086,6 +1086,64 @@ class Sweep {
     }
 };
 
+// A sweep can reuse the join BDDs in their current order. At a given
+// layer, each function contributes one nonzero residual node to the state.
+// Multiplying the numbers of possible residuals overcounts compatible
+// tuples, giving a conservative work bound without enumerating any tuples.
+struct SweepBound {
+    std::vector<u32> first, last;
+    std::vector<u64> widths;
+    std::vector<u32> earliest;
+    std::vector<int> delta;
+
+    SweepBound(u32 nx, size_t nodes) : widths(nx, 1), earliest(nodes), delta(nx + 1) {}
+
+    void include(const Bdd &bdd, u32 root) {
+        // Indices decrease along edges. A node is a possible residual from
+        // just after its earliest parent through its own test, skipped
+        // levels included. Terminal one stays available to the end.
+        std::fill(earliest.begin(), earliest.end(), UINT32_MAX);
+        std::fill(delta.begin(), delta.end(), 0);
+        earliest[root] = 0;
+        first.push_back(bdd.nodes[root].var);
+        last.push_back(0);
+        for (u32 a = root; a >= 2; --a) {
+            if (earliest[a] == UINT32_MAX) continue;
+            const auto &node = bdd.nodes[a];
+            last.back() = std::max(last.back(), node.var);
+            ++delta[earliest[a]];
+            --delta[node.var + 1];
+            for (u32 child : {node.lo, node.hi})
+                earliest[child] = std::min(earliest[child], node.var + 1);
+        }
+        if (earliest[1] != UINT32_MAX) ++delta[earliest[1]];
+        int live = 0;
+        for (u32 j = 0; j < widths.size(); ++j) {
+            live += delta[j];
+            widths[j] = std::min<u64>(UINT32_MAX, widths[j] * live);
+        }
+    }
+
+    std::pair<u64, bool> estimate() const {
+        u64 width = 1, total = 0, peak = 0;
+        for (u32 j = 0; j < widths.size(); ++j) {
+            width = std::min(2 * width, widths[j]);
+            peak = std::max(peak, width);
+            u32 touched = 0;
+            for (u32 i = 0; i < first.size(); ++i)
+                if (first[i] <= j && j <= last[i]) ++touched;
+            total += 2 * width * (touched + 1);
+        }
+        // Use the peak, even when a layer contracts. Each buffer is
+        // reserved for at most twice its input width. Three can coexist
+        // during reallocation. Hash slots need at most max(1024, 8*peak).
+        // At most 512 levels, 4096 functions and UINT32_MAX states per
+        // level keep the byte and work bounds well inside 64 bits.
+        const u64 row = 4 * first.size() + 8 * (widths.size() / 64 + 1);
+        return {total, 4096 + peak * (32 + 6 * row) <= max_sweep_bytes};
+    }
+};
+
 // Keep the original sweep order for declines that can still afford a retry.
 struct Route {
     std::vector<u32> arranged, position;
@@ -1125,6 +1183,50 @@ void clear_join_stats(Stats &stats) {
     stats.states = stats.peak = stats.slices = 0;
 }
 
+std::optional<SweepBound> choose_sweep(const Bdd &bdd, const std::vector<u32> &roots, Stats &stats,
+                                       u64 limit, const PolynomialJoin::Forecast &plan, PlanObserver on_plan) try {
+    const u64 slack = limit - stats.work - plan.work;
+    const u64 probe = u64(roots.size()) * (stats.visible + bdd.nodes.size());
+    // Reserve the join, including memoization, in case the sweep cannot
+    // allocate its buffers. The probe itself must also pay for its work.
+    if (probe >= plan.work || probe + plan.suffix_bound > slack) return {};
+    stats.work += probe;
+    SweepBound bound(stats.visible, bdd.nodes.size());
+    for (u32 root : roots) bound.include(bdd, root);
+    const auto [work, fits] = bound.estimate();
+    if (on_plan) on_plan(Stage::Prediction, fits ? "sweep-upper" : "sweep-unsliced", work);
+    if (!fits || work >= plan.work - probe || work > slack - probe - plan.suffix_bound) return {};
+    return bound;
+} catch (const std::bad_alloc &) {
+    return {};
+}
+
+mpz_class count_card(const CardPlan &card, const Bdd &bdd, const std::vector<u32> &roots,
+                     Stats &stats, u64 limit, PlanObserver on_plan, u64 join_limit) {
+    PolynomialJoin join(card, bdd.nodes, roots, stats, limit, join_limit, on_plan);
+    const auto plan = join.forecast();
+    if (auto bound = choose_sweep(bdd, roots, stats, limit, plan, on_plan)) {
+        Stats candidate = stats;
+        clear_join_stats(candidate);
+        candidate.before_sweep = stats.work;
+        if (on_plan) on_plan(Stage::Sweep, "sweep-reuse", stats.work);
+        // Preserve the join even if an allocation or a forced test slice
+        // invalidates the no-slicing assumption. Charge any work completed.
+        const u64 trial_limit = limit - plan.work - plan.suffix_bound;
+        try {
+            auto result = Sweep(bdd, roots, bound->first, bound->last, stats.visible,
+                                stats.work, trial_limit, candidate).run();
+            candidate.work = stats.work;
+            stats = candidate;
+            return result;
+        } catch (const std::bad_alloc &) {
+        } catch (const Decline &) {
+        }
+        if (on_plan) on_plan(Stage::Plan, "polynomial-retry", stats.work);
+    }
+    return join.count(plan);
+}
+
 mpz_class count_join(const Problem &p, const Route &route, Stats &stats, u64 limit,
                      const Prices *prices, PlanObserver on_plan, u64 join_limit) {
     Bdd bdd(stats.work, limit);
@@ -1140,8 +1242,7 @@ mpz_class count_join(const Problem &p, const Route &route, Stats &stats, u64 lim
         if (prices) return counter.weighted(*prices, p.visible, route.position);
         return counter.blocks();
     }
-    PolynomialJoin counter(route.card, bdd.nodes, roots, stats, limit, join_limit, on_plan);
-    return counter.count();
+    return count_card(route.card, bdd, roots, stats, limit, on_plan, join_limit);
 }
 
 mpz_class count_sweep(const Problem &p, const Route &route, Stats &stats, u64 limit, PlanObserver on_plan) {

@@ -163,10 +163,17 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
         polarity::Prices prices;
         mpz_class denominator = 1;
         for (const auto &[v, price] : f.get_weights()) {
-            if (v >= n || !copy->visible[v+1]) return {};
+            if (v >= n || !copy->visible[v+1]) {
+                verb_print(2, "[polarity] weighted declined hidden weight");
+                return {};
+            }
             const auto *pos = dynamic_cast<const ArjunNS::FMpq *>(price.pos.get());
             const auto *neg = dynamic_cast<const ArjunNS::FMpq *>(price.neg.get());
-            if (!pos || !neg || pos->val <= 0 || neg->val <= 0) return {};
+            if (!pos || !neg) return {};
+            if (pos->val <= 0 || neg->val <= 0) {
+                verb_print(2, "[polarity] weighted declined nonpositive weight");
+                return {};
+            }
             mpz_class scale;
             mpz_lcm(scale.get_mpz_t(), pos->val.get_den_mpz_t(), neg->val.get_den_mpz_t());
             denominator *= scale;

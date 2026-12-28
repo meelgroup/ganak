@@ -39,6 +39,7 @@ struct Machine {
     Clauses outside;
     Clause variables, pins, order;
     unsigned width = 0;
+    uint64_t chunks = 1;
     bool closed;
 
     Machine(int count, const Clauses &actions, Budget &b, const priced::Prices *p)
@@ -153,7 +154,11 @@ struct Machine {
                 scale[v][j] = p[j].real.get_num() * (den / p[j].real.get_den());
             denominator *= den;
             bound *= scale[v][0] + scale[v][1];
-            require(mpz_sizeinbase(bound.get_mpz_t(), 2) <= 5000);
+            auto bits = mpz_sizeinbase(bound.get_mpz_t(), 2);
+            require(bits <= 5000);
+            // Use 512-bit groups of limbs to score repeated state updates.
+            chunks = (bits + 511) / 512;
+            work.charge(8 * chunks + (mpz_sizeinbase(denominator.get_mpz_t(), 2) + 63) / 64);
         }
     }
 
@@ -331,11 +336,19 @@ struct Machine {
             in.swap(out);
         }
         if (closed) return paths << width;
+        Bits mask = 0, want = 0;
+        for (int p : pins) {
+            auto bit = Bits(1) << (std::find(in.begin(), in.end(), var_of(p)) - in.begin());
+            if ((mask & bit) && bool(want & bit) != (p > 0)) return 0;
+            mask |= bit;
+            if (p > 0) want |= bit;
+        }
+
         const size_t count = size_t(1) << width;
-        work.charge(count * width);
+        work.charge(count * width * chunks);
         for (const auto &step : plan)
             for (const auto &a : step)
-                work.charge(count * (width + 2 + a.blocks.size() * (prices ? 6 : 1)));
+                work.charge(count * (width + 2 + a.blocks.size() * (prices ? 5 + chunks : 1) + (prices ? chunks : 0)));
         std::vector<mpz_class> state(count, 1);
         if (prices)
             for (unsigned j = 0; j < width; ++j)
@@ -361,13 +374,6 @@ struct Machine {
                 }
             }
             state.swap(next);
-        }
-        Bits mask = 0, want = 0;
-        for (int p : pins) {
-            auto bit = Bits(1) << (std::find(in.begin(), in.end(), var_of(p)) - in.begin());
-            if (mask & bit) require(bool(want & bit) == (p > 0));
-            mask |= bit;
-            if (p > 0) want |= bit;
         }
         mpz_class total;
         for (size_t m = 0; m < count; ++m)

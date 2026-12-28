@@ -79,11 +79,104 @@ void layers(std::mt19937 &rng) {
     std::cout << hits[0] << " integer and " << hits[1] << " rational layer checks\n";
     if (std::min(hits[0], hits[1]) < 10) throw std::runtime_error("missing layer checks");
 }
+
+// Three layers, two wires and one entirely free variable. All six
+// choices in each layer (including no action) are legal. Compute the
+// answer independently by simulating each action on every initial word.
+void crossed_wires() {
+    constexpr int vars = 24;
+    Prices prices(vars + 1);
+    for (int v = 1; v <= vars; ++v)
+        for (int b : {0, 1}) {
+            auto &p = prices[v][b].real;
+            p = mpq_class(2 * v + b + 1, 3 * v + 5);
+            p.canonicalize();
+        }
+    Clauses cs;
+    for (int j = 0; j < 3; ++j) {
+        const int base = 5 * j;
+        for (int x = 1; x <= 5; ++x)
+            for (int y = 1; y < x; ++y)
+                cs.push_back({-base - x, -base - y});
+        for (int action = 0; action <= 5; ++action) {
+            Clause guard;
+            if (action) guard.push_back(-base - action);
+            else for (int x = 1; x <= 5; ++x)
+                guard.push_back(base + x);
+            for (int bit : {0, 1}) {
+                int a = 16 + 2 * j + (bit ^ (action & 1));
+                int b = 18 + 2 * j + bit;
+                if (action & (2 << bit)) b = -b;
+                for (int sign : {-1, 1}) {
+                    cs.push_back(guard);
+                    cs.back().insert(cs.back().end(), {-sign * a, sign * b});
+                }
+            }
+        }
+    }
+    cs.push_back({23});
+    mpq_class expected = 0;
+    for (int m = 0; m < 216; ++m)
+        for (int start = 0; start < 8; ++start) {
+            bool value[vars + 1]{};
+            value[16] = start & 1;
+            value[17] = start & 2;
+            value[24] = start & 4;
+            int k = m;
+            for (int j = 0; j < 3; ++j, k /= 6) {
+                int action = k % 6;
+                if (action) value[5 * j + action] = true;
+                int a = 16 + 2 * j;
+                bool x = value[a], y = value[a + 1];
+                if (action & 1) std::swap(x, y);
+                value[a + 2] = x != bool(action & 2);
+                value[a + 3] = y != bool(action & 4);
+            }
+            if (!value[23]) continue;
+            mpq_class w = 1;
+            for (int v = 1; v <= vars; ++v)
+                w *= prices[v][value[v]].real;
+            expected += w;
+        }
+    std::string info;
+    Budget work(10'000'000);
+    auto z = control::choices(vars, cs, &prices, work, info);
+    if (!z || *z != expected || info.find("verified layers") == std::string::npos)
+        throw std::runtime_error("crossed wires or independent price mismatch");
+    Budget short_run(work.used() - 1);
+    if (control::choices(vars, cs, &prices, short_run, info))
+        throw std::runtime_error("accepted a partial layer count");
+    cs.push_back({-23});
+    Budget contradictory(10'000'000);
+    auto empty = control::choices(vars, cs, &prices, contradictory, info);
+    if (!empty || *empty != 0) throw std::runtime_error("conflicting output requirements");
+}
+
+void price_limit() {
+    constexpr int vars = 180;
+    Clauses cs;
+    for (int base : {0, 21})
+        for (int x = 1; x <= 21; ++x)
+            for (int y = 1; y < x; ++y)
+                cs.push_back({-base - x, -base - y});
+    for (int v = 43; v <= vars; ++v)
+        cs.push_back({v});
+    Prices prices(vars + 1);
+    for (auto &pair : prices)
+        for (auto &p : pair)
+            p.real = mpq_class("4611686018427387903/4611686018427387904");
+    std::string info;
+    Budget work(10'000'000);
+    if (control::choices(vars, cs, &prices, work, info) || info.find("price volume") == std::string::npos)
+        throw std::runtime_error("unbounded price volume");
+}
 } // namespace
 
 int main() {
     std::mt19937 rng(982137);
     layers(rng);
+    crossed_wires();
+    price_limit();
     unsigned hits[2]{}, limited = 0;
     for (int t = 0; t < 300; ++t) {
         Clauses cs;

@@ -216,3 +216,10 @@ unconditional chain path is checked independently by
 components. The `choice_splits` CTest compares both counting paths
 with exhaustive enumeration, including sign changes, mutations,
 rational prices and forced fallback.
+
+For rational choices, the sum of the bit lengths of the real numerators
+and denominators of both literal prices plus one bit per variable must
+fit in 32,768 bits. This bounds the length of a partial sum after using
+the product of all denominators as a common denominator. The residual
+route charges fixed products and joins using this bound in 64-bit words.
+Layered updates count groups of eight words in the scaled state bound.

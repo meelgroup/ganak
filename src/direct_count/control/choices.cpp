@@ -19,6 +19,7 @@ struct Split {
     Clause trail;
     unsigned leaves = 0;
     uint64_t patterns = 1;
+    uint64_t price_words = 0;
 
     Split(int vars, Budget &b) : n(vars), work(b), use(2 * n + 1), values(n + 1) {}
 
@@ -125,7 +126,12 @@ struct Split {
         Clause id(n + 1);
         priced::Prices local;
         mpq_class factor = 1;
-        if (prices) local.resize(open + 1);
+        if (prices) {
+            // Each fixed price has one-word numerator and denominator.
+            // Charge for both growing products and the final rational join.
+            work.charge(2 * n * price_words + 4 * price_words * price_words);
+            local.resize(open + 1);
+        }
         int next = 0;
         for (int v = 1; v <= n; ++v) {
             if (!values[v]) {
@@ -186,7 +192,11 @@ struct Split {
                     ok = false;
                     break;
                 }
-            if (ok && propagate(start)) total += sum(i + 1, prices);
+            if (ok && propagate(start)) {
+                auto part = sum(i + 1, prices);
+                if (prices) work.charge(4 * price_words * price_words);
+                total += part;
+            }
             while (trail.size() > start) {
                 values[var_of(trail.back())] = 0;
                 trail.pop_back();
@@ -207,11 +217,26 @@ std::optional<mpq_class> choices(unsigned n, const circuit::Clauses &rows, const
         detail = "groups " + std::to_string(s.groups.size());
         if (prices) {
             if (prices->size() != n + 1) return {};
-            for (unsigned v = 1; v <= n; ++v)
-                for (const auto &p : (*prices)[v])
-                    if (p.imag != 0 || p.real <= 0 || mpz_sizeinbase(p.real.get_num_mpz_t(), 2) > 64 ||
-                        mpz_sizeinbase(p.real.get_den_mpz_t(), 2) > 64)
-                        return {};
+            // The product of both literal denominators is a common
+            // denominator for every partial sum. The two numerator
+            // lengths and one extra bit per variable also bound sums
+            // over disjoint assignments after denominator clearing.
+            uint64_t volume = n;
+            work.charge(2 * n);
+            for (unsigned v = 1; v <= n; ++v) {
+                for (const auto &p : (*prices)[v]) {
+                    if (p.imag != 0 || p.real <= 0) return {};
+                    auto num = mpz_sizeinbase(p.real.get_num_mpz_t(), 2);
+                    auto den = mpz_sizeinbase(p.real.get_den_mpz_t(), 2);
+                    if (num > 64 || den > 64) return {};
+                    volume += num + den;
+                }
+                if (volume > 32768) {
+                    detail += " price volume";
+                    return {};
+                }
+            }
+            s.price_words = (volume + 63) / 64;
         }
         if (auto mass = layers::solve(int(n), s.rows, s.groups, prices, work, detail)) return mass;
         if (s.patterns > 1'200'000 || s.patterns * s.rows.size() > work.remaining()) return {};

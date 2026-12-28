@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "projected_forcing.hpp"
+#include "symbolic_projection.hpp"
+#include "projected_csp.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -312,6 +315,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
     if (projected && mode <= 1) {
+        if (options.limits.finite)
+            if (auto z = projected_csp::count(f, mode, options.limits.finite, conf))
+                return z;
         std::optional<project_enum::CanonicalFormula> canonical;
         if (options.hamming_work) {
             if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, canonical, conf))
@@ -348,6 +354,43 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         bool feasible = !total->is_zero();
         return Answer{std::move(total), feasible};
     };
+    if (mode == 0 && projected && options.limits.circuit && f.get_weights().empty() &&
+        n <= 100000 && f.get_clauses().size() <= 500000 &&
+        !f.get_sampl_vars().empty() && f.get_sampl_vars().size() <= 384) {
+        try {
+            circuit::Clauses rows;
+            circuit::Clause show;
+            for (auto v : f.get_sampl_vars()) show.push_back(v + 1);
+            size_t remaining = 4000000;
+            for (const auto &cl : f.get_clauses()) {
+                if (cl.size() > remaining) throw projected_forcing::Stop{};
+                remaining -= cl.size();
+                rows.emplace_back();
+                for (auto l : cl)
+                    rows.back().push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+            }
+            mpz_class models = 0;
+            try {
+                projected_forcing::Counter reduction(std::min<uint64_t>(60000000, options.limits.circuit));
+                if (reduction.count(n, rows, show, models)) {
+                    verb_print(1, "[projected-forcing] counted " << models);
+                    return integer_answer(models);
+                }
+            } catch (const projected_forcing::Stop &) {
+                verb_print(2, "[projected-forcing] work limit");
+            }
+            if (show.size() >= 32 && show.size() <= 127 && n >= 8 * show.size() &&
+                symbolic_projection::count(n, rows, show, models,
+                    std::min<uint64_t>(1000000000, options.limits.circuit))) {
+                verb_print(1, "[symbolic-projection] counted " << models);
+                return integer_answer(models);
+            }
+        } catch (const std::bad_alloc &) {
+            verb_print(2, "[projection] allocation failed");
+        } catch (const projected_forcing::Stop &) {
+            verb_print(2, "[projection] work limit");
+        }
+    }
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;

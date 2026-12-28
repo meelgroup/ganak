@@ -1103,7 +1103,7 @@ struct SweepBound {
 
     SweepBound(u32 nx, size_t nodes) : widths(nx, 1), earliest(nodes), delta(nx + 1) {}
 
-    void include(const Bdd &bdd, u32 root) {
+    u64 include(const Bdd &bdd, u32 root) {
         // Indices decrease along edges. A node is a possible residual from
         // just after its earliest parent through its own test, skipped
         // levels included. Terminal one stays available to the end.
@@ -1123,10 +1123,24 @@ struct SweepBound {
         }
         if (earliest[1] != UINT32_MAX) ++delta[earliest[1]];
         int live = 0;
+        u64 width = 1, peak = 0;
         for (u32 j = 0; j < widths.size(); ++j) {
             live += delta[j];
             widths[j] = std::min<u64>(UINT32_MAX, widths[j] * live);
+            width = std::min(2 * width, widths[j]);
+            peak = std::max(peak, width);
         }
+        return peak;
+    }
+
+    bool fits(u64 peak, size_t functions) const {
+        // Use the peak, even when a layer contracts. Each buffer is
+        // reserved for at most twice its input width. Three can coexist
+        // during reallocation. Hash slots need at most max(1024, 8*peak).
+        // 512 levels, 4096 functions and UINT32_MAX states per level
+        // keep the memory and work bounds inside 64 bits.
+        const u64 row = 4 * functions + 8 * (widths.size() / 64 + 1);
+        return 4096 + peak * (32 + 6 * row) <= max_sweep_bytes;
     }
 
     std::pair<u64, bool> estimate() const {
@@ -1139,13 +1153,7 @@ struct SweepBound {
                 if (first[i] <= j && j <= last[i]) ++touched;
             total += 2 * width * (touched + 1);
         }
-        // Use the peak, even when a layer contracts. Each buffer is
-        // reserved for at most twice its input width. Three can coexist
-        // during reallocation. Hash slots need at most max(1024, 8*peak).
-        // At most 512 levels, 4096 functions and UINT32_MAX states per
-        // level keep the byte and work bounds well inside 64 bits.
-        const u64 row = 4 * first.size() + 8 * (widths.size() / 64 + 1);
-        return {total, 4096 + peak * (32 + 6 * row) <= max_sweep_bytes};
+        return {total, fits(peak, first.size())};
     }
 };
 
@@ -1195,9 +1203,15 @@ std::optional<SweepBound> choose_sweep(const Bdd &bdd, const std::vector<u32> &r
     // Reserve the join, including memoization, in case the sweep cannot
     // allocate its buffers. The probe itself must also pay for its work.
     if (probe >= plan.work || probe + plan.suffix_bound > slack) return {};
-    stats.work += probe;
     SweepBound bound(stats.visible, bdd.nodes.size());
-    for (u32 root : roots) bound.include(bdd, root);
+    for (u32 root : roots) {
+        stats.work += stats.visible + bdd.nodes.size();
+        // Each nonzero root has at least one live residual at every
+        // level. The product and its doubling bound can only increase.
+        // Stop when even the prefix cannot certify a fit in memory.
+        const u64 peak = bound.include(bdd, root);
+        if (bound.first.size() < roots.size() && !bound.fits(peak, roots.size())) return {};
+    }
     const auto [work, fits] = bound.estimate();
     if (on_plan) on_plan(Stage::Prediction, fits ? "sweep-upper" : "sweep-unsliced", work);
     if (!fits || work >= plan.work - probe || work > slack - probe - plan.suffix_bound) return {};

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT
+// A symmetric global constraint need not connect all the bags in a join
+// tree. Carry a polynomial whose exponent counts the true internal bits.
+// Shared bits enter the exponent once, when both children can forget them.
+struct CardPlan {
+    struct Step {
+        u64 scope; // unconditioned boundary of a subtree
+        u32 left, right, internal;
+    };
+    u32 global = 0, shared = 0, loose = 0;
+    std::vector<u32> factor, order;
+    std::vector<Step> tree;
+    bool valid() const { return !tree.empty(); }
+};
+
+CardPlan card_plan(const Problem &p, const std::vector<u32> &position, u32 nx, u64 &work, u64 limit) {
+    if (nx > 512 || p.functions.size() < 3) return {};
+    CardPlan plan;
+    const auto &fs = p.functions;
+    for (u32 j = 1; j < fs.size(); j++)
+        if (fs[j].support.size() > fs[plan.global].support.size()) plan.global = j;
+    const auto &global = fs[plan.global];
+    if (global.gates.empty() || 2 * global.support.size() < nx) return {};
+    std::vector<u32> users(p.n + 1, UINT32_MAX);
+    for (u32 v : global.support) users[v] = 0;
+    u32 fixed = 0;
+    for (u32 j = 0; j < fs.size(); j++) {
+        if (j == plan.global) continue;
+        const auto &f = fs[j];
+        // Propagation records forced visible bits as disjoint unary tests.
+        if (f.support.size() == 1 && users[f.support[0]] == UINT32_MAX && f.gates.empty()
+            && !f.tests.empty() && p.clauses[f.tests[0]].size() == 1) {
+            fixed++;
+            continue;
+        }
+        if (plan.factor.size() >= 11 || f.support.empty()) return {};
+        for (u32 v : f.support) {
+            if (users[v] == UINT32_MAX) return {};
+            users[v] |= 1u << plan.factor.size();
+        }
+        plan.factor.push_back(j);
+    }
+    const u32 m = plan.factor.size();
+    if (m < 2 || fixed + global.support.size() != nx) return {};
+    // Put the shared bits first so every leaf has a private BDD suffix.
+    std::vector<u64> masks(m);
+    std::vector<u32> priv(m);
+    for (u32 v : global.support) {
+        const u32 bits = users[v];
+        if (!bits) { plan.loose++; continue; }
+        if (std::has_single_bit(bits)) { priv[std::countr_zero(bits)]++; continue; }
+        if (plan.shared == 60) return {};
+        for (u32 i = 0; i < m; i++) if (bits & (1u << i)) masks[i] |= u64(1) << plan.shared;
+        plan.shared++;
+        plan.order.push_back(v);
+    }
+    if (!plan.shared || global.support.size() - plan.loose > 160) return {};
+    for (u32 i = 0; i < m; i++) {
+        if (priv[i] > 48 || std::popcount(masks[i]) > 31) return {};
+        for (u32 v : fs[plan.factor[i]].support)
+            if (users[v] == (1u << i)) plan.order.push_back(v);
+    }
+    for (u32 v : global.support) if (!users[v]) plan.order.push_back(v);
+    for (u32 v = 1; v <= p.n; v++)
+        if (position[v] != UINT32_MAX && users[v] == UINT32_MAX) plan.order.push_back(v);
+    if (plan.order.size() != nx) return {};
+
+    // Subset DP. A boundary is exactly the bits used both in and outside
+    // this subset. Minimize the total number of binary join cells.
+    const u32 all = (1u << m) - 1;
+    std::vector<u64> touched(all + 1), boundary(all + 1), best(all + 1, UINT64_MAX);
+    std::vector<u32> choice(all + 1), count(all + 1);
+    for (u32 q = 1; q <= all; q++) {
+        const u32 i = std::countr_zero(q);
+        touched[q] = touched[q & (q - 1)] | masks[i];
+        count[q] = count[q & (q - 1)] + priv[i];
+    }
+    constexpr u64 max_cells = 5'000'000'000ull;
+    for (u32 q = 1; q <= all; q++) {
+        boundary[q] = touched[q] & touched[all ^ q];
+        if (std::has_single_bit(q)) best[q] = u64(1) << std::popcount(boundary[q]);
+        for (u32 r = (q - 1) & q; r * 2 > q; r = (r - 1) & q) {
+            if (++work > limit) throw Decline("work limit");
+            const u32 t = q ^ r;
+            if (best[r] > max_cells || best[t] > max_cells) continue;
+            const u64 cost = best[r] + best[t] + (u64(1) << std::popcount(boundary[r] | boundary[t]));
+            if (cost < best[q]) best[q] = cost, choice[q] = r;
+        }
+    }
+    if (best[all] > max_cells) return {};
+    auto write = [&](auto &self, u32 q) -> u32 {
+        u32 l = std::countr_zero(q), r = UINT32_MAX;
+        if (choice[q]) {
+            l = self(self, choice[q]);
+            r = self(self, q ^ choice[q]);
+        }
+        const u32 internal = count[q] + std::popcount(touched[q] ^ boundary[q]);
+        plan.tree.push_back({boundary[q], l, r, internal});
+        return plan.tree.size() - 1;
+    };
+    write(write, all);
+    return plan;
+}
+
+class PolynomialJoin {
+    using Node = Bdd::Node;
+    const CardPlan &plan;
+    const std::vector<Node> &nodes;
+    const std::vector<u32> &roots;
+    Stats &stats;
+    const u64 limit;
+    u32 degree = 0;
+    std::vector<char> accept;
+    std::vector<u32> index;
+    using Poly = std::array<u64, 49>;
+    std::vector<Poly> memo;
+
+    void charge(u64 n) {
+        if (n > limit - std::min(stats.work, limit)) throw Decline("work limit");
+        stats.work += n;
+    }
+    u32 child(u32 a, u32 j, bool high) const {
+        const auto &node = nodes[a];
+        return node.var == j ? (high ? node.hi : node.lo) : a;
+    }
+    // Every assignment to the prefix with the same Hamming weight must
+    // have the same residual function. Reduced BDD equality proves this.
+    void check_global() {
+        const u32 n = plan.tree.back().internal + plan.loose;
+        charge(u64(n+1) * (n+1));
+        std::vector<u32> layer(1, roots[plan.global]);
+        for (u32 j = 0; j < n; j++) {
+            std::vector<u32> next(j + 2, UINT32_MAX);
+            for (u32 i = 0; i <= j; i++)
+                for (u32 b = 0; b < 2; b++) {
+                    const u32 a = child(layer[i], j, b);
+                    auto &dst = next[i+b];
+                    if (dst != UINT32_MAX && dst != a) throw Decline("asymmetric global factor");
+                    dst = a;
+                }
+            layer.swap(next);
+        }
+        for (u32 j = 0; j <= n; j++) {
+            if (layer[j] > 1) throw Decline("global support");
+            accept.push_back(layer[j]);
+            if (layer[j]) degree = j;
+        }
+        if (degree > 48) throw Decline("polynomial degree");
+    }
+    // A residual node owns the full private range, including skipped
+    // variables. Divide (lo + x*hi) by (1+x) to avoid counting its own
+    // variable twice. The exact quotient is obtained coefficient by coefficient.
+    const Poly &suffix(u32 a, const Poly &free) {
+        static constexpr Poly zero{};
+        if (!a) return zero;
+        if (a == 1) return free;
+        if (index[a]) return memo[index[a]-1];
+        const auto &node = nodes[a];
+        if (node.var < plan.shared) throw Decline("incomplete boundary");
+        charge(degree + 1);
+        const auto &lo = suffix(node.lo, free);
+        const auto &hi = suffix(node.hi, free);
+        auto &out = memo.emplace_back();
+        out[0] = lo[0];
+        for (u32 j = 1; j <= degree; j++) out[j] = lo[j] + hi[j-1] - out[j-1];
+        index[a] = memo.size();
+        return out;
+    }
+    static u64 cells(u64 mask) { return u64(1) << std::popcount(mask); }
+    static constexpr u64 storage = 1050ull << 20;
+    // Conditioning removes bits from every boundary. Minimize total table
+    // storage and break ties with the number of cells to be visited.
+    std::pair<u64,u64> cost(u64 cut, u32 bytes) const {
+        u64 space = 0, work = 0;
+        for (auto [scope, l, r, n] : plan.tree) {
+            const u64 both = r == UINT32_MAX ? scope : plan.tree[l].scope | plan.tree[r].scope;
+            space += cells(scope & ~cut) * (1 + std::min(n, degree)) * bytes;
+            work += cells(both & ~cut);
+        }
+        return {space, work};
+    }
+    u64 condition(u32 bytes) {
+        u64 cut = 0;
+        while (cost(cut, bytes).first > storage) {
+            if (std::popcount(cut) >= 12) throw Decline("large polynomial tables");
+            std::pair<u64,u64> best{UINT64_MAX, UINT64_MAX};
+            u64 pick = 0;
+            for (u32 j = 0; j < plan.shared; j++) {
+                const u64 bit = u64(1) << j;
+                if (cut & bit) continue;
+                const auto score = cost(cut | bit, bytes);
+                if (score < best) best = score, pick = bit;
+            }
+            charge(plan.shared * plan.tree.size());
+            if (!pick) throw Decline("large polynomial tables");
+            cut |= pick;
+        }
+        const u64 rows = cost(cut, bytes).second * cells(cut);
+        if (rows > 5'000'000'000ull) throw Decline("large polynomial join");
+        // Account for batches of four adjacent polynomial rows. Each
+        // convolution is also bounded by the checked degree above.
+        charge((rows + 3) / 4);
+        stats.slices = cells(cut);
+        stats.states = rows;
+        stats.shared = plan.shared;
+        stats.polynomial = true;
+        return cut;
+    }
+    template<typename T>
+    void leaf(const CardPlan::Step &step, u64 cut, u64 slice, T *out) {
+        Poly free{1};
+        for (u32 j = 1; j <= step.internal; j++)
+            for (u32 k = j; k > 0; k--) free[k] += free[k-1];
+        const u32 stride = 1 + std::min(step.internal, degree);
+        auto visit = [&](auto &self, u64 left, u32 a, u32 at, u32 offset) -> void {
+            if (!a) return;
+            if (!left) {
+                const auto &poly = suffix(a, free);
+                std::copy_n(poly.begin(), stride, out + u64(at)*stride);
+                return;
+            }
+            const u32 bit = std::countr_zero(left);
+            const u64 rest = left & (left - 1);
+            if ((cut >> bit) & 1) self(self, rest, child(a, bit, (slice >> bit) & 1), at, offset);
+            else {
+                self(self, rest, child(a, bit, false), at, 2 * offset);
+                self(self, rest, child(a, bit, true), at + offset, 2 * offset);
+            }
+        };
+        visit(visit, step.scope, roots[plan.factor[step.left]], 0, 1);
+    }
+    template<typename T>
+    void join(const CardPlan::Step &step, u64 cut, u32 cap, const T *left, const T *right, T *out) const {
+        const auto &a = plan.tree[step.left], &b = plan.tree[step.right];
+        const u32 da = std::min(a.internal, degree), db = std::min(b.internal, degree);
+        const u32 stride = 1 + std::min(step.internal, degree);
+        const u64 scope = (a.scope | b.scope) & ~cut;
+        // A binary increment flips all low bits through the carry. Project
+        // this change onto each of the three compact table indices.
+        std::array<std::array<u32, 3>, 64> flips;
+        u32 k = 0;
+        for (u64 bits = scope; bits; bits &= bits - 1) {
+            const u64 low = (bits ^ (bits - 1)) & ~cut;
+            flips[k++] = {u32(cells(low & a.scope)-1), u32(cells(low & b.scope)-1),
+                          u32(cells(low & step.scope)-1)};
+        }
+        u32 i = 0, j = 0, h = 0;
+        const u64 size = cells(scope);
+        for (u64 x = 0; ; ) {
+            const u32 ones = std::popcount(x);
+            if (ones <= cap) {
+                const u32 room = cap - ones, shift = ones - std::popcount(h);
+                const T *p = left + u64(i)*(da+1), *q = right + u64(j)*(db+1);
+                T *dst = out + u64(h)*stride + shift;
+                for (u32 u = 0; u <= std::min(da, room); u++) {
+                    if (!p[u]) continue;
+                    const u32 last = std::min(db, room-u);
+                    for (u32 v = 0; v <= last; v++) dst[u+v] += p[u] * q[v];
+                }
+            }
+            if (++x == size) break;
+            const auto &flip = flips[std::countr_zero(x)];
+            i ^= flip[0]; j ^= flip[1]; h ^= flip[2];
+        }
+    }
+    template<typename T>
+    mpz_class run() {
+        const u64 cut = condition(sizeof(T));
+        mpz_class total = 0;
+        std::vector<mpz_class> weight(degree+1);
+        for (u32 d = 0; d <= degree; d++) {
+            for (u32 j = d; j <= degree; j++) if (accept[j]) {
+                mpz_class choices;
+                mpz_bin_uiui(choices.get_mpz_t(), plan.loose, j-d);
+                weight[d] += choices;
+            }
+        }
+        // Every private nonterminal refers to one factor only. Reserve once
+        // to keep references to memoized low branches stable during recursion.
+        if (nodes.size() > (384ull << 20) / sizeof(Poly)) throw Decline("large polynomial BDD");
+        memo.reserve(nodes.size());
+        index.resize(nodes.size());
+        u64 slice = 0;
+        do {
+            const u32 fixed = std::popcount(slice);
+            if (fixed <= degree) {
+                std::vector<std::vector<T>> tables(plan.tree.size());
+                for (u32 s = 0; s < plan.tree.size(); s++) {
+                    const auto &step = plan.tree[s];
+                    const u64 rows = cells(step.scope & ~cut);
+                    stats.peak = std::max(stats.peak, rows);
+                    auto &out = tables[s];
+                    out.resize(rows*(1 + std::min(degree, step.internal)));
+                    if (step.right == UINT32_MAX) leaf(step, cut, slice, out.data());
+                    else {
+                        auto &a = tables[step.left], &b = tables[step.right];
+                        join(step, cut, degree-fixed, a.data(), b.data(), out.data());
+                        std::vector<T>().swap(a);
+                        std::vector<T>().swap(b);
+                    }
+                }
+                const auto &poly = tables.back();
+                for (u32 d = 0; d < poly.size() && d + fixed <= degree; d++) {
+                    mpz_class ways;
+                    mpz_import(ways.get_mpz_t(), 1, 1, sizeof(T), 0, 0, &poly[d]);
+                    total += ways * weight[d+fixed];
+                }
+            }
+            slice = (slice - cut) & cut;
+        } while (slice);
+        return total;
+    }
+  public:
+    PolynomialJoin(const CardPlan &plan_, const std::vector<Node> &nodes_, const std::vector<u32> &roots_,
+                   Stats &stats_, u64 limit_)
+        : plan(plan_), nodes(nodes_), roots(roots_), stats(stats_), limit(limit_) {}
+    mpz_class count() {
+        check_global();
+        // Every coefficient counts a subset of assignments on n or fewer
+        // internal variables. A layer of the full Boolean cube bounds it.
+        const u32 n = plan.tree.back().internal;
+        mpz_class bound;
+        mpz_bin_uiui(bound.get_mpz_t(), n, std::min(n/2, degree));
+        const auto bits = mpz_sizeinbase(bound.get_mpz_t(), 2);
+        if (bits <= 64) return run<u64>();
+        if (bits <= 128) return run<__uint128_t>();
+        throw Decline("large polynomial coefficients");
+    }
+};

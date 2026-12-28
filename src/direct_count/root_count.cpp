@@ -397,9 +397,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
     // Extend only the large unweighted projection case. The smaller
     // formulas retain the existing portfolio and work limits below.
     if (mode == 0 && projected && options.limits.circuit && f.get_weights().empty() &&
-        (n > 100000 || f.get_clauses().size() > 500000) &&
-        n <= 200000 && f.get_clauses().size() <= 2000000 &&
-        !f.get_sampl_vars().empty() && f.get_sampl_vars().size() <= 384) {
+        queued_projection::eligible(n, f.get_clauses().size(), f.get_sampl_vars().size())) {
         uint64_t used = 0;
         std::string detail;
         auto result = circuit::with_budget(std::min<uint64_t>(80000000, options.limits.circuit),

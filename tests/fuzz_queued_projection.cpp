@@ -38,8 +38,21 @@ static auto run(int n, const Clauses &rows, const Clause &show, uint64_t limit, 
 
 int main() {
     std::string detail;
-    if (run(2, {{1, -2}}, {1}, 10000, detail) || detail != "no first-round candidate") return 1;
-    if (run(3, {{2}, {2, 3}}, {1}, 10000, detail) || detail != "incomplete forcing") return 1;
+    // The production size and density checks precede any allocation.
+    if (queued_projection::eligible(100000, 200000, 1) ||
+        queued_projection::eligible(100001, 199999, 1) ||
+        !queued_projection::eligible(100001, 200000, 1)) return 1;
+    // In the first two cases a hidden bit is not functionally determined.
+    // The third case has conflicting requirements only when bit 1 is false.
+    auto pure = run(2, {{1, -2}}, {1}, 10000, detail);
+    if (!pure || *pure != 2 || detail.find("witnesses 1") == std::string::npos) return 1;
+    auto chain = run(3, {{2}, {2, 3}}, {1}, 10000, detail);
+    if (!chain || *chain != 2) return 1;
+    auto overlap = run(2, {{1, 2}, {1, -2}}, {1}, 10000, detail);
+    if (!overlap || *overlap != 1) return 1;
+    auto cycle = run(3, {{2, -3}, {-2, 3}}, {1}, 10000, detail);
+    if (cycle || detail != "unresolved hidden variables 2") return 1;
+    if (run(2, {{1}}, {1, 1}, 10000, detail) || run(2, {{3}}, {1}, 10000, detail)) return 1;
     auto clash = run(2, {{2}, {-2}}, {1}, 10000, detail);
     if (!clash || *clash != 0) return 1;
     // A wide equality checks the interleaved order on actual live variables.
@@ -82,8 +95,13 @@ int main() {
             std::shuffle(row.begin(), row.end(), gen);
         }
         std::shuffle(ripple.begin(), ripple.end(), gen);
-        auto result = run(n, ripple, shown, 1000000, detail);
-        if (!result || *result != *wide) return 1;
+        // Exercise both the canonical list and lists shuffled independently
+        // of variable IDs, polarity and clause order.
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            if (attempt) std::shuffle(shown.begin(), shown.end(), gen);
+            auto result = run(n, ripple, shown, 1000000, detail);
+            if (!result || *result != *wide) return 1;
+        }
     }
 
     std::mt19937 rnd(19709);

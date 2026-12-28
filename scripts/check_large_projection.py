@@ -50,8 +50,16 @@ def transform(source, dest, seed, mixed):
     with dest.open('w') as out:
         print('p cnf', n, m, file=out)
         print('c t pmc', file=out)
-        print('c p show', *sorted(abs(permutation[i-1]) for i in show), 0, file=out)
+        shown = sorted(abs(permutation[i-1]) for i in show)
+        if mixed:
+            rng.shuffle(shown)
+        print('c p show', *shown, 0, file=out)
         for row in rows:
+            if mixed:
+                # The trailing DIMACS 0 stays last.
+                data = row[:-1]
+                rng.shuffle(data)
+                row = data + ['0']
             print(' '.join(map(mapping.__getitem__, row)), file=out)
 
 

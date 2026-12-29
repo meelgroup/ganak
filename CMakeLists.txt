@@ -655,6 +655,19 @@ if(NOT GANAK_ENABLE_AVX2)
 endif()
 add_subdirectory(src)
 
+# Count-2 checker kernels are intentionally standalone: no links to Ganak,
+# SAT libraries, structural counters, or recognizers.
+if(NOT CMAKE_CROSSCOMPILING AND NOT MSVC)
+  add_executable(certify197_domains scripts/certify197_domains.cpp)
+  add_executable(certify197_ternary scripts/certify197_ternary.cpp)
+  add_executable(certify197_transfer scripts/certify197_transfer.cpp)
+  add_executable(certify197_choices_kernel scripts/certify197_choices_kernel.cpp)
+  foreach(checker certify197_domains certify197_ternary certify197_transfer certify197_choices_kernel)
+    set_target_properties(${checker} PROPERTIES CXX_STANDARD 17 RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+    target_link_libraries(${checker} PRIVATE PkgConfig::GMP)
+  endforeach()
+endif()
+
 # -----------------------------------------------------------------------------
 # Add uninstall target for makefiles
 # -----------------------------------------------------------------------------
@@ -673,6 +686,22 @@ if(ENABLE_TESTING)
   message(STATUS "Python 3 -- Python3_EXECUTABLE=${Python3_EXECUTABLE}")
   message(STATUS "Python 3 -- Python3_VERSION=${Python3_VERSION}")
   enable_testing()
+  if(TARGET certify197_domains)
+    add_test(NAME certify197_domains_fuzz COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_certify197_domains.py
+      --backend $<TARGET_FILE:certify197_domains> --num 300)
+    add_test(NAME certify197_ternary_fuzz COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_certify197_ternary.py
+      --backend $<TARGET_FILE:certify197_ternary> --num 20)
+    add_test(NAME certify197_projection_fuzz COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_certify197_projection.py)
+    add_test(NAME certify197_count2_fuzz COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify197.py
+      --backend $<TARGET_FILE:certify197_domains>
+      --ternary-backend $<TARGET_FILE:certify197_ternary>
+      --transfer-backend $<TARGET_FILE:certify197_transfer>
+      --choices-kernel $<TARGET_FILE:certify197_choices_kernel> --num 150)
+  endif()
   add_subdirectory(tests/cnf-files)
   add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 500 --seed 1)
   add_executable(frontier-count-test tests/frontier_counts.cpp)

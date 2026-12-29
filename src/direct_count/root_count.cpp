@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "clause_view.hpp"
 #include "arc_conflicts.hpp"
 #include "arc_process.hpp"
 #include "arc_prices.hpp"
@@ -348,12 +349,21 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
 }
 
-std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
-                            const CounterConfiguration &conf) {
-    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
-        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
-        return {};
+// Both views spend from the same three ceilings. A declined normalization
+// cannot reset a multi-million-operation witness search.
+struct WitnessLimits {
+    uint64_t cover = 0, rules = 0, strategy = 0;
+    template<class Run>
+    auto attempt(circuit::Budget &pool, uint64_t &left, Run run) {
+        const auto start = pool.used();
+        auto result = pool.limited(left, run);
+        left -= pool.used() - start;
+        return result;
+    }
+};
 
+static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Options &options,
+                                        const CounterConfiguration &conf, [[maybe_unused]] WitnessLimits &limits_left) {
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
@@ -415,8 +425,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         });
         auto total = f.get_multiplier_weight()->dup();
         *total *= ArjunNS::FMpz(z);
-        bool feasible = !total->is_zero();
-        return Answer{std::move(total), feasible};
+        // A zero input multiplier can make the mass vanish even when
+        // the unscaled integer count proves the CNF satisfiable.
+        return Answer{std::move(total), z != 0};
     };
     const bool ordinary = mode == 0 && !projected;
     if (mode <= 1 && !projected && conf.grouped_sweep &&
@@ -575,16 +586,15 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
 #ifdef GANAK_CONTROL_CADICAL
             if (mode == 0) {
                 circuit::Budget budget(limits.circuit);
-                const auto cap = project_sat::attempt_limit(visible);
                 project_cover::Stats stats;
-                auto cover = budget.limited(cap, [&](circuit::Budget &work) {
+                auto cover = limits_left.attempt(budget, limits_left.cover, [&](circuit::Budget &work) {
                     return project_cover::count(n, rows, visible, work, stats);
                 });
                 report("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
                 if (cover) return integer_answer(*cover);
                 project_horn::Stats closure;
                 uint64_t start = budget.used();
-                auto all = budget.limited(cap, [&](circuit::Budget &work) {
+                auto all = limits_left.attempt(budget, limits_left.rules, [&](circuit::Budget &work) {
                     return project_horn::count(n, rows, visible, work, closure);
                 });
                 report("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
@@ -592,7 +602,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 if (all) return integer_answer(*all);
                 project_greedy::Stats preferences;
                 start = budget.used();
-                auto total = budget.limited(cap, [&](circuit::Budget &work) {
+                auto total = limits_left.attempt(budget, limits_left.strategy, [&](circuit::Budget &work) {
                     return project_greedy::count(n, rows, visible, work, preferences);
                 });
                 report("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",
@@ -670,6 +680,39 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                                                 << remainder.formula.n << " variables");
     }
     return {};
+}
+
+std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
+                            const CounterConfiguration &conf) {
+    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
+        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
+        return {};
+
+    WitnessLimits allowances;
+#ifdef GANAK_CONTROL_CADICAL
+    if (mode == 0) {
+        auto cap = project_sat::attempt_limit(f.nVars() - f.get_sampl_vars().size());
+        allowances = {cap, cap, cap};
+    }
+#endif
+    if (mode <= 1 && options.normalize_work) {
+        circuit::Budget work(options.normalize_work);
+        auto view = prepare_view(f, mode, work);
+        if (view.formula) {
+            verb_print(1, "[normalize] removed " << view.removed << " OR outputs, introduced " << view.introduced
+                     << " hidden factors, added " << view.support << " support units | work " << work.used());
+            try {
+                auto answer = count_view(*view.formula, mode, options, conf, allowances);
+                if (answer && (!view.support || (answer->feasible && !answer->total->is_zero()))) return answer;
+            } catch (const std::bad_alloc &) {
+                // Discard the temporary view before retrying the original.
+            }
+            verb_print(1, "[normalize] retry original input");
+        } else {
+            verb_print(1, "[normalize] declined | work " << work.used());
+        }
+    }
+    return count_view(f, mode, options, conf, allowances);
 }
 
 // The parity counter's own count, when it has one, has to be the proven one.

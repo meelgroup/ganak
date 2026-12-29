@@ -22,6 +22,7 @@ struct Options {
         .elimination = 1'200'000'000,
     };
     uint64_t condition_work = 180'000'000'000;
+    uint64_t normalize_work = 1ULL << 28;
     uint64_t compose_work = composition::default_work;
     uint64_t project_work = 0;
     // On a formula without the structure, the Hamming counter stops after

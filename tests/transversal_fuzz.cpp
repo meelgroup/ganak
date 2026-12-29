@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Standalone: c++ -std=c++23 -O2 tests/transversal_fuzz.cpp -o fuzz && ./fuzz
+// Standalone: c++ -std=c++23 -O2 tests/transversal_fuzz.cpp -o fuzz -lgmpxx -lgmp && ./fuzz
 #include "../src/direct_count/transversal.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -15,8 +15,8 @@ struct Lit {
 };
 using Formula = std::vector<std::vector<Lit>>;
 
-unsigned brute(unsigned n, const Formula &f) {
-    unsigned models = 0;
+std::set<unsigned> brute(unsigned n, const Formula &f) {
+    std::set<unsigned> models;
     for (unsigned s = 0; s < (1u << n); ++s) {
         bool ok = true;
         for (auto &row : f) {
@@ -24,7 +24,7 @@ unsigned brute(unsigned n, const Formula &f) {
             for (auto l : row) sat |= ((s >> l.var()) & 1u) != l.sign();
             if (!sat) { ok = false; break; }
         }
-        models += ok;
+        if (ok) models.insert(s);
     }
     return models;
 }
@@ -72,9 +72,37 @@ int main() {
         for (unsigned step = 0; step < 6; ++step) {
             GanakInt::transversal::Budget b;
             auto got = GanakInt::transversal::count(n, f, b);
-            if ((!step && !got) || (got && *got != brute(n, f))) {
+            auto models = got ? brute(n, f) : std::set<unsigned>{};
+            if ((!step && !got) || (got && *got != models.size())) {
                 std::fprintf(stderr, "Mismatch at trial %d mutation %u\n", trial, step);
                 return 1;
+            }
+            if (got) {
+                using namespace GanakInt::transversal;
+                std::vector<uint32_t> show;
+                std::vector<Price> prices;
+                mpq_class q[] = {mpq_class(-1, 3), 0, mpq_class(4, 7), 1};
+                unsigned mask = rng() % (1u << n);
+                for (int i = n - 1; i >= 0; --i) if (mask & (1u << i)) {
+                    show.push_back(i);
+                    prices.push_back({unsigned(i), &q[rng() % 4], &q[rng() % 4]});
+                }
+                std::set<unsigned> images;
+                for (auto s : models) images.insert(s & mask);
+                mpq_class expected = 0;
+                for (auto image : images) {
+                    mpq_class term = 1;
+                    for (auto [v, pos, neg] : prices)
+                        term *= (image & (1u << v)) ? *pos : *neg;
+                    expected += term;
+                }
+                Projection p;
+                std::vector<Variable> vars;
+                auto size = count(n, f, b, &p, show, &vars);
+                if (!size || *size != images.size() || mass(p, vars, prices, b) != expected) {
+                    std::fprintf(stderr, "Weighted projection mismatch in trial %d\n", trial);
+                    return 1;
+                }
             }
             auto i = rng() % f.size();
             switch (rng() % 4) {

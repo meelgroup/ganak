@@ -313,6 +313,30 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
+    if (projected && mode <= 1 && conf.grouped_sweep) {
+        transversal::Projection p;
+        transversal::Budget work;
+        std::vector<transversal::Variable> vars;
+        if (auto z = transversal::count(original, f.get_clauses(), work, &p, f.get_sampl_vars(), &vars)) {
+            std::vector<transversal::Price> prices;
+            for (const auto &[v, w] : f.get_weights()) {
+                auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+                auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+                if (mode != 1 || !pos || !neg) break;
+                prices.push_back({v, &pos->val, &neg->val});
+            }
+            if (prices.size() == f.get_weights().size()) {
+                if (auto value = transversal::mass(p, vars, prices, work)) {
+                    auto total = f.get_multiplier_weight()->dup();
+                    if (mode == 0) *total *= ArjunNS::FMpz(circuit::integer(*z));
+                    else *total *= ArjunNS::FMpq(*value);
+                    verb_print(1, "[transversal] projections " << *z << " | work " << work.used);
+                    return Answer{std::move(total), *z != 0};
+                }
+            }
+        }
+        verb_print(2, "[transversal] declined | work " << work.used);
+    }
     if (projected && mode <= 1) {
         std::optional<project_enum::CanonicalFormula> canonical;
         if (options.hamming_work) {

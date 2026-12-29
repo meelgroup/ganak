@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
+#include <gmpxx.h>
 #include <vector>
 
 namespace GanakInt::transversal {
@@ -34,7 +36,7 @@ struct Budget {
 };
 
 template<class Rows>
-bool decode(unsigned n, const Rows &rows, std::vector<Mask> &complements, Mask &all, Budget &budget) {
+bool decode(unsigned n, const Rows &rows, std::vector<Mask> &complements, Mask &all, Budget &budget, std::vector<Variable> &vars) {
     // At least two binary implications and one definition per witness.
     // Isolated units are permitted. With no unmentioned variables, m >= n.
     if (rows.size() < n || n > (128ULL << 20) / sizeof(Variable)) return false;
@@ -43,15 +45,16 @@ bool decode(unsigned n, const Rows &rows, std::vector<Mask> &complements, Mask &
     unsigned vertices = 0;
     for (const auto &c : rows) {
         if (c.empty() || !budget.pay(1 + c.size())) return false;
-        if (c.size() >= 3)
-            for (auto l : c) {
-                auto &d = degree[l.var()];
-                if (d < 3 && ++d == 3 && ++vertices > 64) return false;
-            }
+        for (auto l : c) {
+            if (l.var() >= n) return false;
+            if (c.size() < 3) continue;
+            auto &d = degree[l.var()];
+            if (d < 3 && ++d == 3 && ++vertices > 64) return false;
+        }
     }
     if (!vertices || !budget.pay(4ULL * n)) return false;
     for (auto d : degree) if (d == 1) return false;
-    std::vector<Variable> vars(n);
+    vars.resize(n);
     unsigned count = 0;
     for (unsigned i = 0; i < n; ++i) {
         if (degree[i] == 3) {
@@ -144,32 +147,121 @@ bool decode(unsigned n, const Rows &rows, std::vector<Mask> &complements, Mask &
     return !complements.empty();
 }
 
+// A sparse signature stores exactly the shown variables whose oriented
+// literal is true. Orientation is fixed across all covers, so equality of
+// these signatures is precisely equality of the original projections.
+struct Projection {
+    struct Test { unsigned var; Mask mask; bool vertex; };
+    std::vector<Test> tests;
+    std::set<std::vector<unsigned>> seen;
+    uint64_t bytes = 0;
+
+    bool record(Mask cover, Budget &budget) {
+        if (!budget.pay(tests.size())) return false;
+        std::vector<unsigned> key;
+        for (auto t : tests) {
+            // Fixed literals have empty gate masks and are always true.
+            if (bool(cover & t.mask) == t.vertex) key.push_back(t.var);
+        }
+        if (!budget.pay((1 + key.size()) * (1 + 2 * std::bit_width(seen.size())))) return false;
+        auto cost = 128 + sizeof(unsigned) * key.capacity();
+        if (seen.insert(std::move(key)).second) bytes += cost;
+        return bytes <= (256ULL << 20);
+    }
+};
+
+struct Price { unsigned var; const mpq_class *pos, *neg; };
+
+// First deduplicate complete projections, then coalesce distinct projections
+// priced alike. The price key uses one bit per unequal pair. Move rational
+// factors to a common denominator so there is only one final reduction.
+inline std::optional<mpq_class> mass(const Projection &p, const std::vector<Variable> &vars,
+                                     const std::vector<Price> &prices, Budget &budget) try {
+    struct Factor { unsigned var; mpz_class lo, hi; };
+    std::vector<Factor> factors;
+    mpz_class common = 1, denominator = 1;
+    uint64_t bits = 1;
+    for (auto [i, pos, neg] : prices) {
+        if (i >= vars.size()) return {};
+        auto it = std::lower_bound(p.tests.begin(), p.tests.end(), i,
+                                   [](auto t, unsigned k) { return t.var < k; });
+        if (it == p.tests.end() || it->var != i) return {};
+        if (vars[i].sign) std::swap(pos, neg);
+        if (!budget.pay(std::bit_width(p.tests.size()) + 1)) return {};
+        if (*pos == 1 && *neg == 1) continue;
+        for (auto q : {pos, neg}) {
+            bits += mpz_sizeinbase(q->get_num_mpz_t(), 2) + mpz_sizeinbase(q->get_den_mpz_t(), 2);
+        }
+        // Charge an upper bound in schoolbook limb products.
+        if (bits > (1ULL << 20) || !budget.pay(4 * (bits / 32 + 1) * (bits / 32 + 1))) return {};
+        if (*pos == *neg) {
+            common *= pos->get_num();
+            denominator *= pos->get_den();
+        } else {
+            if (factors.size() == 64) return {};
+            factors.push_back({i, neg->get_num() * pos->get_den(), pos->get_num() * neg->get_den()});
+            denominator *= pos->get_den() * neg->get_den();
+        }
+    }
+    std::map<Mask, unsigned long> multiplicity;
+    for (auto &key : p.seen) {
+        if (!budget.pay(factors.size() * (1 + std::bit_width(key.size())) +
+                        1 + 2 * std::bit_width(multiplicity.size()))) return {};
+        Mask pattern = 0;
+        for (auto &f : factors)
+            pattern = (pattern << 1) | std::binary_search(key.begin(), key.end(), f.var);
+        ++multiplicity[pattern];
+    }
+    mpz_class total = 0;
+    for (auto [key, number] : multiplicity) {
+        Mask pattern = key;
+        if (!budget.pay((1 + factors.size()) * (1 + bits / 32) * (1 + bits / 32))) return {};
+        mpz_class term = number;
+        for (auto it = factors.rbegin(); it != factors.rend(); ++it) {
+            term *= (pattern & 1) ? it->hi : it->lo;
+            pattern >>= 1;
+        }
+        total += term;
+    }
+    mpq_class value(total * common, denominator);
+    value.canonicalize();
+    return value;
+} catch (const std::bad_alloc &) {
+    return {};
+}
+
 // Visit sets S missing an edge in increasing numeric order. Their extension
 // mask A(S) is the union of edge complements containing S. For x below the
 // least bit of S, S+x is a minimal cover iff x is outside A(S) but inside
-// every A(S-i). All those predecessors are already in the sorted table.
+// every A(S-i). Skip S when some i has no private edge, i.e. equally
+// many edges miss S as miss S-i. No superset can repair that failure.
+// This property is hereditary, so missing predecessors also imply a skip.
 // This counts every minimal cover exactly once (remove its least bit).
 struct Search {
-    struct Entry { Mask set, extend; };
+    struct Entry { Mask set, extend; size_t missed; };
     std::vector<Entry> table;
     uint64_t models = 0;
     Budget &budget;
+    Projection *projection;
 
     bool visit(Mask s, Mask lower, const std::vector<Mask> &live) {
-        if (table.size() == (128ULL << 20) / sizeof(Entry) ||
+        if (table.size() == (1ULL << 23) || // 192 MiB at 24 bytes each
             !budget.pay(1 + live.size())) return false;
         Mask extend = 0;
         for (auto m : live) extend |= m;
         Mask hits = lower & ~extend;
-        for (Mask t = s; t && hits; t &= t - 1) {
+        for (Mask t = s; t; t &= t - 1) {
             if (!budget.pay(std::bit_width(table.size()))) return false;
             auto prev = s ^ (t & -t);
             auto it = std::lower_bound(table.begin(), table.end(), prev,
                 [](Entry e, Mask key) { return e.set < key; });
+            if (it == table.end() || it->set != prev || it->missed == live.size()) return true;
             hits &= it->extend;
         }
         models += std::popcount(hits);
-        table.push_back({s, extend});
+        if (projection) for (Mask t = hits; t; t &= t - 1)
+            if (!projection->record(s | (t & -t), budget)) return false;
+        table.push_back({s, extend, live.size()});
         std::vector<Mask> next;
         for (Mask t = lower & extend; t; t &= t - 1) {
             auto bit = t & -t;
@@ -183,13 +275,28 @@ struct Search {
 };
 
 template<class Rows>
-std::optional<uint64_t> count(unsigned n, const Rows &rows, Budget &budget) try {
+std::optional<uint64_t> count(unsigned n, const Rows &rows, Budget &budget,
+        Projection *projection = nullptr, const std::vector<uint32_t> &show = {},
+        std::vector<Variable> *decoded = nullptr) try {
     std::vector<Mask> complements;
     Mask all = 0;
-    if (!decode(n, rows, complements, all, budget)) return {};
-    Search search{{}, 0, budget};
+    std::vector<Variable> vars;
+    if (!decode(n, rows, complements, all, budget, vars)) return {};
+    if (projection) {
+        if (!projection->tests.empty() || !projection->seen.empty()) return {};
+        if (show.size() > n || !budget.pay(show.size() * (1 + std::bit_width(show.size())))) return {};
+        for (auto i : show) {
+            if (i >= n) return {};
+            auto &v = vars[i];
+            projection->tests.push_back({i, v.bit ? v.bit : v.gate[0], bool(v.bit)});
+        }
+        std::sort(projection->tests.begin(), projection->tests.end(),
+                  [](auto a, auto b) { return a.var < b.var; });
+    }
+    Search search{{}, 0, budget, projection};
     if (!search.visit(0, all, complements)) return {};
-    return search.models;
+    if (decoded) *decoded = std::move(vars);
+    return projection ? projection->seen.size() : search.models;
 } catch (const std::bad_alloc &) {
     return {};
 }

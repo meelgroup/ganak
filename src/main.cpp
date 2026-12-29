@@ -1287,7 +1287,27 @@ void check_files(const string& cnf) {
   if (start == ProofWriter::magic) fail(cnf + " is a proof, not a CNF");
 }
 
+// GMP aborts when an allocation fails, and its allocation functions must not
+// throw (the GMP manual leaves that undefined). Report it like every other
+// allocation failure instead of dumping core.
+[[noreturn]] static void gmp_out_of_memory() {
+  std::fputs("ERROR: Ganak ran out of memory.\n", stderr);
+  std::_Exit(EXIT_FAILURE);
+}
+static void* gmp_alloc(size_t n) {
+  void* p = std::malloc(n);
+  if (p == nullptr && n != 0) gmp_out_of_memory();
+  return p;
+}
+static void* gmp_realloc(void* p, size_t, size_t n) {
+  void* q = std::realloc(p, n);
+  if (q == nullptr && n != 0) gmp_out_of_memory();
+  return q;
+}
+static void gmp_free(void* p, size_t) { std::free(p); }
+
 int main(int argc, char *argv[]) try {
+  mp_set_memory_functions(gmp_alloc, gmp_realloc, gmp_free);
   mpf_set_default_prec(256);
   const double start_time = cpu_time();
 #if defined(__GNUC__) && defined(__linux__)

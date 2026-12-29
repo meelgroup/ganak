@@ -380,6 +380,9 @@ bool CompCache<T>::delete_some_entries() {
     if (!e.is_deletable()) moved.emplace_back(r, w);
     if (w != r) {
       entry_base[w] = e;
+      // Exactly one slot may own the heap parts, also if an exception
+      // unwinds from the middle of this loop
+      e.forget();
       if (w < compile_nodes.size()) compile_nodes[w] = r < compile_nodes.size() ? compile_nodes[r] : -1;
     }
 #ifdef SLOW_DEBUG

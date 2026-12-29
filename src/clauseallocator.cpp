@@ -23,6 +23,7 @@ THE SOFTWARE.
 #include "clauseallocator.hpp"
 
 #include <cstdlib>
+#include <new>
 #include <algorithm>
 #include <cstring>
 #include <cassert>
@@ -69,10 +70,8 @@ void* ClauseAllocator::alloc_enough(uint32_t num_lits) {
     }
 
     uint32_t* new_data_start = (uint32_t*)realloc(data_start , newcapacity*sizeof(uint32_t));
-    if (new_data_start == nullptr) {
-      std::cerr << "ERROR: while reallocating clause space" << endl;
-      exit(EXIT_FAILURE);
-    }
+    // realloc keeps the old block on failure, so nothing has changed yet
+    if (new_data_start == nullptr) throw std::bad_alloc();
     data_start = new_data_start;
     capacity = newcapacity;
   }
@@ -179,6 +178,7 @@ bool ClauseAllocator::consolidate(Counter* solver , const bool force) {
 
   //Pointers that will be moved along
   uint32_t * const new_data_start = (uint32_t*)malloc(currently_used_sz*sizeof(uint32_t));
+  if (new_data_start == nullptr) throw std::bad_alloc();
   uint32_t * new_ptr = new_data_start;
 
   assert(sizeof(uint32_t) % sizeof(Lit) == 0);

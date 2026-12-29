@@ -184,11 +184,14 @@ void vec<T>::capacity(int32_t min_cap)
       new_size *= 2;
     }
     if ((new_size * 2 / 3) > (uint32_t)min_cap) new_size = new_size * 2 / 3;
-    cap = new_size;
 
-    if (((dat = (T*)::realloc(dat, cap * sizeof(T))) == nullptr) && errno == ENOMEM)
-        throw std::bad_alloc();
-    for(uint32_t i = sz; i < cap; i++) new (&dat[i]) T();
+    // On failure realloc keeps the old block. Leave dat, sz and cap
+    // untouched so that unwinding still sees a valid vector.
+    T* grown = (T*)::realloc(dat, (size_t)new_size * sizeof(T));
+    if (grown == nullptr) throw std::bad_alloc();
+    dat = grown;
+    for(uint32_t i = sz; i < new_size; i++) new (&dat[i]) T();
+    cap = new_size;
 }
 
 template<class T>

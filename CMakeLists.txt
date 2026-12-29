@@ -740,8 +740,13 @@ if(ENABLE_TESTING)
   add_direct_test(obligations-test obligations)
   add_direct_test(projected-extensions-test projected_extensions)
   add_direct_test(priced-test priced)
+  add_direct_test(gauss-field-test gauss_field)
+  target_link_libraries(gauss-field-test PRIVATE arjun)
+  add_dependencies(gauss-field-test ganak) # ganak waits for the copied Arjun headers
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
+  add_test(NAME weight_scale_cli COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_weight_scale.py $<TARGET_FILE:ganak-bin>)
   # Without Lean, certify_lean is reported as skipped
   if(TARGET cadical AND NOT WIN32)
     set(CERTIFY_LEAN ${CMAKE_CURRENT_SOURCE_DIR}/lean/.lake/build/bin/certify)

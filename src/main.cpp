@@ -55,6 +55,8 @@ THE SOFTWARE.
 #include "utils/file_read_helper.hpp"
 #include "proof/proof_write.hpp"
 #include "direct_count/root_count.hpp"
+#include "modes/weight_scale.hpp"
+#include "modes/mgauss.hpp"
 
 using namespace GanakInt;
 using std::setprecision;
@@ -116,6 +118,7 @@ void add_arg2(const char* name1, const char* name2, T& var, const char* hhelp) {
 CounterConfiguration conf;
 int arjun_verb = 1;
 int do_arjun = 1;
+int do_weight_scale = 1;
 int arjun_gates = 1;
 int arjun_extend_max_confl = 30000;
 int do_pre_backbone = 0;
@@ -241,6 +244,7 @@ void add_ganak_options()
 
     // Arjun options
     add_arg("--arjun", do_arjun, "Use arjun");
+    add_arg("--weightscale", do_weight_scale, "Exact rational/complex weights: scale the two weights of each variable to coprime integers, divide the count once at the end");
     add_arg("--arjunverb", arjun_verb, "Arjun verb");
     add_arg("--arjungates", arjun_gates, "Use arjun's gate detection");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Extend the independent support with Arjun. An explicit setting overrides --skipdupminvars for extension");
@@ -1120,6 +1124,28 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
     mpfr_clear(e);
 }
 
+static bool complex_weights_are_integers(const ArjunNS::SimplifiedCNF& f) {
+  for (const auto& entry : f.get_weights())
+    for (const CMSat::Field* w : {entry.second.pos.get(), entry.second.neg.get()}) {
+      const auto* c = dynamic_cast<const ArjunNS::FComplex*>(w);
+      if (!c || c->real.get_den() != 1 || c->imag.get_den() != 1) return false;
+    }
+  return true;
+}
+
+// setup_ganak() for a counter over FGauss: converts the FComplex weights
+struct GaussWeights {
+  Ganak& counter;
+  void new_vars(const uint32_t n) { counter.new_vars(n); }
+  void set_indep_support(const std::set<uint32_t>& s) { counter.set_indep_support(s); }
+  void set_optional_indep_support(const std::set<uint32_t>& s) { counter.set_optional_indep_support(s); }
+  void set_lit_weight(const GanakInt::Lit l, const FF& w) {
+    counter.set_lit_weight(l, std::make_unique<FGauss>(static_cast<const ArjunNS::FComplex&>(*w)));
+  }
+  auto add_irred_cl(const std::vector<GanakInt::Lit>& cl) { return counter.add_irred_cl(cl); }
+  auto add_red_cl(const std::vector<GanakInt::Lit>& cl) { return counter.add_red_cl(cl); }
+};
+
 // A zero total may be due to cancellation or a zero price. For the
 // general solver, retain a bounded copy before preprocessing changes the
 // support. This check affects only the SAT status, never the count.
@@ -1301,9 +1327,10 @@ void check_files(const string& cnf) {
 // attempt runs; if that fails as well, the search starts again without the
 // decision limit. Returns nothing if the long attempt counted: it has printed
 // the result. counter: the search that counted, for its statistics.
-template<class CNF>
+template<class CNF, class Make>
 static std::optional<FF> search_count(const CNF& cnf, std::unique_ptr<root::Later>& later,
-                                      std::unique_ptr<Ganak>& counter, double start_time) {
+                                      std::unique_ptr<Ganak>& counter, const Make& make_counter,
+                                      double start_time) {
   try {
     return counter->count(bits_jobs, num_threads, debug_threads);
   } catch (const GanakInt::GaveUp&) {
@@ -1318,8 +1345,7 @@ static std::optional<FF> search_count(const CNF& cnf, std::unique_ptr<root::Late
     }
     later.reset();
     conf.give_up_decisions = 0;
-    counter = std::make_unique<Ganak>(conf, fg);
-    setup_ganak(cnf, *counter);
+    counter = make_counter();
     return counter->count(bits_jobs, num_threads, debug_threads);
   }
 }
@@ -1537,18 +1563,39 @@ int main(int argc, char *argv[]) try {
   if (num_threads != 1 || debug_threads || conf.appmc_timeout >= 0 || !conf.compile_fname.empty())
     polarity_later.reset();
   if (polarity_later) conf.give_up_decisions = direct.polarity_decisions;
-  auto counter = std::make_unique<Ganak>(conf, fg);
-  setup_ganak(cnf, *counter);
+  // Only the counter gets scaled weights: in Arjun, a variable set to a
+  // literal of weight 1 would multiply a long factor into the multiplier.
+  // A compiled circuit and the debug export keep the weights of the input.
+  FF unscale;
+  const bool scale = (mode == 1 || mode == 2) && do_weight_scale
+    && conf.compile_fname.empty() && debug_arjun_cnf.empty();
+  if (scale) unscale = scale_weights_to_integers(cnf);
+  if (unscale) verb_print(1, "[weight-scale] weights scaled to coprime integers");
+  // Integer complex weights are counted over FGauss, the CNF stays over FComplex
+  const bool gauss = mode == 2 && scale && complex_weights_are_integers(cnf);
+  auto make_counter = [&]() {
+    std::unique_ptr<CMSat::FieldGen> count_fg = gauss ? std::make_unique<FGenGauss>() : fg->dup();
+    auto c = std::make_unique<Ganak>(conf, count_fg);
+    if (gauss) {
+      GaussWeights to_gauss{*c};
+      setup_ganak(cnf, to_gauss);
+    } else setup_ganak(cnf, *c);
+    return c;
+  };
+  auto counter = make_counter();
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || !conf.compile_fname.empty()) {
-    auto found = search_count(cnf, polarity_later, counter, start_time);
+    auto found = search_count(cnf, polarity_later, counter, make_counter, start_time);
     if (!found) {
       mpfr_free_cache();
       return 0;
     }
-    *total *= **found;
+    FF cnt = std::move(*found);
+    if (gauss) cnt = std::make_unique<ArjunNS::FComplex>(static_cast<const FGauss&>(*cnt).to_complex());
+    *total *= *cnt;
   }
+  if (unscale) *total *= *unscale;
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
               cnf.get_projected(), start_time, counter.get());
   mpfr_free_cache();

@@ -30,6 +30,7 @@ struct Emit final : tensors::Proof {
 int generate() {
     std::string line, token;
     unsigned n = 0, m = 0;
+    std::vector<unsigned> seen;
     Clauses rows;
     std::vector<std::array<std::string, 2>> price;
     while (std::getline(std::cin, line)) {
@@ -38,11 +39,15 @@ int generate() {
         if (token == "p") {
             if (n || !(parser >> token >> n >> m) || token != "cnf" || n > 1024 || m > 1024) return 1;
             price.resize(n + 1, {"1", "1"});
+            seen.resize(n + 1);
         } else if (token == "c") {
             if (!(parser >> token) || token != "p") continue;
             int x;
             if (!(parser >> token >> x) || token != "weight" || !x || x > int(n) || x < -int(n)) return 1;
-            if (!(parser >> price[var_of(x)][x > 0])) return 1;
+            auto &state = seen[var_of(x)];
+            const unsigned mask = 1u << (x > 0);
+            if ((state & mask) || !(parser >> price[var_of(x)][x > 0])) return 1;
+            state |= mask;
         } else {
             int x;
             std::istringstream src(line);
@@ -53,6 +58,8 @@ int generate() {
         }
     }
     if (!n || rows.size() != m) return 1;
+    for (unsigned mask : seen)
+        if (mask != 0 && mask != 3) return 1;
     priced::Price one{1, 0};
     priced::Prices p(n + 1, {one, one});
     for (unsigned i = 1; i <= n; ++i)
@@ -128,6 +135,13 @@ int fuzz() {
         }
         visible[1] = 0;
         if (tensors::count(n, cs, visible, p, b)) return 1;
+    }
+    // Wide inputs must decline before making any cofactor tables.
+    for (unsigned width : {8192u, 16384u}) {
+        Budget b(1ULL << 37);
+        priced::Price wide{mpz_class(1) << width, 0};
+        priced::Prices prices(7, {wide, wide});
+        if (tensors::count(6, {{1, -2}}, Projection(7, 1), prices, b)) return 1;
     }
     // More than one machine word, including isolated variables.
     for (unsigned n : {64u, 90u, 127u}) {

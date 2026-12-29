@@ -91,13 +91,17 @@ returns one except at its falsifying assignment. A join sums products
 over the common edges. The planner preflights every price cofactor. It
 declines beyond eight asymmetric prices, 127 residual variables, 512
 active occurrences, 2^29 ordering units or 2.75 GiB of live tables.
+Numerators and denominators together are limited to 16,384 bits per
+price and 65,536 bits in aggregate. Multiword coefficients incur a
+surcharge for limb products.
 If a full table exceeds the cap, the planner can restrict the order
 to both cofactors of one additional, equally priced variable. It
 precharges both trees before evaluating either. This implementation
 requires a native 128-bit unsigned integer.
 
 Run `tensor-test --plan < file.cnf > joins.txt` on unprojected MCC
-decimal input. Compile `scripts/check_tensor.cpp` as described at its
+decimal input with both or neither price supplied per variable.
+Compile `scripts/check_tensor.cpp` as described at its
 head and run `independent file.cnf joins.txt`. This checks the trees and
 uses inclusion-exclusion on subsets of violated clauses instead of
 variable assignments. It does not need the solver or its answer.

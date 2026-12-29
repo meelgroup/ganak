@@ -571,14 +571,25 @@ inline std::optional<priced::Answer> count(unsigned n, const Clauses &input, con
             if (!x || x > int(n) || x < -int(n)) return {};
     }
     budget.charge(n + size);
+    // Each price product has at most the sum of input bit lengths.
+    // Reserve at most 4 MiB of magnitude data for the 512 live prices.
+    // Never retry arbitrarily wide inputs after the priced route declines.
+    uint64_t volume = 0, wide = 0;
     Weights w(n + 1);
     for (unsigned v = 1; v <= n; ++v) {
         if (!visible[v]) return {};
         for (int bit = 0; bit < 2; ++bit) {
             if (prices[v][bit].imag != 0) return {};
-            w[v][bit] = prices[v][bit].real;
+            const auto &q = prices[v][bit].real;
+            uint64_t bits = mpz_sizeinbase(q.get_num_mpz_t(), 2) + mpz_sizeinbase(q.get_den_mpz_t(), 2);
+            if (bits > 16384 || (volume += bits) > (1u << 16)) return {};
+            wide += (bits - 1) / 64;
+            w[v][bit] = q;
         }
     }
+    // The scan includes word-sized coefficients. Charge extra limb
+    // products across aliases and up to 256 masks, two passes, two trees.
+    if (wide) budget.charge(wide * ((volume + 63) / 64 + 2) * (2 * n + 4 * (1u << 8)));
     Clauses cs = input;
     if (!proof) aliases(n, cs, w, budget);
     mpq_class shared = 1;

@@ -46,6 +46,7 @@ struct CNF {
     List priced;
     explicit CNF(std::istream &in) {
         std::string line, t;
+        std::vector<unsigned> supplied;
         while (getline(in, line)) {
             std::istringstream x(line);
             if (!(x >> t)) continue;
@@ -53,6 +54,7 @@ struct CNF {
                 check(n == 0 && bool(x >> t >> n >> m) && t == "cnf" && n > 0 && n <= 1024 && m >= 0 &&
                       m <= 1024);
                 w.resize(n + 1, {"1", "1"});
+                supplied.resize(n + 1);
             } else if (t == "c") {
                 if (!(x >> t)) continue;
                 if (t == "t") {
@@ -63,6 +65,9 @@ struct CNF {
                 int v;
                 std::string q;
                 check(bool(x >> t >> v >> q) && t == "weight" && v >= -n && v <= n && v != 0);
+                unsigned flag = v > 0 ? 2 : 1;
+                check(!(supplied[abs(v)] & flag));
+                supplied[abs(v)] |= flag;
                 w[abs(v)][v > 0] = q;
             } else {
                 std::istringstream r(line);
@@ -77,8 +82,10 @@ struct CNF {
             }
         }
         check(n > 0 && int(rows.size()) == m);
-        for (int v = 1; v <= n; ++v)
+        for (int v = 1; v <= n; ++v) {
+            check(supplied[v] == 0 || supplied[v] == 3);
             if (w[v][0] != w[v][1]) priced.push_back(v);
+        }
         check(priced.size() <= 8 && n - int(priced.size()) < 128);
     }
 };

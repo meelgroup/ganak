@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT
+// Build with C++20 and the same CaDiCaL headers, namespace and library
+// as ganak-bin. No arguments runs the fuzzer. To emit a certificate:
+// ./project_cover --proof < input.cnf > cubes.txt
+// python3 scripts/check_project_cover.py input.cnf cubes.txt
+#include "../src/direct_count/project/cover.hpp"
+#include <iostream>
+#include <numeric>
+#include <random>
+#include <sstream>
+
+namespace {
+using namespace GanakInt::project_cover;
+
+struct Printer : Proof {
+    void witness(const Clause &cube, const Clause &vars, Mask pos) override {
+        for (int l : cube) std::cout << l << ' ';
+        std::cout << "0 ";
+        for (unsigned i = 0; i < vars.size(); ++i)
+            std::cout << ((pos >> i) & 1 ? vars[i] : -vars[i]) << ' ';
+        std::cout << "0\n";
+    }
+};
+
+int emit() {
+    Formula f;
+    Projection visible;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream s(line);
+        std::string t;
+        if (!(s >> t)) continue;
+        if (t == "p") {
+            if (!(s >> t >> f.n) || t != "cnf" || f.n > 200000) return 1;
+            visible.resize(f.n + 1);
+        } else if (t == "c") {
+            if (!(s >> t) || t != "p" || !(s >> t) || t != "show") continue;
+            unsigned n;
+            while (s >> n && n) visible.at(n) = 1;
+        } else {
+            Clause c;
+            std::istringstream row(line);
+            int l;
+            while (row >> l && l) {
+                if (l > int(f.n) || l < -int(f.n)) return 1;
+                c.push_back(l);
+            }
+            f.clauses.push_back(c);
+        }
+    }
+    Budget budget(default_work_limit);
+    Printer cert;
+    Stats stats;
+    auto answer = count(f.n, f.clauses, visible, budget, stats, &cert);
+    if (!answer) return 1;
+    std::cerr << *answer << " work " << budget.used() << " nodes " << stats.nodes
+              << " witnesses " << stats.witnesses << " queries " << stats.queries << '\n';
+    return 0;
+}
+
+size_t brute(const Formula &f, const Projection &visible) {
+    std::set<unsigned> seen;
+    unsigned mask = 0;
+    for (unsigned v = 1; v <= f.n; ++v)
+        if (visible[v]) mask |= 1U << v;
+    for (unsigned x = 0; x < (2U << f.n); x += 2) {
+        bool ok = true;
+        for (const Clause &c : f.clauses) {
+            bool sat = false;
+            for (int l : c) sat |= bool(x & (1U << var_of(l))) == (l > 0);
+            if (!sat) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) seen.insert(x & mask);
+    }
+    return seen.size();
+}
+
+int fuzz() {
+    std::mt19937 rng(2497);
+    unsigned accepted = 0, trials = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        Formula f{4, {}};
+        auto sign = [&]() { return rng() % 2 ? 1 : -1; };
+        auto gate = [&](Clause args) {
+            int l = int(++f.n) * sign();
+            for (int a : args) f.clauses.push_back({l, -a});
+            args.push_back(-l);
+            f.clauses.push_back(args);
+            return l;
+        };
+        Clause terms;
+        for (unsigned b = 0; b < 2; ++b) {
+            Clause neg;
+            for (unsigned j = 0; j < 2; ++j) {
+                int g = sign() * int(1 + rng() % 2);
+                int h = sign() * int(3 + rng() % 2);
+                neg.push_back(-gate({g, h}));
+            }
+            terms.push_back(-gate(neg));
+        }
+        f.clauses.push_back({gate(terms)});
+        Clause rename(f.n + 1);
+        std::iota(rename.begin(), rename.end(), 0);
+        std::shuffle(rename.begin() + 1, rename.end(), rng);
+        Projection visible(f.n + 1);
+        visible[rename[1]] = visible[rename[2]] = 1;
+        for (int &v : rename) v *= sign();
+        for (auto &row : f.clauses) {
+            for (int &l : row) l = rename[var_of(l)] * (l > 0 ? 1 : -1);
+            std::shuffle(row.begin(), row.end(), rng);
+        }
+        std::shuffle(f.clauses.begin(), f.clauses.end(), rng);
+        for (unsigned j = 0; j < 3; ++j) {
+            Budget budget(default_work_limit);
+            Stats stats;
+            auto got = count(f.n, f.clauses, visible, budget, stats);
+            ++trials;
+            if (got) {
+                if (*got != brute(f, visible)) return 1;
+                ++accepted;
+            }
+            Clause &row = f.clauses[rng() % f.clauses.size()];
+            row[rng() % row.size()] = sign() * int(1 + rng() % f.n);
+        }
+    }
+    std::cout << accepted << " exact returns in " << trials << " tests\n";
+    return accepted ? 0 : 1;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc == 1) return fuzz();
+    if (argc == 2 && std::string(argv[1]) == "--proof") return emit();
+    return 1;
+}

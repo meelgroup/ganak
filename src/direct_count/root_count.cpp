@@ -24,6 +24,7 @@
 #include "proof/sat_proof.hpp"
 #ifdef GANAK_CONTROL_CADICAL
 #include "control/enumerate.hpp"
+#include "project/cover.hpp"
 #include "control/prefix.hpp"
 #endif
 
@@ -476,6 +477,14 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;
+#ifdef GANAK_CONTROL_CADICAL
+                circuit::Budget budget(limits.circuit);
+                project_cover::Stats stats;
+                auto cover = project_cover::count(n, rows, visible, budget, stats);
+                report("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
+                if (cover) return integer_answer(*cover);
+                limits.circuit = budget.remaining();
+#endif
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);

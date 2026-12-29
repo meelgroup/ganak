@@ -23,6 +23,7 @@
 #include "relations/proof.hpp"
 #include "labels/comparisons.hpp"
 #include "labels/weighted_order.hpp"
+#include "labels/path_order.hpp"
 #include "labels/decode.hpp"
 #include "count_proof/hide.hpp"
 #include "count_proof/problem.hpp"
@@ -442,6 +443,12 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             return integer_answer(*z);
         }
         verb_print(2, "[upsets] declined | work " << lattice.used());
+        circuit::Budget paths(4'000'000'000ULL);
+        if (auto z = labels::path_order::count(n, f.get_clauses(), paths)) {
+            verb_print(1, "[path-order] guarded path | work " << paths.used());
+            return integer_answer(*z);
+        }
+        verb_print(2, "[path-order] declined | work " << paths.used());
         transversal::Budget work;
         if (auto z = transversal::count(n, f.get_clauses(), work)) {
             verb_print(1, "[transversal] minimal covers " << *z << " | work " << work.used);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Build with C++20 and the same CaDiCaL headers, namespace and library
 // as ganak-bin. No arguments runs the fuzzer. To emit a certificate:
-// ./project_cover --proof < input.cnf > cubes.txt
+// ./project-cover-test --proof < input.cnf > cubes.txt
 // python3 scripts/check_project_cover.py input.cnf cubes.txt
 #include "../src/direct_count/project/cover.hpp"
 #include <iostream>

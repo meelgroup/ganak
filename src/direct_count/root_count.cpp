@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
 #include "transversal.hpp"
+#include "upsets.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -376,6 +377,12 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     };
     const bool ordinary = mode == 0 && !projected;
     if (ordinary && conf.grouped_sweep) {
+        circuit::Budget lattice(100'000'000'000);
+        if (auto z = upsets::count(n, f.get_clauses(), lattice)) {
+            verb_print(1, "[upsets] signed product order | work " << lattice.used());
+            return integer_answer(*z);
+        }
+        verb_print(2, "[upsets] declined | work " << lattice.used());
         transversal::Budget work;
         if (auto z = transversal::count(n, f.get_clauses(), work)) {
             verb_print(1, "[transversal] minimal covers " << *z << " | work " << work.used);

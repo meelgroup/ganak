@@ -197,7 +197,7 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail, uint64_t &extra_work) {
+                                           std::string &detail, uint64_t &extra_work, uint64_t tensor_limit) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -218,14 +218,15 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
     }
     auto result = priced::count(f.nVars(), rows, visible, prices, budget, detail);
 #if defined(__SIZEOF_INT128__)
-    if (!result && mode == 1) {
-        circuit::Budget plan(1ULL << 37);
+    if (!result && mode == 1 && tensor_limit) {
+        circuit::Budget plan(tensor_limit);
         result = tensors::count(f.nVars(), rows, visible, prices, plan);
         extra_work = plan.used();
         if (result) detail = "integer tensor contraction";
     }
 #else
     (void)extra_work;
+    (void)tensor_limit;
 #endif
     return result;
 }
@@ -510,7 +511,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             } else {
                 circuit::Budget budget(options.priced_work);
                 uint64_t extra_work = 0;
-                auto mass = count_prices(f, mode, rows, visible, budget, detail, extra_work);
+                // A reduced priced budget explicitly asks for a cheap attempt.
+                const uint64_t tensors = options.priced_work < priced::default_work ? 0 : options.tensor_work;
+                auto mass = count_prices(f, mode, rows, visible, budget, detail, extra_work, tensors);
                 report("priced", bool(mass), detail, budget.used() + extra_work);
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();

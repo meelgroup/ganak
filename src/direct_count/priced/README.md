@@ -75,3 +75,26 @@ equality graphs, cancellation, contradictions and deterministic exhaustion.
 To exercise conditioning, it expands small oracle inputs with unique signed
 copies that force a wide graph. A connected 253-variable case checks that a
 single selector can release twelve independent weighted components.
+
+
+### Integer incidence contractions
+
+If ordinary rational pricing declines, the CLI can try a separate exact
+contraction on the original CNF. A reduced `--pricedwork` disables the
+extra attempt. Its own `--tensorwork` limit defaults to 2^37 and zero
+disables it. Charges include graph visits, order search, table cells
+and scalar product terms. Order heuristics use floating-point scores
+only to choose the tree. Feasibility and values use exact arithmetic.
+
+Each variable tensor copies one bit to its incident edges. Each clause
+returns one except at its falsifying assignment. A join sums products
+over the common edges. The planner preflights every price cofactor. It
+declines beyond eight asymmetric prices, 127 residual variables, 512
+active occurrences, 2^29 ordering units or 2.75 GiB of live tables.
+This implementation requires a native 128-bit unsigned integer.
+
+Run `tensor-test --plan < file.cnf > joins.txt` on unprojected MCC
+decimal input. Compile `scripts/check_tensor.cpp` as described at its
+head and run `independent file.cnf joins.txt`. This checks the trees and
+uses inclusion-exclusion on subsets of violated clauses instead of
+variable assignments. It does not need the solver or its answer.

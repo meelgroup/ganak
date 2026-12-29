@@ -29,6 +29,11 @@ void check(bool b) {
     if (!b) throw std::runtime_error("invalid input or tree");
 }
 mpq_class number(std::string s) {
+    check(!s.empty() && s.size() <= 16384);
+    if (s[0] == '+') s.erase(0, 1);
+    check(s.find_first_of("0123456789") != std::string::npos);
+    check(s.find_first_not_of("0123456789.", s[0] == '-' ? 1 : 0) == std::string::npos);
+    check(std::count(s.begin(), s.end(), '.') <= 1);
     auto dot = s.find('.');
     if (dot == std::string::npos) return mpq_class(s, 10);
     mpz_class scale = 1;
@@ -219,7 +224,7 @@ mpz_class integer(U x) {
     return n;
 }
 } // namespace
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
     if (argc != 3) return 2;
     std::ifstream src(argv[1]), cert(argv[2]);
     CNF f(src);
@@ -254,4 +259,8 @@ int main(int argc, char **argv) {
     std::string rest;
     check(!(cert >> rest));
     std::cout << total << std::endl;
+    return 0;
+} catch (const std::exception &error) {
+    std::cerr << "Certificate rejected: " << error.what() << '\n';
+    return 1;
 }

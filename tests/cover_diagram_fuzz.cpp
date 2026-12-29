@@ -134,12 +134,107 @@ bool random_groups(std::mt19937 &rng) {
     order(g,b);
     return Diagram(g,all,b,1u << 14).count(all) == expected;
 }
+bool random_paths(std::mt19937 &rng, unsigned trial, unsigned &recovered) {
+    using namespace cover_diagram;
+    const unsigned n = 4 + rng() % 8;
+    Cluster graph;
+    graph.adjacent.resize(n);
+    for (unsigned i = 0; i < n; ++i) for (unsigned j = 0; j < i; ++j) {
+        if (rng() % 3) continue;
+        graph.adjacent[i] |= bit(j);
+        graph.adjacent[j] |= bit(i);
+    }
+    std::vector<Triple> paths;
+    for (unsigned i = 0; i < n; ++i) for (unsigned j = 0; j < i; ++j)
+        for (unsigned k = 0; k < j; ++k) {
+            unsigned count = bool(graph.adjacent[i] & bit(j)) + bool(graph.adjacent[i] & bit(k))
+                           + bool(graph.adjacent[j] & bit(k));
+            if (count == 2) paths.push_back({k,j,i});
+        }
+    auto brute_paths = [&] {
+        unsigned answer = 0;
+        for (unsigned s = 0; s < (1u << n); ++s) {
+            bool valid = true;
+            unsigned forced = s;
+            for (auto [x,y,z] : paths) {
+                unsigned t = (1u << x) | (1u << y) | (1u << z);
+                if ((s&t) == t) { valid = false; break; }
+                if (std::popcount(s&t) == 2) forced |= t;
+            }
+            if (valid && forced == (1u << n)-1) ++answer;
+        }
+        return answer;
+    };
+    Budget budget(10000000);
+    if (graph.visit(bit(n)-1,0,0,0,budget) != brute_paths()) return false;
+    if (trial % 2 && !paths.empty()) paths.erase(paths.begin() + (rng()%paths.size()));
+    auto changed = paths;
+    auto z = Cluster().count(changed,budget);
+    if (z && !paths.empty()) ++recovered;
+    return !z || *z == brute_paths();
+}
+
+// Exercise the sparse decoder as well as tiny exhaustive graph tests.
+// Build a signed private-edge formula and verify the fully recovered
+// triple system before the heuristic graph reconstruction is tried.
+bool sparse_encoding(std::mt19937 &rng) {
+    using namespace cover_diagram;
+    unsigned n = 17;
+    std::vector<Triple> edges;
+    for (unsigned i = 1; i <= 16; ++i) for (unsigned j = 1; j < i; ++j)
+        for (unsigned k = 1; k < j; ++k)
+            if (rng() % 2) edges.push_back({k,j,i});
+    edges.push_back({1,2,17});
+    std::sort(edges.begin(),edges.end());
+    Formula f;
+    std::vector<std::vector<Lit>> demands(n+1);
+    for (auto e : edges) {
+        f.emplace_back(e.begin(),e.end());
+        for (unsigned i : e) {
+            if (i == 17) {
+                for (auto j : e) if (j != i) f.push_back({-int(i),-int(j)});
+                continue;
+            }
+            int y = ++n;
+            auto &d = demands[i];
+            if (d.empty()) d.push_back(-int(i));
+            d.push_back(y);
+            std::vector<Lit> gate{y};
+            for (unsigned j : e) if (j != i) {
+                gate.push_back(j);
+                f.push_back({-int(j),-y});
+            }
+            if (rng() % 2) {
+                gate.push_back(-int(i));
+                f.push_back({-y,int(i)});
+            }
+            f.push_back(gate);
+        }
+    }
+    for (auto &row : demands) if (!row.empty()) f.push_back(row);
+    std::vector<int> sign(n);
+    for (int &s : sign) s = rng() % 2 ? 1 : -1;
+    for (auto &row : f) {
+        for (auto &l : row) l.x *= sign[l.var()];
+        std::shuffle(row.begin(),row.end(),rng);
+    }
+    std::shuffle(f.begin(),f.end(),rng);
+    std::vector<Triple> got;
+    std::vector<Group> groups;
+    Mask all = 0;
+    Budget budget(10000000);
+    return decode(n,f,groups,all,got,budget) && got == edges;
+}
 } // namespace
 
 int main() {
     std::mt19937 rng(364159);
     for (unsigned t = 0; t < 300; ++t)
         if (!signed_encoding(rng,t) || !random_groups(rng)) return 1;
-    std::puts("300 signed covers, 2100 mutations and 300 weighted diagrams OK");
+    unsigned recovered = 0;
+    for (unsigned t = 0; t < 1200; ++t) if (!random_paths(rng,t,recovered)) return 1;
+    if (!recovered) return 1;
+    for (unsigned t = 0; t < 25; ++t) if (!sparse_encoding(rng)) return 1;
+    std::puts("300 signed covers, 2100 mutations, 300 diagrams, 1200 graphs and 25 sparse encodings OK");
     return 0;
 }

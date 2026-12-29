@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "circuit/formula.hpp"
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -18,6 +19,7 @@ inline unsigned cardinality(Mask x) {
     return std::popcount(uint64_t(x)) + std::popcount(uint64_t(x >> 64));
 }
 
+using Triple = std::array<unsigned,3>;
 struct Group { Mask incidence; unsigned multiplicity; };
 
 struct Variable {
@@ -121,10 +123,10 @@ bool simplify_owners(unsigned n, const Rows &rows, const std::vector<Variable> &
 // on one incident edge are false. Explicit clauses y => x are redundant
 // given coverage, and are accepted as well.
 template<class Rows>
-bool decode(unsigned n, const Rows &rows, std::vector<Group> &groups, Mask &all, Budget &budget, bool retry = true) {
+bool decode(unsigned n, const Rows &rows, std::vector<Group> &groups, Mask &all, std::vector<Triple> &triples, Budget &budget, bool retry = true) {
     budget.charge();
-    // Binary clauses are packed as pairs of 16-bit variable numbers.
-    if (!n || n > 65535 || rows.size() < n || rows.size() > (1u << 22)) return false;
+    // Bound the descriptor array and binary pair tables independently.
+    if (!n || n > (1u << 20) || rows.size() < n || rows.size() > (1u << 22)) return false;
     size_t literals = 0;
     for (const auto &row : rows) {
         budget.charge();
@@ -149,7 +151,7 @@ bool decode(unsigned n, const Rows &rows, std::vector<Group> &groups, Mask &all,
                 if (!budget.limited(1u << 27, [&](Budget &bgt) {
                         return simplify_owners(n, rows, vars, normalized, bgt);
                     })) return false;
-                return decode(n, normalized, groups, all, budget, false);
+                return decode(n, normalized, groups, all, triples, budget, false);
             }
             v.vertex = has_owner = true;
         }
@@ -214,9 +216,9 @@ bool decode(unsigned n, const Rows &rows, std::vector<Group> &groups, Mask &all,
     }
 
     auto pair = [](unsigned a, unsigned b) {
-        return (std::min(a,b) << 16) | std::max(a,b);
+        return (uint64_t(std::min(a,b)) << 32) | std::max(a,b);
     };
-    std::vector<unsigned> clauses, expected;
+    std::vector<uint64_t> clauses, expected;
     std::map<std::vector<unsigned>, unsigned> edges;
     for (const auto &row : rows) {
         if (row.size() == 1) continue;
@@ -253,14 +255,33 @@ bool decode(unsigned n, const Rows &rows, std::vector<Group> &groups, Mask &all,
         } else {
             auto index = edges.size();
             edges.emplace(std::move(edge), index);
-            if (edges.size() > 128) return false;
+            if (edges.size() > (1u << 19)) return false;
         }
     }
     if (edges.empty()) return false;
-    std::vector<Mask> incidence(n + 1), proved(n + 1);
+    // For ordinary large triple systems, store sparse edge labels per
+    // vertex instead of a mask over all edges.
+    const bool sparse = edges.size() > 128;
+    std::vector<Mask> incidence, proved;
+    std::vector<uint64_t> need, actual;
+    std::vector<unsigned> degree;
+    if (sparse) degree.resize(n+1);
+    else {
+        incidence.resize(n + 1);
+        proved.resize(n + 1);
+    }
     for (const auto &[edge,j] : edges) {
-        all |= bit(j);
-        for (auto i : edge) incidence[i] |= bit(j);
+        if (sparse) {
+            if (edge.size() != 3) return false;
+            triples.push_back({edge[0],edge[1],edge[2]});
+            for (auto i : edge) {
+                ++degree[i];
+                if (vars[i].vertex) need.push_back((uint64_t(i) << 32) | j);
+            }
+        } else {
+            all |= bit(j);
+            for (auto i : edge) incidence[i] |= bit(j);
+        }
     }
     auto imply = [&](unsigned a, unsigned b) {
         if (expected.size() >= (1u << 24)) throw circuit::OutOfBudget{};
@@ -269,22 +290,43 @@ bool decode(unsigned n, const Rows &rows, std::vector<Group> &groups, Mask &all,
     for (unsigned i = 1; i <= n; ++i) if (vars[i].owner) {
         auto &y = vars[i];
         auto it = edges.find(y.definition);
-        if (it == edges.end() || (proved[y.owner] & bit(it->second))) return false;
-        proved[y.owner] |= bit(it->second);
+        if (it == edges.end()) return false;
+        if (sparse) actual.push_back((uint64_t(y.owner) << 32) | it->second);
+        else {
+            if (proved[y.owner] & bit(it->second)) return false;
+            proved[y.owner] |= bit(it->second);
+        }
         for (auto v : y.definition) if (v != y.owner) imply(i,v);
     }
-    for (const auto &[edge,j] : edges) {
-        for (auto i : edge) if (!vars[i].vertex) {
-            if (incidence[i] != bit(j)) return false;
-            if (vars[i].guard && (edge.size() != 2 || !(incidence[vars[i].guard] & bit(j)))) return false;
-            budget.charge(edge.size());
-            for (auto v : edge) if (v != i) imply(i,v);
+    if (sparse) {
+        for (unsigned i = 1; i <= n; ++i) {
+            auto &x = vars[i];
+            if (!x.owner && !x.fixed && (!degree[i] || (!x.vertex && degree[i] != 1) || x.guard)) return false;
         }
-    }
-    std::map<Mask,unsigned> twins;
-    for (unsigned i = 1; i <= n; ++i) if (!vars[i].fixed && !vars[i].owner) {
-        if (!incidence[i] || (vars[i].vertex && proved[i] != incidence[i])) return false;
-        ++twins[incidence[i]];
+        for (auto e : triples) for (auto i : e) if (!vars[i].vertex)
+            for (auto j : e) if (j != i) imply(i,j);
+        budget.charge(2 * need.size() * (1 + std::bit_width(need.size())));
+        if (need.size() != actual.size()) return false;
+        std::sort(need.begin(),need.end());
+        std::sort(actual.begin(),actual.end());
+        if (need != actual) return false;
+    } else {
+        for (const auto &[edge,j] : edges) {
+            for (auto i : edge) if (!vars[i].vertex) {
+                if (incidence[i] != bit(j)) return false;
+                if (vars[i].guard && (edge.size() != 2 || !(incidence[vars[i].guard] & bit(j)))) return false;
+                budget.charge(edge.size());
+                for (auto v : edge) if (v != i) imply(i,v);
+            }
+        }
+        std::map<Mask,unsigned> twins;
+        for (unsigned i = 1; i <= n; ++i) if (!vars[i].fixed && !vars[i].owner) {
+            if (!incidence[i] || (vars[i].vertex && proved[i] != incidence[i])) return false;
+            ++twins[incidence[i]];
+        }
+        // Two vertices of identical incidence cannot both have a private
+        // edge. Selecting their group has exactly its cardinality as weight.
+        for (auto [mask,w] : twins) groups.push_back({mask,w});
     }
     auto canonical = [&](auto &v) {
         budget.charge(v.size() * (1 + std::bit_width(v.size())));
@@ -294,9 +336,6 @@ bool decode(unsigned n, const Rows &rows, std::vector<Group> &groups, Mask &all,
     canonical(clauses);
     canonical(expected);
     if (clauses != expected) return false;
-    // Two vertices of identical incidence cannot both have a private
-    // edge. Selecting their group has exactly its cardinality as weight.
-    for (auto [mask,w] : twins) groups.push_back({mask,w});
     return true;
 }
 
@@ -479,7 +518,7 @@ struct Diagram {
     mpz_class count(Mask all) {
         unsigned root = solve(0, all);
         // Accumulate one base-2^32 digit per pass in topological order.
-        // Each carry is at most the group multiplicity (<= 65535).
+        // Each carry is at most the group multiplicity (<= 2^20).
         std::vector<uint32_t> digit(nodes.size()), carry(nodes.size());
         digit[1] = 1;
         mpz_class total = 0;
@@ -501,11 +540,149 @@ struct Diagram {
     }
 };
 
+// A second compression for triple systems. The complements of minimal
+// covers are maximal independent sets. Two vertices with identical
+// links (the pairs completing a triple with them) never co-occur, and
+// every maximal independent set contains both or neither. Quotient by
+// this relation, with no multiplicity factor.
+struct Cluster {
+    std::vector<Mask> adjacent;
+
+    // Seek a graph whose induced three-vertex paths are exactly these
+    // triples. The reconstruction is heuristic; the final equality
+    // check over *all* pairs is mandatory, including nonedges.
+    bool reconstruct(unsigned n, const std::vector<Triple> &t, Budget &budget) {
+        budget.charge(n*n + 12*t.size());
+        std::vector<Mask> possible(n), absent(n);
+        std::vector<std::vector<Mask>> link(n,std::vector<Mask>(n));
+        for (auto e : t) for (unsigned i : e) for (unsigned j : e) if (i != j) {
+            possible[i] |= bit(j);
+            link[i][j] |= bit(e[0]+e[1]+e[2]-i-j);
+        }
+        // Try only edges occurring in triples. In a path {u,v,w},
+        // u has at least one neighbour among v,w. Any other neighbour
+        // of u must therefore co-occur with v or w.
+        for (auto e : t) for (unsigned j = 0; j < 3; ++j) {
+            unsigned u = e[j];
+            absent[u] |= possible[u] & ~(possible[e[(j+1)%3]] | possible[e[(j+2)%3]]);
+        }
+        for (unsigned i = 0; i < n; ++i)
+            for (Mask s = absent[i]; s; s &= s-1) absent[first(s)] |= bit(i);
+        adjacent.assign(n,0);
+        bool changed;
+        do {
+            changed = false;
+            budget.charge(3*t.size());
+            for (auto e : t) for (unsigned j = 0; j < 3; ++j) {
+                unsigned u = e[j], v = e[(j+1)%3], w = e[(j+2)%3];
+                if (absent[u] & bit(v)) {
+                    if ((adjacent[w] & (bit(u)|bit(v))) != (bit(u)|bit(v))) {
+                        changed = true;
+                        adjacent[w] |= bit(u)|bit(v);
+                        adjacent[u] |= bit(w);
+                        adjacent[v] |= bit(w);
+                    }
+                } else if ((adjacent[w] & (bit(u)|bit(v))) == (bit(u)|bit(v))) {
+                    changed = true;
+                    absent[u] |= bit(v);
+                    absent[v] |= bit(u);
+                }
+            }
+        } while (changed);
+        budget.charge(n*n);
+        for (unsigned u = 0; u < n; ++u) for (unsigned v = 0; v < u; ++v) {
+            Mask paths = (adjacent[u] & bit(v))
+                ? (adjacent[u] ^ adjacent[v]) & ~(bit(u)|bit(v))
+                : adjacent[u] & adjacent[v];
+            if (paths != link[u][v]) return false;
+        }
+        return true;
+    }
+
+    // An induced subgraph without a three-vertex path is a disjoint
+    // union of cliques. P is the set of compatible candidates, X the
+    // compatible exclusions. R has one representative per selected
+    // clique, T is the union of their open neighbourhoods. A compatible
+    // vertex is either free or adjacent to exactly one entire clique.
+    uint64_t visit(Mask p, Mask x, Mask reps, Mask touched, Budget &budget) const {
+        budget.charge();
+        if (!p) return x == 0;
+        Mask branch = 0;
+        unsigned best = 129;
+        for (Mask s = x|p; s; s &= s-1) {
+            budget.charge();
+            unsigned i = first(s);
+            Mask attachment = adjacent[i] & reps;
+            // A maximal extension must select i or block it. A free i
+            // can only be blocked by selecting a neighbour. For an
+            // attached i, a blocker must disagree with the clique
+            // representative on adjacency to i's future neighbours.
+            Mask options = p & (attachment ? adjacent[i] ^ adjacent[first(attachment)]
+                                           : adjacent[i] | bit(i));
+            unsigned size = cardinality(options);
+            if (size < best) {
+                best = size;
+                branch = options;
+                if (best <= 1) break;
+            }
+        }
+        uint64_t sum = 0; // at most one unit per visited leaf
+        for (; branch; branch &= branch-1) {
+            unsigned i = first(branch);
+            p ^= bit(i);
+            Mask attachment = adjacent[i] & reps;
+            if (attachment) {
+                // To keep a clique, compatible vertices must agree on
+                // adjacency to i and to its representative.
+                Mask keep = ~(adjacent[i] ^ adjacent[first(attachment)]);
+                sum += visit(p & keep,x & keep,reps,touched,budget);
+            } else {
+                // Neighbours already attached elsewhere are incompatible.
+                Mask keep = ~(touched & adjacent[i]);
+                sum += visit(p & keep,x & keep,reps|bit(i),touched|adjacent[i],budget);
+            }
+            x |= bit(i);
+        }
+        return sum;
+    }
+
+    std::optional<mpz_class> count(std::vector<Triple> &triples, Budget &budget) {
+        using Link = std::vector<uint64_t>;
+        std::map<unsigned,Link> links;
+        budget.charge(3 * triples.size() * (1 + 4*std::bit_width(triples.size())));
+        for (auto e : triples) {
+            for (unsigned i : e) {
+                uint64_t key = 0;
+                for (unsigned j : e) if (i != j) key = (key << 32) | j;
+                links[i].push_back(key);
+            }
+        }
+        std::map<Link,unsigned> classes;
+        std::map<unsigned,unsigned> id;
+        for (auto &[i,row] : links) {
+            std::sort(row.begin(),row.end());
+            auto it = classes.emplace(std::move(row),classes.size()).first;
+            if (classes.size() > 128) return {};
+            id[i] = it->second;
+        }
+        Mask all = 0;
+        for (auto &e : triples) for (unsigned &i : e) {
+            i = id.at(i);
+            all |= bit(i);
+        }
+        if (!reconstruct(classes.size(),triples,budget)) return {};
+        return circuit::integer(visit(all,0,0,0,budget));
+    }
+};
+
 template<class Rows>
 std::optional<mpz_class> count(unsigned n, const Rows &rows, Budget &budget) try {
     std::vector<Group> groups;
     Mask all = 0;
-    if (!decode(n, rows, groups, all, budget) || groups.empty() || groups.size() > 256) return {};
+    std::vector<Triple> triples;
+    if (!decode(n, rows, groups, all, triples, budget)) return {};
+    if (!triples.empty()) return Cluster().count(triples, budget);
+    if (groups.empty() || groups.size() > 256) return {};
     // The width objective is invariant under reversal. Try both ways
     // before restarting with a new order. At 2^21 entries the node,
     // hash, query, state and arithmetic arrays occupy about 96 MiB.

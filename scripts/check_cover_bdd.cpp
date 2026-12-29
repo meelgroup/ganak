@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // c++ -std=c++20 -O3 check_cover_bdd.cpp -lgmpxx -lgmp -o verify
 // ./verify "one representative of each incidence class, in any order" < original.cnf
+// ./verify --triples < original.cnf   (independent hypergraph enumeration)
 // The order is an optional performance hint, e.g. ./verify 5,1,7. No
 // clause, relation, count or group multiplicity is accepted on trust.
 #include <algorithm>
@@ -147,7 +148,10 @@ struct Problem {
         std::istringstream arg(order);
         int v;
         while (arg >> v) { require(v > 0 && v <= n); hint.push_back(v); }
-        if (hint.empty()) for (auto &[k,g] : classes) hint.push_back(g.front());
+        if (hint.empty()) {
+            for (auto &[k,g] : classes) hint.push_back(g.front());
+            std::sort(hint.begin(),hint.end());
+        }
         std::vector<Row> clauses(edges.size());
         for (int x : hint) {
             auto it = classes.find(incident[x]);
@@ -235,10 +239,118 @@ struct Verify {
                   << " family nodes, exact count " << count[root] << '\n';
     }
 };
+// Triple systems can also be checked directly without recovering any
+// graph. Enumerate maximal independent sets of the hypergraph. For a
+// pivot v, every maximal extension adds v, an immediate blocker of v,
+// or a pair from its link. A greedy vertex cover of that link is a
+// sufficient branching set. This uses no graph reconstruction.
+struct TripleChecker {
+    using Set = __uint128_t;
+    Set link[128][128]{}, cover[128]{};
+    uint64_t calls = 0, solutions = 0;
+
+    static Set point(int i) { return Set(1) << i; }
+    static int low(Set s) {
+        return uint64_t(s) ? __builtin_ctzll(uint64_t(s)) : 64+__builtin_ctzll(uint64_t(s >> 64));
+    }
+    static int size(Set s) { return __builtin_popcountll(s) + __builtin_popcountll(s >> 64); }
+
+    void walk(Set live, Set skipped, const Set *conflict) {
+        require(++calls < (1ULL << 40));
+        if (!live) { solutions += !skipped; return; }
+        int best = 129, v = -1;
+        for (Set s = live|skipped; s; s &= s-1) {
+            int u = low(s);
+            int cost = size((cover[u] | conflict[u] | point(u)) & live);
+            if (cost < best) { best = cost; v = u; }
+            if (best <= 1) break;
+        }
+        Set choices = live & (point(v) | conflict[v]);
+        Set rest = live & ~choices;
+        Set scan = cover[v] & rest;
+        while (scan) {
+            int u = low(scan);
+            scan ^= point(u);
+            Set others = rest & link[v][u];
+            if (!others) continue;
+            // A sole remaining neighbour can be used instead of u.
+            Set remove = (others & (others-1)) ? point(u) : others;
+            choices |= remove;
+            rest &= ~remove;
+            scan &= ~remove;
+        }
+        for (Set s = choices; s; s &= s-1) {
+            int selected = low(s);
+            live ^= point(selected);
+            Set child = live & ~conflict[selected], old = skipped & ~conflict[selected];
+            Set table[128];
+            for (Set rem = child|old; rem; rem &= rem-1) {
+                int i = low(rem);
+                table[i] = conflict[i] | link[i][selected];
+            }
+            walk(child,old,table);
+            skipped |= point(selected);
+        }
+    }
+
+    void run(const Problem &p) {
+        // Merge mutually replaceable vertices by explicit tests of all
+        // substitutions. No two such vertices occur together.
+        std::vector<Rows> around(p.weight.size());
+        for (const Row &e : p.edges) {
+            require(e.size() == 3);
+            for (int v : e) around[v].insert(e);
+        }
+        Row representative;
+        for (unsigned i = 0; i < p.weight.size(); ++i) {
+            require(p.weight[i] == 1 && !around[i].empty());
+            bool found = false;
+            for (unsigned j = 0; j < i; ++j) {
+                if (around[i].size() != around[j].size()) continue;
+                bool ok = true;
+                for (auto e : around[i]) {
+                    *std::find(e.begin(),e.end(),int(i)) = j;
+                    std::sort(e.begin(),e.end());
+                    if (!around[j].count(e)) { ok = false; break; }
+                }
+                if (ok) { representative.push_back(representative[j]); found = true; break; }
+            }
+            if (!found) representative.push_back(i);
+        }
+        std::map<int,int> indices;
+        for (auto &v : representative) v = indices.emplace(v,indices.size()).first->second;
+        require(indices.size() <= 128);
+        Set all = 0;
+        for (auto e : p.edges) {
+            for (int &v : e) { v = representative[v]; all |= point(v); }
+            for (int u : e) for (int v : e) for (int w : e)
+                if (u != v && v != w && u != w) link[u][v] |= point(w);
+        }
+        for (int v = 0; v < int(indices.size()); ++v) {
+            Set rest = all;
+            for (;;) {
+                int score = 0, chosen = -1;
+                for (Set s = rest; s; s &= s-1) {
+                    int i = low(s);
+                    int d = size(link[v][i] & rest);
+                    if (d > score) { score = d; chosen = i; }
+                }
+                if (!score) break;
+                cover[v] |= point(chosen);
+                rest ^= point(chosen);
+            }
+        }
+        Set none[128]{};
+        walk(all,0,none);
+        std::cout << calls << " hypergraph calls, exact count " << solutions << '\n';
+    }
+};
 } // namespace
 
 int main(int argc, char **argv) {
     Problem p;
-    p.read(argc == 2 ? argv[1] : "");
-    Verify().run(p);
+    bool triples = argc == 2 && std::string(argv[1]) == "--triples";
+    p.read(argc == 2 && !triples ? argv[1] : "");
+    if (triples) TripleChecker().run(p);
+    else Verify().run(p);
 }

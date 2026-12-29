@@ -9,12 +9,12 @@ No rule trusts a claimed numerical answer from the generator. The checker return
 a reduced exact integer or rational; compare the returned value against Ganak.
 
 ```
-ganak --mode M --threads 1 --seed 0 --prob 0 --verb 1 --certify P in.cnf
+ganak --mode M --threads 1 --seed 0 --prob 0 --verb 1 --prover pr197 --certify P in.cnf
 python3 scripts/certify197.py --count in.cnf P
 ```
 
-For explicit count-2 selection add `--prover pr197`. Existing unweighted
-`--arjun 0 --certify` invocations without that selector still use count 1.
+Count 2 is selected only by `--prover pr197`. Without it `--certify` keeps its
+count-1 (Lean) meaning, including its errors for weighted inputs and without `--arjun 0`.
 The extended checker is deliberately not the Lean executable: it uses the
 Python standard library and four isolated C++/GMP kernels (`certify197_domains`,
 `certify197_ternary`, `certify197_transfer`, `certify197_choices_kernel`) that can be built with CMake or standalone with

@@ -71,7 +71,7 @@ def route_work(out):
 def certify(args, row, cnf, proof):
     mode = '1' if row['task'] in ('wmc','pwmc') else '0'
     command = [args.ganak,'--mode',mode,'--threads','1','--seed','0','--prob','0','--verb','1']
-    command += ['--certify',proof,cnf]
+    command += ['--prover','pr197','--certify',proof,cnf]
     rc, out, err, sec = run(command, args.timeout)
     val = count(out)
     route, work = route_work(out)

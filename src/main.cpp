@@ -237,7 +237,7 @@ void add_ganak_options()
         .help("With --compile, write the circuit without zstd compression, so that the checker in lean/ can read it");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them), pr197 (count 2)");
-    add_arg("--certify", certify_fname, "Write a proof to this file. With --compile: a Lean-checkable circuit proof. Without --compile: a count proof, count 1 with an explicit old prover and --arjun 0, or count 2 (scripts/certify197.py) for supported integer/rational direct routes. See scripts/count-proof-v2.md. If the route cannot prove its count this is an error");
+    add_arg("--certify", certify_fname, "Write a proof to this file. With --compile: a Lean-checkable circuit proof. Without --compile, needs --arjun 0: of the count, if a direct counter can prove it. With --prover pr197 (no --arjun 0 needed): a count 2 proof for the supported integer/rational direct routes, checked by scripts/certify197.py, not by lean/ (scripts/count-proof-v2.md). If the route cannot prove its count this is an error");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -505,11 +505,10 @@ void parse_supported_options(int argc, char** argv) {
       num_threads = 1;
       if (conf.verb) cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
-    // No preprocessing in the count-2 path. Retain the old explicit Lean
-    // prover interface and use the extension by default for weighted counts
-    // or when --arjun 0 is not explicitly requested.
-    certify_197 = !certify_fname.empty() && conf.compile_fname.empty() &&
-      (direct.prover == "pr197" || (direct.prover.empty() && (mode == 1 || do_arjun)));
+    // Count 2 (scripts/certify197.py, not the Lean checker) only on request:
+    // --certify keeps its meaning for every other --prover. No preprocessing
+    // in the count-2 path.
+    certify_197 = !certify_fname.empty() && conf.compile_fname.empty() && direct.prover == "pr197";
     if (!certify_fname.empty() && do_arjun && conf.compile_fname.empty() && !certify_197) {
       cerr << "ERROR: the selected Lean count prover needs --arjun 0" << endl;
       exit(EXIT_FAILURE);

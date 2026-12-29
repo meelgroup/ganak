@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
 #include "transversal.hpp"
+#include "cover_diagram.hpp"
 #include "upsets.hpp"
 #include "tensors.hpp"
 #include "project/project_canonical.hpp"
@@ -404,6 +405,12 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             return integer_answer(circuit::integer(*z));
         }
         verb_print(2, "[transversal] declined | work " << work.used);
+        circuit::Budget diagram(4'000'000'000ULL);
+        if (auto z = cover_diagram::count(n, f.get_clauses(), diagram)) {
+            verb_print(1, "[cover-diagram] minimal covers | work " << diagram.used());
+            return integer_answer(*z);
+        }
+        verb_print(2, "[cover-diagram] declined | work " << diagram.used());
     }
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;

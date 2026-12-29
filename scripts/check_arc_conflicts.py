@@ -5,6 +5,7 @@ Read a plain CNF on stdin. The original matrix must occupy the final
 square of variable IDs in row order. Every edge exclusion and the local
 witness channel are checked explicitly. Only positive weights of equal
 sum per arc and absent arc prices in {1,3} after scaling are handled.
+Specify either both polarities of a variable or neither.
 """
 import itertools
 import math
@@ -39,7 +40,9 @@ def read():
             need(x[-1] == "0")
             rows.append(frozenset(map(int, x[:-1])))
     need(len(rows) == m and all(0 < abs(x) <= n for row in rows for x in row))
-    need(all(0 < abs(x) <= n for x in weights))
+    # An omitted polarity on a priced variable would be the complement,
+    # not a unit price. Accept only complete signed pairs here.
+    need(all(0 < abs(x) <= n and -x in weights for x in weights))
     denominator = 1
     price = {}
     for i in range(1, n + 1):

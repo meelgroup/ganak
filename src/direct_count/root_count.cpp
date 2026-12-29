@@ -33,6 +33,7 @@
 #include "control/enumerate.hpp"
 #include "project/cover.hpp"
 #include "project/horn.hpp"
+#include "project/greedy.hpp"
 #include "project/order_witness.hpp"
 #include "control/prefix.hpp"
 #endif
@@ -583,6 +584,14 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 report("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
                        budget.used() - start);
                 if (all) return integer_answer(*all);
+                project_greedy::Stats preferences;
+                start = budget.used();
+                auto total = budget.limited(1U << 28, [&](circuit::Budget &work) {
+                    return project_greedy::count(n, rows, visible, work, preferences);
+                });
+                report("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",
+                       budget.used() - start);
+                if (total) return integer_answer(*total);
                 limits.circuit = budget.remaining();
             }
             if (projected && mode <= 1) {

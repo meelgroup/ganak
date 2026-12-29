@@ -160,3 +160,26 @@ The kernel tests use an independent OR convolution, exhaustive Boolean
 enumeration, signed permutations, and direct comparisons between domain
 intersections and truth tables. The CLI fixture checks a cut wider than
 the grouped scope limit and the fallback under a one-unit budget.
+
+### Branching on uncovered rows
+
+When a pivot projection table cannot be constructed, the incidence search
+can still use up to six identical blocks, 64 rows and 1,024 support types.
+Each branch fixes the earliest support present on a missing row, including its
+entire multiplicity. Later branches exclude that support. This partitions
+the multisets without constructing a table indexed by projected supports.
+A 16-word bitset holds the available types at each recursion level.
+
+Once the rows are covered, any multiset drawn from the remaining types is
+legal. Score these completions in nondecreasing order with a four-candidate
+inner loop. Five bit masks track the current row depths. Append a support
+using population counts of its intersections with those masks. Accumulate
+by the exponents of 3, 7, 15 and 31, folding the sixth level into the first
+two since 63 = 3² × 7. A capacity dynamic program bounds the 64-bit products.
+The sum of private masses raised to the number of copies bounds each
+96-bit coefficient. GMP restores the selector factors and independent mass.
+
+All attempts share the coverage allowance. Charges include support and
+table scans, search nodes, candidate bitset words, final constrained
+matches, copies of available types and groups of up to four unconstrained
+last supports. Unsupported dimensions or arithmetic bounds cause decline.

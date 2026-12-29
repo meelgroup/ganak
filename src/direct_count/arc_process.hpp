@@ -26,6 +26,18 @@ inline Clause ordered(Clause c) {
     std::sort(c.begin(), c.end());
     return c;
 }
+// Optional signed wiring for assigning nonuniform prices after the
+// very same structural checks used by the unweighted orbit counter.
+struct Wiring {
+    struct Layer {
+        Clause occupied, marks, buttons, arcs;
+        int summary;
+    };
+    Clause controls;
+    std::vector<Layer> layer;
+    std::map<Clause, Clause> products;
+};
+
 struct Process {
     unsigned vertices, steps, goals, unused;
 };
@@ -42,6 +54,7 @@ class Decoder {
     };
     Budget &work;
     unsigned n, m = 0;
+    Wiring *wires;
     Rows input, plain;
     std::vector<Frame> frames;
     std::map<Clause, std::vector<unsigned>> by_term;
@@ -83,6 +96,7 @@ class Decoder {
             gates.emplace(x, ordered(args));
         }
         for (auto &[x, body] : gates) {
+            if (wires) wires->products[body].push_back(x);
             Clause reverse{x};
             for (int y : body) {
                 require(!used[var_of(y)]);
@@ -158,7 +172,7 @@ class Decoder {
 
     // The pair of state literals is {old, !next}. A monotone frame
     // also requires old => next, and every event implies next.
-    void advance(Frame &f, int &current) {
+    int advance(Frame &f, int &current) {
         int x = f.state[0], y = f.state[1];
         take({-x, -y});
         require(!f.terms.empty());
@@ -171,11 +185,12 @@ class Decoder {
         claim(y);
         current = -y;
         for (auto &term : f.terms) effect(term, current);
+        return x;
     }
 
   public:
-    Decoder(unsigned vars, const Clauses &rows, Budget &b)
-        : work(b), n(vars), incident(n + 1), used(n + 1) {
+    Decoder(unsigned vars, const Clauses &rows, Budget &b, Wiring *trace = nullptr)
+        : work(b), n(vars), wires(trace), incident(n + 1), used(n + 1) {
         std::vector<int> marks(n + 1);
         for (auto c : rows) {
             work.charge(1 + 3 * c.size());
@@ -209,6 +224,7 @@ class Decoder {
                 in.push_back(&enter.terms);
             }
             Rows actions;
+            Clause before(m), buttons(m);
             for (unsigned j = 0; j < m; ++j) {
                 auto &mark = find(by_term[*in[j]->begin()]);
                 require(mark.terms.size() == m + 1);
@@ -216,15 +232,16 @@ class Decoder {
                 for (auto &t : mark.terms)
                     if (!in[j]->count(t)) {
                         require(t.size() == 2 && (t[0] == occupied[j] || t[1] == occupied[j]));
-                        claim(t[0] + t[1] - occupied[j]);
+                        buttons[j] = t[0] + t[1] - occupied[j];
+                        claim(buttons[j]);
                         actions.insert(t);
                     }
-                advance(mark, marks[j]);
+                before[j] = advance(mark, marks[j]);
             }
             require(actions.size() == m);
             auto &summary = find(by_term[*actions.begin()]);
             require(summary.terms == actions);
-            advance(summary, any);
+            int prior = advance(summary, any);
 
             for (unsigned i = 0; i < m; ++i)
                 for (unsigned j = 0; j < m; ++j) {
@@ -255,7 +272,12 @@ class Decoder {
                     for (unsigned k = 0; k < m; ++k)
                         if (i != k || i < j)
                             take({-arc[i * m + j], -arc[j * m + k]});
+            if (wires) wires->layer.push_back({occupied, before, buttons, arc, prior});
             occupied = std::move(next);
+        }
+        if (wires) {
+            wires->layer.push_back({occupied, marks, {}, {}, any});
+            wires->controls = guard;
         }
         for (auto &f : frames) require(f.used);
         unsigned goals = 0;

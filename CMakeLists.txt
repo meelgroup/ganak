@@ -700,7 +700,8 @@ if(ENABLE_TESTING)
       --backend $<TARGET_FILE:certify197_domains>
       --ternary-backend $<TARGET_FILE:certify197_ternary>
       --transfer-backend $<TARGET_FILE:certify197_transfer>
-      --choices-kernel $<TARGET_FILE:certify197_choices_kernel> --num 150)
+      --choices-kernel $<TARGET_FILE:certify197_choices_kernel>
+      --ganak $<TARGET_FILE:ganak-bin> --num 150)
   endif()
   add_subdirectory(tests/cnf-files)
   add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 500 --seed 1)

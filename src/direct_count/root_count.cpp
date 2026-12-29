@@ -22,6 +22,7 @@
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
 #include "labels/comparisons.hpp"
+#include "labels/weighted_order.hpp"
 #include "labels/decode.hpp"
 #include "count_proof/hide.hpp"
 #include "count_proof/problem.hpp"
@@ -412,6 +413,27 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         return Answer{std::move(total), feasible};
     };
     const bool ordinary = mode == 0 && !projected;
+    if (mode <= 1 && !projected && conf.grouped_sweep &&
+        labels::weighted_order::fits(n, f.get_clauses().size())) {
+        std::vector<labels::weighted_order::Price> prices;
+        for (const auto &[v,w] : f.get_weights()) {
+            auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+            auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+            if (mode != 1 || !pos || !neg) break;
+            prices.push_back({v,&pos->val,&neg->val});
+        }
+        if (prices.size() == f.get_weights().size()) {
+            circuit::Budget work(4'000'000'000ULL);
+            if (auto z = labels::weighted_order::count(n, f.get_clauses(), prices, work)) {
+                verb_print(1, "[weighted-order] linear extensions | work " << work.used());
+                if (mode == 0) return integer_answer(z->weight.get_num());
+                auto total = f.get_multiplier_weight()->dup();
+                *total *= ArjunNS::FMpq(z->weight);
+                return Answer{std::move(total),z->satisfiable};
+            }
+            verb_print(2, "[weighted-order] declined | work " << work.used());
+        }
+    }
     if (ordinary && conf.grouped_sweep) {
         circuit::Budget lattice(100'000'000'000);
         if (auto z = upsets::count(n, f.get_clauses(), lattice)) {

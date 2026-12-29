@@ -748,6 +748,7 @@ if(ENABLE_TESTING)
   add_direct_test(upsets-fuzz-test upsets_fuzz)
   add_direct_test(tensor-test tensor)
   add_direct_test(cover-diagram-fuzz-test cover_diagram_fuzz)
+  add_direct_test(weighted-order-fuzz-test weighted_order_fuzz)
   add_test(NAME independent_elimination COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_verify_elimination.py)
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "arc_conflicts.hpp"
 #include "transversal.hpp"
 #include "cover_diagram.hpp"
 #include "upsets.hpp"
@@ -194,6 +195,24 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
     fresh.set_multiplier_weight(factor);
     fresh.check_cnf_sampl_sanity();
     f = std::move(fresh);
+}
+
+std::optional<mpq_class> arc_mass(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
+                                  circuit::Budget &budget) {
+    std::vector<arc_conflicts::Price> prices;
+    if (mode == 1) {
+        if (budget.remaining() < f.nVars() + rows.size()) return {};
+        budget.charge(f.nVars() + rows.size());
+        if (!arc_conflicts::candidate(f.nVars(), rows)) return {};
+        prices.resize(f.nVars() + 1, {1, 1});
+        for (const auto &[v, w] : f.get_weights()) {
+            auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+            auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+            if (!pos || !neg || v >= f.nVars()) return {};
+            prices[v + 1] = {neg->val, pos->val};
+        }
+    }
+    return arc_conflicts::count(f.nVars(), rows, prices, budget);
 }
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
@@ -462,6 +481,17 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
                                               << detail << " | work " << used);
         };
+        if (!projected && mode <= 1 && conf.grouped_sweep && limits.coverage) {
+            circuit::Budget budget(std::min<uint64_t>(1ULL << 31, limits.coverage));
+            auto z = arc_mass(f, mode, rows, budget);
+            report("arc-conflicts", bool(z), "directed exclusions", budget.used());
+            if (z) {
+                if (!mode) return integer_answer(z->get_num());
+                auto total = f.get_multiplier_weight()->dup();
+                *total *= ArjunNS::FMpq(*z);
+                return Answer{std::move(total), *z != 0};
+            }
+        }
         if (ordinary) {
             if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
                 return integer_answer(*z);

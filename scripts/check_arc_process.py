@@ -46,7 +46,7 @@ def parse():
     raise ValueError("regenerated clause set differs")
 
 
-def generate(n, length, terminal):
+def generate(n, length, terminal, observe=None):
     rows = set()
     offset = 0
 
@@ -79,6 +79,9 @@ def generate(n, length, terminal):
         if not t:
             return bases[role] + i * strides[role]
         return rest[role] + i * spans[role] + (t - 1) * strides[role]
+
+    if observe:
+        observe(at, buttons, arcs)
 
     def channel(x, body):
         for y in body:

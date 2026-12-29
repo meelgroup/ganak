@@ -51,7 +51,7 @@ int emit(bool horn) {
             f.clauses.push_back(c);
         }
     }
-    Budget budget(default_work_limit);
+    Budget budget(GanakInt::project_sat::attempt_limit(visible));
     if (horn) {
         GanakInt::project_horn::Stats stats;
         Clauses proof;
@@ -133,6 +133,44 @@ int fuzz_horn() {
     return accepted ? 0 : 1;
 }
 
+// Exercise incremental seed updates even where the small-CNF fuzz test
+// below can afford a complete DFS. Check every emitted witness on
+// every visible assignment by evaluating the original, unpacked rows.
+int fuzz_seeds() {
+    std::mt19937_64 rng(197);
+    unsigned checked = 0;
+    for (unsigned trial = 0; trial < 500; ++trial) {
+        auto sign = [&]() { return rng() % 2 ? 1 : -1; };
+        Branch branch;
+        for (int v = 4; v <= 11; ++v) {
+            for (int x : {v, -v}) {
+                int g = rng() % 4 ? sign() * int(1 + rng() % 3) : 0;
+                branch.push_back({g, {x, sign() * int(4 + rng() % 8)}});
+            }
+        }
+        Budget budget(4096);
+        Search search(11, branch, budget);
+        bool failed = false;
+        auto emit = [&](const Clause &cube, const Clause &vars, Mask pos) {
+            for (unsigned visible = 0; visible < 8; ++visible) {
+                unsigned values = visible << 1;
+                for (unsigned i = 0; i < vars.size(); ++i)
+                    if ((pos >> i) & 1) values |= 1U << vars[i];
+                auto holds = [&](int l) { return bool(values & (1U << var_of(l))) == (l > 0); };
+                if (!std::all_of(cube.begin(), cube.end(), holds)) continue;
+                for (const auto &row : branch)
+                    if (!(row.guard && holds(row.guard)) &&
+                        !std::any_of(row.body.begin(), row.body.end(), holds)) failed = true;
+                ++checked;
+            }
+        };
+        search.seed(rng, emit, 1024);
+        if (failed || search.nodes) return 1;
+    }
+    std::cout << checked << " covered points checked in 500 local searches\n";
+    return !checked;
+}
+
 int fuzz() {
     std::mt19937 rng(2497);
     unsigned accepted = 0, trials = 0;
@@ -191,9 +229,14 @@ int main(int argc, char **argv) {
         CaDiCaL::Solver solver;
         using GanakInt::circuit::Budget;
         using GanakInt::project_sat::limits;
+        using GanakInt::project_sat::attempt_limit;
+        using GanakInt::project_sat::max_witnesses;
+        if (attempt_limit(GanakInt::circuit::Projection{}) || attempt_limit({0, 1, 1})) return 1;
+        if (attempt_limit({0, 0, 1, 0}) != 2 * max_witnesses) return 1;
+        if (attempt_limit(GanakInt::circuit::Projection(1025)) != (1U << 27)) return 1;
         if (limits(solver, Budget(0), 10, 10)) return 1;
         if (!limits(solver, Budget(UINT64_MAX), 10, 10)) return 1;
-        return fuzz_horn() || fuzz();
+        return fuzz_horn() || fuzz_seeds() || fuzz();
     }
     if (argc == 2 && std::string(argv[1]) == "--proof") return emit(false);
     if (argc == 2 && std::string(argv[1]) == "--horn-proof") return emit(true);

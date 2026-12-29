@@ -575,19 +575,24 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
 #ifdef GANAK_CONTROL_CADICAL
             if (mode == 0) {
                 circuit::Budget budget(limits.circuit);
+                const auto cap = project_sat::attempt_limit(visible);
                 project_cover::Stats stats;
-                auto cover = project_cover::count(n, rows, visible, budget, stats);
+                auto cover = budget.limited(cap, [&](circuit::Budget &work) {
+                    return project_cover::count(n, rows, visible, work, stats);
+                });
                 report("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
                 if (cover) return integer_answer(*cover);
                 project_horn::Stats closure;
                 uint64_t start = budget.used();
-                auto all = project_horn::count(n, rows, visible, budget, closure);
+                auto all = budget.limited(cap, [&](circuit::Budget &work) {
+                    return project_horn::count(n, rows, visible, work, closure);
+                });
                 report("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
                        budget.used() - start);
                 if (all) return integer_answer(*all);
                 project_greedy::Stats preferences;
                 start = budget.used();
-                auto total = budget.limited(1U << 28, [&](circuit::Budget &work) {
+                auto total = budget.limited(cap, [&](circuit::Budget &work) {
                     return project_greedy::count(n, rows, visible, work, preferences);
                 });
                 report("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",

@@ -6,6 +6,7 @@
 #include "sat_limit.hpp"
 #include <utility>
 #include <set>
+#include <random>
 
 namespace GanakInt::project_cover {
 using namespace circuit;
@@ -124,6 +125,101 @@ struct Search {
         }
     }
 
+    // WalkSAT over the hidden bodies. A cube consists of the guards of
+    // ALL unsatisfied bodies, and is valid only if none is unguarded.
+    // Missing a cube only affects search. The final master must prove
+    // that no visible assignment escapes the emitted cubes.
+    template<class Emit> void seed(std::mt19937_64 &rng, Emit &emit, uint64_t allowance) {
+        const auto start = budget.used();
+        const auto height = variables.size();
+        // Keep the exhaustive seed pass where even a complete binary
+        // tree fits. Allow for visiting and emitting at every node.
+        const auto node_cost = 2 * (rows.size() + height) + 1;
+        if (height < 63 && (Mask(2) << height) <= allowance / node_cost) {
+            limit = 4;
+            visit(0, 0, emit);
+            return;
+        }
+        if (!height) return;
+        std::vector<std::vector<unsigned>> uses(height);
+        for (unsigned i = 0; i < rows.size(); ++i) {
+            Mask bits = rows[i].pos | rows[i].neg;
+            budget.charge(1 + std::popcount(bits));
+            // Flattening gates can produce tautological bodies.
+            if (rows[i].pos & rows[i].neg) continue;
+            for (; bits; bits &= bits - 1) uses[std::countr_zero(bits)].push_back(i);
+        }
+        Mask pos = 0;
+        auto satisfied = [&](unsigned i) {
+            return (rows[i].pos & pos) | (rows[i].neg & ~pos);
+        };
+        std::vector<unsigned> broken, where(rows.size());
+        auto add = [&](unsigned i) {
+            where[i] = unsigned(broken.size());
+            broken.push_back(i);
+        };
+        for (uint64_t t = 0; budget.used() - start < allowance; ++t) {
+            // Restart after a linear walk (32 flips per hidden bit).
+            if (!(t % (32 * height))) {
+                budget.charge(rows.size());
+                pos = rng();
+                broken.clear();
+                for (unsigned i = 0; i < rows.size(); ++i)
+                    if (!satisfied(i)) add(i);
+            }
+            // Each consistent seed covers at least 1/64 of the space.
+            if (broken.size() <= 6) {
+                needed.clear();
+                for (auto i : broken)
+                    if (rows[i].guard) needed.push_back(rows[i].guard);
+                if (needed.size() == broken.size()) emit(needed, variables, pos);
+                if (broken.empty()) return;
+            }
+            // Repair one random violated body, minimizing the number of
+            // newly broken bodies. Prefer a free repair unconditionally,
+            // otherwise use a random flip half the time to escape minima.
+            const auto &row = rows[broken[rng() % broken.size()]];
+            Mask bits = row.pos | row.neg;
+            if (!bits) return;
+            unsigned best = ~0U, ties = 0, choice = 0;
+            budget.charge(std::popcount(bits));
+            for (Mask b = bits; b; b &= b - 1) {
+                unsigned k = std::countr_zero(b), lost = 0;
+                for (auto i : uses[k]) {
+                    budget.charge();
+                    lost += satisfied(i) == (Mask(1) << k);
+                    if (lost > best) break;
+                }
+                if (lost > best) continue;
+                if (lost < best) {
+                    best = lost;
+                    ties = 0;
+                }
+                if (!(rng() % ++ties)) choice = k;
+            }
+            if (best && rng() % 2) {
+                auto k = rng() % std::popcount(bits);
+                while (k--) bits &= bits - 1;
+                choice = std::countr_zero(bits);
+            }
+            // Exactly the incident bodies with zero true literals or
+            // only the flipped bit true change satisfaction.
+            budget.charge(uses[choice].size());
+            Mask bit = Mask(1) << choice;
+            for (auto i : uses[choice]) {
+                Mask old = satisfied(i);
+                if (old == bit) add(i);
+                else if (!old) {
+                    unsigned j = broken.back();
+                    where[j] = where[i];
+                    broken[where[i]] = j;
+                    broken.pop_back();
+                }
+            }
+            pos ^= bit;
+        }
+    }
+
     // A violated clause body requires its visible guard. In the seed
     // search prune by a lower bound from disjoint pairs of conflicting
     // unit bodies. During refinement a false guard makes its body hard.
@@ -222,16 +318,18 @@ inline mpz_class solve(const Formula &f, const Projection &visible, Budget &budg
             if (l > 0 && std::binary_search(cube.begin(), cube.end(), -l)) return;
         if (!seen.insert(cube).second) return;
         if ((lits += cube.size()) > (1U << 22)) throw Decline{};
-        if (++stats.witnesses > (1U<<18)) throw Decline{};
+        if (++stats.witnesses > project_sat::max_witnesses) throw Decline{};
         if (proof) proof->witness(cube,vars,pos);
         for (int l : cube) master.add(-l);
         master.add(0);
     };
-    // Seed with large cubes. Four failed bodies still give at least
-    // 1/16 of the projection space when the requirements are consistent.
+    // Split a quarter of the attempt among the branches for seeds.
+    // Most work remains available to refine uncovered points and prove
+    // coverage. Every scan and SAT call still debits the same budget.
+    std::mt19937_64 rng(0);
+    uint64_t seed = std::min<uint64_t>(1U << 25, budget.remaining() / 4) / searches.size();
     for (Search &search : searches) {
-        search.limit = 4;
-        search.visit(0,0,emit);
+        search.seed(rng, emit, seed);
         stats.nodes += search.nodes;
     }
     // Add witnesses for uncovered points. A false result must never

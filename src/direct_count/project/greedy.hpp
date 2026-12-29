@@ -207,6 +207,10 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
     // preferences can adapt to changed demands. Only UNSAT of the combined
     // failure conditions certifies that every point extends.
     while (project_horn::check(master.solver, budget) == 10) {
+        // Even shared gate definitions can leave many cheap SAT queries.
+        // Bound the entire strategy bank to 2^19 signed preferences, as
+        // many slots as the master allows for distinct gate definitions.
+        if (stats.witnesses >= (1U << 19) / order.size()) return {};
         budget.charge(n);
         for (int v : shown) original.assume(master.solver.val(v+1) > 0 ? v : -v);
         if (project_horn::check(original, budget) != 10) return {};

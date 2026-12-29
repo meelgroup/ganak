@@ -37,7 +37,7 @@ int emit() {
             f.clauses.push_back(c);
         }
     }
-    Budget budget(1U << 28);
+    Budget budget(GanakInt::project_sat::attempt_limit(visible));
     Stats stats;
     Clauses certificate;
     auto result = count(f.n, f.clauses, visible, budget, stats, &certificate);

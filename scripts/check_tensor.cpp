@@ -141,10 +141,14 @@ struct Reduction {
     bool empty = false;
     mpq_class factor = 1;
     int offset;
-    Reduction(const CNF &f, unsigned mask) : legs(f.n + f.m + 1), offset(f.m) {
+    Reduction(const CNF &f, unsigned mask, int extra) : legs(f.n + f.m + 1), offset(f.m) {
         List fixed(f.n + 1, -1);
         for (unsigned j = 0; j < f.priced.size(); ++j)
             fixed[f.priced[j]] = (mask >> j) & 1;
+        if (extra) {
+            check(extra >= -f.n && extra <= f.n && fixed[abs(extra)] == -1);
+            fixed[abs(extra)] = extra > 0;
+        }
         for (int v = 1; v <= f.n; v++) {
             factor *= number(f.w[v][std::max(0, fixed[v])]);
             if (fixed[v] < 0) leaves.insert(v);
@@ -215,22 +219,30 @@ int main(int argc, char **argv) {
     mpq_class total = 0;
     const mpz_class radix = mpz_class(1) << 64, mod = radix - 1;
     for (unsigned m = 0; m < (1U << f.priced.size()); ++m) {
-        std::string line;
-        check(bool(getline(cert, line)));
-        std::istringstream in(line);
-        unsigned id;
-        check(bool(in >> id) && id == m);
-        List tree;
-        int t;
-        while (in >> t)
-            tree.push_back(t);
-        check(in.eof());
-        Reduction r(f, m);
-        mpz_class lo = integer(r.evaluate<false>(tree)), hi = integer(r.evaluate<true>(tree));
-        mpz_class value = lo + radix * ((hi + mod - lo) % mod);
-        check(value <= (mpz_class(1) << (f.n - f.priced.size())));
-        total += r.factor * value;
-        std::cout << m << " " << value << std::endl;
+        int other = 0;
+        mpz_class terms = 0;
+        do {
+            std::string line;
+            check(bool(getline(cert, line)));
+            std::istringstream in(line);
+            unsigned id;
+            int extra;
+            check(bool(in >> id >> extra) && id == m);
+            check(other ? extra == other : extra <= 0);
+            List tree;
+            int t;
+            while (in >> t)
+                tree.push_back(t);
+            check(in.eof());
+            Reduction r(f, m, extra);
+            mpz_class lo = integer(r.evaluate<false>(tree)), hi = integer(r.evaluate<true>(tree));
+            mpz_class value = lo + radix * ((hi + mod - lo) % mod);
+            check(value <= (mpz_class(1) << (f.n - f.priced.size())));
+            total += r.factor * value;
+            terms += value;
+            other = extra < 0 ? -extra : 0;
+        } while (other);
+        std::cout << m << " " << terms << std::endl;
     }
     std::string rest;
     check(!(cert >> rest));

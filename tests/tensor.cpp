@@ -6,6 +6,8 @@
 using namespace GanakInt;
 using namespace GanakInt::tensors;
 namespace {
+// Prefix each line with a price-mask index and a signed split literal.
+// Zero means no extra split. A split needs both polarities in order.
 // Postorder binary join certificate. Every variable leaf is positive,
 // every clause leaf negative (one-based DIMACS order), a join is zero.
 // The checker does not trust the joins or use the solver's leaf values.
@@ -18,8 +20,9 @@ struct Emit final : tensors::Proof {
         }
         std::cout << t[x].label << ' ';
     }
-    void tree(const Plan &t) override {
-        std::cout << cases++ << ' ';
+    void tree(const Plan &t, int fixed) override {
+        std::cout << cases << ' ' << fixed << ' ';
+        if (fixed >= 0) ++cases;
         if (!t.empty()) print(t, int(t.size()) - 1);
         std::cout << '\n';
     }
@@ -57,7 +60,7 @@ int generate() {
     Budget b(1ULL << 37);
     Emit e;
     tensors::count(n, rows, Projection(n + 1, 1), p, b, &e);
-    std::cerr << e.cases << " trees, " << b.used() << " work\n";
+    std::cerr << e.cases << " price masks, " << b.used() << " work\n";
     return e.cases ? 0 : 1;
 }
 int fuzz() {
@@ -94,7 +97,7 @@ int fuzz() {
                 }
         Projection visible(n + 1, 1);
         Budget b(10000000);
-        auto z = tensors::count(n, cs, visible, p, b);
+        auto z = tensors::count(n, cs, visible, p, b, nullptr, trial % 2 == 0);
         if (!z) continue;
         ++hits;
         mpq_class sum = 0;

@@ -3,7 +3,7 @@
 
 #include <bit>
 #include "../circuit/binary_clauses.hpp"
-#include <cadical.hpp>
+#include "sat_limit.hpp"
 #include <utility>
 #include <set>
 
@@ -240,7 +240,7 @@ inline mpz_class solve(const Formula &f, const Projection &visible, Budget &budg
     Clause model(f.n+1);
     for (;;) {
         ++stats.queries;
-        if (!master.limit("decisions",2000000) || !master.limit("conflicts",200000)) throw Decline{};
+        if (!project_sat::limits(master, budget, 2000000, 200000)) throw Decline{};
         auto before = master.get_statistic_value("ticks");
         int status = master.solve();
         auto ticks = master.get_statistic_value("ticks") - before;

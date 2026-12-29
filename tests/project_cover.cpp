@@ -187,7 +187,14 @@ int fuzz() {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc == 1) return fuzz_horn() || fuzz();
+    if (argc == 1) {
+        CaDiCaL::Solver solver;
+        using GanakInt::circuit::Budget;
+        using GanakInt::project_sat::limits;
+        if (limits(solver, Budget(0), 10, 10)) return 1;
+        if (!limits(solver, Budget(UINT64_MAX), 10, 10)) return 1;
+        return fuzz_horn() || fuzz();
+    }
     if (argc == 2 && std::string(argv[1]) == "--proof") return emit(false);
     if (argc == 2 && std::string(argv[1]) == "--horn-proof") return emit(true);
     return 1;

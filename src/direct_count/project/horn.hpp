@@ -2,7 +2,7 @@
 #pragma once
 
 #include "rule_order.hpp"
-#include <cadical.hpp>
+#include "sat_limit.hpp"
 #include <map>
 
 namespace GanakInt::project_horn {
@@ -122,7 +122,7 @@ inline Rules orient(unsigned n, const Clauses &rows, const Projection &visible, 
 
 using Solver = CaDiCaL::Solver;
 inline int check(Solver &solver, Budget &b) {
-    if (!solver.limit("decisions", 1000000) || !solver.limit("conflicts", 200000)) throw Decline{};
+    if (!project_sat::limits(solver, b, 1000000, 200000)) throw Decline{};
     auto before = solver.get_statistic_value("ticks");
     int status = solver.solve();
     auto after = solver.get_statistic_value("ticks");

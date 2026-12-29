@@ -2,7 +2,7 @@
 #pragma once
 
 #include "depth.hpp"
-#include <cadical.hpp>
+#include "sat_limit.hpp"
 #include <array>
 #include <map>
 
@@ -21,7 +21,7 @@ inline void add(Solver &solver, const Clause &c) {
 }
 
 inline void expect(Solver &solver, bool sat, Budget &b) {
-    need(solver.limit("decisions", 1000000) && solver.limit("conflicts", 100000));
+    need(project_sat::limits(solver, b, 1000000, 100000));
     auto before = solver.get_statistic_value("ticks");
     auto result = solver.solve();
     auto after = solver.get_statistic_value("ticks");
@@ -81,6 +81,9 @@ inline Clauses propagate(Clauses rows, Clause &forced, const Projection &visible
 // assignment for the residual rows. Otherwise enable the hidden branch.
 inline Clauses separate(unsigned n, const Clauses &source, const Projection &visible,
                         Strategy &s, Budget &b) {
+    // Before copying the source, require at least enough work for
+    // the variable array and a single visit to each row.
+    need(uint64_t(n) + source.size() <= b.remaining());
     Clause forced(n+1);
     auto rows = propagate(source, forced, visible, b);
     need(!rows.empty());

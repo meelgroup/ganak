@@ -25,6 +25,7 @@
 #ifdef GANAK_CONTROL_CADICAL
 #include "control/enumerate.hpp"
 #include "project/cover.hpp"
+#include "project/horn.hpp"
 #include "control/prefix.hpp"
 #endif
 
@@ -483,6 +484,12 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 auto cover = project_cover::count(n, rows, visible, budget, stats);
                 report("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
                 if (cover) return integer_answer(*cover);
+                project_horn::Stats closure;
+                uint64_t start = budget.used();
+                auto all = project_horn::count(n, rows, visible, budget, closure);
+                report("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
+                       budget.used() - start);
+                if (all) return integer_answer(*all);
                 limits.circuit = budget.remaining();
 #endif
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);

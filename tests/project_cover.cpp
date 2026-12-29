@@ -3,7 +3,10 @@
 // as ganak-bin. No arguments runs the fuzzer. To emit a certificate:
 // ./project-cover-test --proof < input.cnf > cubes.txt
 // python3 scripts/check_project_cover.py input.cnf cubes.txt
+// ./project_cover --horn-proof < input.cnf > rules.txt
+// python3 scripts/check_project_horn.py input.cnf rules.txt
 #include "../src/direct_count/project/cover.hpp"
+#include "../src/direct_count/project/horn.hpp"
 #include <iostream>
 #include <numeric>
 #include <random>
@@ -22,7 +25,7 @@ struct Printer : Proof {
     }
 };
 
-int emit() {
+int emit(bool horn) {
     Formula f;
     Projection visible;
     std::string line;
@@ -49,6 +52,18 @@ int emit() {
         }
     }
     Budget budget(default_work_limit);
+    if (horn) {
+        GanakInt::project_horn::Stats stats;
+        Clauses proof;
+        auto answer = GanakInt::project_horn::count(f.n, f.clauses, visible, budget, stats, &proof);
+        if (!answer) return 1;
+        for (const Clause &row : proof) {
+            for (int l : row) std::cout << l << ' ';
+            std::cout << "0\n";
+        }
+        std::cerr << *answer << " work " << budget.used() << " witnesses " << stats.witnesses << '\n';
+        return 0;
+    }
     Printer cert;
     Stats stats;
     auto answer = count(f.n, f.clauses, visible, budget, stats, &cert);
@@ -76,6 +91,46 @@ size_t brute(const Formula &f, const Projection &visible) {
         if (ok) seen.insert(x & mask);
     }
     return seen.size();
+}
+
+int fuzz_horn() {
+    std::mt19937 rng(1735);
+    unsigned accepted = 0, trials = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        Formula f{8, {{-8}, {-5, -6, -7, 8}}};
+        auto sign = [&]() { return rng() % 2 ? 1 : -1; };
+        for (int j = 5; j <= 7; ++j) {
+            int v = sign() * int(1 + rng() % 2);
+            int h = sign() * int(3 + rng() % 2);
+            f.clauses.push_back({j, v});
+            f.clauses.push_back({j, h, sign() * int(1 + rng() % 2)});
+        }
+        Clause rename(f.n + 1);
+        std::iota(rename.begin(), rename.end(), 0);
+        std::shuffle(rename.begin() + 1, rename.end(), rng);
+        Projection visible(f.n + 1);
+        visible[rename[1]] = visible[rename[2]] = 1;
+        for (int &v : rename) v *= sign();
+        for (auto &row : f.clauses) {
+            for (int &l : row) l = rename[var_of(l)] * (l > 0 ? 1 : -1);
+            std::shuffle(row.begin(), row.end(), rng);
+        }
+        std::shuffle(f.clauses.begin(), f.clauses.end(), rng);
+        for (unsigned j = 0; j < 4; ++j) {
+            Budget budget(default_work_limit);
+            GanakInt::project_horn::Stats stats;
+            auto got = GanakInt::project_horn::count(f.n, f.clauses, visible, budget, stats);
+            ++trials;
+            if (got) {
+                if (*got != brute(f, visible)) return 1;
+                ++accepted;
+            }
+            Clause &row = f.clauses[rng() % f.clauses.size()];
+            row[rng() % row.size()] = sign() * int(1 + rng() % f.n);
+        }
+    }
+    std::cout << accepted << " exact rule closures in " << trials << " tests\n";
+    return accepted ? 0 : 1;
 }
 
 int fuzz() {
@@ -132,7 +187,8 @@ int fuzz() {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc == 1) return fuzz();
-    if (argc == 2 && std::string(argv[1]) == "--proof") return emit();
+    if (argc == 1) return fuzz_horn() || fuzz();
+    if (argc == 2 && std::string(argv[1]) == "--proof") return emit(false);
+    if (argc == 2 && std::string(argv[1]) == "--horn-proof") return emit(true);
     return 1;
 }

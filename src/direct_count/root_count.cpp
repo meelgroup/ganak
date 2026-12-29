@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
 #include "arc_conflicts.hpp"
+#include "arc_process.hpp"
 #include "transversal.hpp"
 #include "cover_diagram.hpp"
 #include "upsets.hpp"
@@ -481,6 +482,12 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
                                               << detail << " | work " << used);
         };
+        if (ordinary && conf.grouped_sweep && limits.coverage) {
+            circuit::Budget budget(std::min<uint64_t>(1ULL << 30, limits.coverage));
+            auto z = arc_process::count(n, rows, budget);
+            report("arc-process", bool(z), "layer orbits", budget.used());
+            if (z) return integer_answer(*z);
+        }
         if (!projected && mode <= 1 && conf.grouped_sweep && limits.coverage) {
             circuit::Budget budget(std::min<uint64_t>(1ULL << 31, limits.coverage));
             auto z = arc_mass(f, mode, rows, budget);

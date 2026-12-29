@@ -392,6 +392,47 @@ bool write_tree(Problem p, size_t n, std::string &out, Budget &budget, bool bina
 
 } // namespace
 
+void write_one_hot(unsigned n, const circuit::Clauses &rows, std::string &out) {
+    // Match the checker's one-word label masks. Keep original row numbers
+    // and signs, including when variables have been permuted or negated.
+    if (!n || !within_limits(n, rows)) return;
+    std::vector<size_t> domains;
+    std::vector<int> literal(n + 1);
+    std::vector<unsigned> owner(n + 1), index(n + 1);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto &row = rows[i];
+        if (row.size() == 2) continue;
+        if (row.size() < 3 || row.size() > 32 || domains.size() == 64) return;
+        domains.push_back(i);
+        for (unsigned j = 0; j < row.size(); ++j) {
+            const unsigned v = std::abs(row[j]);
+            if (!v || v > n || literal[v]) return;
+            literal[v] = row[j];
+            owner[v] = unsigned(domains.size());
+            index[v] = j;
+        }
+    }
+    if (std::find(literal.begin() + 1, literal.end(), 0) != literal.end()) return;
+    std::vector<uint32_t> excluded(n + 1);
+    for (const auto &row : rows) {
+        if (row.size() != 2) continue;
+        const unsigned u = std::abs(row[0]), v = std::abs(row[1]);
+        if (!u || !v || u > n || v > n || u == v ||
+            row[0] != -literal[u] || row[1] != -literal[v]) return;
+        if (owner[u] == owner[v]) {
+            excluded[u] |= uint32_t{1} << index[v];
+            excluded[v] |= uint32_t{1} << index[u];
+        }
+    }
+    for (unsigned v = 1; v <= n; ++v) {
+        const auto size = rows[domains[owner[v] - 1]].size();
+        if ((excluded[v] | (uint32_t{1} << index[v])) != (uint64_t{1} << size) - 1) return;
+    }
+    std::string text = "count 2\nDW " + std::to_string(domains.size());
+    for (size_t i : domains) text += " " + std::to_string(i);
+    out = text + '\n';
+}
+
 std::optional<circuit::CountProof> prove_domains(const circuit::Formula &f, Budget &budget, std::string &detail) {
     detail = "not domains";
     Problem p;

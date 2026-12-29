@@ -130,6 +130,7 @@ string debug_arjun_cnf;
 int compile_check_thorough = 0;
 string certify_fname;
 bool certify_count = false; // --certify without a circuit
+bool certify_197 = false; // count 2 (independent direct-route checker)
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
@@ -235,8 +236,8 @@ void add_ganak_options()
         .flag()
         .help("With --compile, write the circuit without zstd compression, so that the checker in lean/ can read it");
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
-    add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
-    add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
+    add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them), pr197 (count 2)");
+    add_arg("--certify", certify_fname, "Write a proof to this file. With --compile: a Lean-checkable circuit proof. Without --compile: a count proof, count 1 with an explicit old prover and --arjun 0, or count 2 (scripts/certify197.py) for supported integer/rational direct routes. See scripts/count-proof-v2.md. If the route cannot prove its count this is an error");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -504,8 +505,13 @@ void parse_supported_options(int argc, char** argv) {
       num_threads = 1;
       if (conf.verb) cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
-    if (!certify_fname.empty() && do_arjun && conf.compile_fname.empty()) {
-      cerr << "ERROR: --certify without --compile needs --arjun 0" << endl;
+    // No preprocessing in the count-2 path. Retain the old explicit Lean
+    // prover interface and use the extension by default for weighted counts
+    // or when --arjun 0 is not explicitly requested.
+    certify_197 = !certify_fname.empty() && conf.compile_fname.empty() &&
+      (direct.prover == "pr197" || (direct.prover.empty() && (mode == 1 || do_arjun)));
+    if (!certify_fname.empty() && do_arjun && conf.compile_fname.empty() && !certify_197) {
+      cerr << "ERROR: the selected Lean count prover needs --arjun 0" << endl;
       exit(EXIT_FAILURE);
     }
     if (conf.compile_uncompressed && conf.compile_fname.empty()) {
@@ -1413,7 +1419,7 @@ int main(int argc, char *argv[]) try {
 
   // The circuit does not depend on the weights: the checker reads them from the CNF
   const bool weighted = mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one();
-  if (certify_count && weighted) {
+  if (certify_count && weighted && !certify_197) {
     cerr << "ERROR: --certify without --compile is only for unweighted counting, --mode 0" << endl;
     exit(EXIT_FAILURE);
   }
@@ -1422,6 +1428,33 @@ int main(int argc, char *argv[]) try {
     exit(EXIT_FAILURE);
   }
 
+  if (certify_197) {
+    if (mode > 1 || (mode == 0 && weighted)) {
+      cerr << "ERROR: count 2 supports integer and real rational counts only" << endl;
+      return EXIT_FAILURE;
+    }
+    std::string certificate;
+    direct.cert_text = &certificate;
+    auto result = root::count(cnf, mode, direct, conf);
+    direct.cert_text = nullptr;
+    if (!result || certificate.empty()) {
+      cerr << "ERROR: count 2: selected direct route did not emit a certificate" << endl;
+      return EXIT_FAILURE;
+    }
+    // Only publish a complete certificate. A failure is not a certified count.
+    std::ofstream out(certify_fname, std::ios::binary);
+    out << certificate;
+    out.close();
+    if (!out) {
+      std::remove(certify_fname.c_str());
+      cerr << "ERROR: cannot write count proof" << endl;
+      return EXIT_FAILURE;
+    }
+    verb_print(1, "[certify] wrote " << certify_fname << size_of_file(certify_fname));
+    print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE", cnf.get_projected(), start_time);
+    mpfr_free_cache();
+    return 0;
+  }
   if (certify_count) {
     const ArjunNS::FMpz total(write_count_proof(cnf, std::move(in_file)));
     print_count(total.dup(), total.is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", cnf.get_projected(), start_time);

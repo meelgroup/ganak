@@ -8,6 +8,10 @@
 
 namespace GanakInt::finite_domain {
 
+// count 2 DW. Leave out unchanged if the original rows do not directly
+// encode disjoint signed one-hot domains and pairwise exclusions.
+void write_one_hot(unsigned n, const circuit::Clauses &rows, std::string &out);
+
 // The clauses are those of the file, in order.
 std::optional<circuit::CountProof> prove_domains(const circuit::Formula &formula, circuit::Budget &budget,
                                                  std::string &detail);

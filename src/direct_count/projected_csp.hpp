@@ -2,13 +2,14 @@
 #pragma once
 #include "root_count.hpp"
 #include "domain.hpp"
+#include "finite_domain/color_projection.hpp"
 #include <map>
 
 namespace GanakInt::root::projected_csp {
 // A clause of width 4 or 6 is an edge between two bit vectors.
 // Identical incidence in these clauses proposes a grouping only.
 // Reconstruct the relation from every clause, including unary restrictions.
-inline bool decode(const ArjunNS::SimplifiedCNF &f, Search &s) {
+inline bool decode(const ArjunNS::SimplifiedCNF &f, Search &s, circuit::Clauses *groups = nullptr) {
     const auto &cs = f.get_clauses();
     const unsigned n = f.nVars();
     if (!n || n > 768 || cs.size() > 20000 || cs.size() < n) return false;
@@ -79,11 +80,16 @@ inline bool decode(const ArjunNS::SimplifiedCNF &f, Search &s) {
                 if (m & (m-1)) return false;
     }
     for (auto i : f.get_sampl_vars()) s.show.emplace_back(vertex[i],bit[i]);
+    if (groups) {
+        groups->resize(s.n);
+        for (unsigned i = 0; i < n; ++i) (*groups)[vertex[i]].push_back(int(i + 1));
+    }
     return true;
 }
 
 inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, uint64_t work,
-                                    const CounterConfiguration &conf, uint64_t *retry = nullptr) try {
+                                    const CounterConfiguration &conf, uint64_t *retry = nullptr,
+                                    std::string *certificate = nullptr) try {
     const uint64_t reserve = retry ? *retry : 0;
     if (retry) *retry = 0;
     const auto &show = f.get_sampl_vars();
@@ -91,7 +97,8 @@ inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, ui
     // color orbit counter handles wider images in a multiword array.
     if (show.empty() || show.size() > 64 || show.size() >= f.nVars()) return {};
     Search s;
-    if (!decode(f,s)) return {};
+    circuit::Clauses groups;
+    if (!decode(f, s, certificate ? &groups : nullptr)) return {};
     std::vector<std::array<mpq_class,2>> price(show.size(),{1,1});
     for (const auto &[v,w] : f.get_weights()) {
         auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
@@ -125,6 +132,9 @@ inline std::optional<Answer> count(const ArjunNS::SimplifiedCNF &f, int mode, ui
     }
     verb_print(1, "[projected CSP] nodes " << s.nodes << " conflicts " << s.conflicts
                                            << " projections " << s.seen.size() << " | work " << s.used);
+    // Non-colouring CSPs use the checker's single-word domain index.
+    if (certificate && groups.size() <= 64)
+        *certificate = finite_domain::color_projection::bit_certificate(groups);
     return Answer{std::move(total), !s.seen.empty()};
 } catch (const std::bad_alloc &) {
     return {};

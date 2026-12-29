@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "transversal.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -350,6 +351,14 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         return Answer{std::move(total), feasible};
     };
     const bool ordinary = mode == 0 && !projected;
+    if (ordinary && conf.grouped_sweep) {
+        transversal::Budget work;
+        if (auto z = transversal::count(n, f.get_clauses(), work)) {
+            verb_print(1, "[transversal] minimal covers " << *z << " | work " << work.used);
+            return integer_answer(circuit::integer(*z));
+        }
+        verb_print(2, "[transversal] declined | work " << work.used);
+    }
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;
 #ifdef GANAK_CONTROL_CADICAL

@@ -66,8 +66,9 @@ int generate() {
         if (price[i][0] != price[i][1]) p[i][1].real = 2;
     Budget b(1ULL << 37);
     Emit e;
-    tensors::count(n, rows, Projection(n + 1, 1), p, b, &e);
-    std::cerr << e.cases << " price masks, " << b.used() << " work\n";
+    std::string detail;
+    tensors::count(n, rows, Projection(n + 1, 1), p, b, &e, false, &detail);
+    std::cerr << e.cases << " price masks, " << b.used() << " work" << detail << '\n';
     return e.cases ? 0 : 1;
 }
 int fuzz() {
@@ -93,11 +94,17 @@ int fuzz() {
             cs.push_back({a, b});
             cs.push_back({-a, -b});
         }
+        // Force an oversized copy leaf. The two cofactors can
+        // include an empty clause or several isolated variables.
+        if (trial % 11 == 0) {
+            for (unsigned j = 0; j < max_rank + 1; ++j)
+                cs.push_back({gen() & 1 ? 1 : -1, lit()});
+        }
         if (trial % 29 == 0) cs.emplace_back();
         priced::Price one{1, 0};
         priced::Prices p(n + 1, {one, one});
         for (unsigned v = 1; v <= n; ++v)
-            if (gen() % 4 == 0)
+            if (gen() % 4 == 0 && (trial % 11 || v != 1))
                 for (int j = 0; j < 2; ++j) {
                     p[v][j].real = mpq_class(int(gen() % 7) - 3, int(1 + gen() % 3));
                     p[v][j].real.canonicalize();
@@ -135,6 +142,53 @@ int fuzz() {
         }
         visible[1] = 0;
         if (tensors::count(n, cs, visible, p, b)) return 1;
+    }
+    // A small network with wide joins (ten parallel incidences
+    // per edge of a four-cycle) makes order search exercise both
+    // restart budgets. Check the preflight without allocating tables.
+    {
+        struct Trace final : tensors::Proof {
+            std::vector<int> cuts;
+            void tree(const Plan &, int fixed) override { cuts.push_back(fixed); }
+        };
+        Clause row(10, 1);
+        row.insert(row.end(), 10, 2);
+        priced::Price one{1, 0};
+        uint64_t previous = 0;
+        for (auto limit : {13ULL << 19, 1ULL << 28}) {
+            Budget b(limit);
+            Trace trace;
+            tensors::count(2, {row, row}, Projection(3, 1), priced::Prices(3, {one, one}), b, &trace);
+            if (trace.cuts.size() != 2 || trace.cuts[0] >= 0 || trace.cuts[0] != -trace.cuts[1] ||
+                b.used() <= previous)
+                return 1;
+            previous = b.used();
+        }
+    }
+    // Nine asymmetric variables fit for small trees. Recheck the
+    // budget boundary and the certification of zero by cancellation.
+    for (int value : {-1, 2}) {
+        Budget b(1ULL << 30);
+        priced::Price one{1, 0};
+        priced::Prices prices(11, {one, one});
+        for (int j = 1; j <= 9; ++j) prices[j][1].real = value;
+        auto z = tensors::count(10, {{10}}, Projection(11, 1), prices, b);
+        if (!z || !z->feasible || z->total.real != (value == 2 ? 19683 : 0)) return 1;
+        Budget shortfall(b.used() - 1);
+        std::string detail;
+        if (tensors::count(10, {{10}}, Projection(11, 1), prices, shortfall, nullptr, false, &detail) ||
+            detail.find("product work") == std::string::npos)
+            return 1;
+    }
+    // With the selector true every other bit is free. With it
+    // false, all other bits must be true. One leaf exceeds rank 27.
+    {
+        Budget b(1ULL << 25);
+        priced::Price one{1, 0};
+        Clauses star;
+        for (int j = 2; j <= 33; ++j) star.push_back({1, j});
+        auto z = tensors::count(33, star, Projection(34, 1), priced::Prices(34, {one, one}), b);
+        if (!z || !z->feasible || z->total.real != (mpz_class(1) << 32) + 1) return 1;
     }
     // Wide inputs must decline before making any cofactor tables.
     for (unsigned width : {8192u, 16384u}) {

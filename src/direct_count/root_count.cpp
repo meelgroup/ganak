@@ -247,9 +247,10 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
 #if defined(__SIZEOF_INT128__)
     if (!result && mode == 1 && tensor_limit) {
         circuit::Budget plan(tensor_limit);
-        result = tensors::count(f.nVars(), rows, visible, prices, plan);
+        result = tensors::count(f.nVars(), rows, visible, prices, plan, nullptr, false, &detail);
         extra_work = plan.used();
         if (result) detail = "integer tensor contraction";
+        detail += " (tensor work " + std::to_string(extra_work) + ")";
     }
 #else
     (void)extra_work;

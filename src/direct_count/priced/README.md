@@ -89,15 +89,48 @@ only to choose the tree. Feasibility and values use exact arithmetic.
 Each variable tensor copies one bit to its incident edges. Each clause
 returns one except at its falsifying assignment. A join sums products
 over the common edges. The planner preflights every price cofactor. It
-declines beyond eight asymmetric prices, 127 residual variables, 512
-active occurrences, 2^29 ordering units or 2.75 GiB of live tables.
-Numerators and denominators together are limited to 16,384 bits per
-price and 65,536 bits in aggregate. Multiword coefficients incur a
-surcharge for limb products.
-If a full table exceeds the cap, the planner can restrict the order
-to both cofactors of one additional, equally priced variable. It
-precharges both trees before evaluating either. This implementation
-requires a native 128-bit unsigned integer.
+uses one annealing search per residual network. Each group of six
+refinements saves a tree. Start with eight groups and allow sixteen
+when they fit the estimated per-mask share of planning work. For L
+leaves this charges C(L+1,3) greedy pairs, six rounds of 128 sweeps
+and a scan of all one-variable restrictions per group. The shared
+planning cap is always enforced on actual visits, even when a group
+costs more than estimated. For a costly join, restrict these saved trees
+to both cofactors of each possible additional variable and compare
+the sum of the two costs with the uncut cost. Try this only if the
+uncut cost exceeds the estimated scan of all restricted trees or the
+uncut plan cannot fit. If a copy leaf already exceeds the rank limit,
+first fix the highest-degree variable and plan each branch separately.
+Explicit fused multiply-add operations reduce compiler dependence in
+the order search. Different math libraries can still pick different
+trees. The solver precharges every selected tree before evaluating any.
+
+The bounds apply to all inputs. A decline prints its reason and tensor
+work at verbosity 2. They have the following purposes.
+
+- All variables must be visible and weights real. A separate feasibility
+  bit preserves satisfiability even if the weighted sum cancels.
+- Eight 64-bit words store a frontier of at most 512 active occurrences.
+  Before removing aliases, allow twice that many variables or clauses
+  and eight times that many literals to bound preprocessing. At most
+  127 free variables remain after conditioning, so even the count of
+  all assignments fits in an unsigned 128-bit word. At least one free
+  variable must remain for the tensor representation.
+- Cap rational inputs at 2 KiB per price and 8 KiB total numerator
+  and denominator magnitudes, and charge for multiword products.
+  The number of asymmetric prices determines the number of masks
+  exponentially. Their saved trees and products must fit 128 MiB.
+  With L residual variables plus input clauses, reserve two trees of
+  4L nodes each (binary joins and vector growth), two price products
+  and 512 bytes of metadata per mask.
+- A rank-28 table at 16 bytes per entry takes 4 GiB. Cap ranks at 27,
+  then preflight the peak including both inputs, transpose, output and
+  row scratch against 2.75 GiB, leaving 640 MiB beyond the stored plans
+  for Ganak, offsets and allocation overhead.
+- Planning has a separate ceiling of 2^29 visits, 1/256 of the default
+  total allowance. Product work includes every multiply-add position
+  plus leaf and join array sizes. A failed trial consumes its visits
+  even if nothing is contracted.
 
 Run `tensor-test --plan < file.cnf > joins.txt` on unprojected MCC
 decimal input with both or neither price supplied per variable.

@@ -13,7 +13,14 @@
 
 namespace GanakInt::tensors {
 using namespace circuit;
-struct Decline {};
+struct Decline {
+    const char *reason = "invalid tensor network";
+};
+// A rank-28 table with 128-bit entries alone consumes 4 GiB.
+constexpr unsigned max_rank = 27;
+constexpr uint64_t table_bytes = 11ULL << 28; // 2.75 GiB
+constexpr uint64_t plan_bytes = 1ULL << 27;   // 128 MiB
+constexpr uint64_t planning_limit = 1ULL << 29;
 // A graph edge is a literal occurrence. Each leaf at a variable copies
 // one Boolean value to all its edges. A clause leaf is the OR of the
 // signed values. Contracting along shared edges sums over their values.
@@ -52,7 +59,9 @@ struct Network {
             for (int x : row)
                 if (!fix[var_of(x)]) {
                     int v = idx[var_of(x)];
-                    if (e == Legs{}.size() || nodes[v].rank >= 26 || nodes.back().rank >= 26) throw Decline{};
+                    if (e == Legs{}.size()) throw Decline{"incidence bitset"};
+                    if (nodes[v].rank >= max_rank || nodes.back().rank >= max_rank)
+                        throw Decline{"leaf rank"};
                     if (x < 0) nodes[c].bad |= 1U << nodes[c].rank;
                     nodes[v].legs.set(e);
                     nodes[c].legs.set(e++);
@@ -163,14 +172,17 @@ struct Planner {
         double penalty[520];
         for (int j = 0; j < rounds; ++j) {
             budget.charge(trials + 2 * n + 520);
+            // A one-ulp change can change a random acceptance and the
+            // entire subsequent tree. Request the same rounding even
+            // in builds without implicit FP contraction.
             const double q = double(j) / rounds, temp = start * std::pow(0.00015, q),
-                         slope = .16 + .5 * q * q;
+                         slope = std::fma(.5 * q, q, .16);
             int mx = 0;
             for (int i = n; i < 2 * n - 1; ++i)
                 mx = std::max(mx, join(i));
             for (int i = 0; i < 520; ++i)
                 penalty[i] = std::exp((i - mx) * slope);
-            auto energy = [&](int w, unsigned p) { return penalty[w] + 1.5 * penalty[p + 3]; };
+            auto energy = [&](int w, unsigned p) { return std::fma(1.5, penalty[p + 3], penalty[w]); };
             double d = 0;
             for (int i = n; i < 2 * n - 1; ++i)
                 d += energy(join(i), t[i].rank);
@@ -200,19 +212,21 @@ struct Planner {
             record();
         }
     }
-    Plan run(std::vector<Plan> *samples = nullptr) {
+    Plan run(std::vector<Plan> *samples = nullptr, unsigned groups = 8) {
         if (n == 1) return t;
         initial();
         record();
-        if (n > 2 && score > 1e6) {
-            for (int r = 0; r < (samples ? 96 : 48) && score > 1e9; ++r) {
+        if (n > 2) {
+            for (unsigned r = 0; r < 6 * groups && score > 1e9; ++r) {
                 if (r && r % 6 == 0)
                     initial();
                 else
                     t = best;
                 refine(r % 6 == 0 ? .02 : .004);
                 if (samples && (r + 1) % 6 == 0) samples->push_back(best);
-                if (r == 2 && score > 1e15) throw Decline{};
+                // Stop a poor order search after three refinements.
+                // Keep its best tree for conditioning, even when wide.
+                if (r == 2 && score > 1e15) break;
             }
         }
         return best;
@@ -275,7 +289,7 @@ inline void balance(Plan &p, Budget &b) {
 // contiguous by transposing its legs. Both input arrays are then live.
 inline size_t prepare(Plan &t, int i, Budget &budget) {
     auto &u = t[i];
-    if (u.rank > 27) throw Decline{};
+    if (u.rank > max_rank) throw Decline{"join rank"};
     if (u.a < 0) {
         budget.charge(1ULL << u.rank);
         return u.bytes();
@@ -290,8 +304,12 @@ inline size_t prepare(Plan &t, int i, Budget &budget) {
     if (u.vars >= 128) throw Decline{};
     unsigned join = (u.rank + a.rank + b.rank) / 2;
     budget.charge((1ULL << join) + (1ULL << a.rank) + (1ULL << b.rank) + (1ULL << u.rank));
-    return std::max(
-        {p, a.bytes() + q, a.bytes() + b.bytes() + (u.rank ? std::max(b.bytes(), u.bytes()) : u.bytes())});
+    // The transpose temporarily duplicates B. Then B's old storage is
+    // released before allocating the output and one contiguous row.
+    const unsigned cols = join - a.rank;
+    size_t scratch = u.rank ? std::max(b.bytes(), u.bytes() + (u.bytes() >> (u.rank - cols)))
+                            : u.bytes();
+    return std::max({p, a.bytes() + q, a.bytes() + b.bytes() + scratch});
 }
 inline unsigned power(size_t rank) {
     return 1u << rank;
@@ -476,6 +494,7 @@ inline Plan restrict_order(const Plan &p, const Network &g, unsigned m, unsigned
 struct Candidate {
     Plan tree;
     uint64_t cost = UINT64_MAX;
+    const char *reason = "join rank";
     void consider(Plan p, Budget &b, bool try_balance = true) {
         if (p.empty()) {
             cost = 0;
@@ -487,13 +506,15 @@ struct Candidate {
             try {
                 Budget terms(UINT64_MAX);
                 size_t peak = prepare(test, int(test.size()) - 1, terms);
-                // Keep 768 MiB clear for the host and scratch.
-                if (peak <= (uint64_t(11) << 28) && terms.used() < cost) {
+                if (peak > table_bytes) {
+                    reason = "live tables";
+                } else if (terms.used() < cost) {
                     cost = terms.used();
                     tree = std::move(test);
                 }
             } catch (const Decline &) {
             } catch (const OutOfBudget &) {
+                reason = "product work";
             }
         };
         if (try_balance) {
@@ -512,25 +533,60 @@ struct Choice {
     int pivot = 0;
     uint64_t terms = UINT64_MAX;
 };
-inline Choice choose(unsigned n, const Clauses &cs, Clause &fix, bool split, Budget &budget) {
+inline Choice choose(unsigned n, const Clauses &cs, Clause &fix, bool force_split, Budget &budget, unsigned groups) {
     Network g;
-    g.add(n, cs, fix, budget);
     Choice selected;
+    // A copy leaf itself can exceed the table cap. Conditioning on
+    // its bit first removes every occurrence. The two restrictions
+    // may now have entirely different contraction orders.
+    Clause degree(n + 1);
+    budget.charge(n + cs.size());
+    for (const auto &row : cs) {
+        budget.charge(row.size());
+        if (std::any_of(row.begin(), row.end(), [&](int x) { return x == fix[var_of(x)]; })) continue;
+        for (int x : row)
+            if (!fix[var_of(x)]) ++degree[var_of(x)];
+    }
+    int pivot = int(std::max_element(degree.begin(), degree.end()) - degree.begin());
+    if (degree[pivot] > int(max_rank) && std::count(fix.begin() + 1, fix.end(), 0) > 1) {
+        selected.pivot = pivot;
+        for (int x : {-pivot, pivot}) {
+            fix[pivot] = x;
+            Network reduced;
+            reduced.add(n, cs, fix, budget);
+            fix[pivot] = 0;
+            auto &part = x < 0 ? selected.a : selected.b;
+            if (reduced.nodes.empty())
+                part.cost = 0;
+            else {
+                reduced.reorder(budget);
+                part.consider(Planner(reduced.nodes, budget).run(), budget);
+                if (part.cost == UINT64_MAX) throw Decline{part.reason};
+            }
+        }
+        if (selected.a.cost >= UINT64_MAX - selected.b.cost) throw Decline{"product work"};
+        selected.terms = selected.a.cost + selected.b.cost;
+        return selected;
+    }
+    g.add(n, cs, fix, budget);
     if (g.nodes.empty()) {
         selected.terms = 0;
         return selected;
     }
     g.reorder(budget);
     std::vector<Plan> samples;
-    Plan p = Planner(g.nodes, budget).run(split ? &samples : nullptr);
+    Plan p = Planner(g.nodes, budget).run(&samples, groups);
     selected.a.consider(p, budget);
     selected.terms = selected.a.cost;
-    if (!split) return selected;
     if (samples.empty()) samples.push_back(std::move(p));
     size_t vars = 0;
     for (unsigned i = 1; i <= n; ++i)
         vars += !fix[i];
-    if (vars < 2) return selected;
+    // Estimate both restrictions of every variable at the original
+    // tree size. Skip this extra planning on cheap contractions.
+    const uint64_t per_sample = 3 * (2 * g.nodes.size() - 1) + g.nodes.size() + cs.size() + n;
+    const uint64_t scan = 2 * vars * (n + cs.size() + samples.size() * per_sample);
+    if (vars < 2 || (!force_split && selected.terms <= scan)) return selected;
     for (int v = 1; v <= int(n); ++v)
         if (!fix[v]) {
             Candidate parts[2];
@@ -559,37 +615,38 @@ inline Choice choose(unsigned n, const Clauses &cs, Clause &fix, bool split, Bud
 // multiplying by prices, including zero and opposite-signed prices.
 inline std::optional<priced::Answer> count(unsigned n, const Clauses &input, const Projection &visible,
                                            const priced::Prices &prices, Budget &budget,
-                                           Proof *proof = nullptr, bool try_split_first = false) try {
+                                           Proof *proof = nullptr, bool force_split = false,
+                                           std::string *detail = nullptr) try {
     budget.charge();
     if (!n || n > 2 * Legs{}.size() || input.size() > 2 * Legs{}.size() || prices.size() != n + 1 ||
         visible.size() != n + 1)
-        return {};
+        throw Decline{"input size"};
     size_t size = 0;
     for (auto &c : input) {
-        if ((size += c.size()) > 8 * Legs{}.size()) return {};
+        if ((size += c.size()) > 8 * Legs{}.size()) throw Decline{"input occurrences"};
         for (int x : c)
             if (!x || x > int(n) || x < -int(n)) return {};
     }
     budget.charge(n + size);
     // Each price product has at most the sum of input bit lengths.
-    // Reserve at most 4 MiB of magnitude data for the 512 live prices.
+    // Budget the retained prices with the trees below.
     // Never retry arbitrarily wide inputs after the priced route declines.
     uint64_t volume = 0, wide = 0;
     Weights w(n + 1);
     for (unsigned v = 1; v <= n; ++v) {
-        if (!visible[v]) return {};
+        if (!visible[v]) throw Decline{"projection"};
         for (int bit = 0; bit < 2; ++bit) {
             if (prices[v][bit].imag != 0) return {};
             const auto &q = prices[v][bit].real;
             uint64_t bits = mpz_sizeinbase(q.get_num_mpz_t(), 2) + mpz_sizeinbase(q.get_den_mpz_t(), 2);
-            if (bits > 16384 || (volume += bits) > (1u << 16)) return {};
+            if (bits > 16384 || (volume += bits) > (1u << 16)) throw Decline{"price precision"};
             wide += (bits - 1) / 64;
             w[v][bit] = q;
         }
     }
-    // The scan includes word-sized coefficients. Charge extra limb
-    // products across aliases and up to 256 masks, two passes, two trees.
-    if (wide) budget.charge(wide * ((volume + 63) / 64 + 2) * (2 * n + 4 * (1u << 8)));
+    // Charge multiword products across aliases, then across masks.
+    const uint64_t limb_work = wide * ((volume + 63) / 64 + 2);
+    budget.charge(limb_work * (2 * n));
     Clauses cs = input;
     if (!proof) aliases(n, cs, w, budget);
     mpq_class shared = 1;
@@ -600,20 +657,33 @@ inline std::optional<priced::Answer> count(unsigned n, const Clauses &input, con
         else
             paid.push_back(int(v));
     }
-    // At most 256 price masks and two trees per mask. More cofactor plans alone
-    // would dominate search. Larger integer tables need extra limbs.
-    if (paid.size() > 8 || n - paid.size() >= 128 || n == paid.size()) return {};
-    uint64_t planning = 0;
+    if (n - paid.size() >= 128) throw Decline{"integer width"};
+    if (n == paid.size()) throw Decline{"no residual variables"};
+    // Store at most two trees per mask. Each has <2L nodes with
+    // L leaves, allowing twice that space for vector growth. Include
+    // the rational product and metadata. Bound the shift first.
+    const uint64_t leaves = n - paid.size() + cs.size();
+    const uint64_t bytes = 2 * (4 * leaves * sizeof(Node) + (volume + 7) / 8 + 256);
+    if (paid.size() >= 32 || power(paid.size()) > plan_bytes / bytes)
+        throw Decline{"price masks"};
+    const unsigned masks = power(paid.size());
+    budget.charge(limb_work * 2 * masks);
     std::vector<Plan> plans;
     Clause fixed;
     std::vector<mpq_class> prices_by_mask;
-    for (unsigned pass = try_split_first ? 1 : 0; pass < 2; ++pass) {
-        uint64_t terms = 0;
-        bool valid = true;
-        plans.clear();
-        fixed.clear();
-        prices_by_mask.clear();
-        for (unsigned mask = 0; mask < power(paid.size()); ++mask) {
+    uint64_t terms = 0;
+    // Share the planning allowance evenly across masks. A restart
+    // scans C(L+1,3) pairs over the greedy joins, then runs six
+    // refinements. Reserve one full restriction scan per restart.
+    // Use up to twice the usual eight starts if the estimate fits.
+    const uint64_t pairs = (leaves + 1) * leaves * (leaves - 1) / 6;
+    const uint64_t rotations = 6 * 128 * (14 * leaves + 520);
+    const uint64_t cuts = 2 * (n - paid.size()) * (7 * leaves + cs.size() + n);
+    const uint64_t available = budget.remaining();
+    const uint64_t share = std::min(planning_limit, available) / masks;
+    const unsigned groups = share >= 16 * (pairs + rotations + cuts) ? 16 : 8;
+    budget.limited(planning_limit, [&](Budget &b) {
+        for (unsigned mask = 0; mask < masks; ++mask) {
             Clause fix(n + 1);
             mpq_class price = shared;
             for (unsigned j = 0; j < paid.size(); ++j) {
@@ -621,15 +691,9 @@ inline std::optional<priced::Answer> count(unsigned n, const Clauses &input, con
                 fix[v] = bit ? v : -v;
                 price *= w[v][bit];
             }
-            auto before = budget.used();
-            auto best = budget.limited((1ULL << 29) - planning,
-                                       [&](Budget &b) { return choose(n, cs, fix, pass != 0, b); });
-            planning += budget.used() - before;
-            if (best.terms == UINT64_MAX || terms > budget.remaining() ||
-                best.terms > budget.remaining() - terms) {
-                valid = false;
-                break;
-            }
+            auto best = choose(n, cs, fix, force_split, b, groups);
+            if (best.terms == UINT64_MAX) throw Decline{best.a.reason};
+            if (best.terms > available - terms) throw Decline{"product work"};
             terms += best.terms;
             plans.push_back(std::move(best.a.tree));
             fixed.push_back(-best.pivot);
@@ -640,12 +704,9 @@ inline std::optional<priced::Answer> count(unsigned n, const Clauses &input, con
                 prices_by_mask.push_back(price);
             }
         }
-        if (valid) {
-            budget.charge(terms);
-            break;
-        }
-        if (pass) return {};
-    }
+    });
+    if (terms > budget.remaining()) throw Decline{"product work"};
+    budget.charge(terms);
     if (proof) {
         for (size_t i = 0; i < plans.size(); ++i)
             proof->tree(plans[i], fixed[i]);
@@ -662,11 +723,14 @@ inline std::optional<priced::Answer> count(unsigned n, const Clauses &input, con
         result.total.real += prices_by_mask[i] * terms;
     }
     return result;
-} catch (const Decline &) {
+} catch (const Decline &d) {
+    if (detail) *detail += std::string(", tensor ") + d.reason;
     return {};
 } catch (const OutOfBudget &) {
+    if (detail) *detail += ", tensor planning work";
     return {};
 } catch (const std::bad_alloc &) {
+    // Avoid allocating a diagnostic when already out of memory.
     return {};
 }
 } // namespace GanakInt::tensors

@@ -91,7 +91,8 @@ struct CNF {
             check(supplied[v] == 0 || supplied[v] == 3);
             if (w[v][0] != w[v][1]) priced.push_back(v);
         }
-        check(priced.size() <= 8 && n - int(priced.size()) < 128);
+        // At least 512 metadata bytes per mask in 128 MiB of plans.
+        check(priced.size() <= 18 && n - int(priced.size()) < 128);
     }
 };
 struct Factor {

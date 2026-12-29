@@ -64,7 +64,13 @@ def main():
     prices = [[] for _ in range(q)]
     divisor = 1
     for k, (a, b) in enumerate(pairs, 1):
-        p, r = (weights.get(v, Fraction(1)) for v in (k, -k))
+        # Match Arjun's literal weights. An unpriced variable contributes
+        # one either way. A single price implies its complement on the
+        # opposite literal. Two explicit prices are independent.
+        if k not in weights and -k not in weights:
+            continue
+        p = weights[k] if k in weights else 1 - weights[-k]
+        r = weights[-k] if -k in weights else 1 - p
         if p == r == 1:
             continue
         scale = math.lcm(p.denominator, r.denominator)

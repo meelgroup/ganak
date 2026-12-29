@@ -70,13 +70,21 @@ struct Decoder {
     void order(unsigned witnesses) {
         std::map<Pair, unsigned> tests;
         if (witnesses) {
+            // Only a binary row can become a chain link. Storing unrelated
+            // pairs from wide constraints can otherwise use quadratic space.
+            for (const auto &r : rows) {
+                if (r.size() != 2) continue;
+                require(tests.size() < (1u << 19));
+                tests.try_emplace({r[0], r[1]}, 0);
+            }
+            if (tests.empty()) throw Unsupported{};
             for (const auto &r : rows) {
                 if (r.size() < 3) continue;
                 budget.charge(r.size() * r.size());
                 for (size_t j = 1; j < r.size(); ++j)
                     for (size_t i = 0; i < j; ++i) {
-                        require(tests.size() < (1u << 19)); // bound temporary tree storage
-                        ++tests[{-r[i], -r[j]}];
+                        auto it = tests.find({-r[i], -r[j]});
+                        if (it != tests.end() && it->second < witnesses) ++it->second;
                     }
             }
         }

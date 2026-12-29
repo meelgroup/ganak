@@ -215,6 +215,35 @@ void dynamic_lifts() {
             }
         }
 }
+void many_irrelevant_pairs() {
+    // All non-constant threshold assignments are excluded twice. Every
+    // pair of blocks also has a positive row, leaving only all true.
+    constexpr int width = 64, blocks = 17, n = width * blocks;
+    fd::Clauses rows;
+    for (int i = 1; i < n; ++i) {
+        rows.push_back({-i, i + 1});
+        if (i + 1 < n) {
+            rows.push_back({i, -(i + 1), n});
+            rows.push_back({i, -(i + 1), -n});
+        } else {
+            rows.push_back({1, i, -n});
+            rows.push_back({-1, i, -n});
+        }
+    }
+    for (int a = 0; a < blocks; ++a)
+        for (int b = a + 1; b < blocks; ++b) {
+            fd::dynamic::Row row;
+            for (int group : {a, b})
+                for (int j = 1; j <= width; ++j) row.push_back(group * width + j);
+            rows.push_back(std::move(row));
+        }
+    fd::Budget budget(100000000);
+    fd::dynamic::Decoder decoder(n, rows, budget, fd::dynamic::Encoding::order);
+    decoder.order(2);
+    check(decoder.sizes == fd::dynamic::Row{n + 1}, "irrelevant pairs hid an order chain");
+    check(fd::dynamic::Tables(decoder).count() == 1, "order exclusions changed");
+}
+
 void subtotals() {
     const fd::Word max = ~fd::Word(0);
     fd::Subtotal sum = max - 1;
@@ -237,6 +266,7 @@ void subtotals() {
 int main() try {
     random_lifts();
     dynamic_lifts();
+    many_irrelevant_pairs();
     coloring();
     subtotals();
     // Two three-label groups, with 91 additional Boolean variables.

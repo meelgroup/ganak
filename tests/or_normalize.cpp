@@ -29,10 +29,10 @@ bool model(const Clauses &rows, unsigned bits) {
 
 // Check every fiber of the map, not only the total. This also proves
 // equality under any projection and literal prices on protected bits.
-unsigned check(unsigned n, const Clauses &rows, Projection protect = {}) {
+unsigned check(unsigned n, const Clauses &rows, Projection protect = {}, bool full_count = false) {
     if (protect.empty()) protect.resize(n+1);
     Budget budget(default_work);
-    auto r = normalize(n, rows, protect, budget);
+    auto r = normalize(n, rows, protect, budget, full_count);
     if (!r) return 0;
     require(r->n < n && r->remap.size() == n+1);
     unsigned next = 0;
@@ -55,7 +55,7 @@ unsigned check(unsigned n, const Clauses &rows, Projection protect = {}) {
         require(extensions[a] == unsigned(model(r->clauses, a)));
 
     Budget short_by_one(budget.used()-1);
-    require(!normalize(n, rows, protect, short_by_one));
+    require(!normalize(n, rows, protect, short_by_one, full_count));
     return n-r->n;
 }
 
@@ -89,8 +89,14 @@ void examples() {
     Projection retained(6);
     retained[5] = 1;
     require(check(5, rows, retained) == 1);
+    require(check(5, rows, retained, true) == 1);
+    auto mixed = rows;
+    define(mixed, 7, {-5,6});
+    require(check(7, mixed) == 2);        // can distribute into the retained parent
+    require(!check(7, mixed, {}, true));  // preserve a circuit for full counting
     rows.push_back({5});
     require(check(5, rows) == 1); // asserted parent retained, both directions rewritten
+    require(check(5, rows, {}, true) == 1);
     Budget b(default_work);
     auto flat = normalize(5, rows, Projection(6), b);
     require(flat && flat->clauses.size() == 5); // unit, reverse and three implications
@@ -113,7 +119,7 @@ void examples() {
 int main() {
     examples();
     std::mt19937 rng(308198);
-    unsigned accepted = 0;
+    unsigned accepted = 0, full = 0;
     for (trial = 1; trial <= 6000; ++trial) {
         int n = 4 + int(rng()%7);
         auto pick = [&](int max) {
@@ -146,9 +152,13 @@ int main() {
             std::shuffle(row.begin(), row.end(), rng);
         }
         std::shuffle(rows.begin(), rows.end(), rng);
-        accepted += check(n, rows, protect) != 0;
+        auto removed = check(n, rows, protect);
+        auto guarded = check(n, rows, protect, true);
+        require(!guarded || removed == guarded);
+        accepted += removed != 0;
+        full += guarded != 0;
     }
-    require(accepted > 1000);
+    require(full > 1000 && full < accepted);
 
     // Long chains must neither recurse nor materialize all prefixes.
     constexpr int depth = 1 << 15;
@@ -158,5 +168,5 @@ int main() {
     Budget b(default_work);
     auto result = normalize(depth+1, chain, Projection(depth+2), b);
     require(result && result->n == 3 && result->clauses.size() == 1 && result->clauses[0].size() == 3);
-    std::cout << "Checked " << accepted << " OR rewrites in 6000 trials and one deep chain\n";
+    std::cout << "Checked " << accepted << " OR rewrites and " << full << " full-count rewrites in 6000 trials and one deep chain\n";
 }

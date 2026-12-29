@@ -35,7 +35,8 @@ struct Occurrences {
 
 // Reading CMSat rows directly avoids a second copy of binary-heavy CNFs.
 template<class Rows>
-std::optional<Result> run(int n, const Rows &rows, const Projection &protect, Budget &b) {
+std::optional<Result> run(int n, const Rows &rows, const Projection &protect, Budget &b,
+                          bool full_count) {
     b.charge(8ULL*n + rows.size());
     std::vector<Occurrences> occurrence(2*n+1);
     auto occ = [&](int x) -> Occurrences & { return occurrence[n+x]; };
@@ -221,6 +222,15 @@ std::optional<Result> run(int n, const Rows &rows, const Projection &protect, Bu
             if (output[var_of(x)] == -x) negative.push_back(-x);
             else positive.push_back(x);
         }
+        // A surviving (-g | p) would distribute one implication into
+        // many and change the fan-in of a retained circuit. For full
+        // counts keep that representation unless p is fixed or protected.
+        // For projection the flattened network can expose hidden witnesses.
+        if (full_count && !negative.empty()) {
+            if (positive.size() != 1) return {};
+            int v = var_of(positive.front());
+            if (!pinned[v] && !protect[v]) return {};
+        }
         if (!expand(positive)) continue;
         if (negative.empty()) {
             if (!emit(positive)) return {};
@@ -240,11 +250,12 @@ std::optional<Result> run(int n, const Rows &rows, const Projection &protect, Bu
 } // namespace detail
 
 template<class Rows>
-std::optional<Result> normalize(unsigned n, const Rows &rows, const Projection &protect, Budget &b) try {
+std::optional<Result> normalize(unsigned n, const Rows &rows, const Projection &protect, Budget &b,
+                                bool full_count = false) try {
     // At most 2^21 signed slots and 2^24 row indices, keeping the copy of
     // the vector headers under 384 MiB on a 64-bit build.
     if (!n || n > (1U << 20) || rows.size() > (1U << 24) || protect.size() != n+1) return {};
-    return detail::run(int(n), rows, protect, b);
+    return detail::run(int(n), rows, protect, b, full_count);
 } catch (const circuit::OutOfBudget &) {
     return {};
 } catch (const std::bad_alloc &) {

@@ -35,7 +35,7 @@ inline ClauseView prepare_view(const ArjunNS::SimplifiedCNF &f, int mode, circui
         if (!projected && w.pos->is_zero() != w.neg->is_zero())
             units.push_back(w.pos->is_zero() ? -int(v+1) : int(v+1));
     }
-    auto reduced = or_normalize::normalize(n, f.get_clauses(), protect, budget);
+    auto reduced = or_normalize::normalize(n, f.get_clauses(), protect, budget, !projected);
     ClauseView view;
     circuit::Formula data;
     std::vector<uint32_t> remap;

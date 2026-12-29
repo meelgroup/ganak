@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "../circuit/formula.hpp"
+#include "rule_order.hpp"
 #include <cadical.hpp>
 #include <map>
 
@@ -206,17 +206,26 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
                                      Stats &stats, Clauses *certificate = nullptr) try {
     if (!within_limits(n, rows) || visible.size() != n + 1) return {};
     // Bound repeated propagation on inputs with long chains.
+    budget.limited(1U << 25, [&](Budget &work) {
+        orient(n, rows, visible, work);
+    });
+    auto ordered = budget.limited(1U << 26, [&](Budget &work) {
+        return RuleOrder{int(n), rows, visible, work}.run();
+    });
     auto rules = budget.limited(1U << 25, [&](Budget &work) {
-        return orient(n, rows, visible, work);
+        return orient(n, ordered.rows, ordered.visible, work);
     });
     if (certificate) {
         certificate->emplace_back();
-        for (int v : rules.order) certificate->back().push_back(rules.head[v]);
+        for (int v : rules.order) {
+            int l = ordered.original[v];
+            certificate->back().push_back(rules.head[v] > 0 ? l : -l);
+        }
     }
     Master master(n, budget);
     Solver original;
     original.set("quiet", 1);
-    for (const auto &row : rows) {
+    for (const auto &row : ordered.rows) {
         budget.charge(row.size()+1);
         for (int l : row) original.add(l);
         original.add(0);
@@ -236,7 +245,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
         if (certificate) certificate->emplace_back();
         for (int v : rules.hidden) {
             value[v] = original.val(v) > 0 ? 1 : -1;
-            if (certificate) certificate->back().push_back(v * value[v]);
+            if (certificate) certificate->back().push_back(ordered.original[v] * value[v]);
         }
         master.exclude(rules, value);
         ++stats.witnesses;

@@ -5,7 +5,8 @@
 Each line gives hidden bits in evaluation order. Keep the indicated
 preference unless a clause whose other variables are already evaluated
 would be falsified. Independently evaluate every original clause on the
-completed assignments, with one bit-vector position for each strategy.
+completed assignments by grouping clauses at their last hidden index.
+The solver seeks a projection missed by all strategies.
 """
 from collections import defaultdict
 import sys
@@ -36,46 +37,61 @@ def verify(cnf, proof):
     require(set(order) == used - show)
     require(all(list(map(abs, r)) == order for r in records))
     k = len(records)
-    zero, ones = "#b" + "0"*k, "#b" + "1"*k
-    smt = ["(set-logic QF_BV)"]
+    rank = {v: i+1 for i, v in enumerate(order)}
+    tails = defaultdict(list)
+    for row in rows:
+        require(any(abs(l) in rank for l in row))
+        pivot = max(row, key=lambda l: rank.get(abs(l), 0))
+        tails[pivot].append([x for x in row if x != pivot])
 
-    def bind(v, term):
-        smt.append(f"(define-fun y{v} () (_ BitVec {k}) {term})")
+    # Signed names for Boolean subexpressions, with 1 denoting true.
+    # Hash-consing avoids expanding a separate CNF copy per strategy.
+    nodes = {}
+    smt = ["(set-logic QF_UF)"]
+    for v in show:
+        smt.append(f"(declare-const x{v+1} Bool)")
 
-    def combine(op, terms):
-        if not terms:
-            return zero if op == "bvor" else ones
-        if len(terms) == 1:
-            return terms[0]
-        return f"({op} {' '.join(terms)})"
+    def name(l):
+        if abs(l) == 1:
+            return "true" if l > 0 else "false"
+        return f"x{l}" if l > 0 else f"(not x{-l})"
 
-    def value(l):
-        return f"y{l}" if l > 0 else f"(bvnot y{-l})"
+    def either(terms):
+        ts = set(terms)
+        ts.discard(-1)
+        if not ts:
+            return -1
+        if len(ts) == 1:
+            return next(iter(ts))
+        if 1 in ts or any(-l in ts for l in ts):
+            return 1
+        key = tuple(sorted(ts))
+        if key not in nodes:
+            v = n+2+len(nodes)
+            nodes[key] = v
+            smt.append(f"(declare-const x{v} Bool)")
+            smt.append(f"(assert (= x{v} (or {' '.join(map(name, key))})))")
+        return nodes[key]
+
+    values = {v: v+1 for v in show}
 
     def satisfied(row):
-        return combine("bvor", [value(l) for l in row])
+        return either(values[l] if l > 0 else -values[-l] for l in row)
 
-    incident = defaultdict(list)
-    for row in rows:
-        for l in row:
-            incident[l].append([x for x in row if x != l])
-    known = set(show)
-    for v in show:
-        smt.append(f"(declare-const x{v} Bool)")
-        bind(v, f"(ite x{v} {ones} {zero})")
-    for i, v in enumerate(order):
-        def may_ignore(l):
-            return combine("bvand", [
-                satisfied(c) for c in incident[l] if all(abs(x) in known for x in c)
-            ])
-        pref = "#b" + "".join("1" if r[i] > 0 else "0" for r in records)
-        keep = f"(bvand {pref} {may_ignore(-v)})"
-        flip = f"(bvand (bvnot {pref}) (bvnot {may_ignore(v)}))"
-        bind(v, f"(bvor {keep} {flip})")
-        known.add(v)
-    all_rows = combine("bvand", [satisfied(row) for row in rows])
-    smt.append(f"(assert (= {all_rows} {zero}))")
+    for record in records:
+        # The clauses whose last signed preference is p conjoin to
+        # (p OR A) AND (NOT p OR B), where A and B conjoin their tails.
+        # Choosing p = B makes this expression exactly A OR B.
+        missed = []
+        for l in record:
+            a = -either(-satisfied(c) for c in tails[l])
+            b = -either(-satisfied(c) for c in tails[-l])
+            values[abs(l)] = b if l > 0 else -b
+            missed.append(-either((a, b)))
+        bad = either(missed)
+        smt.append(f"(assert {name(bad)})")
     smt.append("(check-sat)")
+    print("evaluating",len(nodes),"distinct expressions",flush=True)
     unsat("\n".join(smt))
     print(k, "verified strategies, all", 1 << len(show), "projections")
 

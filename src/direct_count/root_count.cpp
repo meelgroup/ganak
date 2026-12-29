@@ -31,6 +31,7 @@
 #include "control/enumerate.hpp"
 #include "project/cover.hpp"
 #include "project/horn.hpp"
+#include "project/order_witness.hpp"
 #include "control/prefix.hpp"
 #endif
 
@@ -555,9 +556,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             circuit::Projection visible(n + 1);
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
             std::string detail;
-            if (mode == 0) {
-                uint64_t used = 0;
+            auto priced_left = options.priced_work;
 #ifdef GANAK_CONTROL_CADICAL
+            if (mode == 0) {
                 circuit::Budget budget(limits.circuit);
                 project_cover::Stats stats;
                 auto cover = project_cover::count(n, rows, visible, budget, stats);
@@ -570,12 +571,53 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                        budget.used() - start);
                 if (all) return integer_answer(*all);
                 limits.circuit = budget.remaining();
+            }
+            if (projected && mode <= 1) {
+                auto &remaining = mode == 0 ? limits.circuit : priced_left;
+                circuit::Budget work(std::min<uint64_t>(1U << 25, remaining));
+                order_witness::Strategy strategy;
+                bool all = order_witness::covers(n, rows, visible, work, strategy);
+                remaining -= work.used();
+                report("order-witness", all, std::to_string(strategy.edges.size()) + " exchanges", work.used());
+                if (all) {
+                    const size_t shown = std::count(visible.begin(), visible.end(), uint8_t(1));
+                    if (mode == 0 && f.get_weights().empty()) return integer_answer(mpz_class(1) << shown);
+                    if (mode == 1 && f.get_weights().size() <= shown) {
+                        mpz_class free = mpz_class(1) << (shown - f.get_weights().size());
+                        mpq_class mass(free);
+                        bool valid = true;
+                        size_t bits = shown;
+                        for (const auto &[v, w] : f.get_weights()) {
+                            auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+                            auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+                            if (v >= n || !visible[v+1] || !pos || !neg) {
+                                valid = false;
+                                break;
+                            }
+                            mpq_class sum = pos->val + neg->val;
+                            bits += mpz_sizeinbase(sum.get_num_mpz_t(), 2) + mpz_sizeinbase(sum.get_den_mpz_t(), 2);
+                            if (bits > (1U << 20)) {
+                                valid = false;
+                                break;
+                            }
+                            mass *= sum;
+                        }
+                        if (valid) {
+                            auto total = f.get_multiplier_weight()->dup();
+                            *total *= ArjunNS::FMpq(mass);
+                            return Answer{std::move(total), true};
+                        }
+                    }
+                }
+            }
 #endif
+            if (mode == 0) {
+                uint64_t used = 0;
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
             } else {
-                circuit::Budget budget(options.priced_work);
+                circuit::Budget budget(priced_left);
                 uint64_t extra_work = 0;
                 // A reduced priced budget explicitly asks for a cheap attempt.
                 const uint64_t tensors = options.priced_work < priced::default_work ? 0 : options.tensor_work;

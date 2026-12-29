@@ -10,6 +10,7 @@
 #include "selector/blocks_proof.hpp"
 #include "circuit/circuit_proof.hpp"
 #include "circuit/forward_proof.hpp"
+#include "circuit/forward.hpp"
 #include "circuit/methods.hpp"
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
@@ -417,6 +418,17 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 });
                 report("conditioning", bool(z), detail, used);
                 if (z) return integer_answer(remainder.completed ? *z * remainder.multiplier : *z);
+            }
+            // Only after the usual counters decline. Work on the
+            // original clauses so unit propagation cannot split a gate.
+            if (limits.circuit) {
+                std::string detail;
+                uint64_t used = 0;
+                auto z = circuit::with_budget(limits.circuit, detail, &used, [&](circuit::Budget &b) {
+                    return circuit::count_mux(n, rows, b, detail);
+                });
+                report("mux", bool(z), detail, used);
+                if (z) return integer_answer(*z);
             }
         } else {
             circuit::Projection visible(n + 1);

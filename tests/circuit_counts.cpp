@@ -687,6 +687,46 @@ void input_guards() {
         ++failures;
 }
 
+void mux_circuits() {
+    unsigned accepted = 0;
+    for (unsigned trial = 0; trial < 500; ++trial) {
+        Clauses rows;
+        int n = 3;
+        const int steps = 1 + rnd(6);
+        for (int j = 0; j < steps; ++j) {
+            int g = 1 + rnd(n), a = 1 + rnd(n), b = 1 + rnd(n);
+            while (a == g) a = 1 + rnd(n);
+            while (b == a || b == g) b = 1 + rnd(n);
+            const int v = ++n;
+            switch (j ? rnd(3) : 0) {
+            case 0:
+                rows.insert(rows.end(), {{g, -v, a}, {g, v, -a}, {-g, -v, b}, {-g, v, -b}});
+                break;
+            case 1:
+                rows.insert(rows.end(), {{-v, a}, {-v, b}, {v, -a, -b}});
+                break;
+            case 2:
+                rows.insert(rows.end(), {{a, b, -v}, {-a, b, v}, {a, -b, v}, {-a, -b, -v}});
+                break;
+            }
+        }
+        rows.push_back({n});
+        if (rnd(2)) rows.push_back({1});
+        if (rnd(4) == 0) rows.push_back({-n});
+        if (rnd(3) == 0) rows[rnd(int(rows.size()))][0] *= -1;
+        rows = scramble(unsigned(n), std::move(rows));
+        gc::Budget budget(gc::default_work_limit);
+        std::string info;
+        auto got = gc::count_mux(unsigned(n), rows, budget, info);
+        if (!got) continue;
+        ++accepted;
+        auto expected = brute(unsigned(n), rows);
+        if (*got != expected) fail("mux", unsigned(n), rows, expected, got);
+    }
+    std::printf("mux circuits checked %u\n", accepted);
+    if (accepted < 40) ++failures;
+}
+
 } // namespace
 
 int main() {
@@ -710,5 +750,6 @@ int main() {
         std::printf("FAIL: too little coverage\n");
         return 1;
     }
+    mux_circuits();
     return failures ? 1 : 0;
 }

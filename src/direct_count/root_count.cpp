@@ -2,6 +2,7 @@
 #include "root_count.hpp"
 #include "transversal.hpp"
 #include "upsets.hpp"
+#include "tensors.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -196,7 +197,7 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail) {
+                                           std::string &detail, uint64_t &extra_work) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -215,7 +216,18 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    auto result = priced::count(f.nVars(), rows, visible, prices, budget, detail);
+#if defined(__SIZEOF_INT128__)
+    if (!result && mode == 1) {
+        circuit::Budget plan(1ULL << 37);
+        result = tensors::count(f.nVars(), rows, visible, prices, plan);
+        extra_work = plan.used();
+        if (result) detail = "integer tensor contraction";
+    }
+#else
+    (void)extra_work;
+#endif
+    return result;
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -497,8 +509,9 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 if (z) return integer_answer(*z);
             } else {
                 circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
-                report("priced", bool(mass), detail, budget.used());
+                uint64_t extra_work = 0;
+                auto mass = count_prices(f, mode, rows, visible, budget, detail, extra_work);
+                report("priced", bool(mass), detail, budget.used() + extra_work);
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();
                     if (mode == 1)

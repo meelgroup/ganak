@@ -316,7 +316,7 @@ struct Offset {
     }
     unsigned operator()(unsigned x) const { return base[0][x & 16383] | base[1][x >> 14]; }
 };
-using Wide = unsigned __int128;
+using Wide = __uint128_t;
 struct Tensor {
     std::vector<uint64_t> lo;
     std::vector<Wide> hi;
@@ -507,10 +507,20 @@ inline std::optional<priced::Answer> count(unsigned n, const Clauses &input, con
             return Planner(g.nodes, budget).run();
         });
         planning += budget.used() - before;
-        balance(p, budget);
-        size_t peak = prepare(p, int(p.size()) - 1, budget);
-        // Keep 1 GiB clear for the host, allocation overhead and scratch.
-        if (peak > (uint64_t(5) << 29)) return {};
+        // A balanced root shortens large integer paths. Keep the
+        // original orientation if the second copy of the balanced
+        // separator would raise peak live storage beyond the limit.
+        // Leave 768 MiB for Ganak, allocation overhead and scratch.
+        Plan balanced = p;
+        balance(balanced, budget);
+        Budget cost(UINT64_MAX);
+        size_t peak = prepare(balanced, int(p.size()) - 1, cost);
+        constexpr uint64_t cap = uint64_t(11) << 28;
+        budget.charge(2 * p.size());
+        if (peak <= cap) {
+            budget.charge(cost.used());
+            p.swap(balanced);
+        } else if (prepare(p, int(p.size()) - 1, budget) > cap) return {};
         plans.push_back(std::move(p));
     }
     if (proof) {

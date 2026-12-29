@@ -66,6 +66,7 @@ void define(Clauses &rows, int g, Clause inputs) {
 }
 
 void examples() {
+    require(!check(3, {{1,2,3}, {-1,-2}, {-1,-3}, {-2,-3}})); // no distinguished output
     Clauses rows;
     define(rows, -4, {1,-2,3});
     define(rows, 5, {-4,2});

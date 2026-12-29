@@ -128,11 +128,18 @@ std::optional<Result> run(int n, const Rows &rows, const Projection &protect, Bu
             }
             return valid;
         };
+        // A symmetric group can encode an entire domain with no
+        // distinguished auxiliary. Preserve that structure on a tie
+        // instead of making the view depend on the input numbering.
+        std::vector<uint8_t> tied(n+1);
         for (int g : candidates) {
             if (!prove(g, false)) continue;
             int &best = chosen[occ(-g).row];
             if (!best || cost(g) < cost(best)) best = g;
+            else if (cost(g) == cost(best)) tied[var_of(best)] = 1;
         }
+        for (int g : candidates)
+            if (tied[var_of(g)] && chosen[occ(-g).row] == g) chosen[occ(-g).row] = 0;
         // Peel roots first. Every dependency x -> g consumes the distinct
         // witness (-x | g) before releasing x. A cycle cannot be peeled.
         // An opposite-sign dependency would need a second reverse row

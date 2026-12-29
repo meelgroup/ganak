@@ -24,6 +24,9 @@ struct Remainder {
     circuit::Formula formula;
     mpz_class multiplier = 1;
     unsigned completed = 0;
+    // On a whole-input decline, the remaining budget for the original
+    // circuit after both the root trial and component retries.
+    uint64_t circuit_left = 0;
 };
 
 using Report = std::function<void(const char *, bool, const std::string &, uint64_t)>;

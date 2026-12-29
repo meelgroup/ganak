@@ -298,6 +298,7 @@ Result count_whole(unsigned n, const Clauses &rows, Limits limits, Budget &budge
         if (answer) return answer;
     }
 
+    partial.circuit_left = limits.circuit;
     limits.finite = limits.circuit = limits.coverage = limits.relations = limits.labels = 0;
     if (!limits.enabled()) return {};
     if (!partial.completed) return methods(n, rows, limits, nullptr, report);

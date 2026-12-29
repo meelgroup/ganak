@@ -698,8 +698,8 @@ mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, b
     Word blocks = Word(1) << (std::max(n, block_bits) - block_bits);
     // Bound the traversal even with a large shared work allowance.
     // One step processes a block of 8192 assignments.
-    // A fully covered circuit has its own precharged allowance and no
-    // speculative prefix recompilation. Keep the old guard on retries.
+    // A fully covered circuit precharges its entire sweep against the
+    // remaining budget without speculative prefix recompilation.
     if (!wide && (steps.size() + 1) * blocks > 1250000000ull)
         throw Decline{};
     // Specializing a few inputs can collapse much of the circuit. Compile

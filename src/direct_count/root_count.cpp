@@ -454,10 +454,10 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             }
             // Only after the usual counters decline. Work on the
             // original clauses so unit propagation cannot split a gate.
-            if (limits.circuit) {
+            if (remainder.circuit_left) {
                 std::string detail;
                 uint64_t used = 0;
-                auto z = circuit::with_budget(limits.circuit, detail, &used, [&](circuit::Budget &b) {
+                auto z = circuit::with_budget(remainder.circuit_left, detail, &used, [&](circuit::Budget &b) {
                     return circuit::count_mux(n, rows, b, detail);
                 });
                 report("mux", bool(z), detail, used);

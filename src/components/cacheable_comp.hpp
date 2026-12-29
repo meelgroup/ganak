@@ -22,6 +22,7 @@ THE SOFTWARE.
 
 #pragma once
 
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <gmp.h>
@@ -82,9 +83,17 @@ public:
   void set_deletable() { delete_permitted = true; }
   void reset_meta(uint64_t time) {
     last_used_time_ = time;
+    cost_lg_ = 0;
+    hits_ = 0;
     delete_permitted = false;
     cnt_state = cnt_none;
   }
+  // Bit length of the number of cache stores it took to count this comp
+  [[nodiscard]] uint64_t cost_lg() const { return cost_lg_; }
+  void set_cost(const uint64_t stores) { cost_lg_ = std::bit_width(stores); }
+  // Cache hits on this entry, at most 15
+  [[nodiscard]] uint64_t hits() const { return hits_; }
+  void add_hit() { if (hits_ < 15) hits_++; }
 
   [[nodiscard]] bool model_count_found() const { return cnt_state != cnt_none; }
   void set_model_count(const FF& rn, const bool int_inline) {
@@ -132,7 +141,9 @@ private:
     CMSat::Field* heap;
     uint64_t small[2];
   } cnt = {nullptr};
-  uint64_t last_used_time_:61 = 1; //effectively the score
+  uint64_t last_used_time_:50 = 1; // in cache stores
+  uint64_t cost_lg_:7 = 0;
+  uint64_t hits_:4 = 0;
   uint64_t delete_permitted:1 = false;
   uint64_t cnt_state:2 = cnt_none;
 };

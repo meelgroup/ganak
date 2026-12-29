@@ -10,8 +10,9 @@ using Result = std::optional<mpz_class>;
 
 // Larger inputs are declined before any work. Works for any container of
 // clauses that have size(), so callers can check before converting.
-template <class ClauseList> bool within_limits(unsigned variables, const ClauseList &clauses) {
-    constexpr unsigned max_variables = 32768, max_clauses = 1000000, max_width = 128;
+template <class ClauseList> bool within_limits(unsigned variables, const ClauseList &clauses,
+                                               unsigned max_width = 128) {
+    constexpr unsigned max_variables = 32768, max_clauses = 1000000;
     constexpr size_t max_literals = 3000000;
     if (variables > max_variables || clauses.size() > max_clauses)
         return false;

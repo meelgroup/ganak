@@ -64,7 +64,7 @@ search. Extending it to weights would require per-label weights in the
 tables, and projection would require marking which domains are projected.
 Neither is implemented here.
 
-**Size limits.** The recognizer handles up to 255 domains and 64 labels per
+**Size limits.** The fixed-word recognizer handles up to 255 domains and 64 labels per
 domain. It also requires at most 32768 variables, 10^6 clauses and
 3·10^6 literals, with clauses of at most 128 literals. Larger inputs can
 still reach other counters and the general search.
@@ -238,3 +238,35 @@ unique extensions are removed. A second lift uses the remaining work
 after the first attempt and the rewrite. The optional work report lets
 the [component dispatcher](../composition/README.md) debit failed calls
 as well as successful ones.
+
+### Dynamic tables for larger alphabets
+
+The unweighted, unprojected path also supports domains beyond one word.
+It tries dynamic tables before the old lift on clauses wider than 64
+literals and otherwise after a decline. Clauses above 128 literals only
+use this extension. The variable, clause and total literal limits still
+apply. Each attempt spends at most 10^8 units of the shared finite budget,
+one thousandth of its default. This also pays for unsuccessful attempts.
+
+The input must have a disjoint cover by at-least-one clauses with complete
+pairwise exclusions, or signed implications forming chains, or words with
+identical clause incidence. For chains, try links whose opposite literals
+co-occur in multiple wider clauses to separate internal transitions from
+binary endpoint exclusions, then any such link, then all binaries. Each
+chain of m variables has m+1 monotone assignments. A word keeps every
+code except those explicitly forbidden by full-word clauses. Free bits
+are independent two-label domains in the word decoder.
+
+Every original clause is tested against its labels. A clause mentioning
+more than two domains declines. The planner repeatedly removes a domain
+with at most two neighbors and joins its neighbors. It requires a complete
+order and a conservative 128 MiB allowance for GMP cells. Each elimination
+sums the product of all incident factors over the removed label, multiplying
+that message into a scalar, a unary vector or a pair matrix. The number of
+product terms is the sum over pivots of the product of their domain size
+and the sizes of their remaining neighbors. This method has no fixed
+alphabet cutoff, but the available work and space limit the products.
+
+The finite_domain_counts test generates signed, permuted one-hot, order
+and log encodings, checking small mutated instances by Boolean enumeration
+and large triangles against q(q-1)(q-2).

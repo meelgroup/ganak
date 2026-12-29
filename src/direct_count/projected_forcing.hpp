@@ -22,7 +22,9 @@ struct Counter {
 
     explicit Counter(uint64_t limit = 60'000'000) : work(limit) {}
 
-    bool count(int n, const circuit::Clauses &rows, const circuit::Clause &show, mpz_class &answer) {
+    bool count(int n, const circuit::Clauses &rows, const circuit::Clause &show, mpz_class &answer,
+               std::string *trace = nullptr) {
+        std::string steps;
         if (n <= 0 || show.empty() || show.size() > 384 || !circuit::within_limits(n, rows))
             return false;
         circuit::Projection visible(n + 1);
@@ -68,9 +70,13 @@ struct Counter {
             const auto &row = rows[i];
             work.charge(1 + 3 * row.size());
             for (int x : row) mark[n + x] = true;
-            bool drop = std::any_of(row.begin(), row.end(), blocked);
+            const auto pivot = std::find_if(row.begin(), row.end(), blocked);
             for (int x : row) mark[n + x] = false;
-            if (!drop) continue;
+            if (pivot == row.end()) continue;
+            // Same X syntax as count 1. Every live resolvent clashes, so
+            // the list of subsumption hints is always empty.
+            if (trace)
+                steps += "X " + std::to_string(i + 1) + " " + std::to_string(*pivot) + " 0\n";
             live[i] = false;
             --remaining;
             // Only clauses with an opposite occurrence can become blocked.
@@ -101,6 +107,7 @@ struct Counter {
         }
         if (!remaining) {
             answer = mpz_class(1) << show.size();
+            if (trace) *trace = std::move(steps);
             return true;
         }
         std::string detail;
@@ -110,6 +117,7 @@ struct Counter {
             return false;
         }
         answer = *z;
+        if (trace) *trace = std::move(steps);
         return true;
     }
 };

@@ -39,7 +39,8 @@ struct Graph {
 // local bit patterns. A wide clause forbids one pair of codes. A local
 // clause deletes codes, while units will be applied after alignment.
 Graph decode(int nv, const circuit::Clauses &rows, const circuit::Projection &visible,
-             const Prices &prices, circuit::Budget &work) {
+             const Prices &prices, circuit::Budget &work, const std::vector<int> &vars,
+             circuit::Clauses *blocks) {
     require(nv > 0 && nv <= 768);
     int width = 0;
     for (const auto &row : rows) {
@@ -158,6 +159,12 @@ Graph decode(int nv, const circuit::Clauses &rows, const circuit::Projection &vi
         for (int c = 0; c < g.k; ++c)
             if ((code[u][c] >> offset[x]) & 1) g.image[u][c][j / 64] |= Word{1} << (j % 64);
     }
+    if (blocks) {
+        const auto start = blocks->size();
+        blocks->resize(start + n);
+        for (int x = 1; x <= nv; ++x)
+            (*blocks)[start + group[x]].push_back(vars[x - 1]);
+    }
     return g;
 }
 
@@ -166,7 +173,7 @@ Graph decode(int nv, const circuit::Clauses &rows, const circuit::Projection &vi
 // Return global price indices so the temporary local CNFs can be freed.
 std::vector<Graph> split(unsigned n, const circuit::Clauses &rows,
                          const circuit::Projection &visible, const Prices &prices,
-                         circuit::Budget &work, Answer &total) {
+                         circuit::Budget &work, Answer &total, circuit::Clauses *blocks) {
     require(n && n <= max_vars && !rows.empty() && rows.size() <= max_rows);
     require(visible.size() == n + 1 && prices.size() == n + 1 && !visible[0]);
     work.charge(6 * n + 15 * rows.size());
@@ -219,7 +226,7 @@ std::vector<Graph> split(unsigned n, const circuit::Clauses &rows,
         }
         for (auto &row : block)
             for (int &x : row) x = x < 0 ? -local[-x] : local[x];
-        auto g = decode(int(vars.size()), block, show, weights, work);
+        auto g = decode(int(vars.size()), block, show, weights, work, vars, blocks);
         for (auto &x : g.shown) x = vars[x - 1];
         components.push_back(std::move(g));
     }
@@ -595,13 +602,15 @@ mpq_class price(const Graph &g, const Prices &prices, const Images &images, circ
 
 std::optional<Answer> count(unsigned n, const circuit::Clauses &rows,
                              const circuit::Projection &visible, const Prices &prices,
-                             circuit::Budget &work, bool alternate, std::string &detail) {
+                             circuit::Budget &work, bool alternate, std::string &detail,
+                             std::string *certificate) {
     Stats stats;
     Answer total{1, 1};
     std::optional<Answer> answer;
     bool recognized = false;
     try {
-        const auto blocks = split(n, rows, visible, prices, work, total);
+        circuit::Clauses groups;
+        const auto blocks = split(n, rows, visible, prices, work, total, certificate ? &groups : nullptr);
         recognized = true;
         for (const auto &g : blocks) {
             Images images;
@@ -614,6 +623,7 @@ std::optional<Answer> count(unsigned n, const circuit::Clauses &rows,
             if (!images.models) break;
         }
         answer.emplace(std::move(total));
+        if (certificate) *certificate = bit_certificate(groups);
     } catch (const DenseImages &) {
         detail = "many deep successful paths in pilot";
         return {};

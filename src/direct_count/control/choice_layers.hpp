@@ -5,6 +5,7 @@
 #include "../elimination/count.hpp"
 #include <map>
 #include <set>
+#include <sstream>
 
 namespace GanakInt::control::layers {
 namespace {
@@ -384,7 +385,8 @@ struct Machine {
 } // namespace
 
 inline std::optional<mpq_class> solve(int n, const Clauses &rows, const Clauses &groups,
-                                      const priced::Prices *prices, Budget &work, std::string &detail) {
+                                      const priced::Prices *prices, Budget &work, std::string &detail,
+                                      std::string *certificate = nullptr) {
     try {
         Machine m(n, groups, work, prices);
         m.partition(rows);
@@ -395,6 +397,29 @@ inline std::optional<mpq_class> solve(int n, const Clauses &rows, const Clauses 
                 mpq_class result(m.run() * free, m.denominator);
                 result.canonicalize();
                 detail += " verified layers, width " + std::to_string(m.width);
+                if (certificate) {
+                    std::ostringstream stream;
+                    stream << "count 2\nSW " << m.order.size() << '\n';
+                    auto emit = [&](const auto &xs) {
+                        stream << xs.size();
+                        for (int x : xs) stream << ' ' << x;
+                        stream << '\n';
+                    };
+                    Clause in;
+                    for (int v : m.scope[m.order.front()])
+                        if (!m.scope[m.order[1]].contains(v)) in.push_back(v);
+                    for (int i : m.order) {
+                        Clause out;
+                        for (int v : m.scope[i])
+                            if (std::find(in.begin(), in.end(), v) == in.end()) out.push_back(v);
+                        emit(groups[i]);
+                        emit(m.private_vars[i]);
+                        emit(in);
+                        emit(out);
+                        in.swap(out);
+                    }
+                    *certificate = stream.str();
+                }
                 return result;
             } catch (const Unsupported &) {
                 std::reverse(m.order.begin(), m.order.end());

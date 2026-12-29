@@ -223,7 +223,7 @@ std::optional<priced::Prices> read_prices(const SimplifiedCNF &f, int mode, cons
 
 std::optional<Answer> finite_mass(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                    const circuit::Projection &visible, uint64_t limit,
-                                   const CounterConfiguration &conf) {
+                                   const CounterConfiguration &conf, std::string *cert_text) {
     namespace color = finite_domain::color_projection;
     color::Prices prices(f.nVars() + 1, {1, 1});
     for (const auto &[v, w] : f.get_weights()) {
@@ -245,11 +245,12 @@ std::optional<Answer> finite_mass(const SimplifiedCNF &f, int mode, const circui
         else
             verb_print(2, "[flat-ternary] declined | work " << budget.used());
         if (!z) return {};
+        if (cert_text) *cert_text = "count 2\nTW\n";
         auto total = f.get_multiplier_weight()->dup();
         *total *= ArjunNS::FMpq(*z);
         return Answer{std::move(total), *z != 0}; // strictly positive literal prices
     }
-    auto answer = color::count(f.nVars(), rows, visible, prices, budget, conf.seed & 1, detail);
+    auto answer = color::count(f.nVars(), rows, visible, prices, budget, conf.seed & 1, detail, cert_text);
     if (!detail.empty())
         verb_print(1, "[color-projection] " << (answer ? "counted " : "declined ") << detail
                                             << " | work " << budget.used());
@@ -373,8 +374,17 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
         }
     }
     circuit::Budget extra(options.compose_work);
-    compact_unused(f, mode, extra);
+    // A count-2 certificate refers to original DIMACS variable identities.
+    if (!options.cert_text) compact_unused(f, mode, extra);
     const auto n = f.nVars();
+    auto write_projection = [&](const std::string &prefix = {}) {
+        if (!options.cert_text) return;
+        std::ostringstream cert;
+        cert << "count 2\n" << prefix << "P ";
+        for (auto v : f.get_sampl_vars()) cert << v+1 << ' ';
+        cert << "0\n";
+        *options.cert_text = cert.str();
+    };
     if (original != n)
         verb_print(1, "[compact] removed " << original - n << " unused variables, active " << n);
 
@@ -409,6 +419,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             });
         if (result) {
             verb_print(1, "[queued-projection] counted " << detail << " | work " << used);
+            write_projection();
             return integer_answer(*result);
         }
         verb_print(2, "[queued-projection] declined " << (detail.empty() ? "allocation failed" : detail)
@@ -432,7 +443,9 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             mpz_class models = 0;
             try {
                 projected_forcing::Counter reduction(std::min<uint64_t>(60000000, options.limits.circuit));
-                if (reduction.count(n, rows, show, models)) {
+                std::string trace;
+                if (reduction.count(n, rows, show, models, options.cert_text ? &trace : nullptr)) {
+                    write_projection(trace);
                     verb_print(1, "[projected-forcing] counted " << models);
                     return integer_answer(models);
                 }
@@ -446,6 +459,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             try {
                 if (symbolic_projection::count(n, rows, show, models,
                         std::min<uint64_t>(200'000'000, options.limits.circuit), &reason, &used)) {
+                    write_projection();
                     verb_print(1, "[symbolic-projection] counted " << models << " | work " << used);
                     return integer_answer(models);
                 }
@@ -513,6 +527,15 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             verb_print((mass ? 1 : 2), "[exclusions] " << (mass ? "counted" : "declined")
                                                     << " rows " << required << " | work " << used);
             if (mass) {
+                if (options.cert_text) {
+                    std::ostringstream cert;
+                    cert << "count 2\nQ ";
+                    for (size_t j = 0; j < rows.size(); ++j)
+                        if (!rows[j].empty() && std::all_of(rows[j].begin(), rows[j].end(), [](int l) { return l > 0; }))
+                            cert << j+1 << ' ';
+                    cert << "0\n";
+                    *options.cert_text = cert.str();
+                }
                 if (mode == 0) return integer_answer(mass->get_num());
                 auto total = f.get_multiplier_weight()->dup();
                 *total *= ArjunNS::FMpq(*mass);
@@ -526,15 +549,17 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
         auto split = [&](const priced::Prices *prices) {
             circuit::Budget budget(options.condition_work);
             std::string info;
-            auto mass = control::choices(n, rows, prices, budget, info);
+            auto mass = control::choices(n, rows, prices, budget, info, options.cert_text);
             if (budget.used()) report("choices", bool(mass), info, budget.used());
             return mass;
         };
         if (ordinary) {
             if (limits.control && options.condition_work)
                 if (auto mass = split(nullptr)) return integer_answer(mass->get_num());
-            if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
+            if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report)) {
+                if (options.cert_text) finite_domain::write_one_hot(n, rows, *options.cert_text);
                 return integer_answer(*z);
+            }
             if (limits.control && options.condition_work) {
                 control::PrefixCounter prefix = nullptr;
 #ifdef GANAK_CONTROL_CADICAL
@@ -556,38 +581,41 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
             if (mode <= 1 && limits.finite && n <= finite_domain::color_projection::max_vars &&
                 rows.size() <= finite_domain::color_projection::max_rows)
-                if (auto z = finite_mass(f, mode, rows, visible, limits.finite, conf)) return z;
+                if (auto z = finite_mass(f, mode, rows, visible, limits.finite, conf, options.cert_text)) return z;
             if (csp_left) {
                 const auto trial = std::min(csp_left, projected_csp::trial_limit);
                 csp_left -= trial;
                 // Keep the reserve only if the trial exhausts its budget
                 // and its sample permits a retry after the other routes.
-                if (auto z = projected_csp::count(f, mode, trial, conf, &csp_left)) return z;
+                if (auto z = projected_csp::count(f, mode, trial, conf, &csp_left, options.cert_text)) return z;
             }
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
-                if (z) return integer_answer(*z);
+                if (z) { write_projection(); return integer_answer(*z); }
                 if (used < limits.circuit) {
                     circuit::Budget budget(limits.circuit - used);
                     detail.clear();
                     auto q = circuit::count_products(n, rows, visible, nullptr, budget, detail);
                     report("products", bool(q), detail, budget.used());
-                    if (q) return integer_answer(q->get_num());
+                    if (q) {
+                        write_projection();
+                        return integer_answer(q->get_num());
+                    }
                 }
                 if (limits.coverage) {
                     z = coverage::project_selectors(n, rows, visible, limits.coverage, detail, &used);
                     report("projected-selectors", bool(z), detail, used);
-                    if (z) return integer_answer(*z);
+                    if (z) { write_projection(); return integer_answer(*z); }
                 }
                 if (options.witness_work) {
                     z = circuit::with_budget(options.witness_work, detail, &used, [&](circuit::Budget &work) {
                         return circuit::count_witness(n, rows, visible, work, detail);
                     });
                     report("witness", bool(z), detail, used);
-                    if (z) return integer_answer(*z);
+                    if (z) { write_projection(); return integer_answer(*z); }
                 }
             } else {
                 circuit::Budget budget(options.priced_work);
@@ -599,9 +627,13 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                     detail.clear();
                     auto q = circuit::count_products(n, rows, visible, &*prices, budget, detail);
                     report("products", bool(q), detail, budget.used());
-                    if (q) mass = priced::Answer{{*q, 0}, *q != 0};
+                    if (q) {
+                        write_projection();
+                        mass = priced::Answer{{*q, 0}, *q != 0};
+                    }
                 }
                 if (mass) {
+                    if (mode == 1 && options.cert_text && options.cert_text->empty()) write_projection();
                     auto total = f.get_multiplier_weight()->dup();
                     if (mode == 1)
                         *total *= ArjunNS::FMpq(mass->total.real);
@@ -641,7 +673,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     uint64_t csp_left = projected && mode <= 1 ? options.projected_csp_work : 0;
     if (auto z = try_direct(f, mode, options, conf, csp_left)) return z;
     if (!csp_left) return {};
-    return projected_csp::count(f, mode, csp_left, conf);
+    return projected_csp::count(f, mode, csp_left, conf, nullptr, options.cert_text);
 }
 
 // The parity counter's own count, when it has one, has to be the proven one.

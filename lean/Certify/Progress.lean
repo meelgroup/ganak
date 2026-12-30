@@ -26,6 +26,11 @@ def noHint (db : Db) (hints : List Nat) : String :=
   | some i => s!"hint {i} does not exist"
   | none => "a hint does not exist"
 
+def whyNotAdd (db : Db) (m : Marks) (c : Clause) (hints : List Nat) : String :=
+  match lookup db hints with
+  | none => noHint db hints
+  | some cs => s!"{showLits c} does not follow from its hints: {whyNot (assume m.clear c) (hints.zip cs)}"
+
 def badId (id : Nat) : String := s!"step {id}: its ID is not larger than all before it"
 
 /-- At most this many steps: the answer (`none`: accepted, else what is wrong), or what is left to do. -/
@@ -33,15 +38,11 @@ def someSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : Nat → List 
   | 0, ss, db, m => .inr (ss, db, m)
   | _ + 1, [], _, _ => .inl (some "the proof does not end in the empty clause")
   | k + 1, .add id c hints :: ss, db, m =>
-    match lookup db hints with
-    | none => .inl (some s!"step {id}: {noHint db hints}")
-    | some cs =>
-      match rup (assume m.clear c) cs with
-      | (false, m) =>
-        .inl (some s!"step {id}: {showLits c} does not follow from its hints: {whyNot (assume m.clear c) (hints.zip cs)}")
-      | (true, m) => if c.isEmpty then .inl none else match insert db id c with
-          | none => .inl (some (badId id))
-          | some db => someSteps n nodes root k ss db m
+    match rupIds db (assume m.clear c) hints with
+    | (false, m) => .inl (some s!"step {id}: {whyNotAdd db m c hints}")
+    | (true, m) => if c.isEmpty then .inl none else match insert db id c with
+        | none => .inl (some (badId id))
+        | some db => someSteps n nodes root k ss db m
   | k + 1, .define id i j :: ss, db, m =>
     match nodes[i]? with
     | none => .inl (some s!"step {id}: the circuit has no node {i + 2}")
@@ -76,25 +77,20 @@ theorem someSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {t : Lis
     unfold someSteps at h
     rw [List.cons_append]
     unfold runSteps
-    cases hl : lookup db hints with
-    | none => rw [hl] at h; cases h
-    | some cs =>
-      rw [hl] at h
-      dsimp only at h ⊢
-      cases hr : rup (assume m.clear c) cs with
-      | mk ok m' =>
-        rw [hr] at h
-        cases ok with
-        | false => cases h
-        | true =>
-          dsimp only at h ⊢
-          cases hc : List.isEmpty c with
-          | true => rfl
-          | false =>
-            simp only [hc, Bool.false_or, if_neg Bool.false_ne_true] at h ⊢
-            cases hi : insert db id c with
-            | none => rw [hi] at h; cases h
-            | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
+    cases hr : rupIds db (assume m.clear c) hints with
+    | mk ok m' =>
+      rw [hr] at h
+      cases ok with
+      | false => cases h
+      | true =>
+        dsimp only at h ⊢
+        cases hc : List.isEmpty c with
+        | true => rfl
+        | false =>
+          simp only [hc, Bool.false_or, if_neg Bool.false_ne_true] at h ⊢
+          cases hi : insert db id c with
+          | none => rw [hi] at h; cases h
+          | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
   | k + 1, .define id i j :: ss, db, m, h => by
     unfold someSteps at h
     rw [List.cons_append]
@@ -184,7 +180,7 @@ def countIO (tell : Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F : Cnf) (p :
 
 /-- The number of models of the CNF, projected to `P`, see `check_sound`, or what is wrong. `tell`: see `checkNodesIO`. -/
 def checkExtIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat)
-    (src : Source At) : IO { r : Except String Nat // ∀ c, r = .ok c → ∃ proof, checkExt n P O F nodes root proof = some c } := do
+    (src : Source At) : IO { r : Except String Nat // ∀ c, r = .ok c → ∃ proof H, checkExt n P O F nodes root proof H = some c } := do
   let ⟨reverse, h⟩ ← checkReverseIO tell n O F nodes.data root
   match reverse, h with
   | none, _ => return ⟨.error (whyNotReverse n O F nodes root), fun _ e => nomatch e⟩
@@ -198,7 +194,8 @@ def checkExtIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat)
       | none => return ⟨.ok c, fun d hd => by
           cases hd
           obtain ⟨proof, hp⟩ := he rfl
-          exact ⟨proof, by rw [dropNodes_eq] at hp; simp only [checkExt, ← h, hF, hp]; rfl⟩⟩
+          obtain ⟨H, h⟩ := h c rfl
+          exact ⟨proof, H, by rw [dropNodes_eq] at hp; simp only [checkExt, h, hF, hp]; rfl⟩⟩
       | some m => return ⟨.error m, fun _ e => nomatch e⟩
 
 /-- For a circuit that is just "false". -/

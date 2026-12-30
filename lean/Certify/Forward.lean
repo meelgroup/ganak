@@ -34,6 +34,19 @@ def lookup (db : Db) : List Nat → Option (List Clause)
     | some (some c), some cs => some (c :: cs)
     | _, _ => none
 
+/-- `rup` over the hints with these numbers. A missing one ends it. -/
+def rupIds (db : Db) : Marks → List Nat → Bool × Marks
+  | m, [] => (false, m)
+  | m, i :: is =>
+    if h : i < db.size then
+      match db[i] with
+      | none => (false, m)
+      | some c =>
+        match firstOpen m c with
+        | [] => (true, m)
+        | u :: us => if onlyOpen m u us then rupIds db (m.set u.code) is else (false, m)
+    else (false, m)
+
 def remove (db : Db) : List Nat → Db
   | [] => db
   | i :: is => remove (if h : i < db.size then db.set ⟨i, h⟩ none else db) is
@@ -54,14 +67,11 @@ def itemInRange (n : Nat) : Item → Bool
 def runSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : List Step → Db → Marks → Bool
   | [], _, _ => false
   | .add id c hints :: ss, db, m =>
-    match lookup db hints with
-    | none => false
-    | some cs =>
-      match rup (assume m.clear c) cs with
-      | (false, _) => false
-      | (true, m) => c.isEmpty || match insert db id c with
-          | none => false
-          | some db => runSteps n nodes root ss db m
+    match rupIds db (assume m.clear c) hints with
+    | (false, _) => false
+    | (true, m) => c.isEmpty || match insert db id c with
+        | none => false
+        | some db => runSteps n nodes root ss db m
   | .define id i k :: ss, db, m =>
     match nodes[i]? with
     | none => false
@@ -116,6 +126,31 @@ theorem lookup_ok {τ db} (h : DbOk τ db) : ∀ {ids : List Nat} {cs : List Cla
       | inl e => rw [e]; exact h i d hd
       | inr m => exact lookup_ok h hds c m
     · cases e
+
+theorem rupIds_conflict {σ : Assign} {db : Db} (hd : DbOk σ db) :
+    ∀ (hints : List Nat) (m : Marks), (rupIds db m hints).1 = true → AllTrue σ m → False
+  | [], _, h, _ => by cases h
+  | i :: is, m, h, hm => by
+    unfold rupIds at h
+    split at h
+    · rename_i hi
+      split at h
+      · cases h
+      · rename_i c hc
+        obtain ⟨u, us, e, hu⟩ := open_ok hm (hd i c (by rw [Array.getElem?_eq_getElem _ _ hi, hc]))
+        rw [e] at h
+        dsimp only at h
+        split at h
+        · rename_i ho; exact rupIds_conflict hd is _ h (hm.set (hu ho))
+        · cases h
+    · cases h
+
+theorem rupIds_sound {τ : Assign} {db : Db} (hd : DbOk τ db) {c : Clause} {m : Marks} {hints : List Nat}
+    (h : (rupIds db (assume m.clear c) hints).1 = true) : Clause.eval c τ = true := by
+  cases hc : Clause.eval c τ
+  · refine (rupIds_conflict hd hints _ h (assume_ok (fun l hl => ?_) hc)).elim
+    rw [Marks.has_clear] at hl; cases hl
+  · rfl
 
 theorem remove_ok {τ} : ∀ (ids : List Nat) {db : Db}, DbOk τ db → DbOk τ (remove db ids)
   | [], _, h => h
@@ -190,20 +225,16 @@ theorem runSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {S : Sem}
     unfold runSteps at e
     split at e
     · cases e
-    · rename_i cs hcs
-      split at e
-      · cases e
-      · rename_i m' hrup
-        have hc : Clause.eval c (ext n S σ) = true :=
-          rup_sound (m := m) (by rw [hrup]) (lookup_ok h hcs)
-        cases c with
-        | nil => cases hc
-        | cons l c =>
-          simp only [List.isEmpty_cons, Bool.false_or] at e
-          split at e
-          · cases e
-          · rename_i db' hi
-            exact runSteps_ok hs hr (insert_ok h hc hi) e
+    · rename_i m' hrup
+      have hc : Clause.eval c (ext n S σ) = true := rupIds_sound h (m := m) (by rw [hrup])
+      cases c with
+      | nil => cases hc
+      | cons l c =>
+        simp only [List.isEmpty_cons, Bool.false_or] at e
+        split at e
+        · cases e
+        · rename_i db' hi
+          exact runSteps_ok hs hr (insert_ok h hc hi) e
   | .define id i k :: ss, db, m, h, e => by
     unfold runSteps at e
     split at e

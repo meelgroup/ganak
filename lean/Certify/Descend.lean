@@ -155,12 +155,12 @@ def setOwner (j : Nat) (vs : Packed) (o : Array Nat) : Array Nat :=
   vs.each (fun o v => if h : v < o.size then o.set ⟨v, h⟩ (j + 1) else o) o
 
 /-- The child with the most variables. Only a hint: what no other child has must be there, so nobody
-has to go through its variables. -/
+has to go through its variables. `Words.keep` leaves out those of the largest, which then have size 0. -/
 def largest (infos : Array Stored) : Arc → (best : Option Nat) → (size : Nat) → Option Nat
   | [], best, _ => best
   | .node j :: a, best, size =>
     let s := match infos[j]? with | some p => p.vars.size | none => 0
-    if best.isNone || s > size then largest infos a (some j) s else largest infos a best size
+    if s = 0 then some j else if best.isNone || s > size then largest infos a (some j) s else largest infos a best size
   | _ :: a, best, size => largest infos a best size
 
 def markArc (infos : Array Stored) (main : Option Nat) : Arc → Work → Work

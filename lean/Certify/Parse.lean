@@ -217,6 +217,33 @@ def varint (b : ByteArray) : (fuel i unit acc : Nat) → Parse (Nat × Nat)
 
 def number (b : ByteArray) (i : Nat) : Parse (Nat × Nat) := varint b 10 i 1 0
 
+/-! Reading without making objects. Where these fail, they say so, and the slow functions find out what is wrong. -/
+
+def fastRest (b : ByteArray) : (fuel i : Nat) → (shift acc : UInt64) → UInt64
+  | 0, _, _, _ => 0
+  | f + 1, i, shift, acc =>
+    if i < b.size then
+      let x := (b.get! i).toUInt64
+      let acc := acc ||| ((x &&& 127) <<< shift)
+      if x < 128 then (acc <<< 4) ||| (shift / 7 + 1) else fastRest b f (i + 1) (shift + 7) acc
+    else 0
+
+/-- The number at `i`, times 16, plus how many bytes it has. 0: too long or cut. -/
+@[inline] def fast (b : ByteArray) (i : Nat) : UInt64 :=
+  if i < b.size then
+    let x := (b.get! i).toUInt64
+    if x < 128 then (x <<< 4) ||| 1 else fastRest b 7 (i + 1) 7 (x &&& 127)
+  else 0
+
+@[inline] def value (r : UInt64) : Nat := (r >>> 4).toNat
+@[inline] def after (i : Nat) (r : UInt64) : Nat := i + (r &&& 15).toNat
+
+/-- Where the next `k` numbers end, 0 if they do not. -/
+def skipNumbers (b : ByteArray) : (fuel k i : Nat) → Nat
+  | _, 0, i => i
+  | 0, _, _ => 0
+  | f + 1, k + 1, i => if i < b.size then skipNumbers b f (if (b.get! i) < 128 then k else k + 1) (i + 1) else 0
+
 /-- `d` is a zigzag-coded difference to the last node mentioned. -/
 def nextNode (last d : Nat) : Parse Nat := do
   let x := if d % 2 = 0 then last + d / 2 else last - (d / 2 + 1)
@@ -234,6 +261,15 @@ def idList (b : ByteArray) (now i : Nat) : Parse (List Nat × Nat) := do
     ids := ids.push (if h % 2 = 1 then h / 2 else now - h / 2)
   return (ids.toList, i)
 
+/-- As `idList`, after the length. The place is 0 if it fails. -/
+def fastIds (b : ByteArray) (now : Nat) : (k i : Nat) → Array Nat → Array Nat × Nat
+  | 0, i, ids => (ids, i)
+  | k + 1, i, ids =>
+    let r := fast b i
+    if r == 0 then (ids, 0) else
+      let h := value r
+      fastIds b now k (after i r) (ids.push (if h % 2 = 1 then h / 2 else now - h / 2))
+
 /-- Where the reader is in a proof: the next byte, the last ID and the last node mentioned. -/
 structure At where
   i : Nat
@@ -247,6 +283,35 @@ def objects {α} (f : Nat → α) (k size : Nat) : Array α := (Array.range (min
 @[inline] def shared {α} (t : Array α) (f : Nat → α) (i : Nat) : α := if h : i < t.size then t[i] else f i
 
 def codeLit (c : Nat) : Lit := ⟨c / 2, c % 2 = 0⟩
+
+/-- The literals of a step: `before` is the last variable of the CNF, `node` the last node. -/
+def fastLits (b : ByteArray) (n : Nat) (lits : Array Lit) : (k i before node : Nat) → Array Lit → Array Lit × Nat × Nat
+  | 0, i, _, node, c => (c, i, node)
+  | k + 1, i, before, node, c =>
+    let r := fast b i
+    if r == 0 then (c, 0, 0) else
+      let l := value r
+      let i := after i r
+      let d := l / 4
+      let neg := l / 2 % 2
+      if l % 2 = 0 then
+        let v := before + d
+        fastLits b n lits k i v node (c.push (shared lits codeLit (2 * v + neg)))
+      else
+        let node := if d % 2 = 0 then node + d / 2 else node - (d / 2 + 1)
+        if node < 2 then (c, 0, 0) else fastLits b n lits k i before node (c.push (codeLit (2 * (n + node - 1) + neg)))
+
+/-- A step with literals. -/
+def fastStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Option (Step × At) :=
+  let r := fast b a.i
+  if r == 0 || value r % 4 != 0 then none else
+    let (c, i, node) := fastLits b n lits (value r / 4) (after a.i r) 0 a.node #[]
+    if i = 0 then none else
+      let r := fast b i
+      if r == 0 then none else
+        let id := a.last + 1
+        let (hs, i) := fastIds b id (value r) (after i r) #[]
+        if i = 0 then none else some (.add id c.toList hs.toList, ⟨i, id, node⟩)
 
 /-- Reads one step of a proof, `spec-proof.md`, for a CNF with `n` variables. Nothing has to be trusted here:
 a proof that is read wrongly can only be rejected. -/
@@ -281,7 +346,7 @@ def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step
     let (ids, i) ← idList b id start
     return (.delete ids, { a with i })
 
-/-- What is known about a proof. Its steps are read twice and never kept: first for `count`, then to check them. -/
+/-- What is known about a proof. Its steps are read twice and never kept: first for `skim`, then to check them. -/
 structure Proof where
   vars : Nat
   lits : Array Lit
@@ -310,27 +375,79 @@ def Proof.read (p : Proof) (b : ByteArray) (a : At) : Parse (Array Step × At) :
   let mut a := a
   let mut out : Array Step := #[]
   while a.i < b.size do
-    match readStep b p.vars p.lits a with
-    | .ok (s, a') =>
+    match fastStep b p.vars p.lits a with
+    | some (s, a') =>
       a := a'
       out := out.push s
-    | .error e => if e == tooEarly then break else throw e
+    | none =>
+      match readStep b p.vars p.lits a with
+      | .ok (s, a') =>
+        a := a'
+        out := out.push s
+      | .error e => if e == tooEarly then break else throw e
   return (out, a)
 
-def Proof.count (p : Proof) (ss : Array Step) : Proof := Id.run do
-  let mut use := p.lastUse
-  let mut p := { p with lastUse := #[], steps := p.steps + ss.size }
-  for s in ss do
-    if s matches .delete _ then pure () else use := use.push 0
-    match s with
-    | .add id _ hs =>
-      for h in hs do
-        if let some k := p.place h then use := use.setD k id
-      p := { p with adds := p.adds + 1, hints := p.hints + hs.length }
-    | .define .. => p := { p with defs := p.defs + 1 }
-    | .notRoot _ => pure ()
-    | .delete ids => p := { p with dels := p.dels + ids.length }
-  return { p with lastUse := use }
+def useIds (b : ByteArray) (base id : Nat) : (k i : Nat) → Array Nat → Array Nat × Nat
+  | 0, i, use => (use, i)
+  | k + 1, i, use =>
+    let r := fast b i
+    if r == 0 then (use, 0) else
+      let h := value r
+      let c := if h % 2 = 1 then h / 2 else id - h / 2
+      useIds b base id k (after i r) (if c ≤ base then use else use.setD (c - base - 1) id)
+
+structure Skim where
+  at_ : At
+  use : Array Nat
+  steps : Nat := 0
+  adds : Nat := 0
+  hints : Nat := 0
+  defs : Nat := 0
+  dels : Nat := 0
+
+/-- Goes through as many steps as are complete, only to know when each clause is used last. Says nothing about a wrong step:
+the second reading does. `at_.node` is not known. -/
+def skim (b : ByteArray) (base : Nat) : (fuel : Nat) → Skim → Skim
+  | 0, s => s
+  | f + 1, ⟨a, use, steps, adds, hints, defs, dels⟩ =>
+    let r := fast b a.i
+    if r == 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
+    let x := value r
+    let i := after a.i r
+    let id := a.last + 1
+    if x % 4 = 0 then
+      let i := skipNumbers b b.size (x / 4) i
+      if i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
+      let r := fast b i
+      if r == 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
+      let k := value r
+      let i := after i r
+      -- all of it is there, so that no hint is counted for a step that is read again
+      if skipNumbers b b.size k i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
+      let (use, i) := useIds b base id k i (use.push 0)
+      if i = 0 then ⟨a, use.pop, steps, adds, hints, defs, dels⟩
+      else skim b base f ⟨⟨i, id, 0⟩, use, steps + 1, adds + 1, hints + k, defs, dels⟩
+    else if x % 4 = 1 then
+      let i := skipNumbers b b.size 1 i
+      if i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩
+      else skim b base f ⟨⟨i, id, 0⟩, use.push 0, steps + 1, adds, hints, defs + 1, dels⟩
+    else if x % 4 = 2 then skim b base f ⟨⟨i, id, 0⟩, use.push 0, steps + 1, adds, hints, defs, dels⟩
+    else
+      let r := fast b i
+      if r == 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
+      let i := skipNumbers b b.size (value r) (after i r)
+      if i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩
+      else skim b base f ⟨⟨i, a.last, 0⟩, use, steps + 1, adds, hints, defs, dels + value r⟩
+
+def Proof.skim (p : Proof) (b : ByteArray) (a : At) : Proof × At :=
+  let ⟨v, l, s, use, steps, adds, hints, defs, dels⟩ := p
+  let r := Certify.skim b s.last b.size ⟨a, use, steps, adds, hints, defs, dels⟩
+  (⟨v, l, s, r.use, r.steps, r.adds, r.hints, r.defs, r.dels⟩, r.at_)
+
+/-- Those that are used for the last time in step `id`. -/
+def dying (use : Array Nat) (base id : Nat) : List Nat → List Nat
+  | [] => []
+  | h :: hs => if h > base && use.getD (h - base - 1) 0 = id then h :: dying use base id hs else dying use base id hs
 
 /-- After each step the deletion of the clauses that no later step uses. -/
 def Proof.withDeletes (p : Proof) (ss : Array Step) : List Step := Id.run do
@@ -341,8 +458,9 @@ def Proof.withDeletes (p : Proof) (ss : Array Step) : List Step := Id.run do
       | .add id _ hs => (id, hs)
       | .define id .. | .notRoot id => (id, [])
       | .delete _ => continue
+    let old := dying p.lastUse p.start.last id hints
     -- the clause itself: used by none
-    let old := (id :: hints).filter fun h => ((p.place h).bind (p.lastUse[·]?)) == some (if h = id then 0 else id)
+    let old := if p.lastUse.getD (id - p.start.last - 1) 1 = 0 then id :: old else old
     if !old.isEmpty then out := out.push (.delete old)
   return out.toList
 

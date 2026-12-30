@@ -154,8 +154,8 @@ def checkArc (P : Nat → Bool) (infos : Array Stored) (a : Arc) : Option Info :
   match gather P infos a [] 1 with
   | none => none
   | some (vs, c) =>
-    -- 64 rounds: more lists than fit in memory
-    let v := mergeAll 64 (runs [] vs)
+    let ws := runs [] vs
+    let v := mergeAll ws.length ws
     if ascending v then some (v, c) else none
 
 /-- Two arcs that cannot both be true: a projection literal of one is negated in the other. -/
@@ -445,7 +445,7 @@ theorem checkArc_ok {P S T infos} (h : InfosOk P S T infos) {a : Arc} {p : Info}
     split at e
     · rename_i hasc
       cases e
-      have hp := (runs_perm [] vs).trans (mergeAll_perm 64 _)
+      have hp := (runs_perm [] vs).trans (mergeAll_perm (runs [] vs).length _)
       have := gather_ok h Projects.true_ hg ((ascending_distinct hasc).perm hp)
       simp only [Bool.true_and] at this
       exact this.perm hp

@@ -125,7 +125,7 @@ theorem checkArc_exact (h : InfosExact Q S T infos) {a : Arc} {p : Info} (e : ch
     split at e
     · rename_i hasc
       cases e
-      have hp := (runs_perm [] vs).trans (mergeAll_perm 64 _)
+      have hp := (runs_perm [] vs).trans (mergeAll_perm (runs [] vs).length _)
       have := gather_exact h (Exact.of_projects Projects.true_ fun _ e => e) hg ((ascending_distinct hasc).perm hp)
       simp only [Bool.true_and] at this
       exact this.perm hp
@@ -177,7 +177,7 @@ theorem checkNodes_exact {O Q} : ∀ {ns : List Node} {S T : Sem} {infos r : Arr
           exact h i q hq
     · cases e
 
-theorem checkReverse_exact {n O F ns root c} (h : checkReverse n O F ns root = some c) (Q : Nat → Bool) :
+theorem checkReverse_exact {n O F ns root c H} (h : checkReverse n O F ns root H = some c) (Q : Nat → Bool) :
     ∃ V, Exact Q (sem ns root) (projSem Q ns root) V := by
   unfold checkReverse at h
   split at h
@@ -190,7 +190,7 @@ theorem checkReverse_exact {n O F ns root c} (h : checkReverse n O F ns root = s
       exact ⟨_, checkNodes_exact (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[])
         (fun i p e => absurd (lt_of_get e) (Nat.not_lt_zero i)) hi root s hs⟩
 
-theorem checkExt_ok {n P O F nodes root proof c} (h : checkExt n P O F nodes root proof = some c)
+theorem checkExt_ok {n P O F nodes root proof c H} (h : checkExt n P O F nodes root proof H = some c)
     (d : Det n F P O) :
     projCount n O F = c ∧ ∀ σ, projSem O nodes.data root σ = existsOver ((vars n).filter (!O ·)) F.eval σ := by
   have fwd := checkExt_forward h

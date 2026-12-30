@@ -127,11 +127,13 @@ where
     let mut b := b
     let mut a := a
     repeat
-      let (ss, b', a') ← nextSteps file p more b a
-      if ss.isEmpty then break
-      p := p.count ss
-      b := b'
-      a := a'
+      -- `p` must not be shared: its array is changed in place
+      let (q, at_) := p.skim b a
+      p := q
+      let new ← more (max 65536 b.size)
+      if new.isEmpty then break
+      b := b.extract at_.i b.size ++ new
+      a := { at_ with i := 0 }
     return p
 
 def text {α} (file : String) (b : ByteArray) (parse : String → Parse α) : IO α :=

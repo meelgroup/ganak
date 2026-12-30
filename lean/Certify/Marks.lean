@@ -45,7 +45,7 @@ def empty (size : Nat) : Marks where
     rw [Array.getElem?_eq_getElem _ _ hi, Array.getElem_mkArray] at h
     cases h; exact Nat.zero_le _
 
-def has (m : Marks) (i : Nat) : Bool := if h : i < m.arr.size then m.arr[i] == m.stamp else false
+@[inline] def has (m : Marks) (i : Nat) : Bool := if h : i < m.arr.size then m.arr[i] == m.stamp else false
 
 def clear : Marks → Marks
   | ⟨arr, stamp, le⟩ => ⟨arr, stamp + 1, fun i x h => Nat.le_succ_of_le (le i x h)⟩
@@ -91,7 +91,7 @@ theorem has_set {m : Marks} {i j : Nat} (h : (m.set i).has j = true) : j = i ∨
 
 end Marks
 
-def Lit.code (l : Lit) : Nat := 2 * l.var + l.pos.toNat
+@[inline] def Lit.code (l : Lit) : Nat := 2 * l.var + l.pos.toNat
 
 theorem Lit.code_inj {l m : Lit} (h : l.code = m.code) : l = m := by
   cases l with | mk v p => cases m with | mk w q =>

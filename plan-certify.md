@@ -554,8 +554,22 @@ Off by default; normal counting must not get slower.
 - `[wip]` Speed of the Lean checker. Done: constant-time sets (`Marks.lean`), a merge sort for
   the variables, and one pass from the root for the reverse direction (`Descend.lean`) in place
   of one per clause. MC2023 track1_146 (86k clauses, 51 MB circuit as text): 9 s, was over 30 s.
+  2026-12-30: sets of variables as bits, freed after the last parent (`Words.lean`), the implied clauses of all
+  nodes as bits where that pays (`Bits.lean`), proof steps checked without making lists (`rupIds`), a faster varint
+  reader. Whole check, before and after (the last two: 4 runs at a time):
+
+  | | before | after | `cake_ddnnf` |
+  |---|---|---|---|
+  | `2024_054` | 4.0 s | 0.40 s | 0.12 s |
+  | `2023_081` | 5.1 s | 2.9 s | 1.6-1.9 s |
+  | `2024_174` | 112 s, 5.2 GB | 70 s, 4.3 GB | circuit 29 s + proof 25 s |
+  | `2023_133` | 163 s, 4.9 GB | 90 s, 4.6 GB | circuit 23 s + proof 28 s |
+
+  `cake_ddnnf` needs its own marks in the circuit file for the last two, else it runs out of 12 GB.
+- `[todo]` Rejecting is slow: when `descend` fails, `impliesAll` tries every clause by itself (21 s for a 1 MB circuit
+  with one wrong clause).
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
-- `[todo]` Lemmas of evicted cache entries stay in memory.
+- `[done]` Lemmas of evicted cache entries are deleted (`keep_nodes`).
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.

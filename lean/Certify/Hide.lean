@@ -373,21 +373,6 @@ theorem existsOver_eq {f g : Assign → Bool} {V : List Nat} (h1 : ∀ σ, g σ 
       exact ⟨ρ, fun v m => (b v m).trans (a v m), e⟩
     · rintro ⟨τ, a, e⟩; exact ⟨τ, a, h1 τ e⟩)
 
-theorem of_mem_range {x n : Nat} (h : x ∈ List.range n) : x < n := by
-  have key : ∀ (k : Nat) (l : List Nat), x ∈ List.range.loop k l → x < k ∨ x ∈ l := by
-    intro k
-    induction k with
-    | zero => exact fun _ h => .inr h
-    | succ k ih =>
-      intro l h
-      cases ih _ h with
-      | inl h => exact .inl (by omega)
-      | inr h =>
-        cases List.mem_cons.mp h with
-        | inl e => exact .inl (by omega)
-        | inr h => exact .inr h
-  exact (key n [] h).resolve_right fun h => nomatch h
-
 theorem mem_vars {n v : Nat} : v ∈ vars n ↔ 0 < v ∧ v ≤ n := by
   unfold vars
   rw [List.mem_map]

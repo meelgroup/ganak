@@ -14,8 +14,9 @@ def inRange (n : Nat) (F : Cnf) : Bool := F.all fun c => c.all fun l => l.var �
 def inputs (F : Cnf) : Db := ofList (none :: F.map some)
 
 /-- `O`: what the ORs may differ on, `P` and variables that it determines, see `checkExt_ok`. -/
-def checkExt (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (proof : List Step) : Option Nat :=
-  match checkReverse n O F nodes.data root with
+def checkExt (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (proof : List Step)
+    (hints : Option (Array Stored) := none) : Option Nat :=
+  match checkReverse n O F nodes.data root hints with
   | none => none
   | some c =>
     if inRange n F && runSteps n (ofList (nodes.data.map (dropNode P))) (some root) proof (inputs F)
@@ -53,8 +54,8 @@ theorem ext_eval {n : Nat} {S : Sem} {σ : Assign} {F : Cnf} (hr : inRange n F =
   have hv : l.var ≤ n := by simpa using List.all_eq_true.mp (List.all_eq_true.mp hr c hc) l hl
   exact Clause.eval_of_mem hl (by simpa only [Lit.eval, ext, if_pos hv] using e)
 
-theorem checkExt_parts {n P O F nodes root proof c} (h : checkExt n P O F nodes root proof = some c) :
-    checkReverse n O F nodes.data root = some c ∧ inRange n F = true := by
+theorem checkExt_parts {n P O F nodes root proof c H} (h : checkExt n P O F nodes root proof H = some c) :
+    checkReverse n O F nodes.data root H = some c ∧ inRange n F = true := by
   unfold checkExt at h
   split at h
   · cases h
@@ -65,7 +66,7 @@ theorem checkExt_parts {n P O F nodes root proof c} (h : checkExt n P O F nodes 
       exact ⟨hrev, by simp only [Bool.and_eq_true] at hp; exact hp.1⟩
     · cases h
 
-theorem checkExt_forward {n P O F nodes root proof c} (h : checkExt n P O F nodes root proof = some c)
+theorem checkExt_forward {n P O F nodes root proof c H} (h : checkExt n P O F nodes root proof H = some c)
     (σ : Assign) (e : Cnf.eval F σ = true) : projSem P nodes.data root σ = true := by
   unfold checkExt at h
   split at h

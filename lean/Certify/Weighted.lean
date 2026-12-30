@@ -212,7 +212,7 @@ theorem checkArc_weight (h : InfosOk P S T infos) (hw : ValsOk w P T infos vals)
     split at e
     · rename_i hasc
       cases e
-      have hp := (runs_perm [] vs).trans (mergeAll_perm 64 _)
+      have hp := (runs_perm [] vs).trans (mergeAll_perm (runs [] vs).length _)
       have := weighArc_ok h hw (vs := []) Projects.true_ (k := one) (fun _ => rfl) hg ((ascending_distinct hasc).perm hp) σ
       simp only [Bool.true_and] at this
       rw [← this]
@@ -284,7 +284,7 @@ theorem weighNodes_ok : ∀ {ns : List Node} {S T : Sem} {infos r : Array Stored
     · cases e
 
 /-- The weighted count of what an accepted circuit computes. -/
-theorem checkReverse_weight {n F ns root c} (h : checkReverse n P F ns root = some c) (w : Weights) (σ : Assign) :
+theorem checkReverse_weight {n F ns root c H} (h : checkReverse n P F ns root H = some c) (w : Weights) (σ : Assign) :
     wcount w (((List.range n).map (· + 1)).filter P) (projSem P ns root) σ = weigh w P ns root := by
   unfold checkReverse at h
   split at h

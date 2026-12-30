@@ -79,6 +79,36 @@ def two : Array Node :=
 #guard !pass [[p 1, p 2, p 3]] two 2 4
 #guard checkReverse 4 all [[p 1, p 2, p 3]] two.data 2 = some 9
 
+def only (vs : List Nat) (v : Nat) : Bool := vs.contains v
+
+/-! ### the same with bits. Variables 62, 63 and 126 are at the ends of words. -/
+#guard Bits.implied 4 [[p 1, p 2], [p 3, p 4]] two.data 2
+#guard Bits.implied 4 [[p 1, p 2, p 3], [p 1, n 1]] two.data 2
+#guard !Bits.implied 4 [[p 1, p 2], [n 3, p 4]] two.data 2
+#guard !Bits.implied 4 [[p 1, p 2]] two.data 1
+#guard !Bits.implied 4 [[p 1, p 2]] two.data 3 -- no such node
+def words (P : Nat → Bool) (n : Nat) (ns : List Node) : Option (List Nat × Nat) :=
+  let root := ns.length - 1
+  match Words.run P (n / 63 + 1) (Bits.lastParents ns root) (some (Words.sizes ns)) ns (mkArray ns.length ⟨pack [], 0⟩, #[]) with
+  | some (_, R) => (R.getD root none).map fun f => (Words.list f.vars, f.count)
+  | none => none
+#guard words all 4 two.data = some ([1, 2, 3, 4], 9)
+#guard words all 126 [[[.lit (p 62), .free 63], [.lit (n 62), .lit (p 63)]], [[.free 126]], [[.node 1, .node 0]]] = some ([62, 63, 126], 6)
+#guard words all 126 [[[.free 63]], [[.lit (p 63)]], [[.node 0, .node 1]]] = none -- share variable 63
+#guard words all 126 [[[.free 126]], [[.lit (p 126), .node 0]]] = none
+#guard words all 126 [[[.lit (p 1), .free 63], [.lit (n 1), .free 126]]] = none -- other variables
+#guard words (· != 126) 126 [[[.lit (p 1), .free 63], [.lit (n 1), .free 63, .free 126]]] = some ([1, 63, 126], 4)
+#guard words all 2 [[[.lit (p 1)], [.lit (p 1)]]] = none -- not exclusive
+#guard words (only [2]) 2 [[[.lit (p 1), .free 2], [.lit (n 1), .free 2]]] = none -- 1 is not shown
+#guard words all 2 [[[.lit (p 2), .lit (p 1)], [.free 2, .lit (n 1)]]] = some ([1, 2], 3) -- literals out of order
+#guard words all 62 [[[.free 63]]] = none
+#guard words all 62 [[[.node 0]]] = none
+#guard Words.full all 63 #[2 ^ 63 - 2, 1]
+#guard !Words.full all 63 #[2 ^ 63 - 1, 1] -- there is no variable 0
+#guard !Words.full all 62 #[2 ^ 63 - 2, 1]
+#guard !Words.full all 63 #[2 ^ 63 - 4, 1]
+#guard Words.full (· != 1) 63 #[2 ^ 63 - 4, 1]
+
 /-! ### the whole check. Clause 1 is the input, node 0 is variable 3. -/
 def proof : List Step :=
   [.define 2 0 0, .define 3 0 1, .add 4 [p 3, n 1] [2], .add 5 [p 3] [4, 1, 3], .notRoot 6, .add 7 [] [5, 6]]
@@ -99,7 +129,6 @@ def small : Array Node := #[[[.lit (p 1), .lit (p 2)]]]
 #guard !checkUnsat 1 [[p 1], [n 1]] [.notRoot 3, .add 4 [] [1, 2]]
 
 /-! ### projection -/
-def only (vs : List Nat) (v : Nat) : Bool := vs.contains v
 #guard projCount 2 (only [1]) F = 2
 #guard projCount 3 (only [2, 3]) [[p 1, p 2], [n 1, p 3]] = 3
 #guard projCount 2 (only []) F = 1
@@ -216,7 +245,7 @@ def binProofIsRight : Parse (List Step) → Bool
 def withDeletes (b : ByteArray) : Parse (List Step) := do
   let p ← openProof b b.size
   let (ss, _) ← p.read b p.start
-  return (p.count ss).withDeletes ss
+  return (p.skim b p.start).1.withDeletes ss
 def freed : Parse (List Step) → Bool
   | .ok [.add 2 _ [1], .add 3 _ [2, 1], .delete [3, 2]] => true
   | _ => false

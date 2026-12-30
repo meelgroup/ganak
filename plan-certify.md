@@ -566,6 +566,14 @@ Off by default; normal counting must not get slower.
   | `2023_133` | 163 s, 4.9 GB | 90 s, 4.6 GB | circuit 23 s + proof 28 s |
 
   `cake_ddnnf` needs its own marks in the circuit file for the last two, else it runs out of 12 GB.
+- `[wip]` **Streaming check**: memory by the nodes in use, not by the size of the circuit (now about 27 times the file).
+  - `[done]` `ganak --certify` writes delete frames (`spec-bdnnf.md` 3.2), byte for byte those of `cake_ddnnf`'s
+    `add_deletes`; `bdnnf verify` checks them.
+  - `[todo]` Lean: circuit and proof side by side, in one pass, so that both directions see the same nodes. Per node:
+    its variables, count and implied clauses, as bits, until its delete frame. Node bodies: only a window. In
+    `2024_054`, `2023_081`, `2024_174` and `2023_133` a definition in the proof is never more than one node behind the newest.
+  - Expected for the sets of the live nodes: 102 MB for `2023_133` (at most 4142 live), 169 MB for `2024_174` (136469).
+  - The theorem: some list of nodes and some proof are accepted by the specification, as now for the proof (`Source`).
 - `[todo]` Rejecting is slow: when `descend` fails, `impliesAll` tries every clause by itself (21 s for a 1 MB circuit
   with one wrong clause).
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.

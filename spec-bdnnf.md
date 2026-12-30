@@ -119,10 +119,10 @@ Every frame has a 20-byte head, a payload, and a 4-byte tail:
 
 | Bytes | Field |
 |---|---|
-| 1 | `u8 kind`: 1 = node block, 2 = footer, 3 = definitions |
+| 1 | `u8 kind`: 1 = node block, 2 = footer, 3 = definitions, 4 = deletes |
 | 1 | `u8 codec`: 0 = raw, 1 = zstd (one zstd frame) |
 | 2 | `u16 reserved` = 0 |
-| 4 | `u32 nnodes`: number of node records in this frame (0 for the footer) |
+| 4 | `u32 nnodes`: number of node records in this frame (0 for all but node blocks) |
 | 4 | `u32 stored_len`: length of the stored payload |
 | 4 | `u32 raw_len`: length of the payload after decompression |
 | 4 | `u32 crc`: CRC-32C (Castagnoli) of the *raw* (decompressed) payload |
@@ -191,6 +191,19 @@ An **aref** is a varint `r`: `k = r >> 1` is TRUE for `k = 0`, variable `k` for
 reference is negated if `r & 1`. An AND node refers only to variables and to
 earlier AND nodes. Each variable is defined at most once.
 
+### 3.2 Delete frames
+
+Optional, each right after a node block. It lists nodes that nothing after it
+uses, so that a checker needs to keep only the nodes still in use; never the
+root. Runs of consecutive node ids, in increasing order:
+
+    varint nruns
+    nruns * (varint gap, varint len - 1)
+
+`gap` is the number of ids left out since the end of the previous run, since
+id 0 for the first. `ganak --certify` writes these frames; other readers skip
+them. The format is that of `add_deletes` of `cake_ddnnf`.
+
 ## 4. Footer
 
 The footer frame's raw payload:
@@ -199,13 +212,14 @@ The footer frame's raw payload:
     varint nedges        AND children + OR arcs
     varint nlits         literals in units and arc litlists, plus free variables
     varint root          root node id (0, 1, or 2..nnodes+1)
-    varint nframes       node frames
+    varint nframes       node and delete frames
     nframes * (varint frame_size, varint frame_nnodes)
     varint defs_size     full size of the definitions frame, 0 if there is none
     varint nkv
     nkv * (varint klen, key, varint vlen, value)
 
-`frame_size` is the full size of each node frame (`stored_len + 24`); the
+`frame_size` is the full size of each frame (`stored_len + 24`), `frame_nnodes` is 0
+for a delete frame; the
 first node frame starts right after the header. Summing sizes gives the file
 offset of each frame, and summing `frame_nnodes` gives the first node id in
 each frame, so a reader can find the frame of any node by binary search.

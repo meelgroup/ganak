@@ -50,7 +50,7 @@ constexpr size_t FRAME_HEAD = 20;
 constexpr size_t FRAME_TAIL = 4;
 constexpr size_t TRAILER = 16;
 
-enum : uint8_t { FRAME_NODES = 1, FRAME_FOOTER = 2, FRAME_DEFS = 3 };
+enum : uint8_t { FRAME_NODES = 1, FRAME_FOOTER = 2, FRAME_DEFS = 3, FRAME_DELETE = 4 };
 enum : uint8_t { CODEC_RAW = 0, CODEC_ZSTD = 1 };
 enum : uint8_t { K_AND = 0, K_OR = 1 };
 enum : uint8_t { TAG_KIND = 3, TAG_UNITS = 4, TAG_FREE = 8 };
@@ -339,6 +339,22 @@ struct Node {
   std::vector<Arc> arcs;
 };
 
+inline std::vector<uint8_t> frame_bytes(uint8_t kind, uint8_t codec, uint32_t nn, const uint8_t* data,
+                                        size_t stored, size_t raw, uint32_t crc) {
+  std::vector<uint8_t> h;
+  h.reserve(stored + FRAME_HEAD + FRAME_TAIL);
+  h.push_back(kind);
+  h.push_back(codec);
+  put_le(h, 0, 2);
+  put_le(h, nn, 4);
+  put_le(h, stored, 4);
+  put_le(h, raw, 4);
+  put_le(h, crc, 4);
+  h.insert(h.end(), data, data + stored);
+  put_le(h, stored, 4);
+  return h;
+}
+
 class Writer {
 public:
   int zstd_level = 1;  // 0 = always raw
@@ -549,18 +565,7 @@ private:
 
   void write_frame(uint8_t kind, uint8_t codec, uint32_t nn, const uint8_t* data,
                    size_t stored, size_t raw, uint32_t crc) {
-    std::vector<uint8_t> h;
-    h.push_back(kind);
-    h.push_back(codec);
-    put_le(h, 0, 2);
-    put_le(h, nn, 4);
-    put_le(h, stored, 4);
-    put_le(h, raw, 4);
-    put_le(h, crc, 4);
-    write_bytes(h.data(), h.size());
-    write_bytes(data, stored);
-    h.clear();
-    put_le(h, stored, 4);
+    const auto h = frame_bytes(kind, codec, nn, data, stored, raw, crc);
     write_bytes(h.data(), h.size());
     if (kind == FRAME_NODES) index.emplace_back(stored + FRAME_HEAD + FRAME_TAIL, nn);
   }
@@ -570,7 +575,7 @@ struct FrameInfo {
   uint64_t offset;
   uint64_t size;
   uint64_t first_id;
-  uint32_t nnodes;
+  uint32_t nnodes;  // 0 for a delete frame
 };
 
 // Decodes one node record at `c`, for node id `self`.
@@ -680,6 +685,12 @@ public:
   // Calls fn(id, node) for every node in id order, then reads the footer.
   template <class Fn>
   void scan(Fn&& fn) {
+    scan(fn, [](uint64_t, uint64_t) {});
+  }
+
+  // del(from, to): the nodes from..to-1 are not used any more. Not called after cache_all().
+  template <class Fn, class Del>
+  void scan(Fn&& fn, Del&& del) {
     if (cached) {
       for (size_t i = 0; i < cache.size(); i++) fn((uint64_t)i + 2, (const Node&)cache[i]);
       return;
@@ -708,6 +719,15 @@ public:
         throw Error("frame does not match footer index");
       fi++;
       Cursor c(raw.data(), raw.size());
+      if (kind == FRAME_DELETE) {
+        uint64_t at = 0;
+        for (uint64_t runs = c.varint(); runs > 0; runs--) {
+          const uint64_t gap = c.varint(), more = c.varint();
+          if (gap >= id - at || more >= id - at - gap || at + gap < 2) throw Error("bad delete frame");
+          del(at + gap, at + gap + more + 1);
+          at += gap + more + 1;
+        }
+      }
       for (uint32_t i = 0; i < nn; i++, id++) {
         decode_node(c, id, nvars, node);
         fn(id, (const Node&)node);
@@ -727,6 +747,7 @@ public:
     }
     std::vector<size_t> starts;
     for (size_t fi = frames.size(); fi-- > 0;) {
+      if (frames[fi].nnodes == 0) continue;
       load_frame(fi, raw);
       starts.clear();
       Cursor c(raw.data(), raw.size());
@@ -810,9 +831,10 @@ private:
     read_exact(h, FRAME_HEAD);
     kind = h[0];
     const uint8_t codec = h[1];
-    if (kind != FRAME_NODES && kind != FRAME_FOOTER && kind != FRAME_DEFS) throw Error("bad frame kind");
+    if (kind != FRAME_NODES && kind != FRAME_FOOTER && kind != FRAME_DEFS && kind != FRAME_DELETE) throw Error("bad frame kind");
     if (get_le(h + 2, 2) != 0) throw Error("reserved frame bits set");
     nn = (uint32_t)get_le(h + 4, 4);
+    if ((kind == FRAME_NODES) != (nn != 0)) throw Error("wrong number of nodes in a frame");
     const uint32_t slen = (uint32_t)get_le(h + 8, 4);
     const uint32_t rlen = (uint32_t)get_le(h + 12, 4);
     const uint32_t crc = (uint32_t)get_le(h + 16, 4);
@@ -852,7 +874,7 @@ private:
     for (uint64_t i = 0; i < nf; i++) {
       const uint64_t sz = c.varint();
       const uint64_t nn = c.varint();
-      if (nn == 0 || nn > UINT32_MAX || sz < FRAME_HEAD + FRAME_TAIL) throw Error("bad frame index");
+      if (nn > UINT32_MAX || sz < FRAME_HEAD + FRAME_TAIL) throw Error("bad frame index");
       frames.push_back({o, sz, id, (uint32_t)nn});
       o += sz;
       id += nn;

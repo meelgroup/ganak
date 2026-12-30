@@ -549,8 +549,8 @@ def parseCircuit (b : ByteArray) : Parse (Array Node × Nat × Nat) := do
     if kind = 2 then
       for _ in [0:3] do j := (← number b j).2
       return (nodes, (← number b j).1, defs)
-    if kind = 3 then
-      defs := j
+    if kind = 3 || kind = 4 then
+      if kind = 3 then defs := j
       i := j + size + 4
       continue
     if kind ≠ 1 then .error "unknown kind of block"

@@ -22,7 +22,9 @@ THE SOFTWARE.
 
 #include "compiler.hpp"
 #include "counter.hpp"
+#include "bdnnf/bdnnf_deletes.hpp"
 #include "bdnnf/ddnnf.hpp"
+#include <filesystem>
 #include <sstream>
 
 #include <unordered_map>
@@ -392,6 +394,7 @@ public:
   void do_finalize_and_write(bool unsat) override {
     if (unsat) circuit->root = circuit->false_node;
     circuit->finish();
+    if (!counter.get_conf().certify_fname.empty() && std::filesystem::is_regular_file(fname)) bdnnf::add_deletes(fname);
     const auto& conf = counter.get_conf();
     verb_print(1, "[compile] wrote " << fname << ": " << circuit->num_nodes() << " nodes, "
         << circuit->num_edges() << " edges" << size_of_file(fname));

@@ -17,6 +17,8 @@ def mem (A : Words) (v : Nat) : Bool := (A.getD (v / 63) 0).testBit (v % 63)
 structure Fast where
   vars : Words
   count : Nat
+  /-- The clauses that the node implies, only for `Stream.lean`. -/
+  clauses : Words := #[]
 
 /-- Adds the words below `q` of `B`, unless they share a bit with `A`. -/
 def union (B : Words) : (q : Nat) → Words → Option Words
@@ -30,7 +32,7 @@ def union (B : Words) : (q : Nat) → Words → Option Words
     else none
 
 def arc (P : Nat → Bool) (R : Array (Option Fast)) : Arc → Words → Nat → Option Fast
-  | [], A, c => some ⟨A, c⟩
+  | [], A, c => some { vars := A, count := c }
   | .lit l :: xs, A, c =>
     if h : l.var / 63 < A.size then
       let a := A[l.var / 63]
@@ -86,7 +88,7 @@ def node (P : Nat → Bool) (R : Array (Option Fast)) (k : Nat) : Node → Optio
     | some f, some g =>
       if f.vars.size = g.vars.size && (b :: n).all (fun b => excl P (a.length + b.length) a b || exclusive P a b) then
         match join P g.vars f.vars.size f.vars with
-        | some A => some ⟨A, f.count + g.count⟩
+        | some A => some { vars := A, count := f.count + g.count }
         | none => none
       else none
     | _, _ => none

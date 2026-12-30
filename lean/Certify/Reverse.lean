@@ -196,9 +196,13 @@ def checkReverseIO (tell : String → Nat → Nat → IO Unit) (n : Nat) (P : Na
 /-- What the circuit computes without the literals of projected-out variables. -/
 def projSem (P : Nat → Bool) (ns : List Node) : Sem := sem (ns.map (dropNode P))
 
-theorem checkReverse_projects {n P F ns root c H} (h : checkReverse n P F ns root H = some c) :
-    ∃ V, Projects P (sem ns root) (projSem P ns root) V c ∧
-      V.filter P = ((List.range n).map (· + 1)).filter P ∧ ∀ v ∈ V, v ∈ (List.range n).map (· + 1) := by
+/-- What the theorems need of an accepted circuit. -/
+structure Reverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root c : Nat) : Prop where
+  checked : ∃ infos s, checkNodes P ns #[] = some infos ∧ infos[root]? = some s ∧ s.info.2 = c ∧
+    s.info.1.filter P = ((List.range n).map (· + 1)).filter P ∧ s.info.1.all (fun x => 0 < x && x ≤ n) = true
+  implies : ∀ σ, sem ns root σ = true → Cnf.eval F σ = true
+
+theorem checkReverse_ok {n P F ns root c H} (h : checkReverse n P F ns root H = some c) : Reverse n P F ns root c := by
   unfold checkReverse at h
   split at h
   · cases h
@@ -209,65 +213,55 @@ theorem checkReverse_projects {n P F ns root c H} (h : checkReverse n P F ns roo
       split at h
       · rename_i hc
         cases h
-        have ok := checkNodes_ok (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[])
-          (fun i p e => absurd (lt_of_get e) (Nat.not_lt_zero i)) hi
         obtain ⟨s, hs, hsi⟩ := Option.map_eq_some'.mp hr
-        have hv := ok root s hs
-        rw [hsi] at hv
-        refine ⟨v, hv, hc.1, fun x hx => ?_⟩
-        have := List.all_eq_true.mp hc.2.1 x hx
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at this
-        exact List.mem_map.mpr ⟨x - 1, mem_range (by omega), by omega⟩
+        exact ⟨⟨infos, s, hi, hs, by rw [hsi], by rw [hsi]; exact hc.1, by rw [hsi]; exact hc.2.1⟩, impliesAll_ok hi hc.2.2⟩
       · cases h
 
-theorem checkReverse_below (Q : Nat → Bool) {n P F ns root c H} (h : checkReverse n P F ns root H = some c) :
+theorem Reverse.projects {n P F ns root c} (h : Reverse n P F ns root c) :
+    ∃ V, Projects P (sem ns root) (projSem P ns root) V c ∧
+      V.filter P = ((List.range n).map (· + 1)).filter P ∧ ∀ v ∈ V, v ∈ (List.range n).map (· + 1) := by
+  obtain ⟨infos, s, hi, hs, hc, hf, ha⟩ := h.checked
+  have ok := checkNodes_ok (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[])
+    (fun i p e => absurd (lt_of_get e) (Nat.not_lt_zero i)) hi
+  have hv := ok root s hs
+  rw [hc] at hv
+  refine ⟨s.info.1, hv, hf, fun x hx => ?_⟩
+  have := List.all_eq_true.mp ha x hx
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+  exact List.mem_map.mpr ⟨x - 1, mem_range (by omega), by omega⟩
+
+theorem Reverse.below (Q : Nat → Bool) {n P F ns root c} (h : Reverse n P F ns root c) :
     ∀ i nd, (ns.map (dropNode Q))[i]? = some nd → Below (0 + i) nd := by
-  unfold checkReverse at h
-  split at h
-  · cases h
-  · rename_i hi
-    intro i nd hn
-    rw [List.getElem?_map] at hn
-    obtain ⟨m, hm, rfl⟩ := Option.map_eq_some'.mp hn
-    exact (checkNodes_below hi i m hm).drop Q
-
-theorem checkReverse_implies {n P F ns root c H} (h : checkReverse n P F ns root H = some c)
-    (σ : Assign) (e : sem ns root σ = true) : Cnf.eval F σ = true := by
-  unfold checkReverse at h
-  split at h
-  · cases h
-  · rename_i hi
-    split at h
-    · cases h
-    · split at h
-      · rename_i hc
-        exact impliesAll_ok hi hc.2.2 σ e
-      · cases h
+  obtain ⟨_, _, hi, _⟩ := h.checked
+  intro i nd hn
+  rw [List.getElem?_map] at hn
+  obtain ⟨m, hm, rfl⟩ := Option.map_eq_some'.mp hn
+  exact (checkNodes_below hi i m hm).drop Q
 
 /-- An accepted circuit never counts too much. -/
-theorem checkReverse_le {n P F ns root c H} (h : checkReverse n P F ns root H = some c) :
+theorem Reverse.le {n P F ns root c} (h : Reverse n P F ns root c) :
     c ≤ projCount n P F := by
-  obtain ⟨V, hp, hv, hr⟩ := checkReverse_projects h
+  obtain ⟨V, hp, hv, hr⟩ := h.projects
   have := hp.cnt.cnt (fun _ => false)
   rw [hv] at this
   rw [← this]
-  exact count_mono (hp.to_exists hr (checkReverse_implies h)) _ _
+  exact count_mono (hp.to_exists hr h.implies) _ _
 
 /-- What is still missing for the exact count: every model of the CNF is one of the circuit
 without the projected-out literals. That is then the CNF with these variables quantified away. -/
-theorem checkReverse_exists {n P F ns root c H} (h : checkReverse n P F ns root H = some c)
+theorem Reverse.exists_eq {n P F ns root c} (h : Reverse n P F ns root c)
     (fwd : ∀ σ, Cnf.eval F σ = true → projSem P ns root σ = true) (σ : Assign) :
     existsOver (((List.range n).map (· + 1)).filter (!P ·)) F.eval σ = projSem P ns root σ := by
-  obtain ⟨V, hp, _, hr⟩ := checkReverse_projects h
-  exact Bool.eq_iff_iff.mpr ⟨hp.of_exists fwd σ, hp.to_exists hr (checkReverse_implies h) σ⟩
+  obtain ⟨V, hp, _, hr⟩ := h.projects
+  exact Bool.eq_iff_iff.mpr ⟨hp.of_exists fwd σ, hp.to_exists hr h.implies σ⟩
 
-theorem checkReverse_eq {n P F ns root c H} (h : checkReverse n P F ns root H = some c)
+theorem Reverse.count_eq {n P F ns root c} (h : Reverse n P F ns root c)
     (fwd : ∀ σ, Cnf.eval F σ = true → projSem P ns root σ = true) : projCount n P F = c := by
-  obtain ⟨V, hp, hv, _⟩ := checkReverse_projects h
+  obtain ⟨V, hp, hv, _⟩ := h.projects
   have := hp.cnt.cnt (fun _ => false)
   rw [hv] at this
   unfold projCount
-  simp only [funext (checkReverse_exists h fwd)]
+  simp only [funext (Reverse.exists_eq h fwd)]
   exact this
 
 end Certify

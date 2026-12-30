@@ -136,6 +136,82 @@ where
       a := { at_ with i := 0 }
     return p
 
+/-! A circuit that is read as a stream -/
+
+structure Frame where
+  kind : UInt8
+  nodes : Nat
+  bytes : ByteArray
+
+/-- What is known of a circuit before it is checked. Wrong numbers only make the check fail. -/
+structure Outline where
+  size : Nat
+  vars : Nat
+  nodes : Nat
+  root : Nat
+
+partial def readExactly (h : IO.FS.Handle) (k : Nat) (b : ByteArray := .empty) : IO (Option ByteArray) := do
+  if b.size = k then return some b
+  let new ← h.read (k - b.size).toUSize
+  if new.isEmpty then return none
+  readExactly h k (b ++ new)
+
+/-- The variables, with the handle after the header. `none`: not such a file, or it is damaged. -/
+def readHeader (h : IO.FS.Handle) : IO (Option Nat) := do
+  let some b ← readExactly h 16 | return none
+  let .ok 2 := u32 b 8 | return none
+  let .ok k := u32 b 12 | return none
+  if !isCircuit b then return none
+  let some b ← readExactly h k | return none
+  let .ok (n, _) := number b 0 | return none
+  return some n
+
+def readFrame (h : IO.FS.Handle) : IO (Option Frame) := do
+  let some b ← readExactly h 20 | return none
+  let .ok nodes := u32 b 4 | return none
+  let .ok size := u32 b 8 | return none
+  if b.get! 1 ≠ 0 then return none
+  let some bytes ← readExactly h (size + 4) | return none
+  return some ⟨b.get! 0, nodes, bytes⟩
+
+/-- `none`: better keep it in memory. That gives better messages too, if something is wrong. -/
+def outline (file : String) : IO (Option Outline) := do
+  let info ← named file (System.FilePath.metadata file)
+  if info.type != .file then return none
+  let h ← named file (IO.FS.Handle.mk file .read)
+  let some vars ← readHeader h | return none
+  let mut nodes := 0
+  let mut deletes := 0
+  repeat
+    let some f ← readFrame h | return none
+    if f.kind = 1 then nodes := nodes + f.nodes
+    else if f.kind = 4 then deletes := deletes + 1
+    else if f.kind ≠ 2 then return none
+    else
+      let root : Parse Nat := do
+        let mut j := 0
+        for _ in [0:3] do j := (← number f.bytes j).2
+        return (← number f.bytes j).1
+      let .ok root := root | return none
+      if root < 2 || (deletes = 0 && nodes > 20000) then return none
+      return some ⟨info.byteSize.toNat, vars, nodes, root - 2⟩
+  return none
+
+/-- The pieces of the circuit, one frame at a time. -/
+def pieces (file : String) (o : Outline) : IO (IO (List Stream.Piece)) := do
+  let h ← named file (IO.FS.Handle.mk file .read)
+  let _ ← readHeader h
+  let items : Items := ⟨objects litItem (2 * o.vars + 2) o.size, objects .free (o.vars + 1) o.size⟩
+  let seen ← IO.mkRef 2
+  return do
+    let some f ← readFrame h | return []
+    if f.kind = 1 then
+      let self ← seen.get
+      seen.set (self + f.nodes)
+      orDie file (nodePieces items f.bytes self f.nodes)
+    else if f.kind = 4 then orDie file (deletePieces f.bytes)
+    else return []
+
 def text {α} (file : String) (b : ByteArray) (parse : String → Parse α) : IO α :=
   match String.fromUTF8? b with
   | some s => orDie file (parse s)
@@ -240,6 +316,31 @@ def runArjun (cnf proof : String) : IO UInt32 := do
     return 0
   | (.error e, _) => reject e
 
+/-- `none` if it is not accepted: then `run` finds out why, with everything in memory. -/
+def runStream (start : Nat) (state : IO.Ref String) (inp : Input) (circ : String) (proof : Option String) (o : Outline) : IO (Option UInt32) := do
+  let n := inp.vars
+  let P := inProj inp.shown
+  match hF : inRange n inp.cnf with
+  | false => return none
+  | true =>
+  let next ← pieces circ o
+  let report := fun (p : Option Proof) (readMs ms : Nat) => do
+    say s!"checked {inp.cnf.length} clauses, {o.nodes} nodes, as a stream"
+    if let some p := p then stepStats p ms
+    say s!"time: reading {secs readMs}, checking {secs ms}"
+  match proof with
+  | none =>
+    let readMs := (← IO.monoMsNow) - start
+    match ← timed (Stream.reverseIO (fun k => state.set (progress "nodes" k o.nodes)) n P inp.cnf o.root next) with
+    | (⟨.ok c, _⟩, ms) => report none readMs ms; lower c
+    | _ => return none
+  | some file =>
+    let (p, again) ← readProof file state.set
+    let readMs := (← IO.monoMsNow) - start
+    match ← timed (do Arjun.streamedIO (fun _ => pure ()) (Arjun.Pre.self (P := P) hF) o.nodes o.root next (← again)) with
+    | (⟨.ok c, _⟩, ms) => report (some p) readMs ms; accept c
+    | _ => return none
+
 def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
   let start ← IO.monoMsNow
   let state ← IO.mkRef "reading"
@@ -248,6 +349,10 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
   let n := inp.vars
   let P := inProj inp.shown
   if inp.weights.isSome && proof.isNone then failFile cnf "the CNF has weights: the proof of the circuit is needed too"
+  if inp.weights.isNone && arjun.isNone then
+    if let some o ← outline circ then
+      if let some code ← runStream start state inp circ proof o then return code
+      say "not accepted as a stream, now with the whole circuit in memory"
   state.set "reading the circuit"
   let circBytes ← readBytes circ "a circuit"
   let (nodes, root, defsAt) ← orDie circ (parseCircuit circBytes)

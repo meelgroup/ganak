@@ -2,7 +2,7 @@
 
 /-
 Weighted counting on a circuit that is already checked: `weigh` goes over its nodes once more. The main theorem is
-`checkReverse_weight`. For the CNF that the circuit was made from, see `Arjun.Compiled.weight`.
+`Reverse.weight`. For the CNF that the circuit was made from, see `Arjun.Compiled.weight`.
 -/
 import Certify.Reverse
 import Certify.Indep
@@ -284,25 +284,15 @@ theorem weighNodes_ok : ∀ {ns : List Node} {S T : Sem} {infos r : Array Stored
     · cases e
 
 /-- The weighted count of what an accepted circuit computes. -/
-theorem checkReverse_weight {n F ns root c H} (h : checkReverse n P F ns root H = some c) (w : Weights) (σ : Assign) :
+theorem Reverse.weight {n F ns root c} (h : Reverse n P F ns root c) (w : Weights) (σ : Assign) :
     wcount w (((List.range n).map (· + 1)).filter P) (projSem P ns root) σ = weigh w P ns root := by
-  unfold checkReverse at h
-  split at h
-  · cases h
-  · rename_i infos hi
-    split at h
-    · cases h
-    · rename_i v d hr
-      split at h
-      · rename_i hc
-        obtain ⟨s, hs, hsi⟩ := Option.map_eq_some'.mp hr
-        have none : ∀ i (p : Stored), (#[] : Array Stored)[i]? = some p → False := fun i p e =>
-          absurd (lt_of_get e) (Nat.not_lt_zero i)
-        have := (weighNodes_ok (w := w) (P := P) (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[]) (vals := #[])
-          (fun i p e => (none i p e).elim) ⟨rfl, fun i p e => (none i p e).elim⟩ hi).val root s hs σ
-        rw [hsi] at this
-        rw [← hc.1]; exact this
-      · cases h
+  obtain ⟨infos, s, hi, hs, _, hf, _⟩ := h.checked
+  have none : ∀ i (p : Stored), (#[] : Array Stored)[i]? = some p → False := fun i p e =>
+    absurd (lt_of_get e) (Nat.not_lt_zero i)
+  have := (weighNodes_ok (w := w) (P := P) (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[]) (vals := #[])
+    (fun i p e => (none i p e).elim) ⟨rfl, fun i p e => (none i p e).elim⟩ hi).val root s hs σ
+  rw [← hf]; exact this
+
 end
 
 namespace Arjun

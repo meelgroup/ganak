@@ -109,6 +109,30 @@ def words (P : Nat → Bool) (n : Nat) (ns : List Node) : Option (List Nat × Na
 #guard !Words.full all 63 #[2 ^ 63 - 4, 1]
 #guard Words.full (· != 1) 63 #[2 ^ 63 - 4, 1]
 
+/-! ### as a stream -/
+def stream (P O : Nat → Bool) (n : Nat) (F : Cnf) (root : Nat) (ps : List Stream.Piece) : Option Nat :=
+  let c := Stream.conf n P O F root
+  match Stream.feed c 100 ps ⟨#[], mkArray 2 none⟩ with
+  | .ok (_, s) => (Stream.finish c s).toOption
+  | .error _ => none
+def pieces (ns : Array Node) : List Stream.Piece := ns.data.map .node
+#guard stream all all 4 [[p 1, p 2], [p 3, p 4]] 2 (pieces two) = some 9
+#guard stream all all 4 [[p 1, p 2, p 3], [p 1, n 1]] 2 (pieces two) = some 9
+#guard stream all all 4 [[p 1, p 2], [n 3, p 4]] 2 (pieces two) = none
+#guard stream all all 4 [] 1 (pieces two) = none -- 1 and 2 are missing
+#guard stream all all 4 [] 3 (pieces two) = none -- no such node
+#guard stream all all 4 [] 2 (pieces two ++ [.delete 0 2]) = some 9
+#guard stream all all 4 [] 2 (pieces two ++ [.delete 0 3]) = none -- the root is deleted
+#guard stream all all 4 [] 2 ((pieces two).take 2 ++ [.delete 1 1] ++ (pieces two).drop 2) = none -- used later
+-- 64 clauses and more, over two words, and all with one literal
+def many : Cnf := (List.range 130).map fun _ => [p 1, p 2]
+#guard stream all all 4 many 2 (pieces two) = some 9
+#guard stream all all 4 (many ++ [[p 1]]) 2 (pieces two) = none
+#guard stream all all 4 ([n 1] :: many) 2 (pieces two) = none
+#guard Stream.look #[some (4, [[]]), none] 4 = some [[]]
+#guard Stream.look #[some (4, [[]]), none] 2 = none
+#guard Stream.ready 2 [.delete [1], .define 5 1 0, .define 6 2 0, .notRoot 7] 0 = 2
+
 /-! ### the whole check. Clause 1 is the input, node 0 is variable 3. -/
 def proof : List Step :=
   [.define 2 0 0, .define 3 0 1, .add 4 [p 3, n 1] [2], .add 5 [p 3] [4, 1, 3], .notRoot 6, .add 7 [] [5, 6]]

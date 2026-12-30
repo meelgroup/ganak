@@ -64,7 +64,8 @@ def itemInRange (n : Nat) : Item → Bool
   | .lit l => l.var ≤ n
   | _ => true
 
-def runSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : List Step → Db → Marks → Bool
+/-- `nodes`: node `i`, if it exists. -/
+def runSteps (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) : List Step → Db → Marks → Bool
   | [], _, _ => false
   | .add id c hints :: ss, db, m =>
     match rupIds db (assume m.clear c) hints with
@@ -73,7 +74,7 @@ def runSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : List Step → 
         | none => false
         | some db => runSteps n nodes root ss db m
   | .define id i k :: ss, db, m =>
-    match nodes[i]? with
+    match nodes i with
     | none => false
     | some nd =>
       match nd[k]? with
@@ -216,8 +217,8 @@ theorem define_ok {n : Nat} {S : Sem} {σ : Assign} {i : Nat} {nd : Node} {a : A
     have : Node.eval S σ nd = true := List.any_eq_true.mpr ⟨a, ha, he⟩
     simp only [Lit.eval, ext_node, hs, this]; rfl
 
-theorem runSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {S : Sem} {σ : Assign}
-    (hs : ∀ i nd, nodes[i]? = some nd → S i σ = Node.eval S σ nd)
+theorem runSteps_ok {n : Nat} {nodes : Nat → Option Node} {root : Option Nat} {S : Sem} {σ : Assign}
+    (hs : ∀ i nd, nodes i = some nd → S i σ = Node.eval S σ nd)
     (hr : ∀ r, root = some r → S r σ = false) :
     ∀ {ss : List Step} {db : Db} {m : Marks}, DbOk (ext n S σ) db → runSteps n nodes root ss db m = true → False
   | [], _, _, _, e => by cases e
@@ -263,5 +264,51 @@ theorem runSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {S : Sem}
   | .delete ids :: ss, db, m, h, e => by
     unfold runSteps at e
     exact runSteps_ok hs hr (remove_ok ids h) e
+
+/-- With more nodes, and the root where there was none, a proof stays right. -/
+theorem runSteps_mono {n : Nat} {nodes nodes' : Nat → Option Node} {root root' : Option Nat}
+    (hn : ∀ i nd, nodes i = some nd → nodes' i = some nd) (hr : ∀ r, root = some r → root' = some r) :
+    ∀ {ss : List Step} {db : Db} {m : Marks}, runSteps n nodes root ss db m = true → runSteps n nodes' root' ss db m = true
+  | [], _, _, e => by cases e
+  | .add id c hints :: ss, db, m, e => by
+    unfold runSteps at e ⊢
+    split at e
+    · cases e
+    · rename_i h
+      try rw [h]
+      try dsimp only at e ⊢
+      rw [Bool.or_eq_true] at e ⊢
+      refine e.imp (fun e => e) fun e => ?_
+      split at e
+      · cases e
+      · rename_i h; exact runSteps_mono hn hr e
+  | .define id i k :: ss, db, m, e => by
+    unfold runSteps at e ⊢
+    split at e
+    · cases e
+    · rename_i nd h
+      rw [hn i nd h]; dsimp only
+      split at e
+      · cases e
+      · rw [Bool.and_eq_true] at e ⊢
+        refine ⟨e.1, ?_⟩
+        have e := e.2
+        split at e
+        · cases e
+        · exact runSteps_mono hn hr e
+  | .notRoot id :: ss, db, m, e => by
+    unfold runSteps at e ⊢
+    split at e
+    · cases e
+    · rename_i r
+      have hr' := hr r rfl
+      subst hr'
+      dsimp only
+      split at e
+      · cases e
+      · exact runSteps_mono hn hr e
+  | .delete ids :: ss, db, m, e => by
+    unfold runSteps at e ⊢
+    exact runSteps_mono hn hr e
 
 end Certify

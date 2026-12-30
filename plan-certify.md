@@ -566,14 +566,26 @@ Off by default; normal counting must not get slower.
   | `2023_133` | 163 s, 4.9 GB | 90 s, 4.6 GB | circuit 23 s + proof 28 s |
 
   `cake_ddnnf` needs its own marks in the circuit file for the last two, else it runs out of 12 GB.
-- `[wip]` **Streaming check**: memory by the nodes in use, not by the size of the circuit (now about 27 times the file).
-  - `[done]` `ganak --certify` writes delete frames (`spec-bdnnf.md` 3.2), byte for byte those of `cake_ddnnf`'s
-    `add_deletes`; `bdnnf verify` checks them.
-  - `[todo]` Lean: circuit and proof side by side, in one pass, so that both directions see the same nodes. Per node:
-    its variables, count and implied clauses, as bits, until its delete frame. Node bodies: only a window. In
-    `2024_054`, `2023_081`, `2024_174` and `2023_133` a definition in the proof is never more than one node behind the newest.
-  - Expected for the sets of the live nodes: 102 MB for `2023_133` (at most 4142 live), 169 MB for `2024_174` (136469).
-  - The theorem: some list of nodes and some proof are accepted by the specification, as now for the proof (`Source`).
+- `[done]` **Streaming check** (`Stream.lean`, 2026-12-31): circuit and proof are read side by side, in one pass, so that both
+  directions see the same nodes. Per node: its variables, count and implied clauses, as bits, until its delete frame
+  (`spec-bdnnf.md` 3.2, written by `ganak --certify`, byte for byte those of `cake_ddnnf`'s `add_deletes`, checked by
+  `bdnnf verify`). Of the arcs only the last 1024 nodes': the proof is never more than one node behind in the four below.
+  The theorem: there are nodes and a proof, those that were read, that the specification accepts.
+  - Whole check, two at a time for the last two:
+
+    | | in memory | stream |
+    |---|---|---|
+    | `2024_054` | 0.40 s, 123 MB | 0.37 s, 45 MB |
+    | `2023_081` | 2.9 s, 191 MB | 4.1 s, 74 MB |
+    | `2024_174` | 62 s (alone), 4.3 GB | 90 s, 1.45 GB |
+    | `2023_133` | 86 s (alone), 4.6 GB | 96 s, 0.37 GB |
+
+  - In memory as before: weights, definitions (Arjun), files without delete frames and over 20000 nodes, pipes, and whatever
+    the stream rejects, for the messages. 400 random CNFs: no right proof was rejected by the stream.
+  - `[todo]` What still grows with the file: 8 bytes per proof step (the clause IDs), 8 per node, 16 per node for the marks. IDs
+    that are used again, as with `reuse_ids` of `cake_ddnnf`, would remove the first.
+  - `[todo]` Speed: `2023_081` has 216 literals per arc, each of them in many clauses.
+  - `[todo]` Weights and definitions as a stream.
 - `[todo]` Rejecting is slow: when `descend` fails, `impliesAll` tries every clause by itself (21 s for a 1 MB circuit
   with one wrong clause).
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.

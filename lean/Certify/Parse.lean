@@ -6,6 +6,7 @@ Only the CNF reader has to be trusted: a circuit or proof that is read wrongly c
 -/
 import Certify.Basic
 import Certify.Forward
+import Certify.Stream
 
 namespace Certify
 
@@ -530,6 +531,31 @@ def readNode (items : Items) (b : ByteArray) (self i : Nat) : Parse (Node × Nat
     i := j
     a := a ++ vs.map (shared items.frees .free)
   return ([a.toList], i)
+
+/-- The `k` nodes of a frame, the first is node `self`. -/
+def nodePieces (items : Items) (b : ByteArray) (self k : Nat) : Parse (List Stream.Piece) := do
+  let mut j := 0
+  let mut ps : Array Stream.Piece := .mkEmpty k
+  for x in [0:k] do
+    let (n, i) ← readNode items b (self + x) j
+    j := i
+    ps := ps.push (.node n)
+  if j + 4 ≠ b.size then .error "a block of nodes has the wrong size"
+  return ps.toList
+
+def deletePieces (b : ByteArray) : Parse (List Stream.Piece) := do
+  let (k, i) ← number b 0
+  let mut j := i
+  let mut last := 0
+  let mut ps : Array Stream.Piece := #[]
+  for _ in [0:k] do
+    let (gap, i) ← number b j
+    let (more, i) ← number b i
+    j := i
+    if last + gap < 2 || more > 8 * b.size + 2 ^ 32 then .error "a wrong block of deletions"
+    ps := ps.push (.delete (last + gap - 2) (more + 1))
+    last := last + gap + more + 1
+  return ps.toList
 
 /-- The nodes, the root, and where the definitions are, 0 if there are none. Root 0: false, 1: true, i + 2: node i. -/
 def parseCircuit (b : ByteArray) : Parse (Array Node × Nat × Nat) := do

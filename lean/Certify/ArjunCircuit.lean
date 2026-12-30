@@ -8,6 +8,7 @@ import Certify.Arjun
 import Certify.Extended
 import Certify.Parse
 import Certify.Progress
+import Certify.Stream
 import Certify.Weighted
 
 namespace Certify
@@ -23,14 +24,14 @@ structure Compiled (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node)
   defs : ∀ σ, sem nodes.data root σ = true → ∃ τ, F.eval τ = true ∧ (∀ d ∈ ds, d.holds τ) ∧
     ∀ v, v ≤ n → (O v = true ∨ v = 0 ∨ ∀ l, Def.var v l ∉ ds) → τ v = σ v
   bwd : ∀ τ, sem nodes.data root τ = true → (∀ d ∈ ds, d.holds τ) → F.eval τ = true
-  checked : ∃ G k H, checkReverse n O G nodes.data root H = some k
+  checked : ∃ G k, Reverse n O G nodes.data root k
 
 /-- One more pass over the circuit gives the weighted count, whatever the weights are. -/
 theorem Compiled.weight {n P O F nodes root ds c} (h : Compiled n P O F nodes root ds c) (w : Weights) :
     projWeight n P w F = weigh (inside P w) O nodes.data root := by
-  obtain ⟨G, k, _, hc⟩ := h.checked
+  obtain ⟨G, k, hc⟩ := h.checked
   rw [← projWeight_inside, ← Det.projWeight_eq h.sub h.det fun v b p => by unfold inside; rw [p]; rfl,
-    ← checkReverse_weight hc (inside P w) fun _ => false, projWeight]
+    ← hc.weight (inside P w) fun _ => false, projWeight]
   simp only [← funext h.equiv]
 
 /-- A larger projection, none of whose new variables is defined. -/
@@ -46,19 +47,19 @@ theorem Preprocessed.widen {n P O F G ds} (h : Preprocessed n P F G ds) (free : 
     · exact .inr fun l m => by rw [free v l m] at p; cases p
     · exact p
 
-theorem compiled {n P O F G nodes root proof ds c H} (h : Preprocessed n O F G ds) (s : Sub n P O) (d : Det n G P O)
-    (k : checkExt n P O G nodes root proof H = some c) : Compiled n P O F nodes root ds c :=
+theorem compiled {n P O F G nodes root ds c} (h : Preprocessed n O F G ds) (s : Sub n P O) (d : Det n G P O)
+    (k : Checked n P O G nodes.data root c) : Compiled n P O F nodes root ds c :=
   have dF : Det n F P O := fun σ τ e f => d σ τ (h.fwd σ e) (h.fwd τ f)
-  have rev := (checkExt_parts k).1
+  have rev := k.reverse
   { sub := s
     det := dF
-    count := by rw [← Det.projCount_eq s dF, h.projCount_eq]; exact (checkExt_ok k d).1
-    equiv := fun σ => by rw [(checkExt_ok k d).2 σ, h.exists_eq]; rfl
+    count := by rw [← Det.projCount_eq s dF, h.projCount_eq]; exact (k.ok d).1
+    equiv := fun σ => by rw [(k.ok d).2 σ, h.exists_eq]; rfl
     defs := fun σ e => by
-      obtain ⟨τ, g, d, a⟩ := h.defs σ (checkReverse_implies rev σ e)
+      obtain ⟨τ, g, d, a⟩ := h.defs σ (rev.implies σ e)
       exact ⟨τ, h.bwd τ g d, d, a⟩
-    bwd := fun τ e => h.bwd τ (checkReverse_implies rev τ e)
-    checked := ⟨G, c, _, rev⟩ }
+    bwd := fun τ e => h.bwd τ (rev.implies τ e)
+    checked := ⟨G, c, rev⟩ }
 
 /-! ### The definitions of the circuit: they have to be those of the proof, with the new variables first -/
 
@@ -173,7 +174,16 @@ def compiledIO {At : Type} {n P F} (tell : String → Nat → Nat → IO Unit) (
   | some e => return ⟨.error e, fun _ e => nomatch e⟩
   | none =>
     let ⟨r, k⟩ ← checkExtIO tell n P pre.proj pre.out nodes root src
-    return ⟨r, fun c e => let ⟨_, _, hc⟩ := k c e; (compiled pre.ok pre.sub pre.det hc).mono (sameDefs_ok h)⟩
+    return ⟨r, fun c e => let ⟨_, _, hc⟩ := k c e; (compiled pre.ok pre.sub pre.det (checkExt_checked hc)).mono (sameDefs_ok h)⟩
+
+/-- As `compiledIO`, but the circuit is a stream too, see `Stream.checkedIO`. -/
+def streamedIO {At : Type} {n P F} (tell : Nat → IO Unit) (pre : Pre n P F) (nodes root : Nat) (circ : IO (List Stream.Piece)) (src : Source At) :
+    IO { r : Except String Nat // ∀ c, r = .ok c → ∃ ns : Array Node, Compiled n P pre.proj F ns root [] c } := do
+  match h : sameDefs pre.defs [] with
+  | some e => return ⟨.error e, fun _ e => nomatch e⟩
+  | none =>
+    let ⟨r, k⟩ ← Stream.checkedIO tell n P pre.proj pre.out nodes root circ src
+    return ⟨r, fun c e => let ⟨ns, hc⟩ := k c e; ⟨⟨ns⟩, (compiled (nodes := ⟨ns⟩) pre.ok pre.sub pre.det hc).mono (sameDefs_ok h)⟩⟩
 
 /-- For a circuit that is just "false". -/
 def compiledUnsatIO {At : Type} {n P F} (pre : Pre n P F) (src : Source At) :

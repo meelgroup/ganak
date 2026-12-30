@@ -13,13 +13,13 @@ def inRange (n : Nat) (F : Cnf) : Bool := F.all fun c => c.all fun l => l.var �
 /-- The clauses get the numbers 1, 2, ... -/
 def inputs (F : Cnf) : Db := ofList (none :: F.map some)
 
-/-- `O`: what the ORs may differ on, `P` and variables that it determines, see `checkExt_ok`. -/
+/-- `O`: what the ORs may differ on, `P` and variables that it determines, see `Checked.ok`. -/
 def checkExt (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Nat) (proof : List Step)
     (hints : Option (Array Stored) := none) : Option Nat :=
   match checkReverse n O F nodes.data root hints with
   | none => none
   | some c =>
-    if inRange n F && runSteps n (ofList (nodes.data.map (dropNode P))) (some root) proof (inputs F)
+    if inRange n F && runSteps n (fun i => (ofList (nodes.data.map (dropNode P)))[i]?) (some root) proof (inputs F)
       (Marks.empty (2 * (n + nodes.size) + 4)) then some c else none
 
 /-- `some c`: without its projected-out literals the circuit is the CNF with these variables
@@ -28,7 +28,7 @@ def check (n : Nat) (P : Nat → Bool) (F : Cnf) (nodes : Array Node) (root : Na
   checkExt n P P F nodes root proof
 
 def checkUnsat (n : Nat) (F : Cnf) (proof : List Step) : Bool :=
-  runSteps 0 #[] none proof (inputs F) (Marks.empty (2 * n + 2))
+  runSteps 0 (fun _ => none) none proof (inputs F) (Marks.empty (2 * n + 2))
 
 theorem inputs_ok {τ : Assign} {F : Cnf} (h : Cnf.eval F τ = true) : DbOk τ (inputs F) := by
   intro i c hi
@@ -54,8 +54,14 @@ theorem ext_eval {n : Nat} {S : Sem} {σ : Assign} {F : Cnf} (hr : inRange n F =
   have hv : l.var ≤ n := by simpa using List.all_eq_true.mp (List.all_eq_true.mp hr c hc) l hl
   exact Clause.eval_of_mem hl (by simpa only [Lit.eval, ext, if_pos hv] using e)
 
-theorem checkExt_parts {n P O F nodes root proof c H} (h : checkExt n P O F nodes root proof H = some c) :
-    checkReverse n O F nodes.data root H = some c ∧ inRange n F = true := by
+/-- What the theorems need of an accepted circuit and proof. -/
+structure Checked (n : Nat) (P O : Nat → Bool) (F : Cnf) (ns : List Node) (root c : Nat) : Prop where
+  reverse : Reverse n O F ns root c
+  range : inRange n F = true
+  forward : ∃ proof m, runSteps n (fun i => (ns.map (dropNode P))[i]?) (some root) proof (inputs F) m = true
+
+theorem checkExt_checked {n P O F nodes root proof c H} (h : checkExt n P O F nodes root proof H = some c) :
+    Checked n P O F nodes.data root c := by
   unfold checkExt at h
   split at h
   · cases h
@@ -63,43 +69,33 @@ theorem checkExt_parts {n P O F nodes root proof c H} (h : checkExt n P O F node
     split at h
     · rename_i hp
       cases h
-      exact ⟨hrev, by simp only [Bool.and_eq_true] at hp; exact hp.1⟩
+      rw [Bool.and_eq_true] at hp
+      refine ⟨checkReverse_ok hrev, hp.1, _, _, runSteps_mono (fun i nd hi => ?_) (fun _ h => h) hp.2⟩
+      rw [ofList_eq] at hi
+      have hlt := lt_of_get hi
+      rw [Array.getElem?_eq_getElem _ _ hlt] at hi
+      rw [List.getElem?_eq_getElem hlt]; exact hi
     · cases h
 
-theorem checkExt_forward {n P O F nodes root proof c H} (h : checkExt n P O F nodes root proof H = some c)
-    (σ : Assign) (e : Cnf.eval F σ = true) : projSem P nodes.data root σ = true := by
-  unfold checkExt at h
-  split at h
-  · cases h
-  · rename_i d hrev
-    split at h
-    · rename_i hp
-      simp only [Bool.and_eq_true, ofList_eq] at hp
-      cases hroot : projSem P nodes.data root σ
-      · exfalso
-        refine runSteps_ok (S := projSem P nodes.data) (σ := σ) ?_ ?_ (inputs_ok (ext_eval hp.1 e)) hp.2
-        · intro i nd hi
-          have hlt := lt_of_get hi
-          have hl : (nodes.data.map (dropNode P))[i]? = some nd := by
-            rw [Array.getElem?_eq_getElem _ _ hlt] at hi
-            rw [List.getElem?_eq_getElem hlt]
-            exact hi
-          have := semFrom_node σ (k := 0) (S := fun _ _ => false) (checkReverse_below P hrev) i nd hl
-          simpa [projSem, sem] using this
-        · intro r hr
-          cases hr
-          exact hroot
-      · rfl
-    · cases h
+theorem Checked.models {n P O F ns root c} (h : Checked n P O F ns root c)
+    (σ : Assign) (e : Cnf.eval F σ = true) : projSem P ns root σ = true := by
+  obtain ⟨_, _, hp⟩ := h.forward
+  cases hroot : projSem P ns root σ
+  · exfalso
+    refine runSteps_ok (S := projSem P ns) (σ := σ) (fun i nd hi => ?_) (fun r hr => ?_) (inputs_ok (ext_eval h.range e)) hp
+    · have := semFrom_node σ (k := 0) (S := fun _ _ => false) (h.reverse.below P) i nd hi
+      simpa [projSem, sem] using this
+    · cases hr; exact hroot
+  · rfl
 
 /-- If the checker accepts, its number is the CNF's projected model count. -/
 theorem check_sound {n P F nodes root proof c} (h : check n P F nodes root proof = some c) :
-    projCount n P F = c := checkReverse_eq (checkExt_parts h).1 (checkExt_forward h)
+    projCount n P F = c := (checkExt_checked h).reverse.count_eq (checkExt_checked h).models
 
 /-- ... and the circuit without its projected-out literals is what is counted. -/
 theorem check_equiv {n P F nodes root proof c} (h : check n P F nodes root proof = some c) (σ : Assign) :
     projSem P nodes.data root σ = existsOver (((List.range n).map (· + 1)).filter (!P ·)) F.eval σ :=
-  (checkReverse_exists (checkExt_parts h).1 (checkExt_forward h) σ).symm
+  ((checkExt_checked h).reverse.exists_eq (checkExt_checked h).models σ).symm
 
 theorem filter_all (V : List Nat) : V.filter (fun _ => true) = V :=
   List.filter_eq_self.mpr fun _ _ => rfl
@@ -125,7 +121,7 @@ theorem checkUnsat_sound {n : Nat} {P : Nat → Bool} {F : Cnf} {proof : List St
         · rfl
         · rename_i hv; exact congrArg σ (by omega)
       refine runSteps_ok (S := fun v => fun τ => τ (v + 1)) (σ := σ) (n := 0) ?_ ?_ ?_ h
-      · intro i nd hi; exact absurd (lt_of_get hi) (Nat.not_lt_zero i)
+      · intro i nd hi; exact nomatch hi
       · intro r hr; cases hr
       · rw [hx]; exact inputs_ok e
   have hx : ∀ W, existsOver W (Cnf.eval F) = fun _ => false := fun W => funext fun σ => by

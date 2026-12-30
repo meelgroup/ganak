@@ -34,7 +34,7 @@ def whyNotAdd (db : Db) (m : Marks) (c : Clause) (hints : List Nat) : String :=
 def badId (id : Nat) : String := s!"step {id}: its ID is not larger than all before it"
 
 /-- At most this many steps: the answer (`none`: accepted, else what is wrong), or what is left to do. -/
-def someSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : Nat → List Step → Db → Marks → Sum (Option String) Rest
+def someSteps (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) : Nat → List Step → Db → Marks → Sum (Option String) Rest
   | 0, ss, db, m => .inr (ss, db, m)
   | _ + 1, [], _, _ => .inl (some "the proof does not end in the empty clause")
   | k + 1, .add id c hints :: ss, db, m =>
@@ -44,7 +44,7 @@ def someSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : Nat → List 
         | none => .inl (some (badId id))
         | some db => someSteps n nodes root k ss db m
   | k + 1, .define id i j :: ss, db, m =>
-    match nodes[i]? with
+    match nodes i with
     | none => .inl (some s!"step {id}: the circuit has no node {i + 2}")
     | some nd =>
       match nd[j]? with
@@ -64,13 +64,14 @@ def someSteps (n : Nat) (nodes : Array Node) (root : Option Nat) : Nat → List 
   | k + 1, .delete ids :: ss, db, m => someSteps n nodes root k ss (remove db ids) m
 
 /-- If the steps so far are fine and the rest, `t`, is, then all are. -/
-def Fine (n : Nat) (nodes : Array Node) (root : Option Nat) (t : List Step) : Sum (Option String) Rest → Prop
+def Fine (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) (t : List Step) : Sum (Option String) Rest → Prop
   | .inl e => e = none
   | .inr (ss, db, m) => runSteps n nodes root (ss ++ t) db m = true
 
-theorem someSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {t : List Step} :
-    ∀ (k : Nat) (ss : List Step) (db : Db) (m : Marks), Fine n nodes root t (someSteps n nodes root k ss db m) →
-      runSteps n nodes root (ss ++ t) db m = true
+theorem someSteps_more {n : Nat} {nodes nodes' : Nat → Option Node} {root : Option Nat} {t : List Step}
+    (sub : ∀ i nd, nodes i = some nd → nodes' i = some nd) :
+    ∀ (k : Nat) (ss : List Step) (db : Db) (m : Marks), Fine n nodes' root t (someSteps n nodes root k ss db m) →
+      runSteps n nodes' root (ss ++ t) db m = true
   | 0, _, _, _, h => h
   | _ + 1, [], _, _, h => by cases h
   | k + 1, .add id c hints :: ss, db, m, h => by
@@ -90,15 +91,16 @@ theorem someSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {t : Lis
           simp only [hc, Bool.false_or, if_neg Bool.false_ne_true] at h ⊢
           cases hi : insert db id c with
           | none => rw [hi] at h; cases h
-          | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
+          | some db => rw [hi] at h; exact someSteps_more sub k _ _ _ h
   | k + 1, .define id i j :: ss, db, m, h => by
     unfold someSteps at h
     rw [List.cons_append]
     unfold runSteps
-    cases hn : nodes[i]? with
+    cases hn : nodes i with
     | none => rw [hn] at h; cases h
     | some nd =>
       rw [hn] at h
+      rw [sub i nd hn]
       dsimp only at h ⊢
       cases ha : nd[j]? with
       | none => rw [ha] at h; cases h
@@ -111,7 +113,7 @@ theorem someSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {t : Lis
           simp only [hr, Bool.true_and, if_true] at h ⊢
           cases hi : insert db id (⟨n + 1 + i, true⟩ :: a.filterMap (negItem n)) with
           | none => rw [hi] at h; cases h
-          | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
+          | some db => rw [hi] at h; exact someSteps_more sub k _ _ _ h
   | k + 1, .notRoot id :: ss, db, m, h => by
     unfold someSteps at h
     rw [List.cons_append]
@@ -122,12 +124,16 @@ theorem someSteps_ok {n : Nat} {nodes : Array Node} {root : Option Nat} {t : Lis
       dsimp only at h ⊢
       cases hi : insert db id [⟨n + 1 + r, false⟩] with
       | none => rw [hi] at h; cases h
-      | some db => rw [hi] at h; exact someSteps_ok k _ _ _ h
+      | some db => rw [hi] at h; exact someSteps_more sub k _ _ _ h
   | k + 1, .delete ids :: ss, db, m, h => by
     unfold someSteps at h
     rw [List.cons_append]
     unfold runSteps
-    exact someSteps_ok k _ _ _ h
+    exact someSteps_more sub k _ _ _ h
+
+theorem someSteps_ok {n : Nat} {nodes : Nat → Option Node} {root : Option Nat} {t : List Step} (k : Nat) (ss : List Step) (db : Db) (m : Marks) :
+    Fine n nodes root t (someSteps n nodes root k ss db m) → runSteps n nodes root (ss ++ t) db m = true :=
+  someSteps_more (fun _ _ h => h) k ss db m
 
 /-- Where the steps of a proof come from, a few at a time, so that they need not be in memory all at once. -/
 structure Source (At : Type) where
@@ -136,7 +142,7 @@ structure Source (At : Type) where
   next : At → IO (List Step × At)
 
 /-- What is wrong, `none` if nothing: then the steps that were read are a refutation. -/
-partial def stepsIO {At : Type} (n : Nat) (nodes : Array Node) (root : Option Nat) (src : Source At) (a : At) (db : Db) (m : Marks) :
+partial def stepsIO {At : Type} (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) (src : Source At) (a : At) (db : Db) (m : Marks) :
     IO { e : Option String // e = none → ∃ ss, runSteps n nodes root ss db m = true } := do
   let (ss, a) ← src.next a
   if ss.isEmpty then return ⟨some "the proof does not end in the empty clause", fun h => nomatch h⟩
@@ -188,20 +194,21 @@ def checkExtIO {At : Type} (tell : String → Nat → Nat → IO Unit) (n : Nat)
     match hF : inRange n F with
     | false => return ⟨.error "the CNF has a variable that is out of range", fun _ e => nomatch e⟩
     | true =>
-      let ⟨e, he⟩ ← stepsIO n (ofList (dropNodes P nodes.data)) (some root) src src.start (inputs F)
+      let ⟨seen, hs⟩ : { a // a = ofList (nodes.data.map (dropNode P)) } := ⟨ofList (dropNodes P nodes.data), by rw [dropNodes_eq]⟩
+      let ⟨e, he⟩ ← stepsIO n (seen[·]?) (some root) src src.start (inputs F)
         (Marks.empty (2 * (n + nodes.size) + 4))
       match e with
       | none => return ⟨.ok c, fun d hd => by
           cases hd
           obtain ⟨proof, hp⟩ := he rfl
           obtain ⟨H, h⟩ := h c rfl
-          exact ⟨proof, H, by rw [dropNodes_eq] at hp; simp only [checkExt, h, hF, hp]; rfl⟩⟩
+          exact ⟨proof, H, by rw [hs] at hp; simp only [checkExt, h, hF, hp]; rfl⟩⟩
       | some m => return ⟨.error m, fun _ e => nomatch e⟩
 
 /-- For a circuit that is just "false". -/
 def unsatIO {At : Type} (n : Nat) (F : Cnf) (src : Source At) :
     IO { e : Option String // e = none → ∀ P, projCount n P F = 0 } := do
-  let ⟨e, he⟩ ← stepsIO 0 #[] none src src.start (inputs F) (Marks.empty (2 * n + 2))
+  let ⟨e, he⟩ ← stepsIO 0 (fun _ => none) none src src.start (inputs F) (Marks.empty (2 * n + 2))
   return ⟨e, fun h P => let ⟨_, hp⟩ := he h; checkUnsat_sound hp⟩
 
 /-! What was checked, by kind -/

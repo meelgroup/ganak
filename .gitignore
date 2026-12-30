@@ -36,7 +36,7 @@ html/worker.js
 tests/__pycache__
 *.pdf
 /scripts/data/__pycache__
-presentation
+presentation*
 build-vivif/
 fuzz-vivif-out/
 fuzz-gmodel-out/

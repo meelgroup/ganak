@@ -38,6 +38,7 @@ int bdnnf_stream(int argc, char** argv);
 int bdnnf_dump(int argc, char** argv);
 int bdnnf_to_d4(int argc, char** argv);
 int bdnnf_to_scpog(int argc, char** argv);
+int bdnnf_to_cert(int argc, char** argv);
 int bdnnf_dot(int argc, char** argv);
 int bdnnf_compact(int argc, char** argv);
 int bdnnf_stats(int argc, char** argv);
@@ -81,6 +82,8 @@ const Cmd cmds[] = {
   {"to-d4", bdnnf_to_d4, "<in.bdnnf> [out.nnf]", "convert to d4 .nnf"},
   {"to-scpog", bdnnf_to_scpog, "<in.bdnnf> --cnf <file.cnf> --proof <proof> [out.scpog]",
    "convert a certified circuit and its proof to SCPOG"},
+  {"to-cert", bdnnf_to_cert, "<in.bdnnf> --cnf <file.cnf> --proof <proof> [--arjun <proof.arjun>] [--input <out.input>] [out.cert]",
+   "one certificate of the count from the proofs of Arjun and of the circuit, for a generic checker"},
   {"dot", bdnnf_dot, "<in.bdnnf> [out.dot]", "render as Graphviz DOT"},
 };
 

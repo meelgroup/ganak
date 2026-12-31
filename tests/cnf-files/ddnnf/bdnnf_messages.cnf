@@ -130,6 +130,18 @@ c c CHECK: ^bdnnf to-scpog: .*\.no: cannot open the file$
 c c RUN: not %bdnnf to-scpog --bogus >> %t.log 2>&1
 c c CHECK: ^bdnnf to-scpog: .*unknown option --bogus$
 c c CHECK: ^Usage: bdnnf to-scpog <
+c c RUN: %bdnnf to-cert %t.c %t.out --cnf %s --proof %t.p --input %t.in >> %t.log 2>&1
+c c CHECK: ^c o wrote .*\.in: 
+c c CHECK: ^c o wrote .*\.out: a certificate of the count
+c c RUN: not %bdnnf to-cert %t.c %t.out --cnf %s --proof %t.p --input %t.out >> %t.log 2>&1
+c c CHECK: ^bdnnf to-cert: .*input and output must differ$
+c c RUN: not %bdnnf to-cert %t.c %t.c --cnf %s --proof %t.p >> %t.log 2>&1
+c c CHECK: ^bdnnf to-cert: .*input and output must differ$
+c c RUN: not %bdnnf to-cert %t.c %t.out --cnf %s --proof %t.p --arjun %s >> %t.log 2>&1
+c c CHECK: ^bdnnf to-cert: .* is not a proof of Arjun$
+c c RUN: not %bdnnf to-cert %t.c --cnf %s >> %t.log 2>&1
+c c CHECK: ^bdnnf to-cert: needs --cnf and --proof$
+c c CHECK: ^Usage: bdnnf to-cert <
 c c RUN: %bdnnf dump-proof %t.p %t.out >> %t.log 2>&1
 c c CHECK: ^c o wrote .*\.out: 
 c c RUN: %bdnnf dot -h >> %t.log 2>&1

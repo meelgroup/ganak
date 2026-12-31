@@ -299,6 +299,14 @@ There are two proofs: `out.proof` shows that the circuit misses no model of the 
 CNF ([format](spec-proof.md)), and `out.proof.arjun` that preprocessing kept the models of the
 input ([format](https://github.com/meelgroup/arjun/blob/master/spec-certify.md)).
 
+For unweighted counts, both also become one certificate, for [a generic checker](https://github.com/chris-ai1/model-counting-proof-language).
+That one knows nothing about circuits or preprocessing, only functions of a library that is proven in Lean:
+
+```bash
+./bdnnf to-cert out.bdnnf --cnf in.cnf --proof out.proof --arjun out.proof.arjun --input in.input out.cert
+check-arjun out.cert in.input      # PROVEN and the count
+```
+
 ## Probabilistic models: `ganak-model`
 
 `ganak-model` turns a readable probabilistic model into a weighted projected

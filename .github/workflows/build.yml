@@ -179,6 +179,15 @@ jobs:
         cd scpog/cpog/checker
         gcc -O2 -w -o ../../../project/build/scpog-check cpog-check.c q25.c
 
+    # certify_generic is skipped without it
+    - name: Build the generic proof checker
+      if: contains(matrix.os, 'ubuntu')
+      run: |
+        git clone -q https://github.com/chris-ai1/model-counting-proof-language
+        cd model-counting-proof-language
+        git checkout -q 1dbefd7b7e73fc6bfbb6f24263ccf260e27b90cc
+        ~/.elan/bin/lake build check-arjun check-components
+
     - name: Test (non-Windows)
       if: "!contains(matrix.os, 'windows')"
       run: ctest --test-dir project/build --output-on-failure --no-tests=error

@@ -754,11 +754,13 @@ if(ENABLE_TESTING)
       target_compile_options(scpog-check PRIVATE -w)
       set_target_properties(scpog-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
     endif()
-    foreach(mode tools lean arjun weights count scpog)
+    # certify_generic too, without a checkout of https://github.com/chris-ai1/model-counting-proof-language, built with: lake build check-arjun check-components
+    set(PROOF_LANGUAGE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../model-counting-proof-language CACHE PATH "Checkout of the proof language, for its checkers")
+    foreach(mode tools lean arjun weights count scpog generic)
       add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}
         $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN}
-        ${PROJECT_BINARY_DIR}/scpog-check)
+        ${PROJECT_BINARY_DIR}/scpog-check ${PROOF_LANGUAGE_DIR}/.lake/build/bin)
       set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     endforeach()
   endif()

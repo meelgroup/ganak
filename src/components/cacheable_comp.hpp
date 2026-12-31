@@ -69,8 +69,11 @@ public:
   void set_comp(const Comp &comp, const uint32_t hash_seed, const BPCSizes& bpc) {
     hashkey = T::set_comp(comp, hash_seed, bpc);
   }
-  // the packed data now belongs to a copy of this, forget it
-  void forget() { T::forget(); }
+  // the packed data and the count now belong to a copy of this, forget them
+  void forget() {
+    T::forget();
+    cnt_state = cnt_none;
+  }
 
   [[nodiscard]] uint64_t last_used_time() const { return last_used_time_; }
   void set_last_used_time(uint64_t time) { last_used_time_ = time; }

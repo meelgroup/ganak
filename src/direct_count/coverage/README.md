@@ -160,3 +160,31 @@ The kernel tests use an independent OR convolution, exhaustive Boolean
 enumeration, signed permutations, and direct comparisons between domain
 intersections and truth tables. The CLI fixture checks a cut wider than
 the grouped scope limit and the fallback under a one-unit budget.
+
+## Projected selector blocks
+
+For an unweighted projected count, the CLI can try
+[project_selectors.cpp](project_selectors.cpp) after the circuit counter
+declines. It uses the same optional selector cut and guard checks as the
+ordinary method. A block's visible valuation consists of the shown private
+bits and the set of its shown active selectors. For each such valuation,
+collect the maximal sets of rows attainable by completing its hidden bits.
+Every enabled hidden selector may be made true since its only other
+occurrences are implication guards. A superset dominates any subset, but
+two different witnesses for one valuation cannot be combined.
+
+Group equal families by their number of visible valuations. To compose two
+disjoint groups, take all pairwise unions and remove dominated results.
+The final join splits blocks between two halves to balance the products of
+local projection sizes. Test left families against batches of 64 right
+families. For each left member, intersect bitsets for all its missing rows
+at a single right member index. Then OR across member indices and left
+members. Each compatible pair of families contributes the product of its
+multiplicities just once, however many witnesses work.
+
+This route accepts at most 60 rows, 12 blocks and 18 private bits per
+block. A checked 64-bit bound on the product of local projection sizes is
+required. It has separate state limits and uses the existing
+`--coveragework` option. Test with `scripts/fuzz_projected_selectors.py`.
+For positive requirements over binary exclusions see
+[EXCLUSIONS.md](EXCLUSIONS.md).

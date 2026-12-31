@@ -3,6 +3,7 @@
 // Each relation is justified by a subset of the original clauses. Subsets
 // may overlap. We retain all clauses that no chosen definition enforces.
 #include "forward.hpp"
+#include "projected_peel.hpp"
 #include "binary_clauses.hpp"
 #include "bdd.hpp"
 #include "truth_table.hpp"
@@ -235,6 +236,146 @@ struct Program {
     }
 };
 
+// Build a single witness for each visible assignment. A two-sided gate
+// either follows from a verified truth table or a conjunction with all
+// its reverse implications. Otherwise, when every occurrence of one
+// sign is ready, make this sign true only if a ready clause needs it.
+// With that sign false all outstanding uses of the opposite sign hold.
+int witness(const Formula &f, const Projection &visible, Program &p, Budget &budget, std::string &detail, bool batch = false) {
+    const auto &cs = f.clauses;
+    const int n = int(f.n);
+    using Rows = std::vector<uint32_t>;
+    std::vector<Rows> occurs(n + 1);
+    std::vector<unsigned> pending(cs.size());
+    std::vector<int> id(n + 1), work;
+    std::vector<bool> used(cs.size());
+    BinaryClauses pairs;
+    for (int v = 1; v <= n; ++v) {
+        if (visible[v]) {
+            p.leaves.push_back(id[v] = int(p.op.size()));
+            p.op.emplace_back();
+        } else {
+            work.push_back(v);
+        }
+    }
+    for (uint32_t i = 0; i < cs.size(); ++i) {
+        const auto &c = cs[i];
+        budget.charge(1 + c.size());
+        for (int l : c)
+            if (!id[var_of(l)]) {
+                occurs[var_of(l)].push_back(i);
+                ++pending[i];
+            }
+        if (c.size() == 2) pairs.emplace(pair_key(c[0], c[1]), i);
+    }
+    auto fails = [&](uint32_t i, int skip) {
+        budget.charge(1 + cs[i].size());
+        int fail = 1;
+        for (int x : cs[i])
+            if (x != skip) {
+                if (!id[var_of(x)]) throw Decline{};
+                fail = p.add(fail, x > 0 ? -id[x] : id[-x], false);
+            }
+        return fail;
+    };
+    unsigned left = work.size();
+    std::vector<uint8_t> queued;
+    std::vector<unsigned> attempts;
+    if (batch) {
+        queued.assign(n + 1, 1);
+        attempts.resize(n + 1);
+    }
+    while (left) {
+        unsigned before = left;
+        bool deferred = false;
+        for (size_t head = 0; head < work.size(); ++head) {
+            const int v = work[head];
+            if (id[v]) continue;
+            if (batch) {
+                queued[v] = false;
+                // Each retry scans the fan-out. After four tries, check
+                // only at geometrically increasing numbers of events.
+                if (++attempts[v] > 4 && !std::has_single_bit(attempts[v])) {
+                    deferred = true;
+                    continue;
+                }
+            }
+            Rows positive, negative, ready;
+            bool pos = true, neg = true;
+            for (auto i : occurs[v]) {
+                budget.charge(cs[i].size() + 1);
+                const bool sign = std::find(cs[i].begin(), cs[i].end(), v) != cs[i].end();
+                if (pending[i] == 1) {
+                    (sign ? positive : negative).push_back(i);
+                    ready.push_back(i);
+                } else {
+                    (sign ? pos : neg) = false;
+                }
+            }
+
+            int target = 0;
+            Rows proof;
+            // A wide AND need not fit in a small truth table.
+            for (auto i : ready) {
+                const auto &c = cs[i];
+                budget.charge(c.size() + 1);
+                const int output = std::find(c.begin(), c.end(), v) == c.end() ? -v : v;
+                Clause args;
+                proof.clear();
+                if (prove_and(pairs, c, output, args, proof)) {
+                    target = output;
+                    (target > 0 ? positive : negative) = Rows{i};
+                    for (auto j : proof) used[j] = true;
+                    break;
+                }
+            }
+            if (!target && table_definition(cs, v, ready, budget)) {
+                target = positive.size() <= negative.size() ? v : -v;
+                for (auto j : ready) used[j] = true;
+            }
+            if (!target) {
+                if (!pos && !neg) continue;
+                target = pos && (!neg || positive.size() <= negative.size()) ? v : -v;
+            }
+            int value = -1;
+            for (auto i : target > 0 ? positive : negative) {
+                value = -p.add(-value, -fails(i, target), false);
+                used[i] = true;
+            }
+            id[v] = target > 0 ? value : -value;
+            --left;
+            for (auto i : occurs[v])
+                if (--pending[i] == 1) {
+                    budget.charge(cs[i].size());
+                    for (int l : cs[i])
+                        if (!id[var_of(l)] && (!batch || !queued[var_of(l)])) {
+                            if (batch) queued[var_of(l)] = true;
+                            work.push_back(var_of(l));
+                        }
+                }
+        }
+        if (!left || !deferred || left == before) break;
+        // Pending clauses and already certified definitions survive a
+        // new sweep. Only restart if some variable was actually assigned.
+        budget.charge(n);
+        work.clear();
+        for (int v = 1; v <= n; ++v)
+            if (!id[v]) {
+                work.push_back(v);
+                queued[v] = true;
+                attempts[v] = 0;
+            }
+    }
+    if (left) {
+        detail = "unresolved hidden variables " + std::to_string(left);
+        throw Decline{};
+    }
+    int root = 1;
+    for (uint32_t i = 0; i < cs.size(); ++i)
+        if (!used[i]) root = p.add(root, -fails(i, 0), false);
+    return root;
+}
+
 // Fixed-size truth tables let the compiler vectorize across machine words.
 // Values are recycled immediately after their last read.
 constexpr unsigned block_bits = 13;
@@ -295,7 +436,7 @@ struct Schedule {
 };
 
 mpz_class run(const Program &, int, Budget &, std::string &, bool = true, std::vector<Word> * = nullptr,
-              bool = false);
+              bool = false, bool = false);
 
 // Called by the separate unweighted elimination route.
 // Local conjuncts are evaluated on exactly their supports. Inputs with
@@ -399,6 +540,36 @@ struct Join {
     }
 };
 
+// Evaluate only operations reachable from the proposition being counted.
+mpz_class diagram(const Program &p, int root, const std::vector<int> &order, size_t cap,
+                  Budget &budget, std::string &detail) {
+    const unsigned n = unsigned(order.size());
+    Bdd bdd(n, cap, budget);
+    std::vector<Bdd::Ref> refs(p.op.size());
+    refs.at(1) = Bdd::True; // A verified witness can leave a constant test.
+    std::vector<bool> live(p.op.size());
+    live[var_of(root)] = true;
+    for (int i = int(p.op.size()) - 1; i >= 2; --i) {
+        auto [x, y, t] = p.op[i];
+        if (live[i] && x) live[var_of(x)] = live[var_of(y)] = true;
+    }
+    for (unsigned j = 0; j < n; ++j) refs[order[j]] = bdd.variable(j);
+    auto value = [&](int x) { return x < 0 ? bdd.lnot(refs[-x]) : refs[x]; };
+    for (size_t i = 2; i < p.op.size(); ++i) {
+        auto [x, y, t] = p.op[i];
+        if (!x || !live[i]) continue;
+        auto a = value(x);
+        auto b = value(y);
+        refs[i] = t ? bdd.ite(a, bdd.lnot(b), b) : bdd.land(a, b);
+        if (bdd.over()) throw Decline{};
+    }
+    auto out = value(root);
+    if (bdd.over()) throw Decline{};
+    budget.charge(bdd.size());
+    detail += " BDD " + std::to_string(bdd.size());
+    return bdd.count(out);
+}
+
 // Some predicates share all input words. Their conjunction can be far
 // less sensitive to an input than the individual predicates are. Rank
 // inputs by the number of predicate bits changed by complementing them.
@@ -434,29 +605,8 @@ mpz_class join_diagrams(const Program &p, int root, const std::vector<int> &leav
     }
     auto order = leaves;
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return score[a] > score[b]; });
-    Bdd bdd(n, 1u << 21, budget);
-    std::vector<Bdd::Ref> refs(p.op.size());
-    std::vector<bool> live(p.op.size());
-    live[var_of(root)] = true;
-    for (int i = int(p.op.size()) - 1; i >= 2; --i) {
-        auto [x, y, t] = p.op[i];
-        if (live[i] && x) live[var_of(x)] = live[var_of(y)] = true;
-    }
-    for (unsigned j = 0; j < n; ++j) refs[order[j]] = bdd.variable(j);
-    auto value = [&](int x) { return x < 0 ? bdd.lnot(refs[-x]) : refs[x]; };
-    for (size_t i = 2; i < p.op.size(); ++i) {
-        auto [x, y, t] = p.op[i];
-        if (!x || !live[i]) continue;
-        auto a = value(x);
-        auto b = value(y);
-        refs[i] = t ? bdd.ite(a, bdd.lnot(b), b) : bdd.land(a, b);
-        if (bdd.over()) throw Decline{};
-    }
-    auto out = value(root);
-    if (bdd.over()) throw Decline{};
-    budget.charge(bdd.size());
-    detail += " sensitivity BDD " + std::to_string(bdd.size());
-    return bdd.count(out);
+    detail += " sensitivity";
+    return diagram(p, root, order, 1u << 21, budget, detail);
 }
 
 mpz_class join_conjuncts(const Program &p, int root, const std::vector<int> &leaves, Budget &budget,
@@ -578,7 +728,7 @@ mpz_class join_conjuncts(const Program &p, int root, const std::vector<int> &lea
 }
 
 mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, bool prefix,
-              std::vector<Word> *table, bool join) {
+              std::vector<Word> *table, bool join, bool projected) {
     std::vector<unsigned> reads(p.op.size());
     reads[var_of(root)]++;
     for (int v = int(p.op.size()) - 1; v >= 2; --v)
@@ -592,7 +742,7 @@ mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, b
     unsigned n = unsigned(leaves.size()), free = unsigned(p.leaves.size()) - n;
     if (var_of(root) == 1) return root > 0 ? mpz_class(1) << free : mpz_class(0);
     if (join) return join_conjuncts(p, root, leaves, budget, detail) << free;
-    const bool specialize = prefix && n >= 26 && p.op.size() <= 8192;
+    const bool specialize = prefix && n >= 26 && p.op.size() <= (projected ? 32768u : 8192u);
     const auto live = specialize ? reads : std::vector<unsigned>{};
     Schedule schedule(p, root, leaves, std::move(reads));
     const auto &steps = schedule.steps;
@@ -606,8 +756,20 @@ mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, b
     Word blocks = Word(1) << (std::max(n, block_bits) - block_bits);
     // Bound the traversal even with a large shared work allowance.
     // One step processes a block of 8192 assignments.
-    if ((steps.size() + 1) * blocks > 1250000000ull)
+    if (projected) {
+        // Tiny live cones can still span all visible bits. Try a reduced
+        // diagram of this cone before committing to a long truth sweep.
+        if (steps.size() <= 512) {
+            try {
+                return diagram(p, root, leaves, 65536, budget, detail) << free;
+            } catch (const Decline &) {
+            }
+        }
+        // Specialization cannot introduce more live steps than its input.
+        if ((steps.size() + n + 1) * blocks > budget.remaining()) throw Decline{};
+    } else if ((steps.size() + 1) * blocks > 1250000000ull) {
         throw Decline{};
+    }
     // Specializing a few inputs can collapse much of the circuit. Compile
     // and count one prefix at a time. The recursive call cannot split
     // again. Any leaf no longer needed contributes a free factor there.
@@ -717,6 +879,58 @@ std::optional<mpz_class> forward(const Formula &f, Budget &budget, std::string &
     }
 }
 } // namespace
+
+// The caller supplies one Boolean coordinate per visible variable.
+// All other variables are existential. Never return a partial result.
+std::optional<mpz_class> count_witness(unsigned n, const Clauses &rows, Projection visible,
+                                       Budget &budget, std::string &detail) {
+    if (!within_limits(n, rows) || n > 100000 || rows.size() > 500000 ||
+        visible.size() != n + 1 || visible[0]) return {};
+    const auto shown = std::count_if(visible.begin(), visible.end(), [](uint8_t b) { return b != 0; });
+    if (shown > 256) return {};
+    // Avoid repeated copies and pivot splits on a large residual. If a
+    // complete witness exists, try its live operations as one diagram.
+    const bool wide = shown > 32 && (n > 16384 || rows.size() > 60000);
+    try {
+        Program p;
+        unsigned free = 0;
+        int root = -1;
+        const uint64_t limit = shown > 32 ? 320'000'000 : 32'000'000;
+        auto result = budget.limited(limit, [&](Budget &work) -> std::optional<mpz_class> {
+            for (const auto &row : rows) {
+                work.charge(row.size() + 1);
+                for (int l : row)
+                    if (!l || l < -int(n) || l > int(n)) throw Decline{};
+            }
+            if (shown > 32 && !wide) return peel::count(n, rows, visible, work, detail);
+            auto q = simplify({n, rows}, work, &visible);
+            if (q.unsatisfiable) return mpz_class(0);
+            free = q.free;
+            if (wide) detail = "batched witness proof or operation limit";
+            root = witness(q.formula, visible, p, work, detail, wide);
+            if (wide) {
+                detail = "batched witness, operations " + std::to_string(p.op.size());
+                std::reverse(p.leaves.begin(), p.leaves.end());
+                work.charge(p.op.size());
+                mpz_class total;
+                try {
+                    total = diagram(p, root, p.leaves, 1u << 22, work, detail);
+                } catch (const Decline &) {
+                    detail += " BDD node limit";
+                    throw;
+                }
+                total <<= free;
+                return total;
+            }
+            return {};
+        });
+        if (shown > 32 || result) return result;
+        detail = "visible " + std::to_string(p.leaves.size());
+        return run(p, root, budget, detail, true, nullptr, false, true) << free;
+    } catch (const Decline &) {
+        return {};
+    }
+}
 
 std::optional<mpz_class> count_forward(const Formula &f, Budget &budget, std::string &detail) {
     return forward(f, budget, detail, false);

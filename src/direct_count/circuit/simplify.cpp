@@ -291,7 +291,7 @@ class Simplifier {
 public:
     Simplifier(unsigned variables, Budget &b) : n(variables), literals(variables), budget(b) {}
 
-    Simplified run(Clauses clauses, Projection *visible) {
+    Simplified run(Clauses clauses, Projection *visible, Clause *image) {
         Simplified result;
         // Each round can expose new binary clauses, but long chains of
         // rounds are rare. After the last one only propagation continues.
@@ -335,6 +335,13 @@ public:
                 literal = literal < 0 ? -id : id;
             }
         if (visible) {
+            if (image) {
+                image->assign(n + 1, 0);
+                for (unsigned v = 1; v <= n; ++v) {
+                    const int root = literals.find(int(v));
+                    (*image)[v] = root < 0 ? -index[-root] : index[root];
+                }
+            }
             visible->assign(occurring + 1, 0);
             for (unsigned v = 1; v <= n; ++v) {
                 if (!roots[v] || literals.is_fixed_root(v))
@@ -358,8 +365,8 @@ public:
 
 } // namespace
 
-Simplified simplify(const Formula &input, Budget &budget, Projection *visible) {
-    return Simplifier(input.n, budget).run(input.clauses, visible);
+Simplified simplify(const Formula &input, Budget &budget, Projection *visible, Clause *image) {
+    return Simplifier(input.n, budget).run(input.clauses, visible, image);
 }
 
 std::optional<Formula> coalesce_aliases(unsigned n, const Clauses &rows, Budget &budget) {

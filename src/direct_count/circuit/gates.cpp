@@ -638,11 +638,11 @@ void index_gates(Circuit &c) {
 
 } // namespace
 
-Circuit recover_gates(const Formula &formula, Budget &budget) {
+Circuit recover_gates(const Formula &formula, Budget &budget, const Projection *leaves) {
     Finder finder(formula, budget);
     std::vector<std::vector<Candidate>> candidates(formula.n + 1);
     for (unsigned v = 1; v <= formula.n; ++v)
-        candidates[v] = finder.candidates(int(v));
+        if (!leaves || !(*leaves)[v]) candidates[v] = finder.candidates(int(v));
     const auto hash = neighbourhood_hash(formula);
     // Orient both ways and keep the circuit with fewer constraints, then
     // fewer leaves.

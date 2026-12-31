@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "subtotal.hpp"
+#include "tight_search.hpp"
 #include "../circuit/inline.hpp"
 
 #include <algorithm>
@@ -307,6 +307,16 @@ mpz_class solve_problem(const Problem &problem, Budget &budget, std::string &det
         return count;
     }
     if (problem.n <= 64 && arcs >= 4u * problem.n) {
+        const auto before = budget.used();
+        if (TightSearch::applies(problem, budget)) {
+            TightSearch tight(problem, budget);
+            auto answer = tight.run(problem);
+            detail += " tight decisions " + std::to_string(tight.decisions) +
+                      " conflicts " + std::to_string(tight.conflicts);
+            return answer;
+        }
+        if (budget.used() > before)
+            detail += " tight screen work " + std::to_string(budget.used() - before);
         DenseSearch search(problem, budget);
         mpz_class answer = search.run().integer();
         detail += " dense nodes=" + std::to_string(search.nodes);

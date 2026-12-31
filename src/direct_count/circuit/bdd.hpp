@@ -173,7 +173,10 @@ private:
     }
     void grow() {
         unique.assign(unique.size() * 2, 0);
-        cache.assign(unique.size(), {0, 0, 0, 0});
+        // A resize invalidates every cached ITE result. Release the old
+        // table before allocating its replacement to avoid two live caches.
+        std::vector<Entry>().swap(cache);
+        cache.resize(unique.size());
         const size_t mask = unique.size() - 1;
         for (Ref r = 2; r < nodes.size(); ++r) {
             size_t i = hash(nodes[r].level, nodes[r].low, nodes[r].high) & mask;

@@ -40,6 +40,14 @@ branch on a frequent variable, favoring short scopes. The sum of both
 conditioned counts is exact. Each child reruns propagation, elimination
 and component discovery.
 
+For signed products, the caller can request a branching order that
+estimates local reductions. For each variable and each value, look up the
+conditioned slices of its incident factors. Give credit for coordinates
+that disappear or become forced. The product of the two scores favors
+variables with a useful reduction on both branches. Overlapping effects
+can be counted more than once in this estimate. It only chooses the
+pivot, and both child counts are still evaluated exactly.
+
 ## Limits
 
 The caller supplies a shared deterministic work budget. Charges include

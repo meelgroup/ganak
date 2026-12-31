@@ -40,6 +40,11 @@ struct Options {
     uint64_t polarity_join_work = 0; // 0: no cap beyond the remaining budget
     uint64_t polarity_later_work = 10'000'000'000;
     uint64_t polarity_decisions = 200'000;
+    // A quick 100M-unit search, then 30B after the other routes decline.
+    // Both attempts charge the same allowance, including repeated work.
+    uint64_t projected_csp_work = 30'100'000'000;
+    uint64_t witness_work = 6'000'000'000;
+    uint64_t exclusion_work = 60'000'000;
     uint64_t priced_work = priced::default_work;
     uint64_t simplified_work = priced::simplified_work;
     uint64_t simplified_quick = priced::simplified_quick;

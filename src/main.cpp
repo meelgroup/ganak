@@ -417,7 +417,7 @@ void add_ganak_options()
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
     add_arg("--comparisonwork", direct.comparison_work, "Work limit for signed comparison classes read from the whole input, 0 = off");
     add_arg("--controlwork", direct.limits.control, "Work limit for guarded counting, 0 = off");
-    add_arg("--conditionwork", direct.condition_work, "Extra work for shared guards, control prefixes and residual diagrams, 0 = off");
+    add_arg("--conditionwork", direct.condition_work, "Work per control route for choices, shared guards, prefixes and residual diagrams, 0 = off");
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
@@ -426,12 +426,15 @@ void add_ganak_options()
     add_arg("--simpelimhead", direct.simplified_head, "Cap of that head start. 0 = the elimination always goes first");
     add_arg("--simpelimwork", direct.simplified_work, "Work limit for exact elimination on the formula after Arjun (modes 0, 1, 2), about 1 ns per unit, 0 = off; also off with --pricedwork 0 (--circuitwork 0 in mode 0)");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
+    add_arg("--witnesswork", direct.witness_work, "Work limit for compiling projected witnesses and sweeping visible inputs (mode 0), 0 = off");
+    add_arg("--exclusionwork", direct.exclusion_work, "Work limit for positive clauses over pairwise exclusions within --groupedsweep, 0 = off");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--polaritywork", direct.polarity_work, "Deterministic work limit for the first, short attempt at projected counting of hidden variables that clauses force one way only, as in encodings of pseudo-Boolean constraints (mode 0, or mode 1 with positive visible prices), 0 = off. Over the limit: normal counting");
     add_arg("--polarityjoinwork", direct.polarity_join_work, "Maximum predicted polynomial join work on the short polarity attempt, 0 = only the remaining budget. Above this, keep the remaining budget for the sweep. The long attempt is unaffected");
     add_arg("--polaritylaterwork", direct.polarity_later_work, "Work limit for the long attempt of the same counter, made if the search passes --polaritydec decisions without finishing. Over the limit: the search starts again, without the decision limit. At or below --polaritywork: no long attempt");
     add_arg("--polaritydec", direct.polarity_decisions, "Decisions of the search before the long attempt of the polarity counter, 0 = no long attempt");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--projcspwork", direct.projected_csp_work, "Work limit for counting a projected formula that decodes as a constraint problem over small finite domains, by search over the domains (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");

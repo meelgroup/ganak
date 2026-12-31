@@ -16,7 +16,7 @@ structure Lit where
 deriving DecidableEq, Repr
 
 namespace Lit
-def neg (l : Lit) : Lit := ⟨l.var, !l.pos⟩
+@[inline] def neg (l : Lit) : Lit := ⟨l.var, !l.pos⟩
 def eval (l : Lit) (σ : Assign) : Bool := σ l.var == l.pos
 
 theorem eval_neg (l : Lit) (σ : Assign) : l.neg.eval σ = !l.eval σ := by

@@ -388,25 +388,29 @@ def u32 (b : ByteArray) (i : Nat) : Parse Nat :=
     .ok ((List.range 4).foldl (fun x k => x + (b.get! (i + k)).toNat <<< (8 * k)) 0)
   else .error tooEarly
 
-/-- An ascending list, stored as its gaps. -/
-def gaps (b : ByteArray) (i : Nat) : Parse (Array Nat × Nat) := do
-  let (k, j) ← number b i
-  let mut i := j
-  let mut last := 0
-  let mut a : Array Nat := #[]
-  for t in [0:k] do
-    let (x, j) ← number b i
-    i := j
-    last := if t = 0 then x else last + x + 1
-    a := a.push last
-  return (a, i)
-
 def litItem (c : Nat) : Item := .lit (codeLit c)
 
 /-- One object for each literal and each free variable, see `objects`. -/
 structure Items where
   lits : Array Item
   frees : Array Item
+
+/-- An ascending list of `k` numbers, stored as its gaps, as items after `a`. `t` and `f`: see `shared`. -/
+def gapItems (b : ByteArray) (t : Array Item) (f : Nat → Item) : (k i next : Nat) → Array Item → Parse (Array Item × Nat)
+  | 0, i, _, a => .ok (a, i)
+  | k + 1, i, next, a =>
+    let r := fast b i
+    if r == 0 then
+      match number b i with
+      | .error e => .error e
+      | .ok (x, j) => gapItems b t f k j (next + x + 1) (a.push (shared t f (next + x)))
+    else
+      let x := next + value r
+      gapItems b t f k (after i r) (x + 1) (a.push (shared t f x))
+
+def gaps (b : ByteArray) (t : Array Item) (f : Nat → Item) (i : Nat) (a : Array Item) : Parse (Array Item × Nat) := do
+  let (k, i) ← number b i
+  gapItems b t f k i 0 a
 
 /-- A child of node `self`, how far back. -/
 def childAt (b : ByteArray) (self i : Nat) : Parse (Arc × Nat) := do
@@ -423,10 +427,10 @@ def readNode (items : Items) (b : ByteArray) (self i : Nat) : Parse (Node × Nat
   if tag = 1 then
     let mut arcs : Array Arc := #[]
     for _ in [0:k] do
-      let (ls, j) ← gaps b i
+      let (ls, j) ← gaps b items.lits litItem i #[]
       let (c, j) ← childAt b self j
       i := j
-      arcs := arcs.push ((ls.map (shared items.lits litItem)).toList ++ c)
+      arcs := arcs.push (c.foldl Array.push ls).toList
     return (arcs.toList, i)
   if tag % 4 ≠ 0 || tag ≥ 16 then .error "unknown kind of node"
   let mut a : Array Item := #[]
@@ -435,13 +439,13 @@ def readNode (items : Items) (b : ByteArray) (self i : Nat) : Parse (Node × Nat
     i := j
     a := a ++ c.toArray
   if tag / 4 % 2 = 1 then
-    let (ls, j) ← gaps b i
+    let (ls, j) ← gaps b items.lits litItem i a
     i := j
-    a := a ++ ls.map (shared items.lits litItem)
+    a := ls
   if tag / 8 % 2 = 1 then
-    let (vs, j) ← gaps b i
+    let (vs, j) ← gaps b items.frees .free i a
     i := j
-    a := a ++ vs.map (shared items.frees .free)
+    a := vs
   return ([a.toList], i)
 
 /-- The `k` nodes of a frame, the first is node `self`. -/

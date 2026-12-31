@@ -13,6 +13,37 @@ namespace Words
 
 abbrev Words := Array Nat
 
+def bit (r : Nat) : Nat := 1 <<< r
+
+def bitsTo : Nat → Array Nat
+  | 0 => #[]
+  | r + 1 => (bitsTo r).push (bit r)
+
+def bits : Array Nat := bitsTo 63
+
+/-- `bit`, without the big numbers that Lean's shift makes. -/
+def bitFast (r : Nat) : Nat := match bits[r]? with
+  | some b => b
+  | none => 1 <<< r
+
+theorem bitsTo_ok : ∀ n, (bitsTo n).size = n ∧ ∀ (r b : Nat), (bitsTo n)[r]? = some b → b = bit r
+  | 0 => ⟨rfl, fun r b h => absurd (lt_of_get h) (Nat.not_lt_zero _)⟩
+  | n + 1 => by
+    obtain ⟨hs, h⟩ := bitsTo_ok n
+    refine ⟨by unfold bitsTo; rw [Array.size_push, hs], fun r b e => ?_⟩
+    unfold bitsTo at e
+    rw [Array.get?_push, hs] at e
+    split at e
+    · rename_i q; cases e; rw [q]
+    · exact h r b e
+
+@[csimp] theorem bit_fast : @bit = @bitFast := by
+  funext r
+  unfold bitFast
+  split
+  · rename_i b h; exact ((bitsTo_ok 63).2 r b h).symm
+  · rfl
+
 def mem (A : Words) (v : Nat) : Bool := (A.getD (v / 63) 0).testBit (v % 63)
 
 structure Fast where
@@ -39,13 +70,13 @@ def arc (P : Nat → Bool) (R : Table Fast) : Arc → Words → Nat → Option F
   | .lit l :: xs, A, c =>
     if h : l.var / 63 < A.size then
       let a := A[l.var / 63]
-      let b := 1 <<< (l.var % 63)
+      let b := bit (l.var % 63)
       if a &&& b = 0 then arc P R xs (A.set ⟨_, h⟩ (a ||| b)) c else none
     else none
   | .free v :: xs, A, c =>
     if h : v / 63 < A.size then
       let a := A[v / 63]
-      let b := 1 <<< (v % 63)
+      let b := bit (v % 63)
       if a &&& b = 0 then arc P R xs (A.set ⟨_, h⟩ (a ||| b)) (if P v then 2 * c else c) else none
     else none
   | .node j :: xs, A, c =>
@@ -140,8 +171,9 @@ theorem one_bit (r i : Nat) : (1 <<< r).testBit i = true ↔ i = r := by
   rw [Nat.testBit_shiftLeft, Bool.and_eq_true, decide_eq_true_eq, Nat.testBit_one_eq_true_iff_self_eq_zero]
   exact ⟨fun h => by omega, fun h => ⟨by omega, by omega⟩⟩
 
-theorem add_ok {A : Words} {x : Nat} (h : x / 63 < A.size) (d : A[x / 63] &&& 1 <<< (x % 63) = 0) :
-    mem A x = false ∧ ∀ v, mem (A.set ⟨x / 63, h⟩ (A[x / 63] ||| 1 <<< (x % 63))) v = true ↔ v = x ∨ mem A v = true := by
+theorem add_ok {A : Words} {x : Nat} (h : x / 63 < A.size) (d : A[x / 63] &&& bit (x % 63) = 0) :
+    mem A x = false ∧ ∀ v, mem (A.set ⟨x / 63, h⟩ (A[x / 63] ||| bit (x % 63))) v = true ↔ v = x ∨ mem A v = true := by
+  unfold bit at d ⊢
   constructor
   · cases e : mem A x
     · rfl

@@ -589,6 +589,12 @@ Off by default; normal counting must not get slower.
     | `2024_174` | 127 MB, 390 MB | 102 s, 1.6 GB | 156 s, 320 MB | 65 s, 2.1 GB |
     | `2023_082` | 365 MB, 1.3 GB | 162 s, 2.8 GB | 270 s, 447 MB | 101 s, 2.1 GB |
     | `2024_168` | 981 MB, 3.7 GB | 541 s, 2.7 GB | 616 s, 464 MB | 209 s, 4.2 GB |
+  - The times above are with up to 10 checks at once, which slows Lean down more: alone, `2023_066` took 13.6 s, cake 4.3 s.
+    A profile showed no hot spot but many small allocations. After four fixes (negated literals are not made, single bits from
+    a table instead of Lean's shift, which uses GMP, a loop for the literals in the circuit, nodes without hidden
+    variables are not copied): 9.3 s, circuit alone 5.2 s to 2.7 s. To profile: `moreLeancArgs := #["-O3",
+    "-fno-omit-frame-pointer"]` in the lakefile, `perf record --call-graph fp`.
+  - `[todo]` Clauses as flat arrays instead of linked lists: allocating and freeing is still over a quarter of the time.
   - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

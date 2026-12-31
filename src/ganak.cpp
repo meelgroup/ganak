@@ -112,10 +112,15 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
   }
 
   uint32_t cls_added = 0;
+  uint64_t work = 0; // all components share the work limit
   for(uint32_t i = 0; i < bags.size(); i++) {
     const auto& bag = bags[i];
     CDat sub_c;
     sub_c.conf = cdat->conf;
+    if (cdat->conf.work_limit) {
+      if (work >= cdat->conf.work_limit) throw GanakInt::WorkLimitReached{};
+      sub_c.conf.work_limit = cdat->conf.work_limit - work;
+    }
     sub_c.fg = cdat->fg->dup();
     assert(std::is_sorted(bag.begin(), bag.end()));
 
@@ -178,6 +183,7 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
     for(const auto& p: sub_c.red_cls) out_cnt.add_red_cl(p.first, p.second);
     if (sub_c.conf.verb && cdat->print_indep_distrib) out_cnt.print_indep_distrib();
     auto ret = out_cnt.count(bits_jobs, num_threads, debug_threads);
+    work += out_cnt.get_search_work();
     *cnt *= *ret;
     if (sub_c.conf.verb) cout << "c o intermediate count: " << *ret << endl;
     cdat->is_approximate |= out_cnt.get_is_approximate();

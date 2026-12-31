@@ -20,12 +20,43 @@ struct Answer {
 inline constexpr unsigned max_variables = 32768, max_clauses = 120000;
 inline constexpr size_t max_literals = 500000;
 inline constexpr uint64_t default_work = 100'000'000;
+// Measured 0.8 to 1.7 ns per unit on a loaded machine.
+inline constexpr uint64_t simplified_work = 3'000'000'000'000;
+
+// Caps of one elimination plan: live neighbors of a vertex, table cells
+// in the whole plan and the estimate for tables alive at one time.
+struct Limits {
+    unsigned width = 18;
+    uint64_t cells = 8'000'000;
+    uint64_t bytes = 96ull << 20;
+    // Residues modulo primes in place of exact numbers in the tables.
+    bool modular = false;
+    // A modular plan estimated above this many work units is not evaluated.
+    uint64_t start = UINT64_MAX;
+};
+// Below this the greedy order is used without looking for a better one.
+inline constexpr uint64_t simplified_quick = 2'000'000'000;
+inline constexpr Limits simplified_limits{27, 1ull << 31, 1536ull << 20, true};
+// FlowCutter's cuts are tried if the min-degree decomposition has at most
+// this width. They brought 31 down to 25 and never 37 or more under 31.
+inline constexpr unsigned cut_width = 36;
+// A plan after Arjun above this is evaluated only after the general counter
+// had a head start: as many of its work units as the plan has, at most
+// simplified_head. Its unit is about a CPU cycle, so that is a quarter to
+// three quarters of the time of the plan and at most about five minutes.
+inline constexpr uint64_t simplified_first = 30'000'000'000;
+inline constexpr uint64_t simplified_head = 1'000'000'000'000;
 
 // One-based signed DIMACS. Both arrays have n+1 entries, visible[0] = 0. Prices are
 // indexed by the variable and its Boolean value. A hidden variable must
 // have unit prices. Sum the products over distinct extendible visible
-// assignments. The caller retains its external multiplier.
+// assignments. The caller retains its external multiplier. An optional
+// hint gives each variable its position in an elimination order to try
+// next to the greedy one. A plan left for later by `limits.start` is a
+// decline that reports its work in `postponed`.
 std::optional<Answer> count(unsigned n, const circuit::Clauses &rows, const circuit::Projection &visible,
-                            const Prices &prices, circuit::Budget &budget, std::string &detail);
+                            const Prices &prices, circuit::Budget &budget, std::string &detail,
+                            const Limits &limits = {}, const std::vector<unsigned> *hint = nullptr,
+                            uint64_t *postponed = nullptr);
 
 } // namespace GanakInt::priced

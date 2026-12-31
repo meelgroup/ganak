@@ -58,6 +58,7 @@ FF OuterCounter::count(uint8_t bits_jobs, int num_threads, const bool debug_thre
       bits_jobs > 0 && conf.do_td && nvars > 30 && indep_support.size() > 10 &&  nvars <= conf.td_varlim && conf.appmc_timeout < 0) {
     verb_print(1, "[par] Attempting parallel counting with bits_jobs: " << bits_jobs
         << ", num_threads: " << (uint32_t)num_threads);
+    conf.work_limit = 0; // an exception must not leave a thread
     return count_with_parallel(bits_jobs, num_threads);
   } else {
     verb_print(1, "[par] Using non-parallel counting");
@@ -77,6 +78,7 @@ FF OuterCounter::count_regular() {
   for(const auto& cl : irred_cls) counter->add_irred_cl(cl);
   for(const auto& p : red_cls) counter->add_red_cl(p.first, (int)p.second);
   auto ret = counter->outer_count();
+  search_work = counter->search_work();
 
   assert(num_cache_lookups == 0);
   assert(max_cache_elems == 0);

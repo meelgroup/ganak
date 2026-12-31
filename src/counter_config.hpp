@@ -33,6 +33,9 @@ namespace GanakInt {
 enum class PolarType : int { standard = 0, cache = 1, forced_false = 2, forced_true = 3 };
 enum class DecideType : int { td = 0, ignore_td = 1 };
 
+// Thrown by a count that reaches CounterConfiguration::work_limit
+struct WorkLimitReached {};
+
 struct CounterConfiguration {
   int verb = 1;
 
@@ -74,6 +77,9 @@ struct CounterConfiguration {
   uint64_t guard_on_pct = 50; // --satguide 1: on when at least this % of a window's decisions were in UNSAT branches
   uint64_t guard_unsat_pct = 5; // --satguide 1: off when fewer than this % of an on phase's finished checks found no model
   uint64_t guard_min_calls = 2000; // ... once the phase has made this many checks
+  // The search gives up with WorkLimitReached after this many of its work
+  // units (Counter::search_work, about a CPU cycle each). 0 = no limit
+  uint64_t work_limit = 0;
   uint64_t rst_sat_confl = 20000; // budget of the SAT call that guards the kept cache at a restart
   int rst_min_tw = 20; // no restarts below this TD width
   int bj_defer = 1; // backjump: keep the target level's finished comps, drop them if it turns out UNSAT

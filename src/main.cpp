@@ -54,6 +54,7 @@ THE SOFTWARE.
 #include <treedecomp/treedecomp_version.hpp>
 #include "utils/file_read_helper.hpp"
 #include "proof/proof_write.hpp"
+#include "proof/unicert.hpp"
 #include "direct_count/root_count.hpp"
 
 using namespace GanakInt;
@@ -130,6 +131,7 @@ string debug_arjun_cnf;
 int compile_check_thorough = 0;
 string certify_fname;
 bool certify_count = false; // --certify without a circuit
+std::unique_ptr<UniCert> unicert;
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
@@ -237,6 +239,7 @@ void add_ganak_options()
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
     add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
+    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -483,7 +486,15 @@ void parse_supported_options(int argc, char** argv) {
         std::cerr << "ERROR: " << msg << std::endl;
         exit(EXIT_FAILURE);
     }
-    if (!conf.compile_fname.empty()) {
+    if (!conf.unicert_fname.empty()) {
+      const char* why = !conf.compile_fname.empty() ? "cannot be used with --compile" : !certify_fname.empty() ? "cannot be used with --certify"
+        : mode != 0 ? "is only for unweighted counting, --mode 0" : conf.compile_states > 0 ? "cannot be used with --compilestates" : nullptr;
+      if (why) {
+        cerr << "ERROR: --unicert " << why << endl;
+        exit(EXIT_FAILURE);
+      }
+    }
+    if (conf.compiling()) {
       // d-DNNF needs a single clean DPLL tree: no restarts, exact cache, no
       // no clause rewriting (vivify), original var
       // numbering (Arjun/Puura off), one thread. SAT oracle stays on; it
@@ -499,7 +510,7 @@ void parse_supported_options(int argc, char** argv) {
         shuffle_vars_seed = 0;
       }
       num_threads = 1;
-      if (conf.verb) cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
+      if (conf.verb && !conf.compile_fname.empty()) cout << "c o [compile] d-DNNF compilation mode -> " << conf.compile_fname << endl;
     }
     if (!certify_fname.empty() && do_arjun && conf.compile_fname.empty()) {
       cerr << "ERROR: --certify without --compile needs --arjun 0" << endl;
@@ -651,7 +662,7 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   verb_print(1, "Arjun T: " << (cpu_time()-my_time));
 }
 
-string arjun_proof_fname() { return conf.certify_fname + ".arjun"; }
+string arjun_proof_fname() { return (unicert ? conf.unicert_fname : conf.certify_fname) + ".arjun"; }
 
 // Compile-safe simplification: only steps whose effect on the models Arjun
 // records (need_aig) and that never take an input projection var out. No
@@ -682,7 +693,7 @@ void run_arjun_compile(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf) {
   }
   if (do_pre_backbone && sat) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   if (do_puura && sat) {
-    if (!conf.certify_fname.empty()) arjun.set_certify_log(arjun_proof_fname());
+    if (conf.certifying()) arjun.set_certify_log(arjun_proof_fname());
     auto sc = simp_conf;
     sc.keep_empty_sampl = true;
     cnf = arjun.standalone_get_simplified_cnf(cnf, sc);
@@ -705,12 +716,18 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
   ArjunNS::Arjun::Certified r;
   std::string err;
   const string fname = arjun_proof_fname();
-  if (!arjun.standalone_certify(cnf, input, false, fname, err, &r)) {
-    cerr << "ERROR: --certify: Arjun's output cannot be proved: " << err << endl;
+  ArjunNS::Arjun::UniCert part;
+  if (unicert) {
+    part.out = unicert->file();
+    part.for_search = true;
+  }
+  if (!arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr)) {
+    cerr << "ERROR: --" << (unicert ? "unicert" : "certify") << ": Arjun's output cannot be proved: " << err << endl;
     exit(EXIT_FAILURE);
   }
-  verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
   conf.lrat_num_input = (int64_t)r.cls.size();
+  if (unicert) unicert->start({part.next, part.problem, part.reduced, part.determined, part.shown, part.determines, conf.lrat_num_input});
+  else verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
   SLOW_DEBUG_DO(conf.lrat_inputs = r.cls);
   conf.lrat_input_ids.clear();
   vector<vector<CMSat::Lit>> kept;
@@ -1273,7 +1290,7 @@ void check_files(const string& cnf) {
     exit(EXIT_FAILURE);
   };
   const vector<std::pair<string, string>> outs{
-    {"--compile", conf.compile_fname}, {"--certify", certify_fname}, {"--arjundebugcnf", debug_arjun_cnf}};
+    {"--compile", conf.compile_fname}, {"--certify", certify_fname}, {"--unicert", conf.unicert_fname}, {"--arjundebugcnf", debug_arjun_cnf}};
   for (size_t i = 0; i < outs.size(); i++) {
     if (cnf != "-" && same_output(outs[i].second, cnf)) fail(outs[i].first + " would overwrite the input CNF");
     for (size_t j = 0; j < i; j++)
@@ -1381,7 +1398,7 @@ int main(int argc, char *argv[]) try {
   ArjunNS::SimplifiedCNF cnf(fg);
   // --compile with Arjun: Arjun keeps an AIG definition of every input var it
   // takes out of the CNF, so the circuit can be given over the input's vars.
-  bool compile_arjun = !conf.compile_fname.empty() && do_arjun;
+  bool compile_arjun = conf.compiling() && do_arjun;
   if (compile_arjun) cnf.set_need_aig();
 
   // Parse the CNF
@@ -1389,7 +1406,8 @@ int main(int argc, char *argv[]) try {
   if (program.is_used("inputfile")) in_fname = program.get<string>("inputfile");
   check_files(in_fname);
   vector<vector<int>> in_file;
-  if (certify_fname.empty()) read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
+  if (!conf.unicert_fname.empty()) unicert = std::make_unique<UniCert>(conf.unicert_fname);
+  if (certify_fname.empty() && !unicert) read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   else {
     CertifiedCNF read(fg);
     if (compile_arjun) read.set_need_aig();
@@ -1423,7 +1441,7 @@ int main(int argc, char *argv[]) try {
   cnf.check_cnf_sampl_sanity();
   cnf.check_cnf_vars();
   verb_print(1, "CNF projection set size: " << cnf.get_sampl_vars().size());
-  if (!conf.compile_fname.empty() && cnf.get_sampl_vars().size() < cnf.nVars()) {
+  if (conf.compiling() && cnf.get_sampl_vars().size() < cnf.nVars()) {
     conf.compile_projected = true;
     for (const auto& v : cnf.get_sampl_vars()) conf.compile_proj.push_back(v + 1);
   }
@@ -1432,6 +1450,10 @@ int main(int argc, char *argv[]) try {
   const bool weighted = mode != 0 || cnf.get_weighted() || !cnf.get_multiplier_weight()->is_one();
   if (certify_count && weighted) {
     cerr << "ERROR: --certify without --compile is only for unweighted counting, --mode 0" << endl;
+    exit(EXIT_FAILURE);
+  }
+  if (unicert && weighted) {
+    cerr << "ERROR: --unicert is only for unweighted counting" << endl;
     exit(EXIT_FAILURE);
   }
   if (!certify_fname.empty() && mode > 2) {
@@ -1447,7 +1469,7 @@ int main(int argc, char *argv[]) try {
   }
 
   // Compilation and debug exports require every original variable identity.
-  if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+  if (!conf.compiling() && debug_arjun_cnf.empty()) {
     if (auto result = root::count(cnf, mode, direct, conf)) {
       print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
                   cnf.get_projected(), start_time);
@@ -1456,7 +1478,7 @@ int main(int argc, char *argv[]) try {
     }
   }
 
-  if (!conf.certify_fname.empty()) {
+  if (conf.certifying()) {
     // ORs on optional vars are exclusive only given the CNF. Arjun's proof shows it
     if (!compile_arjun) strip_opt_indep = 1;
   }
@@ -1486,8 +1508,16 @@ int main(int argc, char *argv[]) try {
 
   // Run Ganak
   conf.disconnected_allowed = disconnected_allowed;
-  if (!conf.compile_fname.empty()) {
-    if (compile_arjun && !certify_fname.empty()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
+  if (conf.compiling()) {
+    if (unicert && !compile_arjun) {
+      const int64_t num = (int64_t)in_file.size();
+      std::set<int> shown;
+      if (conf.compile_projected) shown.insert(conf.compile_proj.begin(), conf.compile_proj.end());
+      else for (uint32_t v = 1; v <= cnf.nVars(); v++) shown.insert((int)v);
+      const auto p = unicert->problem(cnf.nVars(), in_file, shown);
+      unicert->start({p + 1, p, -1, -1, shown, shown, num});
+    }
+    if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
     else set_compile_map(cnf, compile_arjun);
     conf.compile_meta = {
       {"input", in_fname},
@@ -1513,12 +1543,17 @@ int main(int argc, char *argv[]) try {
       if (compile_check_thorough) run_compile_check_thorough(compile_orig_cls, fp, pdef);
     }
   }
+  conf.unicert = unicert.get();
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
-  if (!total->is_zero() || !conf.compile_fname.empty())
+  if (!total->is_zero() || conf.compiling())
     *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (unicert) {
+    unicert->finish();
+    verb_print(1, "[unicert] wrote " << conf.unicert_fname << size_of_file(conf.unicert_fname));
+  }
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
               cnf.get_projected(), start_time, &counter);
   mpfr_free_cache();

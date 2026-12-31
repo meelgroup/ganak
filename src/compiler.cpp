@@ -21,7 +21,7 @@ THE SOFTWARE.
 ***********************************************/
 
 #include "compiler.hpp"
-#include "counter.hpp"
+#include "search_compiler.hpp"
 #include "bdnnf/ddnnf.hpp"
 #include <sstream>
 
@@ -36,13 +36,10 @@ namespace GanakInt {
 struct NullCompiler final : public Compiler {};
 
 // Real compiler: bridges the engine's search events to a streamed DDNNFCircuit.
-// It is a friend of Counter (see counter.hpp) so it can read the search state
-// (trail, decisions, components) it needs to label arcs and decompose nodes.
-class DDNNFCompiler final : public Compiler {
+class DDNNFCompiler final : public SearchCompiler {
 public:
   DDNNFCompiler(Counter& _counter, const std::string& _fname)
-      : counter(_counter), fname(_fname) {
-    active_ = true;
+      : SearchCompiler(_counter), fname(_fname) {
     const auto& c = counter.get_conf();
     bdnnf::Defs defs;
     defs.nodes = c.compile_def_nodes;
@@ -59,6 +56,7 @@ public:
     bool check = counter.get_conf().compile_check;
     SLOW_DEBUG_DO(check = true);
     // Unprojected, ganak's ORs are smooth: both arcs cover the comp's vars.
+    check_lits = check;
     if (check) circuit->enable_check(counter.get_indep_support_end() > counter.nVars());
   }
 
@@ -426,12 +424,6 @@ private:
     count_lemma_bytes();
   }
 
-  // Of an arc, the lits that the proof sees: those on the projection
-  [[nodiscard]] std::vector<Lit> counted_lits(const std::vector<int>& ls) const {
-    std::vector<Lit> r;
-    for (int l : ls) if ((uint32_t)std::abs(l) < counter.indep_support_end) r.emplace_back((uint32_t)std::abs(l), l > 0);
-    return r;
-  }
   int64_t define(const int node, const size_t arc) {
     const auto it = circuit->merged.find(DDNNFCircuit::arc_key(node, arc));
     if (it == circuit->merged.end()) return counter.lrat->define(node, arc);
@@ -459,54 +451,6 @@ private:
     return r;
   }
 
-  // Current top decision level's trail lits, of the vars of its component only.
-  // A learnt clause can imply a var y of another component C2 here, but then the
-  // assignment so far, being C2's vars disjoint from ours, makes either this
-  // branch UNSAT or C2 entail y: C2's own subtree has y, and recording it here
-  // too would break decomposability.
-  std::vector<int> cur_level_lits() {
-    new_mark();
-    all_vars_in_comp(counter.comp_manager->get_super_comp(counter.decisions.top()), vp)
-      comp_mark[*vp] = mark;
-    // Level 0 has no decision var: top_declevel_trail_begin() would read var 0's
-    // sublevel, which the SAT oracle overwrites.
-    auto begin = counter.dec_level() == 0 ? counter.trail.begin() : counter.top_declevel_trail_begin();
-    if (begin > counter.trail.end()) begin = counter.trail.end();
-    std::vector<int> r;
-    for (auto it = begin; it != counter.trail.end(); ++it) {
-      if (comp_mark[it->var()] == mark) r.push_back(it->to_visual_int());
-      // Set below this level, the lit outlives it: C2 is searched with it already
-      // set, so C2's subtree lacks it too and it is on no arc (issue #132)
-      else if (circuit->checker() && counter.var(*it).decision_level < counter.dec_level()) {
-        std::cerr << "*** d-DNNF CHECK FAILED: lit " << it->to_visual_int() << " of another comp, set at level "
-          << counter.var(*it).decision_level << " while at level " << counter.dec_level()
-          << ", is on no arc" << std::endl;
-        std::abort();
-      }
-    }
-    return r;
-  }
-  void new_mark() {
-    if (comp_mark.size() <= counter.nVars()) comp_mark.resize(counter.nVars() + 1, 0);
-    if (++mark == 0) { std::fill(comp_mark.begin(), comp_mark.end(), 0); mark = 1; }
-  }
-  std::vector<uint32_t> comp_mark;
-  uint32_t mark = 0;
-  // the vars of the comp of the top decision level, DIMACS
-  std::vector<int> comp_vars() const {
-    std::vector<int> r;
-    all_vars_in_comp(counter.comp_manager->get_super_comp(counter.decisions.top()), vp) r.push_back((int)*vp);
-    return r;
-  }
-  // Literals forced at decision level 0.
-  std::vector<int> level0_lits() const {
-    std::vector<int> r;
-    for (const auto& l : counter.trail)
-      if (counter.var(l).decision_level == 0) r.push_back(l.to_visual_int());
-    return r;
-  }
-
-  Counter& counter;
   std::string fname;
   std::unique_ptr<DDNNFCircuit> circuit;
   int compiled_node = -1;       // node built by build_level_node(), consumed downstream

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog|generic GANAK BDNNF LEAN_CHECKER SCPOG_CHECK GENERIC_CHECKERS"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog|unicert GANAK BDNNF LEAN_CHECKER SCPOG_CHECK CHECK_ARJUN"""
 
 import gzip
 import itertools
@@ -165,29 +165,23 @@ def check_scpog(name, n, cls, want, projected=False):
     return {"judged": 1, "witness": rejected["t"], "product": rejected["p"], "step": rejected["a"]}
 
 
-def check_generic(name, n, cls, want, projected=False):
-    """One certificate of the count, with and without Arjun, for a checker that knows only our library. Damaged, it never proves another count."""
-    total = {}
+def check_unicert(name, n, cls, want, projected=False):
+    """--unicert, with and without Arjun, for a checker that knows only our library. Damaged, it never proves another count."""
+    def proven(cert):
+        rc, out, err = run(GENERIC, cert, "f.cnf")
+        if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
+            die(f"{name}: check-arjun, exit {rc}:\n{out}{err}")
+        return int(out.split()[1]) if rc == 0 else None
+    total = {"zero": want == 0}
     for arjun in ("0", "1"):
-        for f in ("p", "p.arjun"):
-            if os.path.exists(f):
-                os.remove(f)
-        rc, out, err = run(GANAK, "--arjun", arjun, "--compile", "c", "--certify", "p", "f.cnf")
+        rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", "f.cnf")
         if rc != 0 or count(out) != want:
-            die(f"{name}: --certify, exit {rc}:\n{out}{err}")
-        library = "arjun" if os.path.exists("p.arjun") else "components"
-        rc, out, err = run(BDNNF, "to-cert", "c", "--cnf", "f.cnf", "--proof", "p",
-                           *(["--arjun", "p.arjun"] if library == "arjun" else []), "--input", "input", "cert")
-        if rc != 0:
-            die(f"{name}: bdnnf to-cert, exit {rc}:\n{out}{err}")
-
-        def proven(cert):
-            rc, out, err = run(os.path.join(GENERIC, f"check-{library}"), cert, "input")
-            if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
-                die(f"{name}: check-{library}, exit {rc}:\n{out}{err}")
-            return int(out.split()[1]) if rc == 0 else None
+            die(f"{name}: --unicert, exit {rc}:\n{out}{err}")
+        left = [f for f in os.listdir() if f.startswith("cert.")]
+        if left:
+            die(f"{name}: --unicert leaves {left}")
         if proven("cert") != want:
-            die(f"{name}: check-{library} does not prove {want}")
+            die(f"{name}: check-arjun does not prove {want}")
         with open("cert") as f:
             lines = f.read().splitlines()
         for i in range(1, len(lines), 1 + len(lines) // 5):  # its last number is another one, or it is not there
@@ -196,9 +190,12 @@ def check_generic(name, n, cls, want, projected=False):
                 write("bad", "\n".join(lines[:i] + bad + lines[i + 1:]) + "\n")
                 got = proven("bad")
                 if got not in (None, want):
-                    die(f"{name}: check-{library} proves {got}, there are {want}")
+                    die(f"{name}: check-arjun proves {got}, there are {want}")
                 total["rejected"] = total.get("rejected", 0) + (got is None)
-        total[library] = total.get(library, 0) + 1
+        total["with Arjun" if any(" := back " in x for x in lines) else "without"] = 1
+        total["learnt"] = total.get("learnt", 0) + any(" := learn " in x for x in lines)
+        total["split"] = total.get("split", 0) + any(" := split " in x for x in lines)
+        os.remove("cert")
     return total
 
 
@@ -578,8 +575,8 @@ def main():
     if MODE == "scpog" and not os.path.exists(SCPOG):
         print("SKIPPED: no scpog-check, configure with -DSCPOG_DIR=<checkout of github.com/rebryant/scpog>")
         sys.exit(SKIP)
-    if MODE == "generic" and not all(os.path.exists(os.path.join(GENERIC, f"check-{x}")) for x in ("arjun", "components")):
-        print("SKIPPED: no generic checker, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
+    if MODE == "unicert" and not os.path.exists(GENERIC):
+        print("SKIPPED: no check-arjun, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
         sys.exit(SKIP)
     if MODE == "arjun":
         with tempfile.TemporaryDirectory() as d:
@@ -598,7 +595,7 @@ def main():
             check_weights()
             os.chdir("/")
         return
-    check = {"tools": check_tools, "lean": check_lean, "scpog": check_scpog, "generic": check_generic, "count": check_count}[MODE]
+    check = {"tools": check_tools, "lean": check_lean, "scpog": check_scpog, "unicert": check_unicert, "count": check_count}[MODE]
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
@@ -622,7 +619,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "generic": ["arjun", "components", "rejected"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

@@ -200,7 +200,9 @@ public:
   Compiler& get_compiler() { return *compiler; }
 
 private:
-  // DDNNFCompiler reads private search state (trail, decisions, components).
+  // The compilers read private search state (trail, decisions, components).
+  friend class SearchCompiler;
+  friend class UniCertCompiler;
   friend class DDNNFCompiler;
   friend struct AnalyzerTest;  // tests/comp_analyzer.cpp
   std::unique_ptr<Compiler> compiler;
@@ -677,7 +679,7 @@ inline void Counter::unset_lit(Lit lit) {
   SLOW_DEBUG_DO(assert(val(lit) == T_TRI));
   var(lit).ante = Antecedent();
   if (weighted() && !sat_mode() && lit.var() < opt_indep_support_end &&
-      (!get_weight(lit)->is_zero() || !conf.compile_fname.empty())) {
+      (!get_weight(lit)->is_zero() || conf.compiling())) {
     uint64_t* at = vars_act_dec.data()+dec_level()*(nVars()+1);
     bool in_comp = (at[0] == at[lit.var()]);
     if (in_comp) decisions[dec_level()].include_solution(get_weight(lit));

@@ -578,21 +578,21 @@ Off by default; normal counting must not get slower.
     for a second copy meanwhile. In the circuit they are byte for byte those of `cake_ddnnf`'s `add_deletes`.
   - A circuit of several blocks without delete frames is refused.
   - Removed: the check in memory, the pass from the root (`Descend.lean`), and the estimates that chose between methods.
-  - Against `cake_ddnnf` (2026-12-31), `--arjun 0 --maxcache 2500`, up to 10 checks at a time, one run each. Both read the
-    circuit with Ganak's delete frames; cake's proof went through its `reuse_ids` first (not in its time: 16 s, 424 MB for
-    the last one). Cake has its default heap limit, its peak may be more than it needs. All counts agree.
+  - Against `cake_ddnnf` (2026-12-31), `--arjun 0 --maxcache 2500`, one Lean and one cake check at a time, one run each. Both
+    read the circuit with Ganak's delete frames; cake's proof went through its `reuse_ids` first (not in its time: 14 s,
+    425 MB for the last one). Cake has its default heap limit, its peak may be more than it needs. All counts agree.
 
     | | circuit, proof | Ganak | Lean | cake |
     |---|---|---|---|---|
-    | `2023_066` | 43 MB, 137 MB | 30 s, 169 MB | 31 s, 48 MB | 6 s, 266 MB |
-    | `2023_133` | 172 MB, 653 MB | 122 s, 677 MB | 153 s, 319 MB | 61 s, 1.05 GB |
-    | `2024_174` | 127 MB, 390 MB | 102 s, 1.6 GB | 156 s, 320 MB | 65 s, 2.1 GB |
-    | `2023_082` | 365 MB, 1.3 GB | 162 s, 2.8 GB | 270 s, 447 MB | 101 s, 2.1 GB |
-    | `2024_168` | 981 MB, 3.7 GB | 541 s, 2.7 GB | 616 s, 464 MB | 209 s, 4.2 GB |
-  - The times above are with up to 10 checks at once, which slows Lean down more: alone, `2023_066` took 13.6 s, cake 4.3 s.
-    A profile showed no hot spot but many small allocations. After four fixes (negated literals are not made, single bits from
-    a table instead of Lean's shift, which uses GMP, a loop for the literals in the circuit, nodes without hidden
-    variables are not copied): 9.3 s, circuit alone 5.2 s to 2.7 s. To profile: `moreLeancArgs := #["-O3",
+    | `2023_066` | 43 MB, 137 MB | 30 s, 170 MB | 10 s, 48 MB | 4 s, 266 MB |
+    | `2023_133` | 172 MB, 653 MB | 118 s, 671 MB | 90 s, 316 MB | 33 s, 1.05 GB |
+    | `2024_174` | 127 MB, 390 MB | 103 s, 1.6 GB | 93 s, 321 MB | 43 s, 2.1 GB |
+    | `2023_082` | 365 MB, 1.3 GB | 160 s, 2.8 GB | 192 s, 446 MB | 74 s, 2.1 GB |
+    | `2024_168` | 981 MB, 3.7 GB | 537 s, 2.7 GB | 487 s, 463 MB | 178 s, 4.2 GB |
+  - Many checks at once slow Lean down more than cake (10 at once: `2023_066` 31 s and 6 s), so time them alone or in pairs.
+  - A profile of `2023_066` showed no hot spot but many small allocations. Four fixes (negated literals are not made, single
+    bits from a table instead of Lean's shift, which uses GMP, a loop for the literals in the circuit, nodes without hidden
+    variables are not copied): 13.6 s to 9.3 s alone, circuit only 5.2 s to 2.7 s. To profile: `moreLeancArgs := #["-O3",
     "-fno-omit-frame-pointer"]` in the lakefile, `perf record --call-graph fp`.
   - `[todo]` Clauses as flat arrays instead of linked lists: allocating and freeing is still over a quarter of the time.
   - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.

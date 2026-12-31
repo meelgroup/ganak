@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "src/direct_count/finite_domain/count.hpp"
+#include "src/direct_count/finite_domain/dynamic.hpp"
 #include "src/direct_count/finite_domain/subtotal.hpp"
 #include <algorithm>
 #include <iostream>
@@ -137,6 +138,112 @@ void coloring() {
     check(!fd::count_cnf(800, independent, 100, ignored), "exhausted budget returned a count");
 }
 
+// Three domains on a triangle, with optional extra restrictions. Try a
+// random signed variable permutation even for domains wider than a word.
+fd::Clauses triangle(int q, int kind, int &n) {
+    const int bits = kind == 0 ? q : kind == 1 ? q - 1 : std::bit_width(unsigned(q - 1));
+    n = 3 * bits;
+    fd::Clauses rows;
+    auto exclude = [&](int v, int k) {
+        std::vector<int> row;
+        int offset = v * bits;
+        if (kind == 0) row.push_back(-offset - k - 1);
+        else if (kind == 1) {
+            if (k) row.push_back(offset + k);
+            if (k < bits) row.push_back(-offset - k - 1);
+        } else {
+            for (int j = 0; j < bits; ++j)
+                row.push_back(((k >> j) & 1 ? -1 : 1) * (offset + j + 1));
+        }
+        return row;
+    };
+    for (int v = 0; v < 3; ++v) {
+        int base = v * bits;
+        if (kind == 0) {
+            std::vector<int> row(bits);
+            std::iota(row.begin(), row.end(), base + 1);
+            rows.push_back(row);
+            for (int x : row)
+                for (int y : row)
+                    if (x < y) rows.push_back({-x, -y});
+        } else if (kind == 1) {
+            for (int x = base + 1; x < base + bits; ++x) rows.push_back({-x, x + 1});
+        } else {
+            for (int k = q; k < (1 << bits); ++k) rows.push_back(exclude(v, k));
+        }
+        for (int k = 0; k < q; ++k) {
+            auto a = exclude(v, k), b = exclude((v + 1) % 3, k);
+            a.insert(a.end(), b.begin(), b.end());
+            rows.push_back(a);
+        }
+    }
+    return rows;
+}
+
+void dynamic_lifts() {
+    std::mt19937 rng(456);
+    for (int kind = 0; kind < 3; ++kind)
+        for (int trial = 0; trial < 102; ++trial) {
+            int n, q = trial == 101 ? 129 : trial == 100 ? 65 : 3 + trial % 2;
+            auto rows = triangle(q, kind, n);
+            if (trial < 100) {
+                if (trial % 3 == 1) rows.erase(rows.begin() + rng() % rows.size());
+                if (trial % 3 == 2) {
+                    const int x = 1 + rng() % n, y = 1 + rng() % n;
+                    if (x != y) rows.push_back({x, -y});
+                }
+            }
+            std::vector<int> perm(n), marks(n + 1);
+            std::iota(perm.begin(), perm.end(), 1);
+            std::shuffle(perm.begin(), perm.end(), rng);
+            for (int &x : perm)
+                if (rng() & 1) x = -x;
+            std::shuffle(rows.begin(), rows.end(), rng);
+            for (auto &row : rows) {
+                for (int &x : row) x = (x > 0 ? 1 : -1) * perm[std::abs(x) - 1];
+                std::shuffle(row.begin(), row.end(), rng);
+                check(GanakInt::circuit::normalize_clause(row, marks), "unexpected tautology");
+            }
+            fd::Budget budget(100000000);
+            std::string info;
+            auto answer = fd::dynamic::count(n, rows, budget, info);
+            if (trial % 3 == 0 || q > 64) check(bool(answer), "dynamic triangle declined");
+            if (answer) {
+                const unsigned expected = q > 64 ? unsigned(q * (q - 1) * (q - 2)) : brute(n, rows);
+                check(*answer == expected, "dynamic miscount");
+                if (q > 64) check(try_count(n, rows) == answer, "wide integration failed");
+            }
+        }
+}
+void many_irrelevant_pairs() {
+    // All non-constant threshold assignments are excluded twice. Every
+    // pair of blocks also has a positive row, leaving only all true.
+    constexpr int width = 64, blocks = 17, n = width * blocks;
+    fd::Clauses rows;
+    for (int i = 1; i < n; ++i) {
+        rows.push_back({-i, i + 1});
+        if (i + 1 < n) {
+            rows.push_back({i, -(i + 1), n});
+            rows.push_back({i, -(i + 1), -n});
+        } else {
+            rows.push_back({1, i, -n});
+            rows.push_back({-1, i, -n});
+        }
+    }
+    for (int a = 0; a < blocks; ++a)
+        for (int b = a + 1; b < blocks; ++b) {
+            fd::dynamic::Row row;
+            for (int group : {a, b})
+                for (int j = 1; j <= width; ++j) row.push_back(group * width + j);
+            rows.push_back(std::move(row));
+        }
+    fd::Budget budget(100000000);
+    fd::dynamic::Decoder decoder(n, rows, budget, fd::dynamic::Encoding::order);
+    decoder.order(2);
+    check(decoder.sizes == fd::dynamic::Row{n + 1}, "irrelevant pairs hid an order chain");
+    check(fd::dynamic::Tables(decoder).count() == 1, "order exclusions changed");
+}
+
 void subtotals() {
     const fd::Word max = ~fd::Word(0);
     fd::Subtotal sum = max - 1;
@@ -158,6 +265,8 @@ void subtotals() {
 
 int main() try {
     random_lifts();
+    dynamic_lifts();
+    many_irrelevant_pairs();
     coloring();
     subtotals();
     // Two three-label groups, with 91 additional Boolean variables.

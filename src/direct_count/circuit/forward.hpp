@@ -2,6 +2,8 @@
 #pragma once
 #include "formula.hpp"
 namespace GanakInt::circuit {
+// On the unsimplified ordinary CNF only. All unclaimed rows must be units.
+std::optional<mpz_class> count_mux(unsigned n, const Clauses &, Budget &, std::string &);
 std::optional<mpz_class> count_forward(const Formula &, Budget &, std::string &);
 
 // Compile an existential witness, then count visible inputs.

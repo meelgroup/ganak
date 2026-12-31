@@ -7,6 +7,14 @@
 #include "coverage/exclusions.hpp"
 #include "control/choices.hpp"
 #include "circuit/forward.hpp"
+#include "clause_view.hpp"
+#include "arc_conflicts.hpp"
+#include "arc_process.hpp"
+#include "arc_prices.hpp"
+#include "transversal.hpp"
+#include "cover_diagram.hpp"
+#include "upsets.hpp"
+#include "tensors.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -26,12 +34,18 @@
 #include "finite_domain/flat_ternary.hpp"
 #include "relations/proof.hpp"
 #include "labels/comparisons.hpp"
+#include "labels/weighted_order.hpp"
+#include "labels/path_order.hpp"
 #include "labels/decode.hpp"
 #include "count_proof/hide.hpp"
 #include "count_proof/problem.hpp"
 #include "proof/sat_proof.hpp"
 #ifdef GANAK_CONTROL_CADICAL
 #include "control/enumerate.hpp"
+#include "project/cover.hpp"
+#include "project/horn.hpp"
+#include "project/greedy.hpp"
+#include "project/order_witness.hpp"
 #include "control/prefix.hpp"
 #endif
 
@@ -319,6 +333,25 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
     f = std::move(fresh);
 }
 
+std::optional<mpq_class> arc_mass(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
+                                  circuit::Budget &budget, bool layered) {
+    std::vector<arc_conflicts::Price> prices;
+    if (mode == 1) {
+        if (budget.remaining() < f.nVars() + rows.size()) return {};
+        budget.charge(f.nVars() + rows.size());
+        if (!(layered ? arc_prices::candidate : arc_conflicts::candidate)(f.nVars(), rows)) return {};
+        prices.resize(f.nVars() + 1, {1, 1});
+        for (const auto &[v, w] : f.get_weights()) {
+            auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+            auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+            if (!pos || !neg || v >= f.nVars()) return {};
+            prices[v + 1] = {neg->val, pos->val};
+        }
+    }
+    if (layered) return arc_prices::count(f.nVars(), rows, prices, budget);
+    return arc_conflicts::count(f.nVars(), rows, prices, budget);
+}
+
 std::optional<priced::Prices> read_prices(const SimplifiedCNF &f, int mode, const circuit::Projection &visible) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
@@ -550,23 +583,65 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
 }
 
-static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Options &options,
-                                         const CounterConfiguration &conf, uint64_t &csp_left);
+// Both views spend from the same three ceilings. A declined normalization
+// cannot reset a multi-million-operation witness search.
+struct WitnessLimits {
+    uint64_t cover = 0, rules = 0, strategy = 0;
+    template<class Run>
+    auto attempt(circuit::Budget &pool, uint64_t &left, Run run) {
+        const auto start = pool.used();
+        auto result = pool.limited(left, run);
+        left -= pool.used() - start;
+        return result;
+    }
+};
 
-// The cheap exact recognisers first (try_direct, with a short trial of the
-// projected CSP counter), then the polarity counter, then the rest of the
-// projected CSP allowance; the general search after all of them declined.
+static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Options &options,
+                                         const CounterConfiguration &conf, uint64_t &csp_left,
+                                         WitnessLimits &limits_left);
+
+// The cheap exact recognisers first (try_direct, on the normalized view and
+// then on the input, with a short trial of the projected CSP counter on the
+// input), then the polarity counter, then the rest of the projected CSP
+// allowance; the general search after all of them declined.
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                             const CounterConfiguration &conf, std::unique_ptr<Later> *later) {
     if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};
 
+    WitnessLimits allowances;
+#ifdef GANAK_CONTROL_CADICAL
+    if (mode == 0) {
+        auto cap = project_sat::attempt_limit(f.nVars() - f.get_sampl_vars().size());
+        allowances = {cap, cap, cap};
+    }
+#endif
+    // A certificate must describe the input, not the normalized view.
+    if (mode <= 1 && options.normalize_work && !options.cert_text) {
+        circuit::Budget work(options.normalize_work);
+        auto view = prepare_view(f, mode, work);
+        if (view.formula) {
+            verb_print(1, "[normalize] removed " << view.removed << " OR outputs, introduced " << view.introduced
+                     << " hidden factors, added " << view.support << " support units | work " << work.used());
+            try {
+                // The projected CSP allowance is spent on the input only.
+                uint64_t no_csp = 0;
+                auto answer = try_direct(*view.formula, mode, options, conf, no_csp, allowances);
+                if (answer && (!view.support || (answer->feasible && !answer->total->is_zero()))) return answer;
+            } catch (const std::bad_alloc &) {
+                // Discard the temporary view before retrying the original.
+            }
+            verb_print(1, "[normalize] retry original input");
+        } else {
+            verb_print(1, "[normalize] declined | work " << work.used());
+        }
+    }
     // This fallback works directly on the CNF. It is independent of the
     // circuit and priced row-copy gates, and runs after their early returns.
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < f.nVars();
     uint64_t csp_left = projected && mode <= 1 ? options.projected_csp_work : 0;
-    if (auto z = try_direct(f, mode, options, conf, csp_left)) return z;
+    if (auto z = try_direct(f, mode, options, conf, csp_left, allowances)) return z;
     // After the circuit counter: it is much cheaper where both apply (few
     // functions that share few variables).
     // The polarity counter writes no count-2 certificate.
@@ -583,11 +658,38 @@ std::optional<Answer> count_later(const Later &later, const Options &options, co
 }
 
 static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Options &options,
-                                         const CounterConfiguration &conf, uint64_t &csp_left) {
+                                         const CounterConfiguration &conf, uint64_t &csp_left,
+                                         [[maybe_unused]] WitnessLimits &limits_left) {
 
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
+    // Routes guarded by !options.cert_text write no count-2 certificate;
+    // with one requested they would end the run before a certifiable route.
+    if (projected && mode <= 1 && conf.grouped_sweep && !options.cert_text) {
+        transversal::Projection p;
+        transversal::Budget work;
+        std::vector<transversal::Variable> vars;
+        if (auto z = transversal::count(original, f.get_clauses(), work, &p, f.get_sampl_vars(), &vars)) {
+            std::vector<transversal::Price> prices;
+            for (const auto &[v, w] : f.get_weights()) {
+                auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+                auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+                if (mode != 1 || !pos || !neg) break;
+                prices.push_back({v, &pos->val, &neg->val});
+            }
+            if (prices.size() == f.get_weights().size()) {
+                if (auto value = transversal::mass(p, vars, prices, work)) {
+                    auto total = f.get_multiplier_weight()->dup();
+                    if (mode == 0) *total *= ArjunNS::FMpz(circuit::integer(*z));
+                    else *total *= ArjunNS::FMpq(*value);
+                    verb_print(1, "[transversal] projections " << *z << " | work " << work.used);
+                    return Answer{std::move(total), *z != 0};
+                }
+            }
+        }
+        verb_print(2, "[transversal] declined | work " << work.used);
+    }
     if (projected && mode <= 1) {
         std::optional<project_enum::CanonicalFormula> canonical;
         if (options.hamming_work) {
@@ -631,8 +733,9 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
         });
         auto total = f.get_multiplier_weight()->dup();
         *total *= ArjunNS::FMpz(z);
-        bool feasible = !total->is_zero();
-        return Answer{std::move(total), feasible};
+        // A zero input multiplier can make the mass vanish even when
+        // the unscaled integer count proves the CNF satisfiable.
+        return Answer{std::move(total), z != 0};
     };
     // Extend only the large unweighted projection case. The smaller
     // formulas retain the existing portfolio and work limits below.
@@ -704,6 +807,53 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
         }
     }
     const bool ordinary = mode == 0 && !projected;
+    if (mode <= 1 && !projected && conf.grouped_sweep && !options.cert_text &&
+        labels::weighted_order::fits(n, f.get_clauses().size())) {
+        std::vector<labels::weighted_order::Price> prices;
+        for (const auto &[v,w] : f.get_weights()) {
+            auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+            auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+            if (mode != 1 || !pos || !neg) break;
+            prices.push_back({v,&pos->val,&neg->val});
+        }
+        if (prices.size() == f.get_weights().size()) {
+            circuit::Budget work(4'000'000'000ULL);
+            if (auto z = labels::weighted_order::count(n, f.get_clauses(), prices, work)) {
+                verb_print(1, "[weighted-order] linear extensions | work " << work.used());
+                if (mode == 0) return integer_answer(z->weight.get_num());
+                auto total = f.get_multiplier_weight()->dup();
+                *total *= ArjunNS::FMpq(z->weight);
+                return Answer{std::move(total),z->satisfiable};
+            }
+            verb_print(2, "[weighted-order] declined | work " << work.used());
+        }
+    }
+    if (ordinary && conf.grouped_sweep && !options.cert_text) {
+        circuit::Budget lattice(100'000'000'000);
+        if (auto z = upsets::count(n, f.get_clauses(), lattice)) {
+            verb_print(1, "[upsets] signed product order | work " << lattice.used());
+            return integer_answer(*z);
+        }
+        verb_print(2, "[upsets] declined | work " << lattice.used());
+        circuit::Budget paths(4'000'000'000ULL);
+        if (auto z = labels::path_order::count(n, f.get_clauses(), paths)) {
+            verb_print(1, "[path-order] guarded path | work " << paths.used());
+            return integer_answer(*z);
+        }
+        verb_print(2, "[path-order] declined | work " << paths.used());
+        transversal::Budget work;
+        if (auto z = transversal::count(n, f.get_clauses(), work)) {
+            verb_print(1, "[transversal] minimal covers " << *z << " | work " << work.used);
+            return integer_answer(circuit::integer(*z));
+        }
+        verb_print(2, "[transversal] declined | work " << work.used);
+        circuit::Budget diagram(4'000'000'000ULL);
+        if (auto z = cover_diagram::count(n, f.get_clauses(), diagram)) {
+            verb_print(1, "[cover-diagram] minimal covers | work " << diagram.used());
+            return integer_answer(*z);
+        }
+        verb_print(2, "[cover-diagram] declined | work " << diagram.used());
+    }
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;
 #ifdef GANAK_CONTROL_CADICAL
@@ -787,6 +937,27 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             if (budget.used()) report("choices", bool(mass), info, budget.used());
             return mass;
         };
+        if (ordinary && conf.grouped_sweep && limits.coverage && !options.cert_text) {
+            circuit::Budget budget(std::min<uint64_t>(1ULL << 30, limits.coverage));
+            auto z = arc_process::count(n, rows, budget);
+            report("arc-process", bool(z), "layer orbits", budget.used());
+            if (z) return integer_answer(*z);
+        }
+        if (!projected && mode <= 1 && conf.grouped_sweep && limits.coverage && !options.cert_text) {
+            for (bool layered : {true, false}) {
+                if (layered && mode != 1) continue;
+                circuit::Budget budget(std::min<uint64_t>(1ULL << 31, limits.coverage));
+                auto z = arc_mass(f, mode, rows, budget, layered);
+                report(layered ? "arc-prices" : "arc-conflicts", bool(z),
+                       layered ? "labelled layers" : "directed exclusions", budget.used());
+                if (z) {
+                    if (!mode) return integer_answer(z->get_num());
+                    auto total = f.get_multiplier_weight()->dup();
+                    *total *= ArjunNS::FMpq(*z);
+                    return Answer{std::move(total), *z != 0};
+                }
+            }
+        }
         if (ordinary) {
             if (limits.control && options.condition_work)
                 if (auto mass = split(nullptr)) return integer_answer(mass->get_num());
@@ -810,6 +981,17 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 report("conditioning", bool(z), detail, used);
                 if (z) return integer_answer(remainder.completed ? *z * remainder.multiplier : *z);
             }
+            // Only after the usual counters decline. Work on the
+            // original clauses so unit propagation cannot split a gate.
+            if (remainder.circuit_left && !options.cert_text) {
+                std::string detail;
+                uint64_t used = 0;
+                auto z = circuit::with_budget(remainder.circuit_left, detail, &used, [&](circuit::Budget &b) {
+                    return circuit::count_mux(n, rows, b, detail);
+                });
+                report("mux", bool(z), detail, used);
+                if (z) return integer_answer(*z);
+            }
         } else {
             circuit::Projection visible(n + 1);
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
@@ -824,6 +1006,73 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 if (auto z = projected_csp::count(f, mode, trial, conf, &csp_left, options.cert_text)) return z;
             }
             std::string detail;
+            auto priced_left = options.priced_work;
+#ifdef GANAK_CONTROL_CADICAL
+            if (mode == 0 && !options.cert_text) {
+                circuit::Budget budget(limits.circuit);
+                project_cover::Stats stats;
+                auto cover = limits_left.attempt(budget, limits_left.cover, [&](circuit::Budget &work) {
+                    return project_cover::count(n, rows, visible, work, stats);
+                });
+                report("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
+                if (cover) return integer_answer(*cover);
+                project_horn::Stats closure;
+                uint64_t start = budget.used();
+                auto all = limits_left.attempt(budget, limits_left.rules, [&](circuit::Budget &work) {
+                    return project_horn::count(n, rows, visible, work, closure);
+                });
+                report("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
+                       budget.used() - start);
+                if (all) return integer_answer(*all);
+                project_greedy::Stats preferences;
+                start = budget.used();
+                auto total = limits_left.attempt(budget, limits_left.strategy, [&](circuit::Budget &work) {
+                    return project_greedy::count(n, rows, visible, work, preferences);
+                });
+                report("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",
+                       budget.used() - start);
+                if (total) return integer_answer(*total);
+                limits.circuit = budget.remaining();
+            }
+            if (projected && mode <= 1 && !options.cert_text) {
+                auto &remaining = mode == 0 ? limits.circuit : priced_left;
+                circuit::Budget work(std::min<uint64_t>(1U << 25, remaining));
+                order_witness::Strategy strategy;
+                bool all = order_witness::covers(n, rows, visible, work, strategy);
+                remaining -= work.used();
+                report("order-witness", all, std::to_string(strategy.edges.size()) + " exchanges", work.used());
+                if (all) {
+                    const size_t shown = std::count(visible.begin(), visible.end(), uint8_t(1));
+                    if (mode == 0 && f.get_weights().empty()) return integer_answer(mpz_class(1) << shown);
+                    if (mode == 1 && f.get_weights().size() <= shown) {
+                        mpz_class free = mpz_class(1) << (shown - f.get_weights().size());
+                        mpq_class mass(free);
+                        bool valid = true;
+                        size_t bits = shown;
+                        for (const auto &[v, w] : f.get_weights()) {
+                            auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+                            auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+                            if (v >= n || !visible[v+1] || !pos || !neg) {
+                                valid = false;
+                                break;
+                            }
+                            mpq_class sum = pos->val + neg->val;
+                            bits += mpz_sizeinbase(sum.get_num_mpz_t(), 2) + mpz_sizeinbase(sum.get_den_mpz_t(), 2);
+                            if (bits > (1U << 20)) {
+                                valid = false;
+                                break;
+                            }
+                            mass *= sum;
+                        }
+                        if (valid) {
+                            auto total = f.get_multiplier_weight()->dup();
+                            *total *= ArjunNS::FMpq(mass);
+                            return Answer{std::move(total), true};
+                        }
+                    }
+                }
+            }
+#endif
             if (mode == 0) {
                 uint64_t used = 0;
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
@@ -852,7 +1101,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                     if (z) { write_projection(); return integer_answer(*z); }
                 }
             } else {
-                circuit::Budget budget(options.priced_work);
+                circuit::Budget budget(priced_left);
                 auto prices = read_prices(f, mode, visible);
                 if (!prices) return {};
                 // A wide but highly redundant CNF can exhaust the normal route's
@@ -870,7 +1119,19 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                     detail += " parity work=" + std::to_string(structure.used());
                 }
                 if (arithmetic.used()) detail += " integer work=" + std::to_string(arithmetic.used());
-                report("priced", bool(mass), detail, budget.used());
+                uint64_t extra_work = 0;
+#if defined(__SIZEOF_INT128__)
+                // A reduced priced budget explicitly asks for a cheap attempt.
+                const uint64_t tensors = options.priced_work < priced::default_work ? 0 : options.tensor_work;
+                if (!mass && mode == 1 && tensors) {
+                    circuit::Budget plan(tensors);
+                    mass = tensors::count(n, rows, visible, *prices, plan, nullptr, false, &detail);
+                    extra_work = plan.used();
+                    if (mass) detail = "integer tensor contraction";
+                    detail += " (tensor work " + std::to_string(extra_work) + ")";
+                }
+#endif
+                report("priced", bool(mass), detail, budget.used() + extra_work);
                 if (!mass && mode == 1 && projected && budget.remaining()) {
                     detail.clear();
                     auto q = circuit::count_products(n, rows, visible, &*prices, budget, detail);

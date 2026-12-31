@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "tight_search.hpp"
+#include "dynamic.hpp"
 #include "../circuit/inline.hpp"
 
 #include <algorithm>
@@ -334,7 +335,7 @@ mpz_class solve_problem(const Problem &problem, Budget &budget, std::string &det
 // Sorting and deduplicating literals makes probe scopes sets. A tautology
 // contributes no restriction. Its variables remain in the declared universe.
 void normalize(unsigned variables, Clauses &clauses, Budget &budget) {
-    require(within_limits(variables, clauses));
+    require(within_limits(variables, clauses, std::max(variables, 128u)));
     std::vector<int> marks(variables + 1);
     std::erase_if(clauses, [&](auto &row) {
         budget.charge(row.size() + 1);
@@ -372,10 +373,32 @@ Result count_cnf(unsigned variables, Clauses clauses, Budget &budget, std::strin
     auto attempt = [&](unsigned n, Clauses &rows) {
         detail.clear();
         normalize(n, rows, budget);
+        size_t width = 0;
+        for (const auto &row : rows) {
+            if (row.empty()) return Result(0);
+            width = std::max(width, row.size());
+        }
+        // Preserve the small-domain path and its quota. Try dynamic
+        // tables first only for scopes beyond a single word.
+        auto extend = [&]() -> Result {
+            try {
+                return budget.limited(100'000'000, [&](Budget &trial) {
+                    return dynamic::count(n, rows, trial, detail);
+                });
+            } catch (const circuit::OutOfBudget &) {
+                return {};
+            }
+        };
+        if (width > max_labels) {
+            if (auto z = extend()) return z;
+            if (width > 128) return Result{};
+        }
         // A weak lift can tighten the ceiling for this attempt only.
-        return budget.limited(budget.remaining(), [&](Budget &trial) {
+        auto z = budget.limited(budget.remaining(), [&](Budget &trial) {
             return tables(n, rows, trial, detail);
         });
+        if (z || width > max_labels || !budget.remaining()) return z;
+        return extend();
     };
     try {
         auto result = attempt(variables, clauses);

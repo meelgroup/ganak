@@ -5,6 +5,7 @@
 #include "../circuit/inline.hpp"
 #include "domains.hpp"
 #include "moments.hpp"
+#include "incidence.hpp"
 #include "obligations.hpp"
 #include "pivot.hpp"
 #endif
@@ -126,9 +127,15 @@ Result selectors(const Layout &layout, Budget &budget, std::string &method) {
         }
     }
     const auto &[hist, copies] = *system.types.begin();
-    auto result = layout.wide ? domains::Cover(budget).run(hist, copies, system.rows)
-                              : split::Counter(budget).run(hist, copies, system.rows);
-    method = layout.wide ? "domain closure" : "pivot cover";
+    mpz_class result;
+    try {
+        result = layout.wide ? domains::Cover(budget).run(hist, copies, system.rows)
+                             : split::Counter(budget).run(hist, copies, system.rows);
+        method = layout.wide ? "domain closure" : "pivot cover";
+    } catch (const Unsupported &) {
+        result = incidence::Counter(budget).run(hist, copies, system.rows);
+        method = "incidence cover";
+    }
     return result * system.independent;
 }
 

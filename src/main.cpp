@@ -414,6 +414,7 @@ void add_ganak_options()
     add_arg("--allindep", etof_conf.all_indep, "All variables can be made part of the indepedent support. Indep support is given ONLY to help the solver.");
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
+    add_arg("--normalizework", direct.normalize_work, "Work limit for a temporary normalized CNF before direct counting, 0 = off");
     add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
     add_arg("--comparisonwork", direct.comparison_work, "Work limit for signed comparison classes read from the whole input, 0 = off");
@@ -428,6 +429,7 @@ void add_ganak_options()
     add_arg("--simpelimwork", direct.simplified_work, "Work limit for exact elimination on the formula after Arjun (modes 0, 1, 2), about 1 ns per unit, 0 = off; also off with --pricedwork 0 (--circuitwork 0 in mode 0)");
     add_arg("--affinepricework", direct.affine_price_work, "Integer work for weighted parity elimination, 0 = off");
     add_arg("--pricedslicework", direct.priced_slice_work, "Additional work for slices and Walsh transforms of weighted factors, 0 = off");
+    add_arg("--tensorwork", direct.tensor_work, "Work limit for integer tensor contraction after weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--witnesswork", direct.witness_work, "Work limit for compiling projected witnesses and sweeping visible inputs (mode 0), 0 = off");
     add_arg("--exclusionwork", direct.exclusion_work, "Work limit for positive clauses over pairwise exclusions within --groupedsweep, 0 = off");

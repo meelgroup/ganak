@@ -30,6 +30,18 @@ nonnegative integer or declines without modifying the caller's formula.
   the projected witness pass admits at most 384 visible variables. The
   separate parity projection pass can handle larger visible sets.
 
+## Guarded assignments
+
+After ordinary whole-input and component methods decline, the CLI can
+spend the remaining circuit allowance on the original short clauses.
+Two complementary guarded equalities define a selection. The two
+implications under each guard must both be present. Only acyclic
+definitions with unit tests left over qualify for the extended sweep.
+The evaluation covers every active input assignment in blocks of 8192.
+It charges the full schedule before allocation and omits speculative
+prefix recompilation. The work report for `mux` covers this last trial
+alone. Earlier circuit and composition work stays charged.
+
 ## Preserving equivalence across encodings
 
 `and_tables.cpp` finds clauses with identical variable sets. A complete

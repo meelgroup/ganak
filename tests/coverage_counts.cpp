@@ -4,6 +4,7 @@
 #include "src/direct_count/coverage/domains.hpp"
 #include "src/direct_count/coverage/moments.hpp"
 #include "src/direct_count/coverage/pivot.hpp"
+#include "src/direct_count/coverage/incidence.hpp"
 #include <iostream>
 
 #include <random>
@@ -127,6 +128,47 @@ int main() {
     selector_routes();
     Budget budget(UINT64_MAX);
 
+    // Brute force CNFs with identical blocks. Include unrestricted selectors,
+    // mutually exclusive guards and six-way overlaps, then rename and sign-flip.
+    for (unsigned trial = 0; trial < 240; ++trial) {
+        const unsigned copies = 2 + R(5), rows = 1 + R(2);
+        TestCNF f{};
+        std::vector<Clause> bridges(rows);
+        std::vector<int> guard(rows);
+        for (auto &g : guard)
+            g = int(R(3)) - 1;
+        Histogram h;
+        for (int bit : {-1, 1}) {
+            unsigned mask = 0;
+            for (unsigned j = 0; j < rows; ++j)
+                if (!guard[j] || bit == guard[j])
+                    mask |= 1u << j;
+            ++h[mask];
+        }
+        for (unsigned b = 0; b < copies; ++b) {
+            int x = ++f.n;
+            for (unsigned j = 0; j < rows; ++j) {
+                int s = ++f.n;
+                bridges[j].push_back(s);
+                if (guard[j])
+                    f.cls.push_back({-s, guard[j] * x});
+            }
+        }
+        f.cls.insert(f.cls.end(), bridges.begin(), bridges.end());
+        permute(f);
+        require(incidence::Counter(budget).run(h, copies, rows) == as_mpz(brute(f)), "incidence CNF brute");
+    }
+    {
+        Histogram huge{{1, uint64_t(1) << 32}};
+        bool rejected = false;
+        try {
+            (void)incidence::Counter(budget).run(huge, 6, 1);
+        } catch (const Unsupported &) {
+            rejected = true;
+        }
+        require(rejected, "unsafe incidence arithmetic");
+    }
+
     unsigned nh = 0, ns = 0, nmix = 0, ng = 0, nhet = 0, ngperm = 0, decl = 0;
     for (unsigned trial = 0; trial < 800; ++trial) {
         System sys;
@@ -169,6 +211,8 @@ int main() {
         require(alg.run(h, k, r) == expected && mixed::solve(sys, budget) == expected,
                 "pivot or moment mismatch");
         require(domains::Cover(budget).run(h, k, r) == expected, "domain cover mismatch");
+        if (k <= 6)
+            require(incidence::Counter(budget).run(h, k, r) == expected, "incidence cover mismatch");
         ++ns;
     }
     for (unsigned trial = 0; trial < 700; trial++) {

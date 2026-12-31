@@ -22,6 +22,7 @@ struct Options {
         .elimination = 1'200'000'000,
     };
     uint64_t condition_work = 180'000'000'000;
+    uint64_t normalize_work = 1ULL << 28;
     uint64_t compose_work = composition::default_work;
     uint64_t project_work = 0;
     // On a formula without the structure, the Hamming counter stops after
@@ -52,6 +53,7 @@ struct Options {
     uint64_t simplified_head = priced::simplified_head;
     uint64_t affine_price_work = priced::default_affine_work;
     uint64_t priced_slice_work = priced::default_slice_work;
+    uint64_t tensor_work = 1ULL << 37;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;

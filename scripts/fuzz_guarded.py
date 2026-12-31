@@ -121,7 +121,8 @@ def write_cnf(rng, path, n, shown, clauses, ordinary=False):
 
 def run(binary, rng, path, n, shown, clauses, reverse, marker='[guarded] words', ordinary=False):
     write_cnf(rng, path, n, shown, clauses, ordinary)
-    r = subprocess.run([binary, '--mode', '0', '--threads', '1', '--prob', '0',
+    # A count on the normalized view would come before the guarded route.
+    r = subprocess.run([binary, '--mode', '0', '--normalizework', '0', '--threads', '1', '--prob', '0',
                         '--seed', '0', '--verb', '2', '--guardedreverse', str(reverse), str(path)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     m = re.search(r'^c s exact arb int (\d+)$', r.stdout, re.M)

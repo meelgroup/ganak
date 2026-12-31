@@ -67,7 +67,7 @@ def main():
             for seed in range(2):
                 answers = []
                 for td in range(2):
-                    cmd = [args.ganak, '--mode', str(mode), '--threads', '1', '--prob', '0',
+                    cmd = [args.ganak, '--mode', str(mode), '--guarded', '0', '--threads', '1', '--prob', '0',
                            '--verb', '2', '--seed', str(seed), '--td', str(td), '--finitework', '0',
                            '--circuitwork', '1', '--thresholdwork', '0', '--hammingwork', '0', str(path)]
                     out = subprocess.check_output(cmd, text=True)

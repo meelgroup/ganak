@@ -72,7 +72,7 @@ def main():
             cnf, mode, expect = instance(rng, index)
             path.write_text(cnf)
             output = subprocess.check_output(
-                [sys.argv[1], "--mode", str(mode), "--td", str((index//2) % 2),
+                [sys.argv[1], "--mode", str(mode), "--td", str((index//2) % 2), "--guarded", "0",
                  "--threads", "1", "--prob", "0", "--seed", "0", "--verb", "1",
                  "--finitework", "0", "--circuitwork", "1", "--thresholdwork", "0", "--hammingwork", "0",
                  str(path)], text=True)

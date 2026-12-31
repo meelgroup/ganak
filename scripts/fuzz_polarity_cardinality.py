@@ -143,7 +143,7 @@ def main():
 
         def run(text, want, low=False, sliced=False):
             path.write_text(text)
-            cmd = [*prefix, args.ganak, "--mode", "0", "--seed", "0",
+            cmd = [*prefix, args.ganak, "--mode", "0", "--seed", "0", "--guarded", "0",
                    "--threads", "1", "--prob", "0", "--verb", "2", "--thresholdwork", "0",
                    "--circuitwork", "0", "--polaritywork", "1" if low else "2500000000",
                    "--polaritydec", "0", str(path)]

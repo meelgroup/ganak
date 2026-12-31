@@ -1,6 +1,6 @@
 c c At most one of 1, 2, 3 by a unary counter that is only forced upwards; 6 is free.
 c c The circuit counter, tried first, would take it.
-c c RUN: %solver --prob 0 --circuitwork 0 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --circuitwork 0 --guarded 0 %s | %OutputCheck %s
 c c RUN: %solver --prob 0 --polaritywork 1 %s | %OutputCheck %s --check-prefix=LOW
 c c RUN: %solver --prob 0 --polaritywork 0 %s | %OutputCheck %s --check-prefix=LOW
 c c CHECK: ^c o \[polarity\] counted functions 1 gates 2 variables 3

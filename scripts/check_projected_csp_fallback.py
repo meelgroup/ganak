@@ -53,7 +53,8 @@ def main():
 
         def run(weighted, visible, *extra, n=36, isolate=True, formula=None):
             path.write_text(formula or instance(n, visible, weighted))
-            cmd = [sys.argv[1], "--mode", str(int(weighted)), "--seed", "0",
+            # The guarded counter would answer these projections first.
+            cmd = [sys.argv[1], "--mode", str(int(weighted)), "--seed", "0", "--guarded", "0",
                    "--threads", "1", "--prob", "0", "--verb", "2"]
             if isolate:
                 cmd += ["--arjun", "0", "--thresholdwork", "0", "--hammingwork", "0",

@@ -95,7 +95,7 @@ def streamed (P O : Nat → Bool) (n : Nat) (F : Cnf) (w : Option Weights) (ps :
   let c := Stream.conf n P O F w
   let (_, s) ← Stream.feed c 100 ps (Stream.start 2)
   Stream.finish c s
-def pieces (ns : List Node) (root : Nat) : List Stream.Piece := ns.map .node ++ [.root root]
+def pieces (ns : List Node) (root : Nat) : List Stream.Piece := ns.map (.node ∘ .ofNode) ++ [.root root]
 def stream (n : Nat) (F : Cnf) (ps : List Stream.Piece) : Option Nat := (streamed all all n F none ps).toOption.map (·.count)
 def reverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) : Option Nat :=
   (streamed P P n F none (pieces ns root)).toOption.map (·.count)
@@ -109,10 +109,10 @@ def reverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat)
 #guard reverse 4 all [[p 1, p 2], [n 3, p 4]] two 2 = none
 #guard reverse 4 all [] two 1 = none -- 1 and 2 are missing
 #guard reverse 4 all [] two 3 = none -- no such node
-#guard stream 4 [] (two.map .node) = none -- no root
+#guard stream 4 [] (two.map (.node ∘ .ofNode)) = none -- no root
 #guard stream 4 [] (pieces two 2 ++ [.root 2]) = none
-#guard stream 4 [] (two.map .node ++ [.delete 0 2, .root 2]) = some 9
-#guard stream 4 [] (two.map .node ++ [.delete 0 3, .root 2]) = none -- the root is deleted
+#guard stream 4 [] (two.map (.node ∘ .ofNode) ++ [.delete 0 2, .root 2]) = some 9
+#guard stream 4 [] (two.map (.node ∘ .ofNode) ++ [.delete 0 3, .root 2]) = none -- the root is deleted
 #guard stream 4 [] ((pieces two 2).take 2 ++ [.delete 1 1] ++ (pieces two 2).drop 2) = none -- used later
 #guard stream 4 [] ((pieces two 2).take 2 ++ [.delete 2 (10 ^ 30)] ++ (pieces two 2).drop 2) = some 9 -- not there yet
 -- 64 clauses and more, over two words, and all with one literal
@@ -120,10 +120,12 @@ def many : Cnf := (List.range 130).map fun _ => [p 1, p 2]
 #guard reverse 4 all many two 2 = some 9
 #guard reverse 4 all (many ++ [[p 1]]) two 2 = none
 #guard reverse 4 all ([n 1] :: many) two 2 = none
-#guard Stream.look #[some (4, [[]]), none] 4 = some [[]]
-#guard Stream.look #[some (4, [[]]), none] 2 = none
+#guard Stream.look #[some (4, #[#[]]), none] 4 = some #[#[]]
+#guard Stream.look #[some (4, #[#[]]), none] 2 = none
 #guard Stream.ready 2 false [.delete #[1], .define 5 1 0, .define 6 2 0, .notRoot 7] 0 = 2
 #guard Stream.ready 3 false [.define 6 2 0, .notRoot 7, .delete #[1]] 0 = 1 && Stream.ready 3 true [.define 6 2 0, .notRoot 7, .delete #[1]] 0 = 3
+
+#guard (nodes ++ two).all fun nd => (Flat.ofNode nd).node = nd && ((Flat.ofNode nd).dropF (only [1])).node = dropNode (only [1]) nd
 
 /-! ### the whole check. Clause 1 is the input, node 0 is variable 3. -/
 def check (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) (proof : List Step) : Option Nat :=
@@ -163,7 +165,7 @@ def sideBySide (ps : List Stream.Piece) (ss : List Step) : IO String := do
 /-- info: "step 2: the circuit has no node 3" -/
 #guard_msgs in #eval sideBySide (pieces nodes 0) (.define 2 1 0 :: proof)
 /-- info: "the circuit has no root" -/
-#guard_msgs in #eval sideBySide (nodes.map .node) proof
+#guard_msgs in #eval sideBySide (nodes.map (.node ∘ .ofNode)) proof
 /-- info: "the proof does not end in the empty clause" -/
 #guard_msgs in #eval sideBySide (pieces nodes 0) proof.dropLast
 /-- info: "node 2 of the circuit is wrong: two parts of an AND share a variable" -/
@@ -255,9 +257,9 @@ def weighed (s : String) (ns : List Node) (root : Nat) : Option ((Gauss × Gauss
 #guard !good (parseCnf "p cnf 1 0\nc ind 1 0\n")
 
 /-- The nodes of one block, the first is node 2, and the 4 bytes after it. -/
-def block (k : Nat) (bs : List UInt8) : Parse (List Stream.Piece) := nodePieces ⟨#[], #[]⟩ ⟨(bs ++ [0, 0, 0, 0]).toArray⟩ 2 k
+def block (k : Nat) (bs : List UInt8) : Parse (List Stream.Piece) := nodePieces ⟨(bs ++ [0, 0, 0, 0]).toArray⟩ 2 k
 def nodesAre (nodes : List Node) : Parse (List Stream.Piece) → Bool
-  | .ok ps => (ps.map fun | .node nd => nd | _ => []) = nodes
+  | .ok ps => (ps.map fun | .node nd => nd.node | _ => []) = nodes
   | .error _ => false
 -- 2 or 1 -> T ; -1 2 -> T, 3 and 2 units -4 free 3
 #guard nodesAre [[[.lit (p 1)], [.lit (n 1), .lit (p 2)]], [[.node 0, .lit (n 4), .free 3]]]

@@ -7,6 +7,7 @@ say which step is wrong. Theorems say that the pieces give the same answer.
 import Certify.Check
 import Certify.CountCheck
 import Certify.WhyNot
+import Certify.Flat
 
 namespace Certify
 
@@ -36,7 +37,7 @@ def whyNotAdd (db : Live) (m : Marks) (c : Clause) (hints : List Nat) : String :
 def badId (id : Nat) : String := s!"step {id}: its ID is not larger than all before it"
 
 /-- At most this many steps: the answer (`none`: accepted, else what is wrong), or what is left to do. -/
-def someSteps (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) : Nat → List Step → Live → Marks → Sum (Option String) Rest
+def someSteps (n : Nat) (nodes : Nat → Option Flat) (root : Option Nat) : Nat → List Step → Live → Marks → Sum (Option String) Rest
   | 0, ss, db, m => .inr (ss, db, m)
   | _ + 1, [], _, _ => .inl (some "the proof does not end in the empty clause")
   | k + 1, .add id c hints :: ss, db, m =>
@@ -50,7 +51,7 @@ def someSteps (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) : Nat 
       match nd[j]? with
       | none => .inl (some s!"step {id}: node {i + 2} has no arc {j}")
       | some a =>
-        if a.all (itemInRange n) then someSteps n nodes root k ss (db.add id (defClause n i a)) m
+        if Flat.inRangeF n a a.size then someSteps n nodes root k ss (db.add id (Flat.defClauseF n i a)) m
         else .inl (some s!"step {id}: arc {j} of node {i + 2} has a variable that is not in the CNF")
   | k + 1, .notRoot id :: ss, db, m =>
     match root with
@@ -63,8 +64,8 @@ def Fine (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) (t : List S
   | .inl e => e = none
   | .inr (ss, db, m) => runSteps n nodes root (ss ++ t) db m = true
 
-theorem someSteps_more {n : Nat} {nodes nodes' : Nat → Option Node} {root root' : Option Nat} {t : List Step}
-    (sub : ∀ i nd, nodes i = some nd → nodes' i = some nd) (same : ∀ r, root = some r → root' = some r) :
+theorem someSteps_more {n : Nat} {nodes : Nat → Option Flat} {nodes' : Nat → Option Node} {root root' : Option Nat} {t : List Step}
+    (sub : ∀ i nd, nodes i = some nd → nodes' i = some nd.node) (same : ∀ r, root = some r → root' = some r) :
     ∀ (k : Nat) (ss : List Step) (db : Live) (m : Marks), Fine n nodes' root' t (someSteps n nodes root k ss db m) →
       runSteps n nodes' root' (ss ++ t) db m = true
   | 0, _, _, _, h => h
@@ -95,12 +96,14 @@ theorem someSteps_more {n : Nat} {nodes nodes' : Nat → Option Node} {root root
       rw [hn] at h
       rw [sub i nd hn]
       dsimp only at h ⊢
+      rw [Flat.get_arc]
       cases ha : nd[j]? with
       | none => rw [ha] at h; cases h
       | some a =>
         rw [ha] at h
-        dsimp only at h ⊢
-        cases hr : a.all (itemInRange n) with
+        dsimp only [Option.map] at h ⊢
+        rw [Flat.inRangeF_eq (Nat.le_refl _), Flat.view_all, Flat.defClauseF_eq] at h
+        cases hr : (Flat.arc a).all (itemInRange n) with
         | false => simp only [hr] at h; cases h
         | true =>
           simp only [hr, Bool.true_and, if_true] at h ⊢
@@ -121,9 +124,10 @@ theorem someSteps_more {n : Nat} {nodes nodes' : Nat → Option Node} {root root
     unfold runSteps
     exact someSteps_more sub same k _ _ _ h
 
-theorem someSteps_ok {n : Nat} {nodes : Nat → Option Node} {root : Option Nat} {t : List Step} (k : Nat) (ss : List Step) (db : Live) (m : Marks) :
-    Fine n nodes root t (someSteps n nodes root k ss db m) → runSteps n nodes root (ss ++ t) db m = true :=
-  someSteps_more (fun _ _ h => h) (fun _ h => h) k ss db m
+theorem someSteps_ok {n : Nat} {nodes : Nat → Option Flat} {root : Option Nat} {t : List Step} (k : Nat) (ss : List Step) (db : Live) (m : Marks) :
+    Fine n (fun i => (nodes i).map Flat.node) root t (someSteps n nodes root k ss db m) →
+      runSteps n (fun i => (nodes i).map Flat.node) root (ss ++ t) db m = true :=
+  someSteps_more (fun i _ h => by show (nodes i).map _ = _; rw [h]; rfl) (fun _ h => h) k ss db m
 
 /-- Where the steps of a proof come from, a few at a time, so that they need not be in memory all at once. -/
 structure Source (At : Type) where
@@ -132,8 +136,8 @@ structure Source (At : Type) where
   next : At → IO (List Step × At)
 
 /-- What is wrong, `none` if nothing: then the steps that were read are a refutation. -/
-partial def stepsIO {At : Type} (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) (src : Source At) (a : At) (db : Live) (m : Marks) :
-    IO { e : Option String // e = none → ∃ ss, runSteps n nodes root ss db m = true } := do
+partial def stepsIO {At : Type} (n : Nat) (nodes : Nat → Option Flat) (root : Option Nat) (src : Source At) (a : At) (db : Live) (m : Marks) :
+    IO { e : Option String // e = none → ∃ ss, runSteps n (fun i => (nodes i).map Flat.node) root ss db m = true } := do
   let (ss, a) ← src.next a
   if ss.isEmpty then return ⟨some "the proof does not end in the empty clause", fun h => nomatch h⟩
   match h : someSteps n nodes root ss.length ss db m with

@@ -277,12 +277,6 @@ structure At where
   last : Nat
   node : Nat := 0
 
-/-- `f 0`, `f 1`, ... once each. Readers take their literals from such a table, so that a literal is one object
-however often it is in the file. The file has `size` bytes, a wrong `k` must not cost memory. -/
-def objects {α} (f : Nat → α) (k size : Nat) : Array α := (Array.range (min k (8 * size + 8))).map f
-
-@[inline] def shared {α} (t : Array α) (f : Nat → α) (i : Nat) : α := if h : i < t.size then t[i] else f i
-
 /-- The literals of a step: `before` is the last variable of the CNF, `node` the last node. -/
 def fastLits (b : ByteArray) (n : Nat) : (k i before node : Nat) → Codes → Codes × Nat × Nat
   | 0, i, _, node, c => (c, i, node)
@@ -387,72 +381,65 @@ def u32 (b : ByteArray) (i : Nat) : Parse Nat :=
     .ok ((List.range 4).foldl (fun x k => x + (b.get! (i + k)).toNat <<< (8 * k)) 0)
   else .error tooEarly
 
-def litItem (c : Nat) : Item := .lit (codeLit c)
-
-/-- One object for each literal and each free variable, see `objects`. -/
-structure Items where
-  lits : Array Item
-  frees : Array Item
-
-/-- An ascending list of `k` numbers, stored as its gaps, as items after `a`. `t` and `f`: see `shared`. -/
-def gapItems (b : ByteArray) (t : Array Item) (f : Nat → Item) : (k i next : Nat) → Array Item → Parse (Array Item × Nat)
+/-- An ascending list of `k` numbers, stored as its gaps, after `a`: `4 * x + kind` for each `x`. -/
+def gapItems (b : ByteArray) (kind : Nat) : (k i next : Nat) → Parts → Parse (Parts × Nat)
   | 0, i, _, a => .ok (a, i)
   | k + 1, i, next, a =>
     let r := fast b i
     if r == 0 then
       match number b i with
       | .error e => .error e
-      | .ok (x, j) => gapItems b t f k j (next + x + 1) (a.push (shared t f (next + x)))
+      | .ok (x, j) => gapItems b kind k j (next + x + 1) (a.push (4 * (next + x) + kind))
     else
       let x := next + value r
-      gapItems b t f k (after i r) (x + 1) (a.push (shared t f x))
+      gapItems b kind k (after i r) (x + 1) (a.push (4 * x + kind))
 
-def gaps (b : ByteArray) (t : Array Item) (f : Nat → Item) (i : Nat) (a : Array Item) : Parse (Array Item × Nat) := do
+def gaps (b : ByteArray) (kind i : Nat) (a : Parts) : Parse (Parts × Nat) := do
   let (k, i) ← number b i
-  gapItems b t f k i 0 a
+  gapItems b kind k i 0 a
 
-/-- A child of node `self`, how far back. -/
-def childAt (b : ByteArray) (self i : Nat) : Parse (Arc × Nat) := do
+/-- Adds a child of node `self`, which says how far back it is. -/
+def childAt (b : ByteArray) (self i : Nat) (a : Parts) : Parse (Parts × Nat) := do
   let (r, i) ← number b i
   if r = 0 then .error "an arc to false"
-  if r = 1 then return ([], i)
+  if r = 1 then return (a, i)
   if self < r + 1 then .error "bad node"
-  return ([.node (self - r - 1)], i)
+  return (a.push (4 * (self - r - 1) + 2), i)
 
-def readNode (items : Items) (b : ByteArray) (self i : Nat) : Parse (Node × Nat) := do
+def readNode (b : ByteArray) (self i : Nat) : Parse (Flat × Nat) := do
   let (tag, j) ← number b i
   let (k, j) ← number b j
   let mut i := j
   if tag = 1 then
-    let mut arcs : Array Arc := #[]
+    let mut arcs : Flat := #[]
     for _ in [0:k] do
-      let (ls, j) ← gaps b items.lits litItem i #[]
-      let (c, j) ← childAt b self j
+      let (a, j) ← gaps b 0 i #[]
+      let (a, j) ← childAt b self j a
       i := j
-      arcs := arcs.push (c.foldl Array.push ls).toList
-    return (arcs.toList, i)
+      arcs := arcs.push a
+    return (arcs, i)
   if tag % 4 ≠ 0 || tag ≥ 16 then .error "unknown kind of node"
-  let mut a : Array Item := #[]
+  let mut a : Parts := #[]
   for _ in [0:k] do
-    let (c, j) ← childAt b self i
+    let (c, j) ← childAt b self i a
     i := j
-    a := a ++ c.toArray
+    a := c
   if tag / 4 % 2 = 1 then
-    let (ls, j) ← gaps b items.lits litItem i a
+    let (ls, j) ← gaps b 0 i a
     i := j
     a := ls
   if tag / 8 % 2 = 1 then
-    let (vs, j) ← gaps b items.frees .free i a
+    let (vs, j) ← gaps b 1 i a
     i := j
     a := vs
-  return ([a.toList], i)
+  return (#[a], i)
 
 /-- The `k` nodes of a frame, the first is node `self`. -/
-def nodePieces (items : Items) (b : ByteArray) (self k : Nat) : Parse (List Stream.Piece) := do
+def nodePieces (b : ByteArray) (self k : Nat) : Parse (List Stream.Piece) := do
   let mut j := 0
   let mut ps : Array Stream.Piece := .mkEmpty k
   for x in [0:k] do
-    let (n, i) ← readNode items b (self + x) j
+    let (n, i) ← readNode b (self + x) j
     j := i
     ps := ps.push (.node n)
   if j + 4 ≠ b.size then .error "a block of nodes has the wrong size"

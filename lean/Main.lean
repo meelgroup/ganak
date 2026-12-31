@@ -160,7 +160,6 @@ partial def openCircuit (file : String) (n : Nat) : IO Circuit := do
   if (← orDie file (u32 b 8)) ≠ 2 then failFile file "unknown version of the circuit format"
   let head ← exactly more (← orDie file (u32 b 12))
   let (k, _) ← orDie file (number head 0)
-  let items : Items := ⟨objects litItem (2 * k + 2) n, objects .free (k + 1) n⟩
   let nodes ← IO.mkRef 0
   let root ← IO.mkRef none
   let defs ← IO.mkRef none
@@ -174,7 +173,7 @@ partial def openCircuit (file : String) (n : Nat) : IO Circuit := do
       if 0 < i && !(← deletes.get) then
         failFile file "the circuit does not say which nodes are not used any more: run 'bdnnf trim' on it and its proof"
       nodes.set (i + f.nodes)
-      let ps ← orDie file (nodePieces items f.bytes (i + 2) f.nodes)
+      let ps ← orDie file (nodePieces f.bytes (i + 2) f.nodes)
       if ps.isEmpty then next else return ps
     | 4 =>
       deletes.set true
@@ -190,7 +189,7 @@ partial def openCircuit (file : String) (n : Nat) : IO Circuit := do
         return (← number f.bytes j).1
       root.set (some r)
       let i ← nodes.get
-      if r = 0 then return [] else if r = 1 then return [.node [[]], .root i] else return [.root (r - 2)]
+      if r = 0 then return [] else if r = 1 then return [.node #[#[]], .root i] else return [.root (r - 2)]
     | _ => failFile file "unknown kind of block"
   return { next, nodes, root, defs }
 

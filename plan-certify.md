@@ -630,7 +630,9 @@ Off by default; normal counting must not get slower.
     | `2023_133` | 19.2 s, 266 MB | 13.3 s, 267 MB | 7.8 s, 1.05 GB |
     | `2024_174` | 30.3 s, 234 MB | 23.9 s, 230 MB | 17.3 s, 1.05 GB |
     | `2023_082` | 157 s, 447 MB | 97 s, 365 MB | 76 s, 4.2 GB |
-  - `[todo]` The same for the nodes of the circuit, which are still lists: most of the allocating and freeing that is left.
+  - The same for the nodes (`Flat.lean`: proven to give what the list functions give, so the theorems about counts are as
+    before): 0.40, 9.7, 22.7 and 91 s for these four. Little for the last two: in `2024_174` most of the freeing that is left is
+    of the clause sets, as Lean goes over all words of an array to free it.
   - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

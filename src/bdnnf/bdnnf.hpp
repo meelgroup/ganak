@@ -148,12 +148,16 @@ inline uint32_t crc32c(const uint8_t* p, size_t n) {
   return ~crc;
 }
 
-inline void put_varint(std::vector<uint8_t>& b, uint64_t v) {
-  while (v >= 0x80) {
-    b.push_back((uint8_t)(v | 0x80));
-    v >>= 7;
-  }
-  b.push_back((uint8_t)v);
+[[gnu::noinline]] inline void put_long_varint(std::vector<uint8_t>& b, uint64_t v) {
+  uint8_t t[10];
+  int n = 0;
+  for (; v >= 0x80; v >>= 7) t[n++] = (uint8_t)(v | 0x80);
+  t[n++] = (uint8_t)v;
+  b.insert(b.end(), t, t + n);
+}
+inline void put_varint(std::vector<uint8_t>& b, const uint64_t v) {
+  if (v < 0x80) b.push_back((uint8_t)v);
+  else put_long_varint(b, v);
 }
 inline void put_le(std::vector<uint8_t>& b, uint64_t v, int bytes) {
   for (int i = 0; i < bytes; i++) b.push_back((uint8_t)(v >> (8 * i)));
@@ -184,7 +188,17 @@ struct Cursor {
     if (p == end) throw Truncated("truncated record");
     return *p++;
   }
-  uint64_t varint() {
+  [[gnu::always_inline]] uint64_t varint() {
+    if (p != end && *p < 0x80) return *p++;
+    return long_varint();
+  }
+  void skip_varints(uint64_t k) {
+    while (k > 0) {
+      if (p == end) throw Truncated("truncated varint");
+      k -= *p++ < 0x80;
+    }
+  }
+  [[gnu::noinline]] uint64_t long_varint() {
     uint64_t v = 0;
     for (int sh = 0;; sh += 7) {
       if (p == end) throw Truncated("truncated varint");
@@ -407,6 +421,15 @@ public:
     if (tag & TAG_FREE) put_vars(free);
     nedges += std::size(kids);
     return finish_node();
+  }
+
+  [[nodiscard]] uint64_t next_id() const { return next; }
+  // A node in its binary form
+  void add_record(const std::vector<uint8_t>& rec, const uint64_t edges, const uint64_t lits) {
+    buf.insert(buf.end(), rec.begin(), rec.end());
+    nedges += edges;
+    nlits += lits;
+    finish_node();
   }
 
   void begin_or() {

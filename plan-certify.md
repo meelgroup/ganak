@@ -604,7 +604,9 @@ Off by default; normal counting must not get slower.
     | `2024_174` | 40% | 51 MB, 159 MB | 103 s, 1.7 GB | 38 s, 235 MB | 17 s, 1.05 GB |
     | `2023_082` | 99.99% | 365 MB, 1.3 GB | 210 s, 2.8 GB | 193 s, 447 MB | 78 s, 4.2 GB |
     | `2024_168` | 60% | 591 MB, 2.3 GB | 595 s, 2.7 GB | 280 s, 463 MB | 119 s, 4.2 GB |
-  - `[todo]` The clean-up is slow: 39 s for `2023_082`, with 23 MB of memory. Not profiled yet.
+  - The clean-up took 38 s for `2023_082`, spread over decoding, hash tables and allocations. Now 19 s with 30 MB of memory
+    (`2024_174`: 11.2 to 4.8 s, `2023_066`: 1.0 to 0.5 s; same output): a flat hash table, short numbers decoded inline, and
+    nodes copied, not rebuilt. The table's Ganak times are from before this.
   - `[todo]` Clauses as flat arrays instead of linked lists: allocating and freeing is still over a quarter of the time.
   - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.

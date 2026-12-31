@@ -3,6 +3,7 @@
 
 """End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog GANAK BDNNF LEAN_CHECKER SCPOG_CHECK"""
 
+import filecmp
 import gzip
 import itertools
 import os
@@ -187,6 +188,43 @@ def check_tools(name, n, cls, want, projected=False):
     return {"rejected": rejected}
 
 
+def circuit_body(path):
+    """Without the header, which has the command line, and the place of the footer."""
+    with open(path, "rb") as f:
+        b = f.read()
+    return b[16 + int.from_bytes(b[12:16], "little"):-16]
+
+
+def check_trim(name, want):
+    """`bdnnf trim` does what ganak does, of which c and p are from --compileframe 100."""
+    rc, out, err = run(GANAK, "--arjun", "0", "--uncompressed", "--compileframe", "100", "--certifytrim", "0",
+                       "--compile", "c0", "--certify", "p0", "f.cnf")
+    if rc != 0:
+        die(f"{name}: --certifytrim 0, exit {rc}:\n{out}{err}")
+    for frame in ("100", "1"):
+        rc, out, err = run(BDNNF, "trim", "c0", "p0", "c1", "p1", "--frame", frame)
+        if rc != 0:
+            die(f"{name}: bdnnf trim, exit {rc}:\n{out}{err}")
+        if [x for x in os.listdir() if x[:3] in ("c1.", "p1.")]:
+            die(f"{name}: bdnnf trim leaves temporary files")
+        if frame == "100" and not (circuit_body("c") == circuit_body("c1") and filecmp.cmp("p", "p1", shallow=False)):
+            die(f"{name}: bdnnf trim and ganak write other files")
+        lean(f"{name}, trimmed, --frame {frame}", want, "f.cnf", "c1", "p1")
+        if run(BDNNF, "verify", "c1", "--cnf", "f.cnf")[0] != 0:
+            die(f"{name}: bdnnf verify of the trimmed circuit")
+        nodes = int(run(BDNNF, "stats", "c1")[1].split("nodes ")[1].split()[0])
+        if frame == "1" and nodes > 1:
+            rc, out, err = run(BDNNF, "compact", "c1", "c2")
+            if f"({nodes} reachable)" not in err:
+                die(f"{name}: {nodes} nodes are left, but {err}")
+    rc, out, err = run(GANAK, "--arjun", "0", "--uncompressed", "--compileframe", "1", "--certifytrim", "0",
+                       "--compile", "c0", "--certify", "p0", "f.cnf")
+    rc, out, err = run(LEAN, "f.cnf", "c0", "p0")
+    if not (rc == 2 and "bdnnf trim" in err) and not (rc == 0 and count(out) == want):
+        die(f"{name}: untrimmed files, exit {rc}:\n{out}{err}")
+    return rc == 2
+
+
 def check_lean(name, n, cls, want, projected=False):
     """Ganak's own proof convinces the Lean checker, a damaged one does not."""
     swept = 0
@@ -200,6 +238,7 @@ def check_lean(name, n, cls, want, projected=False):
     rc, out, err = run(LEAN, "f.cnf", "c")
     if rc != 0 or f"c s lower bound {want}\n" not in out:
         die(f"{name}: lower bound, exit {rc}:\n{out}{err}")
+    check_trim(name, want)
     lines = proof_text(name, "p")
     with open("p", "rb") as f:
         if f.read() != to_binary.proof(lines, n, len(cls)):

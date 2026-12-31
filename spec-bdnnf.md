@@ -194,14 +194,14 @@ earlier AND nodes. Each variable is defined at most once.
 ### 3.2 Delete frames
 
 Optional, each right after a node block. It lists nodes that nothing after it
-uses, so that a checker needs to keep only the nodes still in use; never the
+uses (maybe none), so that a checker needs to keep only the nodes still in use; never the
 root. Runs of consecutive node ids, in increasing order:
 
     varint nruns
     nruns * (varint gap, varint len - 1)
 
 `gap` is the number of ids left out since the end of the previous run, since
-id 0 for the first. `ganak --certify` writes these frames. The checker in `lean/`
+id 0 for the first. `ganak --certify` and `bdnnf trim` write these frames. The checker in `lean/`
 needs them if there is more than one node block; other readers skip them. The format is that of `add_deletes` of `cake_ddnnf`.
 
 ## 4. Footer

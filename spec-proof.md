@@ -18,8 +18,10 @@ the circuit (numbered from 2, as in `bdnnf dump`) is n + i - 1.
 | `ID r 0` | `2` | the root is false |
 | `ID d IDS 0` | `3`, IDs | none, the clauses are deleted. ID is the last one used |
 
-`ganak --certify` deletes each clause that is not one of the CNF right after the last step that uses it (but
-nothing after the last step), so that a checker keeps only the clauses still in use. It adds these steps once the proof is complete.
+Once the proof is complete, `ganak --certify` drops the steps and circuit nodes that nothing needs, and deletes each clause
+that is not one of the CNF right after the last step that uses it (but nothing after the last step), so that a checker
+keeps only the clauses still in use. With `--certifytrim 0` it does not, and `bdnnf trim` does it later. A proof
+belongs to its own circuit only: dropping nodes changes their numbers.
 
 An always true circuit (root `T`) needs no steps, an always false one (`F`) no `n` or `r`.
 

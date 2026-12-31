@@ -45,6 +45,7 @@ all variables). Otherwise the tools stream the file, keeping a few values per no
 | `verify [--cnf F]... [--expect-count N] [-q]` | check the format and every property the file claims, and that every model satisfies F |
 | `dump-proof [OUT]` | a binary proof as text, see [spec-proof.md](spec-proof.md) |
 | `to-scpog --cnf F --proof P [OUT]` | the circuit and its proof P (`ganak --certify`) as an SCPOG file, for [its checkers](https://github.com/rebryant/scpog) |
+| `trim PROOF OUT OUTPROOF` | after `ganak --certify --certifytrim 0`: drop what the circuit and its proof do not need, and mark where each node and clause is used last, for the checker. Never loads the files |
 | `compact OUT` | drop the nodes the root does not reach, merge structurally identical ones |
 | `stats` | the circuit's shape as `key value` lines: node kinds, arcs, literals, depth, shared and dead nodes, definitions, frames |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` |

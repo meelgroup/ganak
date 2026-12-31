@@ -63,6 +63,9 @@ constexpr const char* PROP_NAMES[] = {"DECOMPOSABLE", "DETERMINISTIC", "SMOOTH",
 struct Error : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+struct Truncated : Error {
+  using Error::Error;
+};
 
 // Opening the output truncates it, so it must not be the input under another
 // spelling (./a.bdnnf, a symlink, a hard link).
@@ -178,13 +181,13 @@ struct Cursor {
   Cursor(const uint8_t* b, size_t n) : p(b), end(b + n) {}
   [[nodiscard]] bool done() const { return p == end; }
   uint8_t byte() {
-    if (p == end) throw Error("truncated record");
+    if (p == end) throw Truncated("truncated record");
     return *p++;
   }
   uint64_t varint() {
     uint64_t v = 0;
     for (int sh = 0;; sh += 7) {
-      if (p == end) throw Error("truncated varint");
+      if (p == end) throw Truncated("truncated varint");
       const uint8_t c = *p++;
       if (sh == 63 && c > 1) throw Error("varint overflows 64 bits");
       v |= (uint64_t)(c & 0x7f) << sh;
@@ -359,6 +362,7 @@ class Writer {
 public:
   int zstd_level = 1;  // 0 = always raw
   size_t frame_target = 128 * 1024;
+  bool delete_frames = false;  // between any two node frames, even if empty
 
   Writer() = default;
   Writer(const Writer&) = delete;
@@ -426,6 +430,12 @@ public:
     return finish_node();
   }
 
+  // Nothing after the last node uses these any more
+  void unused(const std::vector<uint64_t>& ids) {
+    dead.insert(dead.end(), ids.begin(), ids.end());
+    if (frame_nodes == 0) write_deletes();
+  }
+
   // extra_props: names this library does not know (only to test readers on them)
   void finish(uint64_t root, uint64_t props, const KV& kv = {}, const Defs* defs = nullptr,
               const std::vector<std::string>& extra_props = {}) {
@@ -442,6 +452,7 @@ public:
     const std::string ps = props_str(props, extra_props);
     if (!ps.empty()) fkv.emplace_back("props", ps);
     fkv.insert(fkv.end(), kv.begin(), kv.end());
+    dead.clear();
     if (frame_nodes) flush_frame();
     uint64_t defs_size = 0;
     if (defs && !defs->empty()) {
@@ -487,6 +498,7 @@ private:
   std::vector<uint8_t> buf;
   std::vector<uint8_t> or_buf;
   uint64_t or_arcs = 0;
+  std::vector<uint64_t> dead;  // for the next delete frame
   std::vector<uint64_t> codes;
   std::vector<std::pair<uint64_t, uint64_t>> index;  // (frame size, nnodes)
   std::vector<uint8_t> zbuf;
@@ -540,6 +552,12 @@ private:
   }
 
   void flush_frame() {
+    if (delete_frames && !index.empty() && index.back().second != 0) {
+      std::vector<uint64_t> later;
+      std::swap(dead, later);
+      write_deletes();
+      std::swap(dead, later);
+    }
     const uint32_t crc = crc32c(buf.data(), buf.size());
     if (buf.size() > UINT32_MAX) throw Error("frame too large");
 #ifdef USE_ZSTD
@@ -561,13 +579,30 @@ private:
   void reset_frame() {
     buf.clear();
     frame_nodes = 0;
+    if (!dead.empty()) write_deletes();
+  }
+  void write_deletes() {
+    std::sort(dead.begin(), dead.end());
+    std::vector<uint8_t> runs, p;
+    uint64_t nruns = 0;
+    uint64_t after = 0;
+    for (size_t i = 0; i < dead.size(); nruns++) {
+      const uint64_t from = dead[i];
+      put_varint(runs, from - after);
+      for (after = from; i < dead.size() && dead[i] == after; i++) after++;
+      put_varint(runs, after - from - 1);
+    }
+    put_varint(p, nruns);
+    p.insert(p.end(), runs.begin(), runs.end());
+    write_frame(FRAME_DELETE, CODEC_RAW, 0, p.data(), p.size(), p.size(), crc32c(p.data(), p.size()));
+    dead.clear();
   }
 
   void write_frame(uint8_t kind, uint8_t codec, uint32_t nn, const uint8_t* data,
                    size_t stored, size_t raw, uint32_t crc) {
     const auto h = frame_bytes(kind, codec, nn, data, stored, raw, crc);
     write_bytes(h.data(), h.size());
-    if (kind == FRAME_NODES) index.emplace_back(stored + FRAME_HEAD + FRAME_TAIL, nn);
+    if (kind == FRAME_NODES || kind == FRAME_DELETE) index.emplace_back(stored + FRAME_HEAD + FRAME_TAIL, nn);
   }
 };
 
@@ -644,6 +679,7 @@ public:
   KV footer_kv;  // without the "props" key
   std::vector<FrameInfo> frames;
   Defs defs;
+  bool compressed = false;  // a frame read so far was
 
   Reader() = default;
   Reader(const Reader&) = delete;
@@ -844,6 +880,7 @@ private:
       read_exact(out.data(), rlen);
     } else if (codec == CODEC_ZSTD) {
 #ifdef USE_ZSTD
+      compressed = true;
       stored.resize(slen);
       read_exact(stored.data(), slen);
       out.resize(rlen);

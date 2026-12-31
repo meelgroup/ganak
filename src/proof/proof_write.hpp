@@ -19,8 +19,9 @@ class ProofWriter {
 public:
   static constexpr char magic[9] = "GNKPROOF";
   bool failed = false;
-  // About 1 MB of steps, for proof_deletes.hpp. last: the ID before its first step
-  struct Block { uint64_t offset; int64_t last; };
+  // About 1 MB of steps, for bdnnf_trim.hpp. Before the first one: the last ID, the node mentioned last and the largest one
+  struct Block { uint64_t offset; int64_t last, node, max_node; };
+  static constexpr uint64_t block_size = 1 << 20;
   std::vector<Block> blocks;
 
   ProofWriter() = default;
@@ -37,7 +38,7 @@ public:
       put(nvars);
       put((uint64_t)num_input);
       flush();
-      blocks.push_back({written, last});
+      blocks.push_back({written, last, 0, 0});
     }
     return f != nullptr;
   }
@@ -85,7 +86,7 @@ public:
 private:
   FILE* f = nullptr;
   uint32_t nvars = 0;
-  int64_t num_input = 0, last = 0, node = 0;
+  int64_t num_input = 0, last = 0, node = 0, max_node = 0;
   uint64_t written = 0;
   std::vector<uint8_t> buf;
 
@@ -94,11 +95,12 @@ private:
     std::fwrite(buf.data(), 1, buf.size(), f);
     written += buf.size();
     buf.clear();
-    if (!blocks.empty() && written - blocks.back().offset >= (1 << 20)) blocks.push_back({written, last});
+    if (!blocks.empty() && written - blocks.back().offset >= block_size) blocks.push_back({written, last, node, max_node});
   }
   uint64_t node_diff(int64_t to) {
     const int64_t d = to - node;
     node = to;
+    max_node = std::max(max_node, to);
     return ((uint64_t)d << 1) ^ (uint64_t)(d >> 63);
   }
   void put_ids(const std::vector<int64_t>& ids, int64_t now) {

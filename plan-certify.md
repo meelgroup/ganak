@@ -573,9 +573,10 @@ Off by default; normal counting must not get slower.
   - Of a node: its variables, count, weight and implied clauses, as bits, until its delete frame (`spec-bdnnf.md` 3.2). Of a
     clause: itself, until its deletion. Both are in hash tables by number (`Table.lean`), as large as what is in use. Of the arcs
     only the last 1024 nodes': the proof was never more than one node behind.
-  - `ganak --certify` writes the deletions when the files are complete, in one pass from the end: the first use it sees is the
-    last one, so it only has the IDs in use in memory (`bdnnf_deletes.hpp`, `proof_deletes.hpp`). It needs disk space
-    for a second copy meanwhile. In the circuit they are byte for byte those of `cake_ddnnf`'s `add_deletes`.
+  - `ganak --certify` ends with a clean-up (`bdnnf_trim.hpp`, also `bdnnf trim`, for files of `--certifytrim 0`), from the end of
+    both files to the start: the first use it sees is the last one, and what has no use by then is not needed and dropped.
+    Then a pass forward writes the new files with new numbers. Only what is in use at one place is in memory. It needs disk
+    space for the new files next to the old ones.
   - A circuit of several blocks without delete frames is refused.
   - Removed: the check in memory, the pass from the root (`Descend.lean`), and the estimates that chose between methods.
   - Against `cake_ddnnf` (2026-12-31), `--arjun 0 --maxcache 2500`, one Lean and one cake check at a time, one run each. Both

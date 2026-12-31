@@ -172,7 +172,7 @@ partial def openCircuit (file : String) (n : Nat) : IO Circuit := do
     | 1 =>
       let i ← nodes.get
       if 0 < i && !(← deletes.get) then
-        failFile file "the circuit does not say which nodes are not used any more: compile it with 'ganak --certify'"
+        failFile file "the circuit does not say which nodes are not used any more: run 'bdnnf trim' on it and its proof"
       nodes.set (i + f.nodes)
       let ps ← orDie file (nodePieces items f.bytes (i + 2) f.nodes)
       if ps.isEmpty then next else return ps

@@ -22,7 +22,7 @@ THE SOFTWARE.
 
 #include "compiler.hpp"
 #include "counter.hpp"
-#include "bdnnf/bdnnf_deletes.hpp"
+#include "bdnnf/bdnnf_trim.hpp"
 #include "bdnnf/ddnnf.hpp"
 #include <filesystem>
 #include <sstream>
@@ -394,11 +394,25 @@ public:
   void do_finalize_and_write(bool unsat) override {
     if (unsat) circuit->root = circuit->false_node;
     circuit->finish();
-    if (!counter.get_conf().certify_fname.empty() && std::filesystem::is_regular_file(fname)) bdnnf::add_deletes(fname);
     const auto& conf = counter.get_conf();
-    verb_print(1, "[compile] wrote " << fname << ": " << circuit->num_nodes() << " nodes, "
-        << circuit->num_edges() << " edges" << size_of_file(fname));
+    uint64_t nodes = circuit->num_nodes(), edges = circuit->num_edges();
+    if (proving()) {
+      auto blocks = counter.lrat->close();
+      if (conf.certify_trim && std::filesystem::is_regular_file(fname) && std::filesystem::is_regular_file(conf.certify_fname)) {
+        try {
+          const auto st = bdnnf::Trim::in_place(fname, conf.certify_fname, std::move(blocks), conf.compile_frame);
+          nodes = st.nodes_kept;
+          edges = st.edges_kept;
+          verb_print(1, "[certify] needed: " << st.nodes_kept << " of " << st.nodes << " nodes, " << st.steps_kept << " of " << st.steps << " steps");
+        } catch (const std::exception& e) {
+          std::cerr << "ERROR: trimming the proof failed: " << e.what() << std::endl;
+          std::_Exit(EXIT_FAILURE);
+        }
+      }
+    }
+    verb_print(1, "[compile] wrote " << fname << ": " << nodes << " nodes, " << edges << " edges" << size_of_file(fname));
     if (!unsat && proving()) verb_print(1, "[certify] cache hits: " << hits << " entries refused: " << refused << " lemmas left: " << cached_lemmas.size());
+    if (proving()) verb_print(1, "[certify] wrote " << conf.certify_fname << size_of_file(conf.certify_fname));
   }
 
 private:

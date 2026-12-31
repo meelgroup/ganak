@@ -170,7 +170,8 @@ endif()
 add_executable(example-bin readme_examples/example.cpp)
 add_executable(example-c-bin readme_examples/example.c)
 add_executable(bdnnf-bin bdnnf/bdnnf_main.cpp bdnnf/bdnnf_verify.cpp bdnnf/bdnnf_query.cpp
-  bdnnf/bdnnf_dump.cpp bdnnf/bdnnf_to_d4.cpp bdnnf/bdnnf_to_scpog.cpp bdnnf/bdnnf_dot.cpp bdnnf/bdnnf_compact.cpp bdnnf/bdnnf_stats.cpp)
+  bdnnf/bdnnf_dump.cpp bdnnf/bdnnf_to_d4.cpp bdnnf/bdnnf_to_scpog.cpp bdnnf/bdnnf_dot.cpp bdnnf/bdnnf_compact.cpp bdnnf/bdnnf_stats.cpp
+  bdnnf/bdnnf_trim.cpp)
 target_link_libraries(bdnnf-bin PRIVATE PkgConfig::GMP)
 # Only headers: the CNF parser and its rational weights
 target_include_directories(bdnnf-bin PRIVATE

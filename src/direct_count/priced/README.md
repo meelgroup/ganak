@@ -121,3 +121,92 @@ equality graphs, cancellation, contradictions and deterministic exhaustion.
 To exercise conditioning, it expands small oracle inputs with unique signed
 copies that force a wide graph. A connected 253-variable case checks that a
 single selector can release twelve independent weighted components.
+
+## Affine retry
+
+On a fully visible rational or complex formula, a decline can trigger one
+more exact route. The affine recovery code must certify a system of equations
+with no residual clauses. Sparse elimination is a bijection from assignments
+of its free coordinates to models of the original CNF. A price becomes a
+function of one parity of those coordinates. A constant offset swaps the two
+prices. Equal supports share a balanced product of their integer price pairs.
+A fixed price contributes a scalar.
+
+For long supports, write one support per row of a binary matrix. Adding
+column j to column i is equivalent to replacing coordinate j by the XOR of
+coordinates j and i, everywhere at once. This map is its own inverse, so it
+preserves the full sum. Up to eight sweeps make only changes that strictly
+reduce the number of nonzero entries. Every surviving support must fit four
+bits. A new variable for each non-unary support is defined by a complete
+parity table, so its extension is unique. The usual bucket sum now needs
+only a compact CNF. Unused free coordinates are still counted.
+
+The retry accepts at most 100,000 variables and 360,000 clauses, with at
+most 8,192 free coordinates. Its structural allowance is separate and capped
+by the smaller of --pricedwork and --affinepricework. Integer arithmetic and
+planning share --affinepricework, by default 200 billion work units. Setting
+either flag to zero disables the retry. Estimated live table storage must fit
+1,536 MiB. A dry pass checks bucket sizes and charged operations before
+constructing the first table. All failures discard the attempt.
+
+The additional cases in tests/priced.cpp fuzz the retry directly and check
+both budgets one unit below completion. For parity inputs with complete
+complex weights, scripts/check_affine_prices.py takes a decompressed CNF
+and a Ganak output log. It uses a separate parser, a different variable
+order and either small vertex-cover conditioning or a narrow exact table
+calculation. Its controls() generator also provides equality instances with
+and without a non-affine residual.
+
+For a second Ganak run use
+`python3 scripts/check_affine_prices.py --shuffle input.cnf new.cnf`
+and run Ganak with `--td 0` on new.cnf. The permutation changes the
+pivot and elimination tie order even when the direct count finishes
+before tree decomposition. The option `--controls new-directory` writes
+four generated CLI controls.
+
+### Symmetric cliques in the affine factors
+
+If planning the compact affine graph fails, a final retry can use exact
+cardinality factors. For each distinct pair of integer prices, find the
+connected components of its two-variable parity edges. A component of
+size m qualifies only if every unordered pair occurs exactly once. Its
+product on assignments with k ones is
+
+    u^(m(m-1)/2 - k(m-k)) v^k(m-k)
+
+where u is the equal-bit price and v is the unequal-bit price. The
+implementation extracts the minimum common power of u without dividing.
+Zero and negative prices work without special cases.
+
+Delete just these edges and find two ordinary (non-clique) bits whose
+removal separates the remaining primal graph. Partition whole components
+between the two sides. Each local factor is assigned to one side or is
+left for the separator alone. For each assignment to the two retained
+bits, a side produces a polynomial. Its exponent on axis j is the number
+of eliminated ones from clique j. Multiplication convolves disjoint sums,
+and eliminating a bit shifts the term for one on each applicable axis.
+The separator-only product is paid exactly once.
+
+For each axis independently, apply the matrix K[a+b] to the first side's
+coefficient lines, where K is the residual clique product at Hamming
+weight a+b. Then take the dot product with the second side. This computes
+all cross-side interactions without expanding the full count tensor.
+Since K[r] = K[m-r], reversing both indices preserves each entry. Sum
+and difference vectors halve the number of large products for paired
+indices. The only divisions are exact halvings, checked on both integer
+coordinates. Summing the four disjoint separator assignments and restoring
+the common factor completes the integer total.
+
+The retry shares both affine budgets. Entry limits are 512 free bits and
+10,000 factors. The polynomial plan allows up to six cliques of order
+4–64, eight live neighbors per eliminated bit and 65,536 coefficients per
+line of the Boolean table. A dry pass over table dimensions
+charges all convolution, transformation and dot-product work before the
+first coefficient array is built. The live table cap remains 1,536 MiB.
+Every refusal discards the attempt. The original affine plan has priority.
+
+The test in tests/priced.cpp compares generated clique systems to direct
+enumeration, including odd and even orders, overlapping memberships, missing
+edges, free bits and complex prices. Each completed instance is retried
+one unit below the observed structural and arithmetic allowances. A CNF
+with 190 parity outputs also checks the integration against a binomial sum.

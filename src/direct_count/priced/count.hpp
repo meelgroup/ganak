@@ -59,4 +59,13 @@ std::optional<Answer> count(unsigned n, const circuit::Clauses &rows, const circ
                             const Limits &limits = {}, const std::vector<unsigned> *hint = nullptr,
                             uint64_t *postponed = nullptr);
 
+// An independent retry on fully visible affine formulas. The first budget
+// pays for the structural test, the second for exact integer arithmetic.
+inline constexpr unsigned affine_max_variables = 100000, affine_max_clauses = 360000;
+inline constexpr uint64_t default_affine_work = 200'000'000'000;
+std::optional<Answer> count_affine(unsigned n, const circuit::Clauses &rows,
+                                   const circuit::Projection &visible, const Prices &prices,
+                                   circuit::Budget &structure, circuit::Budget &arithmetic,
+                                   std::string &detail);
+
 } // namespace GanakInt::priced

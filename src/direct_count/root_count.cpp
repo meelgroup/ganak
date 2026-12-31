@@ -710,9 +710,11 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
     if (ordinary) limits.enumerate = control::detail::enumerate;
 #endif
     if (!conf.grouped_sweep) limits.coverage = 0;
+    const bool parity = !projected && options.affine_price_work && n <= priced::affine_max_variables &&
+                        f.get_clauses().size() <= priced::affine_max_clauses;
+    const bool small = n <= priced::max_variables && f.get_clauses().size() <= priced::max_clauses;
     const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0)
-                                   : options.priced_work && f.get_weighted() && n <= priced::max_variables &&
-                                         f.get_clauses().size() <= priced::max_clauses;
+                                   : options.priced_work && f.get_weighted() && (small || parity);
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
@@ -851,7 +853,18 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 circuit::Budget budget(options.priced_work);
                 auto prices = read_prices(f, mode, visible);
                 if (!prices) return {};
+                // A wide but highly redundant CNF can exhaust the normal route's
+                // budget. The retry has its own structural allowance, capped at the
+                // original limit even when its arithmetic allowance is much larger.
+                circuit::Budget arithmetic(parity ? options.affine_price_work : 0);
+                const auto affine_limit = std::min(budget.remaining(), arithmetic.remaining());
                 auto mass = priced::count(n, rows, visible, *prices, budget, detail);
+                if (!mass && affine_limit) {
+                    circuit::Budget structure(affine_limit);
+                    mass = priced::count_affine(n, rows, visible, *prices, structure, arithmetic, detail);
+                    detail += " parity work=" + std::to_string(structure.used());
+                }
+                if (arithmetic.used()) detail += " integer work=" + std::to_string(arithmetic.used());
                 report("priced", bool(mass), detail, budget.used());
                 if (!mass && mode == 1 && projected && budget.remaining()) {
                     detail.clear();

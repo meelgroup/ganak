@@ -46,6 +46,7 @@
 #include "project/horn.hpp"
 #include "project/greedy.hpp"
 #include "project/order_witness.hpp"
+#include "circuit/completion.hpp"
 #include "control/prefix.hpp"
 #endif
 
@@ -1078,6 +1079,18 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) { write_projection(); return integer_answer(*z); }
+#ifdef GANAK_CONTROL_CADICAL
+                if (used < limits.circuit) {
+                    uint64_t completion_used = 0;
+                    const auto allowance = std::min<uint64_t>(64'000'000, limits.circuit - used);
+                    z = circuit::with_budget(allowance, detail, &completion_used, [&](circuit::Budget &b) {
+                        return circuit::completion::count(n, rows, visible, b, detail);
+                    });
+                    report("completion", bool(z), detail, completion_used);
+                    if (z) { write_projection(); return integer_answer(*z); }
+                    used += completion_used;
+                }
+#endif
                 if (used < limits.circuit) {
                     circuit::Budget budget(limits.circuit - used);
                     detail.clear();

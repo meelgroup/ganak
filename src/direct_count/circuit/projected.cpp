@@ -379,9 +379,9 @@ struct Solver {
 
     // Local BDD order puts the shared variables first, in a consistent
     // order across all factors. The private suffix follows gate depth.
-    Ref relation(const Part &a, Bdd &b, vector<int> &order, bool global) {
+    Ref relation(const Part &a, Bdd &b, vector<int> &order, bool global, bool roots_first = false) {
         vector<Ref> vals(n + 1);
-        order = a.vars;
+        if (!roots_first) order = a.vars;
         if (global) {
             // Visit the recovered definition graph in depth-first order so
             // inputs of a local subcircuit stay close under renumbering.
@@ -410,7 +410,7 @@ struct Solver {
             for (int x : a.vars)
                 if (!seen[x])
                     order.push_back(x);
-        } else {
+        } else if (!roots_first) {
             stable_sort(order.begin(), order.end(), [&](int x, int y) {
                 if ((deg[x] > 1) != (deg[y] > 1))
                     return deg[x] > 1;
@@ -420,9 +420,9 @@ struct Solver {
         for (int v = 1; v <= n; v++)
             vals[v] = fixed[v] > 0;
         for (unsigned i = 0; i < order.size(); i++)
-            vals[order[i]] = b.variable(i);
+            vals[order[i]] = b.variable(i + (roots_first ? unsigned(a.roots.size()) : 0));
         for (unsigned i = 0; i < a.roots.size(); i++)
-            vals[a.roots[i]] = b.variable(unsigned(order.size()) + i);
+            vals[a.roots[i]] = b.variable(i + (roots_first ? 0 : unsigned(order.size())));
         auto eval = [&](int c, int skip) {
             budget.charge(1 + cs[c].size());
             Ref r = Bdd::False;
@@ -960,6 +960,112 @@ std::optional<mpz_class> count_projected(unsigned variables, const Clauses &clau
         detail = "projected memory limit";
     }
     return tried_cuts ? Result{} : cuts();
+}
+
+// Retry a single stalled factor with hidden roots first. Co-occurrence
+// groups concern only visible bits. Hidden paths can still join the
+// groups, so this is a variable order, not an independence assumption.
+std::optional<mpz_class> count_grouped_projection(unsigned n, const Clauses &rows,
+                                                 const Projection &visible, Budget &b, string &detail) {
+    if (!n || n > 2048 || rows.size() > 8192 || visible.size() != n + 1 || visible[0]) return {};
+    b.charge(n);
+    auto inputs = std::count_if(visible.begin(), visible.end(), [](auto v) { return v != 0; });
+    if (inputs > Solver::max_local_vars || inputs < 5) return {};
+    for (const auto &row : rows) {
+        b.charge(1 + row.size());
+        for (int l : row)
+            if (!l || l < -int(n) || l > int(n)) return {};
+    }
+    try {
+        Solver s(n, visible, b);
+        if (!s.init(rows) || s.parts.size() != 1) return {};
+        const auto &a = s.parts.front();
+        DisjointSets groups(n + 1);
+        vector<unsigned> degree(n + 1), size(n + 1), first(n + 1, n + 1);
+        for (const auto &row : s.cs) {
+            b.charge(1 + row.size());
+            int lead = 0;
+            for (int l : row) {
+                int x = var_of(l);
+                if (visible[x] && !s.fixed[x]) {
+                    ++degree[x];
+                    if (lead) groups.join(x, lead);
+                    lead = x;
+                }
+            }
+        }
+        unsigned blocks = 0;
+        for (int x : a.vars) {
+            unsigned g = groups.find(x);
+            if (++size[g] == 2) ++blocks;
+            first[g] = min(first[g], unsigned(x));
+        }
+        if (blocks < 2 || find(size.begin(), size.end(), 1u) == size.end()) return {};
+        Solver::Agenda agenda(s);
+        if (s.schedule(agenda)) return {}; // No hidden roots required.
+        // On the second pass the stalled schedule can introduce roots.
+        if (!s.schedule(agenda) || a.roots.empty() || a.roots.size() > 8) return {};
+
+        // A singleton that reaches just one nontrivial group via
+        // a hidden variable is a private control. Place it next to
+        // that group. Controls reaching several groups stay first.
+        vector<unsigned> neighbour(n + 1), block(n + 1);
+        auto link = [&](unsigned &x, unsigned g) {
+            if (g) x = x && x != g ? n + 1 : g;
+        };
+        for (const auto &row : s.cs) {
+            b.charge(1 + 2 * row.size());
+            unsigned g = 0;
+            for (int l : row) {
+                unsigned v = var_of(l);
+                if (visible[v] && !s.fixed[v]) {
+                    unsigned h = groups.find(v);
+                    if (size[h] > 1) g = h;
+                }
+            }
+            if (g)
+                for (int l : row)
+                    if (!visible[var_of(l)]) link(neighbour[var_of(l)], g);
+        }
+        for (const auto &row : s.cs) {
+            b.charge(1 + 2 * row.size());
+            unsigned g = 0;
+            for (int l : row) link(g, neighbour[var_of(l)]);
+            for (int l : row) {
+                unsigned v = var_of(l);
+                if (visible[v] && size[groups.find(v)] == 1) link(block[v], g);
+            }
+        }
+        for (int x : a.vars) {
+            if (!block[x] || block[x] > n) block[x] = groups.find(x);
+        }
+        auto order = a.vars;
+        b.charge(16 * order.size());
+        sort(order.begin(), order.end(), [&](int x, int y) {
+            unsigned u = block[x], v = block[y];
+            if (size[u] != size[v]) return size[u] < size[v];
+            if (u != v) return first[u] < first[v];
+            if ((u != groups.find(x)) != (v != groups.find(y))) return u != groups.find(x);
+            return degree[x] == degree[y] ? x < y : degree[x] > degree[y];
+        });
+        const unsigned k = unsigned(a.roots.size());
+        Bdd diagram(unsigned(order.size()) + k, 12'000'000, b, 1 << 20);
+        Ref r = s.relation(a, diagram, order, false, true);
+        // Existentially union the two cofactors at each surviving
+        // prefix level. A skipped level already has identical cofactors.
+        while (diagram.level(r) < k) {
+            r = diagram.lor(diagram.low(r), diagram.high(r));
+            if (diagram.over()) return {};
+        }
+        b.charge(diagram.size());
+        detail = "grouped projection, roots " + std::to_string(k) +
+                 ", BDD nodes " + std::to_string(diagram.size());
+        // Bdd::count includes all k now-unused hidden prefix levels.
+        mpz_class answer = diagram.count(r) >> k;
+        return answer << (s.nv - int(order.size()));
+    } catch (const Decline &) {
+        return {};
+    }
 }
 
 } // namespace GanakInt::circuit

@@ -291,7 +291,7 @@ class Simplifier {
 public:
     Simplifier(unsigned variables, Budget &b) : n(variables), literals(variables), budget(b) {}
 
-    Simplified run(Clauses clauses, Projection *visible, Clause *image) {
+    Simplified run(Clauses clauses, Projection *visible, Clause *image = nullptr, bool restore = false) {
         Simplified result;
         // Each round can expose new binary clauses, but long chains of
         // rounds are rare. After the last one only propagation continues.
@@ -324,6 +324,34 @@ public:
         const unsigned removed = remove_definitions(clauses, roots);
         std::sort(clauses.begin(), clauses.end());
         clauses.erase(std::unique(clauses.begin(), clauses.end()), clauses.end());
+        // A projected union must agree on the names and signs of all
+        // visible bits across its branches. Substitute one such bit for
+        // each open root and restore any pinned bits and aliases.
+        if (restore && visible) {
+            std::vector<int> name(n + 1);
+            const size_t original = clauses.size();
+            for (unsigned v = 1; v <= n; ++v) {
+                if (!(*visible)[v]) continue;
+                budget.charge();
+                const int x = int(v), r = literals.find(x), value = literals.value(x);
+                int &source = name[var_of(r)];
+                if (value) clauses.push_back({value > 0 ? x : -x});
+                else if (!source) source = r > 0 ? x : -x;
+                else {
+                    const int y = r > 0 ? source : -source;
+                    clauses.push_back({-x, y});
+                    clauses.push_back({x, -y});
+                }
+            }
+            for (size_t i = 0; i < original; ++i) {
+                auto &row = clauses[i];
+                budget.charge(1 + row.size());
+                for (int &l : row)
+                    if (const int v = name[var_of(l)]) l = l > 0 ? v : -v;
+            }
+            result.formula = {n, std::move(clauses)};
+            return result;
+        }
         // Renumber the occurring variables densely.
         std::vector<int> index(n + 1, 0);
         unsigned occurring = 0;
@@ -367,6 +395,11 @@ public:
 
 Simplified simplify(const Formula &input, Budget &budget, Projection *visible, Clause *image) {
     return Simplifier(input.n, budget).run(input.clauses, visible, image);
+}
+
+Simplified simplify_preserving_projection(unsigned n, Clauses rows, const Projection &visible, Budget &budget) {
+    auto keep = visible;
+    return Simplifier(n, budget).run(std::move(rows), &keep, nullptr, true);
 }
 
 std::optional<Formula> coalesce_aliases(unsigned n, const Clauses &rows, Budget &budget) {

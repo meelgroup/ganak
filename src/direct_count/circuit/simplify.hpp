@@ -21,6 +21,10 @@ struct Simplified {
 // variable to its signed new representative or zero if it disappeared.
 Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr, Clause *image = nullptr);
 
+// Keep the original visible names and signs, including fixed and aliased
+// coordinates. Suitable for unioning several projected relations.
+Simplified simplify_preserving_projection(unsigned n, Clauses rows, const Projection &visible, Budget &budget);
+
 // Collapse signed copies certified by complementary binary clauses.
 // Retain all other constraints, including units, and one counted bit
 // per equivalence class, even a class that disappears from all clauses.

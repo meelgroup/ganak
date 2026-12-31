@@ -221,7 +221,7 @@ varies by up to 50% between identical runs of Arjun-heavy instances.
 After FlowCutter and the TD library's greedy orders, `Counter::td_try_min_fill` runs 8
 randomized min-fill elimination orders on the same graph (`src/td_minfill.hpp`: exact
 fill-in counts, ties broken by degree, then at random) and keeps the narrowest TD. It
-replaces the TD only if it is at least `--tdminfillgain` percent narrower (default 4).
+replaces the TD only if it is at least `--tdminfillgain` percent narrower (default 12).
 The work is counted in 64-bit word operations (`--tdminfillwork`, default 2e9, about 9 s
 at worst); graphs over 16384 nodes are skipped. Measured cost: at most 1.1 s, median
 under 0.05 s.
@@ -246,8 +246,27 @@ local runs of one thread, 3.5 GiB:
   | 34 -> 33 | over 14.1M vs 8.7M | timeout instead of a solve at 2914 s |
 
   A TD that is 1-3% narrower is a different TD of the same quality: the work moves by
-  x0.85 to over x1.6 either way. Hence the 4% gate, below which the search is the one of
-  develop.
+  x0.85 to over x1.6 either way. Hence a gate, below which the search is the one of
+  develop. It was 4% at first, and is 12% since the control runs below.
 * Unsolved inputs with a gain of 4% or more: 1 of 12 run is solved (41 -> 35, 463 s);
   the 10 run for a full hour stay unsolved (24 -> 16, 54 -> 43, 33 -> 29, 42 -> 35, 51 -> 42,
   31 -> 28, 37 -> 33, 48 -> 42, 21 -> 19, 7 -> 6). Width is not what limits most of them.
+* Why 12%: 300 control inputs for 1 h on the server, against develop c5445a80, with the
+  4% gate (runs ext9, ext11). The min-fill TD replaced the TD on 7 of the inputs looked at:
+
+  | width | gain | time, develop -> 4% gate |
+  |---|---|---|
+  | 23 -> 22 | 4.3% | 27 s -> 45 s |
+  | 36 -> 33 | 8.3% | 32 s -> 50 s |
+  | 41 -> 37 | 9.8% | 167 s -> 376 s (develop: 166-183 s over runs) |
+  | 61 -> 55 | 9.8% | timeout -> 364 s |
+  | 45 -> 39 | 13.3% | 1247 s -> 825 s |
+  | 41 -> 35 | 14.6% | timeout -> 439 s (the unsolved input above) |
+  | 19 -> 15 | 21.1% | 202 s -> 61 s |
+
+  Up to 10% narrower it is still a coin toss, from x0.1 to x2.3; from 13% on all three are
+  faster. Nothing else printed about the two TDs tells the 41 -> 37 loss from the 61 -> 55
+  win: the centroid bag goes 38 -> 33 and 56 -> 43 there, but 21 -> 15 on the 36 -> 33 loss
+  and 43 -> 39 on the 45 -> 39 win. The 12% gate gives up the 61 -> 55 solve to have no
+  control slower than develop: below the gate the TD, and so the search, is develop's.
+  `--tdminfillgain 4` gives the old behaviour.

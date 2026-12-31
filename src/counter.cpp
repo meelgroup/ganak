@@ -478,8 +478,10 @@ void Counter::dump_td_cnf(const std::string& base_fname) const {
 
 // FlowCutter and the TD library's greedy orders can miss a narrower TD that a
 // min-fill order finds. Try a few, keep the narrowest if it beats `td` by
-// td_minfill_gain percent: a TD that is 1-3% narrower is as often worse as
-// better. The TD only orders the branching, so this cannot change the count.
+// td_minfill_gain percent: a TD that is up to 10% narrower is as often worse
+// as better (it is another TD, with other bags on top), and measured x1.6-2.3
+// slower on control inputs. The TD only orders the branching, so this cannot
+// change the count.
 void Counter::td_try_min_fill(const TWD::Graph& graph, TWD::TreeDecomposition& td) {
   const int nodes = graph.numNodes();
   // One bit per node pair: 32MB at the limit

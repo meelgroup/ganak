@@ -47,6 +47,7 @@ struct Block {
   auto operator<=>(const Block&) const = default;
 };
 
+inline constexpr Word root_work = 250000000;
 struct RootStats {
   unsigned blocks = 0, pairs_per_block = 0, rows = 0;
   Word work = 0;

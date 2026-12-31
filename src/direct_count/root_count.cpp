@@ -57,7 +57,7 @@ enum class Route { Threshold, Hamming, Search };
 // The routes share one canonical copy of the clauses, built on first use.
 std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit, Route route,
                                 std::optional<project_enum::CanonicalFormula> &canonical,
-                                const CounterConfiguration &conf) try {
+                                const CounterConfiguration &conf, uint64_t &spent) try {
     const auto &show = f.get_sampl_vars();
     if (show.size() > project_enum::max_show || f.get_weights().size() > show.size())
         return {};
@@ -76,6 +76,11 @@ std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit
         prices.push_back({v, &pos->val, &neg->val});
     }
     circuit::Budget work(limit);
+    struct Note {
+        const circuit::Budget &work;
+        uint64_t &spent;
+        ~Note() { spent += work.used(); }
+    } note{work, spent};
     project_enum::HammingStats stats;
     project_enum::threshold::Stats cut;
     std::optional<project_enum::Result> result;
@@ -260,14 +265,16 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
     return result;
 }
 
-Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
+Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf,
+                  uint64_t budget, uint64_t &spent) {
     auto p = placement::decode(f.nVars(), f.get_clauses());
     if (!p) {
         verb_print(2, "[placement] not a labeled exact cover");
         return {};
     }
     placement::Stats st;
-    auto answer = placement::count(*p, options.placement_budget, options.placement_max_domain, st);
+    auto answer = placement::count(*p, budget, options.placement_max_domain, st);
+    spent += st.enum_nodes + st.join_nodes;
     if (conf.verb) {
         std::ostringstream domains;
         for (auto d : st.domains) domains << " " << d;
@@ -285,7 +292,7 @@ Result placements(const SimplifiedCNF &f, const Options &options, const CounterC
 // Feed the grouped methods during conversion. Keep the signed rows only
 // when another method can use them, including on a grouped decline.
 Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
-                 const CounterConfiguration &conf) {
+                 const CounterConfiguration &conf, uint64_t selector_work, uint64_t &spent) {
     grouped::Factors groups;
     bool eligible = sweep;
     std::optional<selector::Encoding> selectors;
@@ -304,7 +311,8 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
     if (!sweep) return {};
     selector::RootStats stats;
-    auto z = selectors ? selectors->solve(&stats) : std::nullopt;
+    auto z = selectors ? selectors->solve(&stats, selector_work) : std::nullopt;
+    spent += stats.work;
     if (z) {
         verb_print(1, "[sweep] grouped root selector blocks "
                           << stats.blocks << " pairs-per-block " << stats.pairs_per_block << " rows "
@@ -362,14 +370,25 @@ struct WitnessLimits {
     }
 };
 
+// `pool` is null for the input itself. For the temporary normalized view it
+// is the work left for every counter outside the shared witness ceilings.
+// A view that no counter recognizes then costs a bounded amount before the
+// same counters run, with their full allowances, on the input.
 static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Options &options,
-                                        const CounterConfiguration &conf, [[maybe_unused]] WitnessLimits &limits_left) {
+                                        const CounterConfiguration &conf, [[maybe_unused]] WitnessLimits &limits_left,
+                                        uint64_t *pool = nullptr) {
+    auto allow = [&](uint64_t own) { return pool ? std::min(own, *pool) : own; };
+    // For methods that run one after another before reporting their work.
+    auto share = [&](uint64_t own, unsigned parts) { return pool ? std::min(own, *pool / parts) : own; };
+    auto spend = [&](uint64_t used) {
+        if (pool) *pool -= std::min(*pool, used);
+    };
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
     if (projected && mode <= 1 && conf.grouped_sweep) {
         transversal::Projection p;
-        transversal::Budget work;
+        transversal::Budget work{0, allow(transversal::default_work)};
         std::vector<transversal::Variable> vars;
         if (auto z = transversal::count(original, f.get_clauses(), work, &p, f.get_sampl_vars(), &vars)) {
             std::vector<transversal::Price> prices;
@@ -389,25 +408,24 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
                 }
             }
         }
+        spend(work.used);
         verb_print(2, "[transversal] declined | work " << work.used);
     }
     if (projected && mode <= 1) {
         std::optional<project_enum::CanonicalFormula> canonical;
-        if (options.hamming_work) {
-            if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, canonical, conf))
-                return z;
-        }
-        if (options.threshold_work) {
-            if (auto z = enumerate(f, mode, options.threshold_work, Route::Threshold, canonical, conf))
-                return z;
-        }
-        if (options.project_work) {
-            if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
-                return z;
+        for (auto [limit, route] : {std::pair{options.hamming_work, Route::Hamming},
+                                    std::pair{options.threshold_work, Route::Threshold},
+                                    std::pair{options.project_work, Route::Search}}) {
+            if (!limit) continue;
+            uint64_t used = 0;
+            auto z = enumerate(f, mode, allow(limit), route, canonical, conf, used);
+            spend(used);
+            if (z) return z;
         }
     }
-    circuit::Budget extra(options.compose_work);
+    circuit::Budget extra(allow(options.compose_work));
     compact_unused(f, mode, extra);
+    spend(extra.used());
     const auto n = f.nVars();
     if (original != n)
         verb_print(1, "[compact] removed " << original - n << " unused variables, active " << n);
@@ -440,8 +458,10 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
             prices.push_back({v,&pos->val,&neg->val});
         }
         if (prices.size() == f.get_weights().size()) {
-            circuit::Budget work(4'000'000'000ULL);
-            if (auto z = labels::weighted_order::count(n, f.get_clauses(), prices, work)) {
+            circuit::Budget work(allow(4'000'000'000ULL));
+            auto z = labels::weighted_order::count(n, f.get_clauses(), prices, work);
+            spend(work.used());
+            if (z) {
                 verb_print(1, "[weighted-order] linear extensions | work " << work.used());
                 if (mode == 0) return integer_answer(z->weight.get_num());
                 auto total = f.get_multiplier_weight()->dup();
@@ -452,29 +472,33 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
         }
     }
     if (ordinary && conf.grouped_sweep) {
-        circuit::Budget lattice(100'000'000'000);
+        circuit::Budget lattice(allow(100'000'000'000));
         if (auto z = upsets::count(n, f.get_clauses(), lattice)) {
             verb_print(1, "[upsets] signed product order | work " << lattice.used());
             return integer_answer(*z);
         }
+        spend(lattice.used());
         verb_print(2, "[upsets] declined | work " << lattice.used());
-        circuit::Budget paths(4'000'000'000ULL);
+        circuit::Budget paths(allow(4'000'000'000ULL));
         if (auto z = labels::path_order::count(n, f.get_clauses(), paths)) {
             verb_print(1, "[path-order] guarded path | work " << paths.used());
             return integer_answer(*z);
         }
+        spend(paths.used());
         verb_print(2, "[path-order] declined | work " << paths.used());
-        transversal::Budget work;
+        transversal::Budget work{0, allow(transversal::default_work)};
         if (auto z = transversal::count(n, f.get_clauses(), work)) {
             verb_print(1, "[transversal] minimal covers " << *z << " | work " << work.used);
             return integer_answer(circuit::integer(*z));
         }
+        spend(work.used);
         verb_print(2, "[transversal] declined | work " << work.used);
-        circuit::Budget diagram(4'000'000'000ULL);
+        circuit::Budget diagram(allow(4'000'000'000ULL));
         if (auto z = cover_diagram::count(n, f.get_clauses(), diagram)) {
             verb_print(1, "[cover-diagram] minimal covers | work " << diagram.used());
             return integer_answer(*z);
         }
+        spend(diagram.used());
         verb_print(2, "[cover-diagram] declined | work " << diagram.used());
     }
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
@@ -495,9 +519,10 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
         if (ordinary && options.comparison_work) {
             std::string detail;
             uint64_t used = 0;
-            auto z = circuit::with_budget(options.comparison_work, detail, &used, [&](circuit::Budget &work) {
+            auto z = circuit::with_budget(allow(options.comparison_work), detail, &used, [&](circuit::Budget &work) {
                 return labels::comparisons::count(n, f.get_clauses(), work, detail);
             });
+            spend(used);
             if (z || used)
                 verb_print((z ? 1 : 2), "[comparisons] " << (z ? "counted " : "declined ")
                                                          << (detail.empty() ? "no verified classes" : detail)
@@ -509,26 +534,33 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
         if (ordinary && !retain && limits.labels) {
             std::string detail;
             uint64_t used = 0;
-            auto z = circuit::with_budget(limits.labels, detail, &used, [&](circuit::Budget &work) {
+            auto z = circuit::with_budget(allow(limits.labels), detail, &used, [&](circuit::Budget &work) {
                 return labels::count_raw(n, f.get_clauses(), work, detail);
             });
+            spend(used);
             verb_print((z ? 1 : 2), "[labels] " << (z ? "counted " : "declined ") << detail
                                                 << " | work " << used);
             if (z) return integer_answer(*z);
         }
+        uint64_t searched = 0;
         if (ordinary && options.placement)
-            if (auto z = placements(f, options, conf)) return integer_answer(*z);
+            if (auto z = placements(f, options, conf, allow(options.placement_budget), searched))
+                return integer_answer(*z);
         if (!sweep && !retain) return {};
 
         circuit::Clauses rows;
-        if (auto z = read_rows(f, sweep, retain ? &rows : nullptr, conf)) return integer_answer(*z);
+        if (auto z = read_rows(f, sweep, retain ? &rows : nullptr, conf, allow(selector::root_work), searched))
+            return integer_answer(*z);
+        spend(searched);
         if (!retain) return {};
+        // Every method below reports its work here once per attempt.
         auto report = [&](const char *name, bool success, const std::string &detail, uint64_t used) {
+            spend(used);
             verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
                                               << detail << " | work " << used);
         };
         if (ordinary && conf.grouped_sweep && limits.coverage) {
-            circuit::Budget budget(std::min<uint64_t>(1ULL << 30, limits.coverage));
+            circuit::Budget budget(allow(std::min<uint64_t>(1ULL << 30, limits.coverage)));
             auto z = arc_process::count(n, rows, budget);
             report("arc-process", bool(z), "layer orbits", budget.used());
             if (z) return integer_answer(*z);
@@ -536,7 +568,7 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
         if (!projected && mode <= 1 && conf.grouped_sweep && limits.coverage) {
             for (bool layered : {true, false}) {
                 if (layered && mode != 1) continue;
-                circuit::Budget budget(std::min<uint64_t>(1ULL << 31, limits.coverage));
+                circuit::Budget budget(allow(std::min<uint64_t>(1ULL << 31, limits.coverage)));
                 auto z = arc_mass(f, mode, rows, budget, layered);
                 report(layered ? "arc-prices" : "arc-conflicts", bool(z),
                        layered ? "labelled layers" : "directed exclusions", budget.used());
@@ -549,8 +581,17 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
             }
         }
         if (ordinary) {
-            if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
-                return integer_answer(*z);
+            // Seven methods and the composition itself, an equal share each.
+            extra.cap(share(extra.remaining(), 8));
+            for (const auto method : {&composition::Limits::finite, &composition::Limits::circuit,
+                                      &composition::Limits::coverage, &composition::Limits::relations,
+                                      &composition::Limits::labels, &composition::Limits::control,
+                                      &composition::Limits::elimination})
+                limits.*method = share(limits.*method, 8);
+            const auto composed = extra.used();
+            auto whole = composition::count_whole(n, rows, limits, extra, remainder, report);
+            spend(extra.used() - composed);
+            if (whole) return integer_answer(*whole);
             if (limits.control && options.condition_work) {
                 control::PrefixCounter prefix = nullptr;
 #ifdef GANAK_CONTROL_CADICAL
@@ -559,7 +600,7 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
                 const auto &rest = remainder.formula;
                 std::string detail;
                 uint64_t used = 0;
-                auto z = circuit::with_budget(options.condition_work, detail, &used, [&](circuit::Budget &b) {
+                auto z = circuit::with_budget(allow(options.condition_work), detail, &used, [&](circuit::Budget &b) {
                     if (remainder.completed)
                         return control::extend(rest.n, rest.clauses, b, detail, prefix);
                     return control::extend(n, rows, b, detail, prefix);
@@ -572,7 +613,7 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
             if (remainder.circuit_left) {
                 std::string detail;
                 uint64_t used = 0;
-                auto z = circuit::with_budget(remainder.circuit_left, detail, &used, [&](circuit::Budget &b) {
+                auto z = circuit::with_budget(allow(remainder.circuit_left), detail, &used, [&](circuit::Budget &b) {
                     return circuit::count_mux(n, rows, b, detail);
                 });
                 report("mux", bool(z), detail, used);
@@ -585,34 +626,40 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
             auto priced_left = options.priced_work;
 #ifdef GANAK_CONTROL_CADICAL
             if (mode == 0) {
+                // These three searches are bounded across both views by
+                // `limits_left` instead of the pool.
+                auto witness = [&](const char *name, bool success, const std::string &text, uint64_t used) {
+                    verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
+                                                      << text << " | work " << used);
+                };
                 circuit::Budget budget(limits.circuit);
                 project_cover::Stats stats;
                 auto cover = limits_left.attempt(budget, limits_left.cover, [&](circuit::Budget &work) {
                     return project_cover::count(n, rows, visible, work, stats);
                 });
-                report("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
+                witness("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
                 if (cover) return integer_answer(*cover);
                 project_horn::Stats closure;
                 uint64_t start = budget.used();
                 auto all = limits_left.attempt(budget, limits_left.rules, [&](circuit::Budget &work) {
                     return project_horn::count(n, rows, visible, work, closure);
                 });
-                report("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
-                       budget.used() - start);
+                witness("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
+                        budget.used() - start);
                 if (all) return integer_answer(*all);
                 project_greedy::Stats preferences;
                 start = budget.used();
                 auto total = limits_left.attempt(budget, limits_left.strategy, [&](circuit::Budget &work) {
                     return project_greedy::count(n, rows, visible, work, preferences);
                 });
-                report("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",
-                       budget.used() - start);
+                witness("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",
+                        budget.used() - start);
                 if (total) return integer_answer(*total);
                 limits.circuit = budget.remaining();
             }
             if (projected && mode <= 1) {
                 auto &remaining = mode == 0 ? limits.circuit : priced_left;
-                circuit::Budget work(std::min<uint64_t>(1U << 25, remaining));
+                circuit::Budget work(allow(std::min<uint64_t>(1U << 25, remaining)));
                 order_witness::Strategy strategy;
                 bool all = order_witness::covers(n, rows, visible, work, strategy);
                 remaining -= work.used();
@@ -651,15 +698,15 @@ static std::optional<Answer> count_view(SimplifiedCNF &f, int mode, const Option
 #endif
             if (mode == 0) {
                 uint64_t used = 0;
-                auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
+                auto z = circuit::count_cnf(n, rows, allow(limits.circuit), detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
             } else {
-                circuit::Budget budget(priced_left);
+                circuit::Budget budget(share(priced_left, 2));
                 uint64_t extra_work = 0;
                 // A reduced priced budget explicitly asks for a cheap attempt.
                 const uint64_t tensors = options.priced_work < priced::default_work ? 0 : options.tensor_work;
-                auto mass = count_prices(f, mode, rows, visible, budget, detail, extra_work, tensors);
+                auto mass = count_prices(f, mode, rows, visible, budget, detail, extra_work, share(tensors, 2));
                 report("priced", bool(mass), detail, budget.used() + extra_work);
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();
@@ -701,13 +748,14 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         if (view.formula) {
             verb_print(1, "[normalize] removed " << view.removed << " OR outputs, introduced " << view.introduced
                      << " hidden factors, added " << view.support << " support units | work " << work.used());
+            uint64_t pool = options.view_work;
             try {
-                auto answer = count_view(*view.formula, mode, options, conf, allowances);
+                auto answer = count_view(*view.formula, mode, options, conf, allowances, &pool);
                 if (answer && (!view.support || (answer->feasible && !answer->total->is_zero()))) return answer;
             } catch (const std::bad_alloc &) {
                 // Discard the temporary view before retrying the original.
             }
-            verb_print(1, "[normalize] retry original input");
+            verb_print(1, "[normalize] retry original input | view work " << options.view_work - pool);
         } else {
             verb_print(1, "[normalize] declined | work " << work.used());
         }

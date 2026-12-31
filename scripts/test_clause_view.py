@@ -69,16 +69,21 @@ def run(binary, size):
                     print('c p weight', x, q, 0, file=stream)
                 for c in rows:
                     print(*c, 0, file=stream)
-            for work in ([0, 1, 1 << 28] if i < 8 else [1 << 28]):
+            # The view's own work pool must only ever decide where the
+            # count comes from. Exhaust it at every stage on a few cases.
+            limits = [(work, 1 << 24) for work in ([0, 1, 1 << 28] if i < 8 else [1 << 28])]
+            if i % 7 == 0:
+                limits += [(1 << 28, pool) for pool in (0, 1, 40, 400, 4000)]
+            for work, pool in limits:
                 args = [binary, '--mode', str(int(bool(prices))), '--threads', '1',
                         '--seed', '0', '--prob', '0', '--verb', '2',
-                        '--normalizework', str(work), str(path)]
+                        '--normalizework', str(work), '--viewwork', str(pool), str(path)]
                 result = subprocess.run(args, text=True, capture_output=True, timeout=30)
                 answer = re.findall(r'^c s exact arb (?:int|frac) (.+)$', result.stdout, re.M)
                 status = re.findall(r'^s (UNSATISFIABLE|SATISFIABLE)$', result.stdout, re.M)
                 if (result.returncode not in (0, 10, 20) or len(answer) != 1 or len(status) != 1
                         or (status[0] == 'SATISFIABLE', Fraction(answer[0])) != expected):
-                    raise RuntimeError((i, work, expected, path.read_text(), result.stdout[-1600:], result.stderr))
+                    raise RuntimeError((i, work, pool, expected, path.read_text(), result.stdout[-1600:], result.stderr))
                 counts[kind] += 1
                 if '[normalize] removed' in result.stdout:
                     counts['view'] += 1

@@ -89,7 +89,7 @@ template <class Packed> struct Test {
   }
 
   void run() {
-    // the newest are evicted first: leaves comps with both entries, one and none
+    // eviction takes about half: leaves comps with both entries, one and none
     for (uint32_t i = 0; i < num; i++) {
       add(i, 1);
       if (i % 4 == 0) add(i, 2);
@@ -155,6 +155,28 @@ template <class Packed> struct Test {
     check(find(num + 3, 0) == 4000 + (int)num + 3, "with the new node");
   }
 };
+
+// --lru 2: an entry whose count took many stores outlives the cheap ones of its age
+void costly_stays() {
+  Test<DiffPackedComp> t;
+  auto open = comp(0);
+  t.cache->set_probe(*open, 1, t.bpc);
+  open->set_id(t.cache->add_probe(2, *t.super));
+  t.stack.push_back(open.get());
+  for (uint32_t i = 1; i <= 64; i++) t.add(i, 1);
+  t.finish(open->id(), 0, 1, true);
+  t.stack.pop_back();
+  for (uint32_t i = 65; i < num; i++) t.add(i, 1);
+  for (int k = 0; k < 3; k++) check(t.find(66, 0) != 0, "found before the eviction");
+  t.stats.max_cache_size_bytes = t.stats.cache_bytes_memory_usage() - t.stats.cache_bytes_memory_usage() / 100;
+  t.add(num, 1);
+  t.stats.max_cache_size_bytes = 1ULL << 30;
+  check(t.stats.num_cache_dels > 0, "something was evicted");
+  check(t.find(0, 0) != 0, "the costly entry stays");
+  check(t.find(65, 0) == 0, "the cheap entry of its age is evicted");
+  check(t.find(66, 0) != 0, "but not the one that had hits");
+  check(t.find(num - 1, 0) != 0, "a recent cheap entry stays");
+}
 
 // The size of an entry decides when to evict: it must not depend on the heap's history
 void same_size() {
@@ -247,6 +269,7 @@ int main() {
   same_size();
   Test<DiffPackedComp>().run();
   Test<HashedComp>().run();
+  costly_stays();
   if (failures) return 1;
   std::cout << "OK\n";
   return 0;

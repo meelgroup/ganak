@@ -19,6 +19,9 @@ class ProofWriter {
 public:
   static constexpr char magic[9] = "GNKPROOF";
   bool failed = false;
+  // About 1 MB of steps, for proof_deletes.hpp. last: the ID before its first step
+  struct Block { uint64_t offset; int64_t last; };
+  std::vector<Block> blocks;
 
   ProofWriter() = default;
   ProofWriter(const ProofWriter&) = delete;
@@ -34,6 +37,7 @@ public:
       put(nvars);
       put((uint64_t)num_input);
       flush();
+      blocks.push_back({written, last});
     }
     return f != nullptr;
   }
@@ -77,22 +81,20 @@ public:
     flush();
     return last;
   }
-  void del(const std::vector<int64_t>& ids) {
-    put(3);
-    put_ids(ids, last + 1);
-    flush();
-  }
 
 private:
   FILE* f = nullptr;
   uint32_t nvars = 0;
   int64_t num_input = 0, last = 0, node = 0;
+  uint64_t written = 0;
   std::vector<uint8_t> buf;
 
   void put(uint64_t x) { bdnnf::put_varint(buf, x); }
   void flush() {
     std::fwrite(buf.data(), 1, buf.size(), f);
+    written += buf.size();
     buf.clear();
+    if (!blocks.empty() && written - blocks.back().offset >= (1 << 20)) blocks.push_back({written, last});
   }
   uint64_t node_diff(int64_t to) {
     const int64_t d = to - node;

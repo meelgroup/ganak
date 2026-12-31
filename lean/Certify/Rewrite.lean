@@ -178,14 +178,6 @@ theorem addAll_ok {n} : ∀ {l db db'}, addAll n db l = some db' →
       refine ⟨⟨a.con :: ext, by rw [hx, Array.push_data, List.append_assoc]; rfl⟩, fun g => hr (push g ar),
         fun σ g => hs σ (push g (as σ g))⟩
 
-theorem has_empty (s i : Nat) : (Marks.empty s).has i = false := by
-  cases h : (Marks.empty s).has i
-  · rfl
-  · have h := Marks.has_iff.mp h
-    have hi := lt_of_get h
-    rw [Array.getElem?_eq_getElem _ _ hi] at h
-    simp [Marks.empty] at h
-
 theorem gather_ok {db : Array Con} : ∀ {ks m acc kept R}, gather db ks m acc = some (kept, R) →
     (∀ c ∈ acc, c ∈ db.data) → (∀ k, m.has k = true → ∃ c, nth db k = some c ∧ c ∈ acc) →
     (∀ c ∈ R, c ∈ db.data) ∧ ∀ k, kept.has k = true → ∃ c, nth db k = some c ∧ c ∈ R
@@ -340,7 +332,7 @@ theorem Rewrite.run_ok {n F p R} (h : Rewrite.run n F p = some R) :
   rw [hu, if_pos rfl] at h
   cases h
   have ⟨⟨ext, hx⟩, hr, hs⟩ := addAll_ok ha
-  have ⟨g1, g2⟩ := gather_ok hg (fun _ m => nomatch m) fun k hk => by rw [has_empty] at hk; cases hk
+  have ⟨g1, g2⟩ := gather_ok hg (fun _ m => nomatch m) fun k hk => by rw [Marks.has_empty] at hk; cases hk
   rw [ofList_eq] at hx hr hs
   constructor
   · intro σ
@@ -356,7 +348,7 @@ theorem Rewrite.run_ok {n F p R} (h : Rewrite.run n F p = some R) :
       have := upTo_ok hu i (by rw [ofList_eq]; exact hi)
       cases hk : kept.has (i + 1)
       · rw [hk, Bool.false_or] at this
-        exact dropAll_ok g2 hR hd (fun j hj => by rw [has_empty] at hj; cases hj) _ this c hci
+        exact dropAll_ok g2 hR hd (fun j hj => by rw [Marks.has_empty] at hj; cases hj) _ this c hci
       · have ⟨d, h1, h2⟩ := g2 _ hk
         have h1 : db[i]? = some d := h1
         rw [get_data, hx, List.getElem?_append (by simpa using hi), List.getElem?_map, hFi] at h1

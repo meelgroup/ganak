@@ -21,13 +21,17 @@ THE SOFTWARE.
 ***********************************************/
 
 // Delete frames, spec-bdnnf.md 3.2: a node's last use is only known once the whole circuit is written.
+// From the end to the start, its last use is its first: only the nodes in use are in memory, never the whole circuit.
 
 #pragma once
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "bdnnf.hpp"
@@ -36,35 +40,20 @@ namespace bdnnf {
 
 // Rewrites the file with delete frames. It must not have any yet.
 inline void add_deletes(const std::string& path) {
-  constexpr uint32_t none = UINT32_MAX;
   Reader r;
   r.open(path);
   const auto& frames = r.frames;
-  if (frames.empty() || frames.size() >= none || r.nnodes >= none) return;
-  std::vector<uint32_t> last(r.nnodes + 2);
-  size_t fi = 0;
-  r.scan([&](uint64_t id, const Node& n) {
-    while (id >= frames[fi].first_id + frames[fi].nnodes) fi++;
-    last[id] = fi;
-    for (const uint64_t c : n.kids) last[c] = fi;
-    for (const auto& a : n.arcs) last[a.child] = fi;
-  }, [](uint64_t, uint64_t) { throw Error("the circuit has delete frames already"); });
-
-  // From here on last[c] is the next node of the same list, in increasing order, 0 at its end
-  std::vector<uint32_t> first(frames.size(), 0);
-  for (uint64_t c = last.size(); c-- > 2;) {
-    if (c == r.root) continue;
-    const uint32_t at = last[c];
-    last[c] = first[at];
-    first[at] = c;
-  }
+  if (frames.empty()) return;
+  for (const auto& fr : frames) if (fr.nnodes == 0) throw Error("the circuit has delete frames already");
 
   using File = std::unique_ptr<FILE, int (*)(FILE*)>;
   const std::string to = std::filesystem::canonical(path).string();
   const std::string tmp = to + ".tmp";
+  const std::string side = to + ".deletes";  // the delete frames' payloads, the last one first
   const File in(fopen(path.c_str(), "rb"), fclose);
   File out(fopen(tmp.c_str(), "wb"), fclose);
-  if (!in || !out) throw Error("cannot open for writing: " + tmp);
+  File dels(fopen(side.c_str(), "w+b"), fclose);
+  if (!in || !out || !dels) throw Error("cannot open for writing: " + tmp);
   try {
     uint64_t written = 0;
     std::vector<uint8_t> buf;
@@ -72,13 +61,54 @@ inline void add_deletes(const std::string& path) {
       if (fwrite(b.data(), 1, b.size(), out.get()) != b.size()) throw Error("write error: " + tmp);
       written += b.size();
     };
-    const auto read = [&](uint64_t size) {
+    const auto read_from = [&](FILE* f, uint64_t size) {
       buf.resize(size);
-      if (fread(buf.data(), 1, size, in.get()) != size) throw Error("unexpected end of file");
+      if (fread(buf.data(), 1, size, f) != size) throw Error("unexpected end of file");
     };
+    const auto read = [&](uint64_t size) { read_from(in.get(), size); };
     const auto frame = [](uint8_t kind, const std::vector<uint8_t>& p) {
       return frame_bytes(kind, CODEC_RAW, 0, p.data(), p.size(), p.size(), crc32c(p.data(), p.size()));
     };
+
+    std::vector<std::pair<uint64_t, uint64_t>> places(frames.size());  // in `dels`: offset and size
+    uint64_t at = 0;
+    std::unordered_set<uint64_t> live;
+    std::vector<uint64_t> dead;
+    size_t fi = frames.size() - 1;
+    const auto frame_done = [&] {
+      for (uint64_t c = frames[fi].first_id; c < frames[fi].first_id + frames[fi].nnodes; c++) live.erase(c);
+      std::erase(dead, r.root);
+      if (!dead.empty() && fi + 1 < frames.size()) {
+        std::sort(dead.begin(), dead.end());
+        std::vector<uint8_t> runs;
+        uint64_t nruns = 0;
+        uint64_t after = 0;
+        for (size_t i = 0; i < dead.size(); nruns++) {
+          const uint64_t from = dead[i];
+          put_varint(runs, from - after);
+          for (after = from; i < dead.size() && dead[i] == after; i++) after++;
+          put_varint(runs, after - from - 1);
+        }
+        std::vector<uint8_t> p;
+        put_varint(p, nruns);
+        p.insert(p.end(), runs.begin(), runs.end());
+        if (fwrite(p.data(), 1, p.size(), dels.get()) != p.size()) throw Error("write error: " + side);
+        places[fi] = {at, p.size()};
+        at += p.size();
+      }
+      dead.clear();
+    };
+    const auto use = [&](uint64_t c) { if (c >= 2 && live.insert(c).second) dead.push_back(c); };
+    r.scan_backward([&](uint64_t id, const Node& n) {
+      while (id < frames[fi].first_id) {
+        frame_done();
+        fi--;
+      }
+      use(id);
+      for (const uint64_t c : n.kids) use(c);
+      for (const auto& a : n.arcs) use(a.child);
+    });
+    frame_done();
 
     read(frames[0].offset);
     write(buf);
@@ -90,24 +120,10 @@ inline void add_deletes(const std::string& path) {
       put_varint(index, frames[i].size);
       put_varint(index, frames[i].nnodes);
       num++;
-      if (first[i] == 0 || i + 1 == frames.size()) continue;
-      std::vector<uint8_t> runs;
-      uint64_t nruns = 0;
-      uint64_t after = 0;
-      for (uint32_t c = first[i]; c != 0;) {
-        const uint64_t from = c;
-        put_varint(runs, from - after);
-        do {
-          after = (uint64_t)c + 1;
-          c = last[c];
-        } while (c == after);
-        put_varint(runs, after - from - 1);
-        nruns++;
-      }
-      std::vector<uint8_t> p;
-      put_varint(p, nruns);
-      p.insert(p.end(), runs.begin(), runs.end());
-      const auto f = frame(FRAME_DELETE, p);
+      if (places[i].second == 0) continue;
+      if (fseeko(dels.get(), (off_t)places[i].first, SEEK_SET) != 0) throw Error("seek failed: " + side);
+      read_from(dels.get(), places[i].second);
+      const auto f = frame(FRAME_DELETE, buf);
       write(f);
       put_varint(index, f.size());
       put_varint(index, 0);
@@ -132,8 +148,10 @@ inline void add_deletes(const std::string& path) {
     write(t);
     if (fclose(out.release()) != 0) throw Error("write error on close: " + tmp);
     std::filesystem::rename(tmp, to);
+    std::remove(side.c_str());
   } catch (...) {
     std::remove(tmp.c_str());
+    std::remove(side.c_str());
     throw;
   }
 }

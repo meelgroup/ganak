@@ -52,47 +52,28 @@ def follows (c : Clause) (hints : List Clause) : Bool := (rup (assume (Marks.emp
 
 /-! ### `1 ∨ 2` as a circuit: node 0 is `1 (free 2) ; -1 2` -/
 def F : Cnf := [[p 1, p 2]]
-def nodes : Array Node := #[[[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]]]
-#guard checkReverse 2 all F nodes.data 0 = some 3
-#guard checkReverse 3 all F nodes.data 0 = none -- variable 3 is missing
-#guard checkReverse 2 all F nodes.data 1 = none
-#guard checkReverse 2 all [[p 1]] nodes.data 0 = none -- has a model that the CNF lacks
-#guard checkReverse 2 all [[p 1, p 2], [p 1, n 1]] nodes.data 0 = some 3 -- tautology
-
-/-! ### descend, by itself -/
-def pass (F : Cnf) (nodes : Array Node) (root vars : Nat) : Bool :=
-  match checkNodes all nodes.data #[] with
-  | none => false
-  | some infos =>
-    let w : Work := ⟨.empty F.length, .empty (2 * vars + 2), .empty nodes.size, mkArray (vars + 1) 0⟩
-    descend ⟨F⟩ infos nodes nodes.size ((mkArray nodes.size []).setD root (List.range F.length)) w
+def nodes : List Node := [[[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]]]
 /-- Two components, each `a ∨ b`, under an AND. -/
-def two : Array Node :=
-  #[[[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]],
+def two : List Node :=
+  [[[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]],
     [[.lit (p 3), .free 4], [.lit (n 3), .lit (p 4)]],
     [[.node 0, .node 1]]]
-#guard pass [[p 1, p 2], [p 3, p 4]] two 2 4
-#guard !pass [[p 1, p 2], [n 3, p 4]] two 2 4
-#guard checkReverse 4 all [[p 1, p 2], [p 3, p 4]] two.data 2 = some 9
--- only one child implies it, and the pass takes the one that is not `largest`. Else the fallback finds it
-#guard pass [[p 1, p 3, p 4]] two 2 4
-#guard !pass [[p 1, p 2, p 3]] two 2 4
-#guard checkReverse 4 all [[p 1, p 2, p 3]] two.data 2 = some 9
 
 def only (vs : List Nat) (v : Nat) : Bool := vs.contains v
 
-/-! ### the same with bits. Variables 62, 63 and 126 are at the ends of words. -/
-#guard Bits.implied 4 [[p 1, p 2], [p 3, p 4]] two.data 2
-#guard Bits.implied 4 [[p 1, p 2, p 3], [p 1, n 1]] two.data 2
-#guard !Bits.implied 4 [[p 1, p 2], [n 3, p 4]] two.data 2
-#guard !Bits.implied 4 [[p 1, p 2]] two.data 1
-#guard !Bits.implied 4 [[p 1, p 2]] two.data 3 -- no such node
+/-! ### the table: 64 places at first -/
+def numbers (k : Nat) : Table Nat := (List.range k).foldl (fun t i => t.add (3 * i) i) .empty
+#guard (List.range 1000).all fun i => (numbers 1000).find (3 * i) == some i && (numbers 1000).find (3 * i + 1) == none
+#guard ((numbers 100).erase 3).find 3 = none && ((numbers 100).erase 3).find 6 = some 2 && ((numbers 100).erase 4).used = 100
+#guard ((List.range 5000).foldl (fun t i => (t.add i i).erase (i - 5)) (.empty : Table Nat)).slots.size = 64 -- only what is in it counts
+def far : Marks := ((Marks.empty 4 2).set 9).set 11
+#guard far.has 9 && far.has 11 && !far.has 7 && !far.has 8 && !far.clear.has 9 && !(far.clear.set 11).has 9 && (far.clear.set 11).has 11
+
+/-! ### sets of variables as bits. Variables 62, 63 and 126 are at the ends of words. -/
 def words (P : Nat → Bool) (n : Nat) (ns : List Node) : Option (List Nat × Nat) :=
-  let root := ns.length - 1
-  match Words.run P (n / 63 + 1) (Bits.lastParents ns root) (some (Words.sizes ns)) ns (mkArray ns.length ⟨pack [], 0⟩, #[]) with
-  | some (_, R) => (R.getD root none).map fun f => (Words.list f.vars, f.count)
-  | none => none
-#guard words all 4 two.data = some ([1, 2, 3, 4], 9)
+  let r := ns.foldl (fun r nd => r.bind fun (i, t, _) => (Words.node P t (n / 63 + 1) nd).map fun f => (i + 1, t.add i f, some f)) (some (0, Table.empty, none))
+  r.bind fun (_, _, f) => f.map fun f => (Words.list f.vars, f.count)
+#guard words all 4 two = some ([1, 2, 3, 4], 9)
 #guard words all 126 [[[.lit (p 62), .free 63], [.lit (n 62), .lit (p 63)]], [[.free 126]], [[.node 1, .node 0]]] = some ([62, 63, 126], 6)
 #guard words all 126 [[[.free 63]], [[.lit (p 63)]], [[.node 0, .node 1]]] = none -- share variable 63
 #guard words all 126 [[[.free 126]], [[.lit (p 126), .node 0]]] = none
@@ -109,48 +90,80 @@ def words (P : Nat → Bool) (n : Nat) (ns : List Node) : Option (List Nat × Na
 #guard !Words.full all 63 #[2 ^ 63 - 4, 1]
 #guard Words.full (· != 1) 63 #[2 ^ 63 - 4, 1]
 
-/-! ### as a stream -/
-def stream (P O : Nat → Bool) (n : Nat) (F : Cnf) (root : Nat) (ps : List Stream.Piece) : Option Nat :=
-  let c := Stream.conf n P O F root
-  match Stream.feed c 100 ps ⟨#[], mkArray 2 none⟩ with
-  | .ok (_, s) => (Stream.finish c s).toOption
-  | .error _ => none
-def pieces (ns : Array Node) : List Stream.Piece := ns.data.map .node
-#guard stream all all 4 [[p 1, p 2], [p 3, p 4]] 2 (pieces two) = some 9
-#guard stream all all 4 [[p 1, p 2, p 3], [p 1, n 1]] 2 (pieces two) = some 9
-#guard stream all all 4 [[p 1, p 2], [n 3, p 4]] 2 (pieces two) = none
-#guard stream all all 4 [] 1 (pieces two) = none -- 1 and 2 are missing
-#guard stream all all 4 [] 3 (pieces two) = none -- no such node
-#guard stream all all 4 [] 2 (pieces two ++ [.delete 0 2]) = some 9
-#guard stream all all 4 [] 2 (pieces two ++ [.delete 0 3]) = none -- the root is deleted
-#guard stream all all 4 [] 2 ((pieces two).take 2 ++ [.delete 1 1] ++ (pieces two).drop 2) = none -- used later
+/-! ### the stream -/
+def streamed (P O : Nat → Bool) (n : Nat) (F : Cnf) (w : Option Weights) (ps : List Stream.Piece) : Except String Stream.Found := do
+  let c := Stream.conf n P O F w
+  let (_, s) ← Stream.feed c 100 ps (Stream.start 2)
+  Stream.finish c s
+def pieces (ns : List Node) (root : Nat) : List Stream.Piece := ns.map .node ++ [.root root]
+def stream (n : Nat) (F : Cnf) (ps : List Stream.Piece) : Option Nat := (streamed all all n F none ps).toOption.map (·.count)
+def reverse (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) : Option Nat :=
+  (streamed P P n F none (pieces ns root)).toOption.map (·.count)
+#guard reverse 2 all F nodes 0 = some 3
+#guard reverse 3 all F nodes 0 = none -- variable 3 is missing
+#guard reverse 2 all F nodes 1 = none
+#guard reverse 2 all [[p 1]] nodes 0 = none -- has a model that the CNF lacks
+#guard reverse 2 all [[p 1, p 2], [p 1, n 1]] nodes 0 = some 3 -- tautology
+#guard reverse 4 all [[p 1, p 2], [p 3, p 4]] two 2 = some 9
+#guard reverse 4 all [[p 1, p 2, p 3], [p 1, n 1]] two 2 = some 9
+#guard reverse 4 all [[p 1, p 2], [n 3, p 4]] two 2 = none
+#guard reverse 4 all [] two 1 = none -- 1 and 2 are missing
+#guard reverse 4 all [] two 3 = none -- no such node
+#guard stream 4 [] (two.map .node) = none -- no root
+#guard stream 4 [] (pieces two 2 ++ [.root 2]) = none
+#guard stream 4 [] (two.map .node ++ [.delete 0 2, .root 2]) = some 9
+#guard stream 4 [] (two.map .node ++ [.delete 0 3, .root 2]) = none -- the root is deleted
+#guard stream 4 [] ((pieces two 2).take 2 ++ [.delete 1 1] ++ (pieces two 2).drop 2) = none -- used later
+#guard stream 4 [] ((pieces two 2).take 2 ++ [.delete 2 (10 ^ 30)] ++ (pieces two 2).drop 2) = some 9 -- not there yet
 -- 64 clauses and more, over two words, and all with one literal
 def many : Cnf := (List.range 130).map fun _ => [p 1, p 2]
-#guard stream all all 4 many 2 (pieces two) = some 9
-#guard stream all all 4 (many ++ [[p 1]]) 2 (pieces two) = none
-#guard stream all all 4 ([n 1] :: many) 2 (pieces two) = none
+#guard reverse 4 all many two 2 = some 9
+#guard reverse 4 all (many ++ [[p 1]]) two 2 = none
+#guard reverse 4 all ([n 1] :: many) two 2 = none
 #guard Stream.look #[some (4, [[]]), none] 4 = some [[]]
 #guard Stream.look #[some (4, [[]]), none] 2 = none
-#guard Stream.ready 2 [.delete [1], .define 5 1 0, .define 6 2 0, .notRoot 7] 0 = 2
+#guard Stream.ready 2 false [.delete [1], .define 5 1 0, .define 6 2 0, .notRoot 7] 0 = 2
+#guard Stream.ready 3 false [.define 6 2 0, .notRoot 7, .delete [1]] 0 = 1 && Stream.ready 3 true [.define 6 2 0, .notRoot 7, .delete [1]] 0 = 3
 
 /-! ### the whole check. Clause 1 is the input, node 0 is variable 3. -/
+def check (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) (proof : List Step) : Option Nat :=
+  if runSteps n (fun i => (ns.map (dropNode P))[i]?) (some root) proof (given F) (Marks.empty (2 * n + 2) 3) then reverse n P F ns root else none
 def proof : List Step :=
   [.define 2 0 0, .define 3 0 1, .add 4 [p 3, n 1] [2], .add 5 [p 3] [4, 1, 3], .notRoot 6, .add 7 [] [5, 6]]
 #guard check 2 all F nodes 0 proof = some 3
 #guard check 2 all F nodes 0 proof.dropLast = none
 #guard check 2 all F nodes 0 [] = none
 #guard check 2 all F nodes 0 (.delete [1] :: proof) = none
-#guard check 2 all F nodes 0 (.define 1 0 0 :: proof) = none -- number 1 is taken
 #guard check 2 all F nodes 0 (.define 2 0 2 :: (proof.drop 1)) = none -- no such arc
 #guard check 2 all F nodes 0 (.define 2 1 0 :: (proof.drop 1)) = none -- no such node
 #guard check 1 all F nodes 0 proof = none
 /-- `1 2` alone has too few models of `1 ∨ 2`. -/
-def small : Array Node := #[[[.lit (p 1), .lit (p 2)]]]
-#guard checkReverse 2 all F small.data 0 = some 1
+def small : List Node := [[[.lit (p 1), .lit (p 2)]]]
+#guard reverse 2 all F small 0 = some 1
 #guard check 2 all F small 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]] = none
 #guard checkUnsat 1 [[p 1], [n 1]] [.add 3 [] [1, 2]]
 #guard !checkUnsat 1 [[p 1], [n 1]] []
 #guard !checkUnsat 1 [[p 1], [n 1]] [.notRoot 3, .add 4 [] [1, 2]]
+
+/-- As the program does it: the pieces and the steps one at a time. -/
+def sideBySide (ps : List Stream.Piece) (ss : List Step) : IO String := do
+  let ps ← IO.mkRef ps
+  let circ := ps.modifyGet fun ps => (ps.take 1, ps.drop 1)
+  let src : Source (List Step) := ⟨ss, fun ss => return (ss.take 1, ss.drop 1)⟩
+  let ⟨r, _⟩ ← Stream.checkedIO (fun _ => pure ()) 2 all all F none circ src
+  return match r with | .ok x => s!"{x.count}" | .error e => e
+/-- info: "3" -/
+#guard_msgs in #eval sideBySide (pieces nodes 0) proof
+/-- info: "step 2: the circuit has no node 3" -/
+#guard_msgs in #eval sideBySide (pieces nodes 0) (.define 2 1 0 :: proof)
+/-- info: "the circuit has no root" -/
+#guard_msgs in #eval sideBySide (nodes.map .node) proof
+/-- info: "the proof does not end in the empty clause" -/
+#guard_msgs in #eval sideBySide (pieces nodes 0) proof.dropLast
+/-- info: "node 2 of the circuit is wrong: two parts of an AND share a variable" -/
+#guard_msgs in #eval sideBySide (pieces [[[.lit (p 1), .free 1]]] 0) proof
+/-- info: "step 4: hint 2 does not exist" -/
+#guard_msgs in #eval sideBySide (pieces nodes 0) (proof.take 2 ++ .delete [2] :: proof.drop 2)
 
 /-! ### projection -/
 #guard projCount 2 (only [1]) F = 2
@@ -164,18 +177,18 @@ def small : Array Node := #[[[.lit (p 1), .lit (p 2)]]]
 #guard checkNode (only [2]) #[] [[.lit (p 1), .free 2], [.lit (n 1), .lit (p 2)]] = none -- 1 is not shown
 #guard checkArc (only []) #[] [.lit (p 1), .lit (p 1)] = none -- shares a variable
 -- the arcs differ in the projected-out variables
-def wide : Array Node := #[[[.lit (p 1), .free 3], [.lit (n 1), .lit (p 2)]]]
-#guard checkReverse 3 (only [1]) F wide.data 0 = some 2
-#guard checkReverse 3 all F wide.data 0 = none
-#guard checkReverse 2 (only [1]) F wide.data 0 = none -- there is no variable 3
+def wide : List Node := [[[.lit (p 1), .free 3], [.lit (n 1), .lit (p 2)]]]
+#guard reverse 3 (only [1]) F wide 0 = some 2
+#guard reverse 3 all F wide 0 = none
+#guard reverse 2 (only [1]) F wide 0 = none -- there is no variable 3
 def projProof : List Step := [.define 2 0 0, .define 3 0 1, .add 4 [p 3] [2, 3], .notRoot 5, .add 6 [] [4, 5]]
 #guard check 2 (only [1]) F nodes 0 projProof = some 2
 #guard check 2 all F nodes 0 projProof = none
 #guard check 2 (only [2]) F nodes 0 projProof = none
 -- `1` alone lacks the model where 1 is false
-#guard checkReverse 2 (only [1]) F [[[.lit (p 1), .free 2]]] 0 = some 1
-#guard check 2 (only [1]) F #[[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]] = none
-#guard (check 2 (only []) F #[[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]]) = some 1
+#guard reverse 2 (only [1]) F [[[.lit (p 1), .free 2]]] 0 = some 1
+#guard check 2 (only [1]) F [[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]] = none
+#guard (check 2 (only []) F [[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]]) = some 1
 
 /-! ### packed lists -/
 def fewBytes : Packed → Nat → Bool
@@ -185,12 +198,8 @@ def packs (l : List Nat) : Bool := (pack l).each (fun a x => x :: a) [] = l && f
 #guard packs [] && packs [0] && packs [1, 2, 3] && packs [5, 132, 133, 260, 100000] && packs (List.range 300)
 #guard (pack [3, 3, 2]).list = [3, 3, 2] -- not ascending, kept as it is
 
-/-! ### nothing projected out, batches -/
+/-! ### joining single variables -/
 #guard runs [] [[5], [3], [1], [4, 6], [2], [7]] = [[1, 3, 5], [2, 4, 6], [7]]
-#guard dropNodes all two.data = two.data && dropNodes (only [1]) nodes.data = nodes.data.map (dropNode (only [1]))
-#guard batches (fun b => b.length ≤ 2 && !b.contains 9) 2 5 [1, 2, 3, 4, 5]
-#guard !batches (fun b => !b.contains 9) 2 5 [1, 2, 3, 4, 9]
-#guard !batches (fun b => !b.contains 9) 2 1 [1, 2, 3, 4, 9] -- the rest at once
 
 /-! ### parsers -/
 def good {α} : Parse α → Bool | .ok _ => true | .error _ => false
@@ -218,12 +227,13 @@ def weightIs (s : String) (z : Gauss) (d : Nat) : Bool := match weight s with | 
 #guard ["0.3", "0.3 1", "1 2 0", "1/0 0", "x 0", ".5 0", "1/2e3 0", "1+2 0", "1+i 0", "1 0 0", "1 00", "1e200000 0"].all fun s => !(weight s).isOk
 
 /-- The count of the CNF with the weights in `s`: by the definition, and by the circuit. -/
-def weighed (s : String) (nodes : Array Node) (root : Nat) : Option ((Gauss × Gauss) × Nat) :=
+def weighed (s : String) (ns : List Node) (root : Nat) : Option ((Gauss × Gauss) × Nat) :=
   match parseCnf s with
   | .error _ => none
-  | .ok i => i.weights.map fun w =>
+  | .ok i => i.weights.bind fun w =>
     let P := inProj i.shown
-    ((projWeight i.vars P w.weights i.cnf, weigh (Arjun.inside P w.weights) P nodes.data root), w.total i.vars P)
+    (streamed P P i.vars i.cnf (some (Arjun.inside P w.weights)) (pieces ns root)).toOption.map fun x =>
+      ((projWeight i.vars P w.weights i.cnf, x.weight), w.total i.vars P)
 #guard weighed "c p weight 1 0.3 0\nc p weight 2 2 0\nc p weight -2 1/2 0\np cnf 2 1\n1 2 0\n" nodes 0 = some ((⟨43, 0⟩, ⟨43, 0⟩), 20)
 #guard weighed "c t wmc\np cnf 2 1\n1 2 0\n" nodes 0 = some ((⟨3, 0⟩, ⟨3, 0⟩), 1)
 #guard weighed "c p show 1 0\nc p weight 1 0.3 0\nc p weight 2 5 0\np cnf 2 1\n1 2 0\n" nodes 0 = some ((⟨10, 0⟩, ⟨10, 0⟩), 10)
@@ -238,21 +248,22 @@ def weighed (s : String) (nodes : Array Node) (root : Nat) : Option ((Gauss × G
 #guard !good (parseCnf "p cnf 1 0\nc p show 1 0\nc p show 1 0\n")
 #guard !good (parseCnf "p cnf 1 0\nc ind 1 0\n")
 
-def circuitFile (nodes : List UInt8) : Parse (Array Node × Nat × Nat) :=
-  let block := fun (kind count : UInt8) (data : List UInt8) =>
-    [kind, 0, 0, 0, count, 0, 0, 0, data.length.toUInt8, 0, 0, 0] ++ List.replicate 8 0 ++ data ++ List.replicate 4 0
-  parseCircuit ⟨circuitMagic.data ++ ([2, 0, 0, 0, 0, 0, 0, 0] ++ block 1 2 nodes ++ block 2 0 [2, 0, 0, 3]).toArray⟩
-def circuitIs (nodes : List Node) (root : Nat) : Parse (Array Node × Nat × Nat) → Bool
-  | .ok (ns, r, _) => r = root ∧ ns.data = nodes
+/-- The nodes of one block, the first is node 2, and the 4 bytes after it. -/
+def block (k : Nat) (bs : List UInt8) : Parse (List Stream.Piece) := nodePieces ⟨#[], #[]⟩ ⟨(bs ++ [0, 0, 0, 0]).toArray⟩ 2 k
+def nodesAre (nodes : List Node) : Parse (List Stream.Piece) → Bool
+  | .ok ps => (ps.map fun | .node nd => nd | _ => []) = nodes
   | .error _ => false
 -- 2 or 1 -> T ; -1 2 -> T, 3 and 2 units -4 free 3
-#guard circuitIs [[[.lit (p 1)], [.lit (n 1), .lit (p 2)]], [[.node 0, .lit (n 4), .free 3]]] 3
-  (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3])
-#guard !good (circuitFile [1, 2, 1, 2, 0, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3]) -- an arc to false
-#guard !good (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 3, 1, 9, 1, 3]) -- there is no node 1
-#guard !good (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 2, 1, 2]) -- unknown kind
-#guard !good (circuitFile [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3, 0]) -- a byte too many
-#guard !good (parseCircuit "bdnnf 2 nvars 2".toUTF8)
+#guard nodesAre [[[.lit (p 1)], [.lit (n 1), .lit (p 2)]], [[.node 0, .lit (n 4), .free 3]]]
+  (block 2 [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3])
+#guard !good (block 2 [1, 2, 1, 2, 0, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3]) -- an arc to false
+#guard !good (block 2 [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 3, 1, 9, 1, 3]) -- there is no node 1
+#guard !good (block 2 [1, 2, 1, 2, 1, 2, 3, 0, 1, 2, 1, 2]) -- unknown kind
+#guard !good (block 2 [1, 2, 1, 2, 1, 2, 3, 0, 1, 12, 1, 2, 1, 9, 1, 3, 0]) -- a byte too many
+def deletions (bs : List UInt8) : Parse (List (Nat × Nat)) := do
+  return (← deletePieces ⟨bs.toArray⟩).map fun | .delete i k => (i, k) | _ => (0, 0)
+#guard (deletions [2, 3, 1, 1, 0]).toOption = some [(1, 2), (4, 1)] -- nodes 3 and 4, and 6
+#guard !good (deletions [1, 1, 0]) && !good (deletions [2, 3, 1])
 
 -- 2 clauses in the CNF, whose variables are 1 and 2
 def steps (b : ByteArray) : Parse (List Step) := do
@@ -265,20 +276,6 @@ def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 6, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2
 def binProofIsRight : Parse (List Step) → Bool
   | .ok [.define 3 0 0, .add 4 c [1, 2], .notRoot 5, .delete [1, 2], .add 6 [] [4, 5]] => c = [p 1, n 2]
   | _ => false
--- step 2 is used last by step 3, and nothing uses step 3; clause 1 is of the CNF
-def withDeletes (b : ByteArray) : Parse (List Step) := do
-  let p ← openProof b b.size
-  let (ss, _) ← p.read b p.start
-  return (p.skim b p.start).1.withDeletes ss
-def freed : Parse (List Step) → Bool
-  | .ok [.add 2 _ [1], .add 3 _ [2, 1], .delete [3, 2]] => true
-  | _ => false
--- more clauses in the CNF than bytes in the proof
-def freedLate : Parse (List Step) → Bool
-  | .ok [.add 101 _ [1], .add 102 _ [101], .delete [102, 101]] => true
-  | _ => false
-#guard freedLate (withDeletes ⟨magic.data ++ #[2, 100, 4, 4, 1, 3, 4, 8, 1, 2]⟩)
-#guard freed (withDeletes ⟨magic.data ++ #[2, 1, 4, 4, 1, 3, 4, 8, 2, 2, 3]⟩)
 def shorter : Parse (List Step) → Bool
   | .ok steps => steps.length < 5
   | .error _ => true
@@ -382,8 +379,8 @@ end Certify.Test
 #guard_msgs in #print axioms Certify.checkCount_sound
 /-- info: 'Certify.checkProjCount_sound' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.checkProjCount_sound
-/-- info: 'Certify.check_sound' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Certify.check_sound
+/-- info: 'Certify.Checked.sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Checked.sound
 /-- info: 'Certify.Arjun.preprocessed' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.Arjun.preprocessed
 /-- info: 'Certify.Arjun.Preprocessed.projCount_eq' depends on axioms: [propext, Quot.sound] -/
@@ -397,6 +394,20 @@ end Certify.Test
 /-- info: 'Certify.Arjun.certifiedIO' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.Arjun.certifiedIO
 -- a partial function hides what is below it
+/-- info: 'Certify.Stream.Goes.feed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Stream.Goes.feed
+/-- info: 'Certify.Stream.Goes.steps' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Stream.Goes.steps
+/-- info: 'Certify.Stream.Goes.last' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Stream.Goes.last
+/-- info: 'Certify.Stream.Rests.feed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Stream.Rests.feed
+/-- info: 'Certify.Stream.Rests.last' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Stream.Rests.last
+/-- info: 'Certify.Stream.reverseIO' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Stream.reverseIO
+/-- info: 'Certify.Arjun.Compiled.weight' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Certify.Arjun.Compiled.weight
 /-- info: 'Certify.Arjun.change_ok' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Certify.Arjun.change_ok
 /-- info: 'Certify.Arjun.free_ok' depends on axioms: [propext, Quot.sound] -/

@@ -167,23 +167,23 @@ def Pre.self {n P F} (h : inRange n F = true) : Pre n P F where
     defs := fun σ e => ⟨σ, e, fun _ m => absurd m (List.not_mem_nil _), fun _ _ _ => rfl⟩
     range := h }
 
-/-- As `checkExtIO`, for the CNF that Arjun got. `cs`: the definitions of the circuit. -/
-def compiledIO {At : Type} {n P F} (tell : String → Nat → Nat → IO Unit) (pre : Pre n P F) (cs : List Def) (nodes : Array Node)
-    (root : Nat) (src : Source At) : IO { r : Except String Nat // ∀ c, r = .ok c → Compiled n P pre.proj F nodes root cs c } := do
-  match h : sameDefs pre.defs cs with
-  | some e => return ⟨.error e, fun _ e => nomatch e⟩
-  | none =>
-    let ⟨r, k⟩ ← checkExtIO tell n P pre.proj pre.out nodes root src
-    return ⟨r, fun c e => let ⟨_, _, hc⟩ := k c e; (compiled pre.ok pre.sub pre.det (checkExt_checked hc)).mono (sameDefs_ok h)⟩
-
-/-- As `compiledIO`, but the circuit is a stream too, see `Stream.checkedIO`. -/
-def streamedIO {At : Type} {n P F} (tell : Nat → IO Unit) (pre : Pre n P F) (nodes root : Nat) (circ : IO (List Stream.Piece)) (src : Source At) :
-    IO { r : Except String Nat // ∀ c, r = .ok c → ∃ ns : Array Node, Compiled n P pre.proj F ns root [] c } := do
-  match h : sameDefs pre.defs [] with
-  | some e => return ⟨.error e, fun _ e => nomatch e⟩
-  | none =>
-    let ⟨r, k⟩ ← Stream.checkedIO tell n P pre.proj pre.out nodes root circ src
-    return ⟨r, fun c e => let ⟨ns, hc⟩ := k c e; ⟨⟨ns⟩, (compiled (nodes := ⟨ns⟩) pre.ok pre.sub pre.det hc).mono (sameDefs_ok h)⟩⟩
+/-- The whole check, for the CNF that Arjun got, see `Stream.checkedIO`. `defs`: the definitions of the circuit, once all of it was read;
+the result has them too. `w`: the weights, if there are any. -/
+def compiledIO {At : Type} {n P F} (tell : Nat → IO Unit) (pre : Pre n P F) (w : Option Weights) (circ : IO (List Stream.Piece))
+    (defs : IO (List Def)) (src : Source At) : IO { r : Except String (Stream.Found × List Def) // ∀ x, r = .ok x → ∃ ns : Array Node,
+      Compiled n P pre.proj F ns x.1.root x.2 x.1.count ∧ ∀ w', w = some w' → projWeight n P w' F = x.1.weight } := do
+  let ⟨r, k⟩ ← Stream.checkedIO tell n P pre.proj pre.out (w.map (inside P)) circ src
+  match r, k with
+  | .error e, _ => return ⟨.error e, fun _ e => nomatch e⟩
+  | .ok x, k =>
+    let cs ← defs
+    match h : sameDefs pre.defs cs with
+    | some e => return ⟨.error e, fun _ e => nomatch e⟩
+    | none => return ⟨.ok (x, cs), fun y e => by
+        cases e
+        obtain ⟨ns, hc, hw⟩ := k x rfl
+        have g := (compiled (nodes := ⟨ns⟩) pre.ok pre.sub pre.det hc).mono (sameDefs_ok h)
+        exact ⟨⟨ns⟩, g, fun w' e => by rw [g.weight w']; exact hw _ (by rw [e]; rfl)⟩⟩
 
 /-- For a circuit that is just "false". -/
 def compiledUnsatIO {At : Type} {n P F} (pre : Pre n P F) (src : Source At) :

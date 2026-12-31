@@ -7,11 +7,15 @@
 
 #include <cinttypes>
 #include <cstdlib>
+#include <exception>
+#include <filesystem>
 #include <iostream>
+#include <stdexcept>
 
 #include "clauseallocator.hpp"
 #include "common.hpp"
 #include "counter_config.hpp"
+#include "proof/proof_deletes.hpp"
 
 using namespace GanakInt;
 
@@ -23,7 +27,7 @@ namespace {
 }
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
-    : conf(_conf), written(_conf.verb ? _conf.certify_fname : ""), alloc(_alloc), check(_conf.lrat_inputs), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
+    : conf(_conf), fname(_conf.certify_fname), num_input(_conf.lrat_num_input), verb(_conf.verb), alloc(_alloc), check(_conf.lrat_inputs), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
   if (!out.open(conf.certify_fname, conf.compile_nvars, conf.lrat_num_input)) {
     std::cerr << "ERROR: cannot write the proof to " << conf.certify_fname << std::endl;
     std::exit(EXIT_FAILURE);
@@ -32,11 +36,14 @@ LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _allo
 
 LratLog::~LratLog() {
   out.close();
-  if (out.failed) {
-    std::cerr << "ERROR: writing the proof failed" << std::endl;
+  try {
+    if (out.failed) throw std::runtime_error("write error");
+    if (std::filesystem::is_regular_file(fname)) add_proof_deletes(fname, out.blocks, num_input);
+  } catch (const std::exception& e) {
+    std::cerr << "ERROR: writing the proof failed: " << e.what() << std::endl;
     std::_Exit(EXIT_FAILURE);
   }
-  if (!written.empty()) std::cout << "c o [certify] wrote " << written << size_of_file(written) << std::endl;
+  if (verb) std::cout << "c o [certify] wrote " << fname << size_of_file(fname) << std::endl;
 }
 
 // as in lean/Certify/Forward.lean: node 2, the first one, is the var after the CNF's

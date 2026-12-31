@@ -87,7 +87,10 @@ public:
 
 private:
   const CounterConfiguration& conf;
-  const std::string written;  // for the destructor, conf is gone by then. Empty: say nothing
+  // For the destructor, conf is gone by then
+  const std::string fname;
+  const int64_t num_input;
+  const int verb;
   const ClauseAllocator& alloc;
   ProofWriter out;
   StepCheck check;  // for SLOW_DEBUG

@@ -1,11 +1,12 @@
 -- SPDX-License-Identifier: MIT
 
 /-
-The whole check with the circuit and its proof read side by side: of a node, only what `Words.Fast` has is kept, until the
-circuit says that nothing uses it any more, and its arcs only for the next few steps of the proof. The main theorem is
-`loop`'s: if it accepts, then the nodes and steps that were read are `Checked`.
+The check of a circuit and its proof, read side by side, once. Of a node, only what `Words.Fast` has is kept, until the
+circuit says that nothing uses it any more, and its arcs only for the next few steps of the proof. So neither file has to
+fit in memory. The main theorem is `loop`'s: if it accepts, then the nodes and steps that were read are `Checked`.
 -/
 import Certify.Progress
+import Certify.Weighted
 
 namespace Certify
 namespace Stream
@@ -37,9 +38,9 @@ def andWords (B : Words) : Nat → Words → Words
   | q + 1, A => andWords B q (if h : q < A.size then A.set ⟨q, h⟩ (A[q] &&& B.getD q 0) else A)
 
 /-- What the children imply. That of a single child is not copied. -/
-def kids (R : Array (Option Fast)) : Arc → Option Words → Option Words
+def kids (R : Table Fast) : Arc → Option Words → Option Words
   | [], A => A
-  | .node j :: a, A => kids R a (match R.getD j none with
+  | .node j :: a, A => kids R a (match R.find j with
     | some f => (match A with
       | none => some f.clauses
       | some A => some (orWords f.clauses f.clauses.size A))
@@ -53,10 +54,10 @@ def lits (occ : Array Occ) : Arc → Words → Words
     | .many w => orWords w w.size A)
   | _ :: a, A => lits occ a A
 
-def arcClauses (occ : Array Occ) (R : Array (Option Fast)) (k : Nat) (a : Arc) : Words :=
+def arcClauses (occ : Array Occ) (R : Table Fast) (k : Nat) (a : Arc) : Words :=
   lits occ a (match kids R a none with | some A => A | none => mkArray k 0)
 
-def nodeClauses (occ : Array Occ) (R : Array (Option Fast)) (k : Nat) : Node → Words
+def nodeClauses (occ : Array Occ) (R : Table Fast) (k : Nat) : Node → Words
   | [] => #[]
   | [a] => arcClauses occ R k a
   | a :: b :: n =>
@@ -90,11 +91,36 @@ def occurrences (n : Nat) (F : Cnf) : Array Occ :=
 
 /-! ### One node -/
 
+def itemWeight (w : Weights) (P : Nat → Bool) (R : Table Fast) : Item → Option Gauss
+  | .lit l => some (if P l.var then w l.var l.pos else .one)
+  | .free v => some (if P v then w v true + w v false else .one)
+  | .node i => (R.find i).map (·.weight)
+
+def arcWeight (w : Weights) (P : Nat → Bool) (R : Table Fast) : Arc → Gauss → Option Gauss
+  | [], c => some c
+  | x :: a, c =>
+    match itemWeight w P R x with
+    | some z => arcWeight w P R a (z * c)
+    | none => none
+
+def nodeWeight (w : Weights) (P : Nat → Bool) (R : Table Fast) : Node → Option Gauss
+  | [] => some .zero
+  | a :: n =>
+    match arcWeight w P R a .one, nodeWeight w P R n with
+    | some x, some y => some (x + y)
+    | _, _ => none
+
 /-- What to keep of a node. Not inlined: `R` is changed right after it. -/
-@[noinline] def known (O : Nat → Bool) (occ : Array Occ) (R : Array (Option Fast)) (k m : Nat) (nd : Node) : Option Fast :=
+@[noinline] def known (w : Option Weights) (O : Nat → Bool) (occ : Array Occ) (R : Table Fast) (k m : Nat) (nd : Node) : Option Fast :=
   match node O R k nd with
   | none => none
-  | some f => some { f with clauses := nodeClauses occ R m nd }
+  | some f =>
+    match w with
+    | none => some { f with clauses := nodeClauses occ R m nd }
+    | some w =>
+      match nodeWeight w O R nd with
+      | none => none
+      | some z => some { f with clauses := nodeClauses occ R m nd, weight := z }
 
 /-- The last nodes, node `i` at `i % size`. -/
 abbrev Ring := Array (Option (Nat × Node))
@@ -105,56 +131,84 @@ def look (g : Ring) (i : Nat) : Option Node :=
   | _ => none
 
 structure State where
-  known : Array (Option Fast)
+  /-- How many nodes there were so far. -/
+  count : Nat
+  known : Table Fast
   ring : Ring
+  root : Option Nat
 
 inductive Piece where
   | node (nd : Node)
   /-- The nodes from `i`, `k` of them, are not used any more. -/
   | delete (i k : Nat)
+  /-- At the end. -/
+  | root (i : Nat)
 
-def deleteAll (i : Nat) : Nat → Array (Option Fast) → Array (Option Fast)
+def deleteAll (i : Nat) : Nat → Table Fast → Table Fast
   | 0, R => R
-  | k + 1, R => deleteAll i k (R.setD (i + k) none)
+  | k + 1, R => deleteAll i k (R.erase (i + k))
 
 structure Conf where
   n : Nat
   P : Nat → Bool
   O : Nat → Bool
   F : Cnf
+  /-- Those outside of `O` do not matter. -/
+  w : Option Weights
   occ : Array Occ
   words : Nat
-  root : Nat
 
-/-- Takes pieces until there are more than `upTo` nodes. The error is the number of the bad node. -/
-def feed (c : Conf) (upTo : Nat) : List Piece → State → Except Nat (List Piece × State)
+/-- Takes pieces until there are more than `upTo` nodes. -/
+def feed (c : Conf) (upTo : Nat) : List Piece → State → Except String (List Piece × State)
   | [], s => .ok ([], s)
-  | .delete i k :: ps, ⟨R, g⟩ => feed c upTo ps ⟨deleteAll i k R, g⟩
-  | .node nd :: ps, ⟨R, g⟩ =>
-    if upTo < R.size then .ok (.node nd :: ps, ⟨R, g⟩) else
-    match known c.O c.occ R (c.n / 63 + 1) c.words nd with
-    | none => .error R.size
+  | .delete i k :: ps, ⟨m, R, g, r⟩ => feed c upTo ps ⟨m, deleteAll i (min k (m - i)) R, g, r⟩
+  | .root i :: ps, ⟨m, R, g, r⟩ =>
+    match r with
+    | none => feed c upTo ps ⟨m, R, g, some i⟩
+    | some _ => .error "the circuit has two roots"
+  | .node nd :: ps, ⟨m, R, g, r⟩ =>
+    if upTo < m then .ok (.node nd :: ps, ⟨m, R, g, r⟩) else
+    match known c.w c.O c.occ R (c.n / 63 + 1) c.words nd with
+    | none => .error s!"node {m + 2} of the circuit is wrong: {whyNotNode c.O R (c.n / 63 + 1) nd}"
+    | some f => feed c upTo ps ⟨m + 1, R.add m f, g.setD (m % g.size) (some (m, dropNode c.P nd)), r⟩
+
+/-- The first clause that is not implied, with its number. -/
+def missing (A : Words) : Cnf → Nat → Option (Nat × Clause)
+  | [], _ => none
+  | c :: F, x => if mem A x || tautology c then missing A F (x + 1) else some (x, c)
+
+def whyNotFull (O : Nat → Bool) (n : Nat) (A : Words) : String :=
+  match (list A).find? fun v => v = 0 || v > n with
+  | some v => s!"the circuit has variable {v}, the CNF only {n}"
+  | none =>
+    match (List.range n).find? fun v => O (v + 1) && !mem A (v + 1) with
+    | some v => s!"the circuit does not have variable {v + 1}"
+    | none => "the circuit does not have the variables of the CNF"
+
+/-- What was found of an accepted circuit. `weight`: only if there are weights. -/
+structure Found where
+  root : Nat
+  count : Nat
+  weight : Gauss
+
+def finish (c : Conf) (s : State) : Except String Found :=
+  match s.root with
+  | none => .error "the circuit has no root"
+  | some r =>
+    match s.known.find r with
+    | none => .error "the circuit does not have its root node"
     | some f =>
-      let i := R.size
-      feed c upTo ps ⟨R.push (some f), g.setD (i % g.size) (some (i, dropNode c.P nd))⟩
+      if full c.O c.n f.vars then
+        match missing f.clauses c.F 0 with
+        | none => .ok ⟨r, f.count, f.weight⟩
+        | some (x, d) => .error s!"the circuit has a model that violates clause {x + 1} of the CNF, {showLits d}"
+      else .error (whyNotFull c.O c.n f.vars)
 
-def allClauses (A : Words) : Cnf → Nat → Bool
-  | [], _ => true
-  | c :: F, x => (mem A x || tautology c) && allClauses A F (x + 1)
-
-/-- The count, if the root is fine. -/
-def finish (c : Conf) (s : State) : Except String Nat :=
-  match s.known[c.root]? with
-  | some (some f) =>
-    if full c.O c.n f.vars then
-      if allClauses f.clauses c.F 0 then .ok f.count else .error "the circuit has a model that violates a clause of the CNF"
-    else .error "the circuit does not have the variables of the CNF"
-  | _ => .error "the circuit has no root"
-
-/-- How many of the steps only need the first `size` nodes. -/
-def ready (size : Nat) : List Step → Nat → Nat
-  | .define _ i _ :: ss, k => if i < size then ready size ss (k + 1) else k
-  | _ :: ss, k => ready size ss (k + 1)
+/-- How many of the steps can be done with the first `size` nodes. -/
+def ready (size : Nat) (root : Bool) : List Step → Nat → Nat
+  | .define _ i _ :: ss, k => if i < size then ready size root ss (k + 1) else k
+  | .notRoot _ :: ss, k => if root then ready size root ss (k + 1) else k
+  | _ :: ss, k => ready size root ss (k + 1)
   | [], k => k
 
 /-! ### Correctness -/
@@ -239,8 +293,8 @@ def OccOk (F : Cnf) (l : Lit) : Occ → Prop
 
 def OccsOk (F : Cnf) (occ : Array Occ) : Prop := ∀ (l : Lit) o, occ[l.code]? = some o → OccOk F l o
 
-def ClausesOk (F : Cnf) (S : Sem) (R : Array (Option Fast)) : Prop :=
-  ∀ (i : Nat) (f : Fast), R[i]? = some (some f) → Holds F (S i) f.clauses
+def ClausesOk (F : Cnf) (S : Sem) (R : Table Fast) : Prop :=
+  ∀ (i : Nat) (f : Fast), R.Has i f → Holds F (S i) f.clauses
 
 theorem getD_some {α} {a : Array α} {i : Nat} {d x : α} (h : a.getD i d = x) : a[i]? = some x ∨ d = x := by
   unfold Array.getD at h
@@ -248,7 +302,7 @@ theorem getD_some {α} {a : Array α} {i : Nat} {d x : α} (h : a.getD i d = x) 
   · rename_i l; exact .inl (by rw [Array.getElem?_eq_getElem _ _ l]; exact congrArg some h)
   · exact .inr h
 
-theorem kids_ok {F : Cnf} {S : Sem} {R : Array (Option Fast)} (hR : ClausesOk F S R) {f : Assign → Bool} :
+theorem kids_ok {F : Cnf} {S : Sem} {R : Table Fast} (hR : ClausesOk F S R) {f : Assign → Bool} :
     ∀ {a : Arc} {A : Option Words}, (∀ σ, f σ = true → Arc.eval S σ a = true) → (∀ B, A = some B → Holds F f B) →
       ∀ B, kids R a A = some B → Holds F f B
   | [], _, _, h => h
@@ -263,10 +317,7 @@ theorem kids_ok {F : Cnf} {S : Sem} {R : Array (Option Fast)} (hR : ClausesOk F 
       refine kids_ok (a := a) hR h2 ?_
       split
       · rename_i g e
-        have hg : Holds F f g.clauses := by
-          rcases getD_some e with e | e
-          · exact (hR j g e).mono h1
-          · cases e
+        have hg : Holds F f g.clauses := (hR j g (Table.find_has e)).mono h1
         cases A with
         | none => intro B e; cases e; exact hg
         | some A => intro B e; cases e; exact orWords_ok hg (h A rfl)
@@ -294,7 +345,7 @@ theorem lits_ok {F : Cnf} {S : Sem} {occ : Array Occ} (ho : OccsOk F occ) {f : A
         · exact orWords_ok (Holds.mono (ho l _ e) h1) h
         · cases e
 
-theorem arcClauses_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Array (Option Fast)} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R)
+theorem arcClauses_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Table Fast} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R)
     (a : Arc) : Holds F (fun σ => Arc.eval S σ a) (arcClauses occ R k a) := by
   unfold arcClauses
   refine lits_ok (S := S) ho (fun _ e => e) ?_
@@ -302,7 +353,7 @@ theorem arcClauses_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Array (Option F
   · rename_i B e; exact kids_ok hR (fun _ e => e) (fun _ e => by cases e) B e
   · exact Holds.zero
 
-theorem nodeClauses_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Array (Option Fast)} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R) :
+theorem nodeClauses_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Table Fast} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R) :
     ∀ nd : Node, Holds F (fun σ => Node.eval S σ nd) (nodeClauses occ R k nd)
   | [] => fun x hx => absurd (mem_big hx) (Nat.not_lt_zero _)
   | [a] => (arcClauses_ok ho hR a).mono fun σ e => by simpa [Node.eval] using e
@@ -478,218 +529,313 @@ theorem look_set {g : Ring} {k i : Nat} {nd n : Node} (e : look (g.setD (k % g.s
   · have hs : g.setD (k % g.size) (some (k, nd)) = g := dif_neg hk
     rw [hs] at e; exact .inl e
 
+/-! Weights -/
+
+theorem weighNodes_size {w : Weights} {P : Nat → Bool} : ∀ {ns : List Node} {v : Array Gauss}, (weighNodes w P ns v).size = v.size + ns.length
+  | [], _ => rfl
+  | n :: ns, v => by
+    show (weighNodes w P ns _).size = _
+    rw [weighNodes_size, Array.size_push, List.length_cons]; omega
+
+theorem weighNodes_snoc {w : Weights} {P : Nat → Bool} (nd : Node) : ∀ {ns : List Node} {v : Array Gauss},
+    weighNodes w P (ns ++ [nd]) v = (weighNodes w P ns v).push (weighNode w P (weighNodes w P ns v) nd)
+  | [], _ => rfl
+  | n :: ns, v => weighNodes_snoc nd (ns := ns)
+
+def WeightsOk (R : Table Fast) (v : Array Gauss) : Prop := ∀ (i : Nat) (f : Fast), R.Has i f → v[i]? = some f.weight
+
+theorem itemWeight_ok {w P R v} (h : WeightsOk R v) {x : Item} {z : Gauss} (e : itemWeight w P R x = some z) : weighItem w P v x = z := by
+  cases x with
+  | lit l => exact Option.some.inj e
+  | free y => exact Option.some.inj e
+  | node i =>
+    obtain ⟨f, hf, rfl⟩ := Option.map_eq_some'.mp e
+    show v.getD i .zero = _
+    rw [Array.getD_eq_get?, h i f (Table.find_has hf)]; rfl
+
+theorem arcWeight_ok {w P R v} (h : WeightsOk R v) : ∀ {a : Arc} {c z : Gauss}, arcWeight w P R a c = some z → weighArc w P v a c = z
+  | [], _, _, e => Option.some.inj e
+  | x :: a, c, z, e => by
+    unfold arcWeight at e
+    split at e
+    · rename_i y hy
+      show weighArc w P v a (weighItem w P v x * c) = z
+      rw [itemWeight_ok h hy]; exact arcWeight_ok h e
+    · cases e
+
+theorem nodeWeight_ok {w P R v} (h : WeightsOk R v) : ∀ {n : Node} {z : Gauss}, nodeWeight w P R n = some z → weighNode w P v n = z
+  | [], _, e => Option.some.inj e
+  | a :: n, z, e => by
+    unfold nodeWeight at e
+    split at e
+    · rename_i x y hx hy
+      show weighArc w P v a .one + weighNode w P v n = z
+      rw [arcWeight_ok h hx, nodeWeight_ok h hy]; exact Option.some.inj e
+    · cases e
+
+/-! The state -/
+
 structure Fits (c : Conf) (ns : List Node) (s : State) : Prop where
+  count : s.count = ns.length
   known : ∃ infos, checkNodes c.O ns #[] = some infos ∧ AllSame s.known infos
   clauses : ClausesOk c.F (sem ns) s.known
+  weights : ∀ w, c.w = some w → WeightsOk s.known (weighNodes w c.O ns #[])
   ring : ∀ i nd, look s.ring i = some nd → (ns.map (dropNode c.P))[i]? = some nd
 
-theorem Fits.start (c : Conf) (k : Nat) : Fits c [] ⟨#[], mkArray k none⟩ where
-  known := ⟨#[], rfl, .empty⟩
-  clauses := fun i _ e => absurd (lt_of_get e) (Nat.not_lt_zero i)
+def start (recent : Nat) : State := ⟨0, .empty, mkArray recent none, none⟩
+
+theorem Fits.start (c : Conf) (k : Nat) : Fits c [] (start k) where
+  count := rfl
+  known := ⟨#[], rfl, AllSame.empty⟩
+  clauses := fun _ _ e => (Table.empty_has e).elim
+  weights := fun _ _ _ _ e => (Table.empty_has e).elim
   ring := fun i nd e => by
     unfold look at e
     split at e
     · rename_i h
+      have h : (mkArray k (none : Option (Nat × Node)))[i % (mkArray k (none : Option (Nat × Node))).size]? = _ := h
       have hlt := lt_of_get h
       rw [Array.getElem?_eq_getElem _ _ hlt, Array.getElem_mkArray] at h
       cases h
     · cases e
 
-theorem Fits.delete {c ns R g} (h : Fits c ns ⟨R, g⟩) (i : Nat) : ∀ k, Fits c ns ⟨deleteAll i k R, g⟩ := fun k => by
-  induction k generalizing R with
-  | zero => exact h
-  | succ k ih =>
-    refine ih (R := R.setD (i + k) none) ⟨?_, fun j f e => ?_, h.ring⟩
-    · obtain ⟨infos, a, b⟩ := h.known; exact ⟨infos, a, b.clear _⟩
-    · unfold Array.setD at e
-      split at e
-      · rename_i hk
-        by_cases q : i + k = j
-        · subst q; rw [Array.getElem?_set_eq] at e; cases e
-        · rw [Array.getElem?_set_ne R ⟨i + k, hk⟩ _ q] at e; exact h.clauses j f e
-      · exact h.clauses j f e
+theorem Fits.delete {c ns m g r} (i : Nat) : ∀ k {R}, Fits c ns ⟨m, R, g, r⟩ → Fits c ns ⟨m, deleteAll i k R, g, r⟩
+  | 0, _, h => h
+  | k + 1, R, h => Fits.delete i k (R := R.erase (i + k)) ⟨h.count, by obtain ⟨infos, a, b⟩ := h.known; exact ⟨infos, a, b.erase _⟩,
+      fun j f e => h.clauses j f (Table.erase_has e), fun w hw j f e => h.weights w hw j f (Table.erase_has e), h.ring⟩
 
-theorem Fits.push {c ns R g k m nd f} (ho : OccsOk c.F c.occ) (h : Fits c ns ⟨R, g⟩) (hf : Stream.known c.O c.occ R k m nd = some f) :
-    Fits c (ns ++ [nd]) ⟨R.push (some f), g.setD (R.size % g.size) (some (R.size, dropNode c.P nd))⟩ := by
-  obtain ⟨infos, hi, same⟩ := h.known
-  have size : R.size = ns.length := by
-    have := checkNodes_size hi
-    rw [same.1, this]; exact Nat.zero_add _
-  unfold Stream.known at hf
-  split at hf
-  · cases hf
+theorem known_ok {w O occ R k m nd f} (h : Stream.known w O occ R k m nd = some f) : ∃ f', node O R k nd = some f' ∧ f.vars = f'.vars ∧
+    f.count = f'.count ∧ f.clauses = nodeClauses occ R m nd ∧ ∀ w', w = some w' → nodeWeight w' O R nd = some f.weight := by
+  unfold Stream.known at h
+  split at h
+  · cases h
   · rename_i f' hn
-    cases hf
-    obtain ⟨_, p, hp, s⟩ := node_ok same hn
-    have hsem : sem (ns ++ [nd]) = (sem ns).set R.size fun σ => Node.eval (sem ns) σ nd := by
-      unfold sem; rw [semFrom_snoc, Nat.zero_add, size]
-    refine ⟨⟨infos.push (Info.store p), ?_, same.push ⟨s.count, s.asc, s.mem⟩⟩, fun i f e => ?_, fun i n e => ?_⟩
-    · rw [checkNodes_append, hi]
-      show checkNodes c.O [nd] infos = _
-      unfold checkNodes; rw [hp]; rfl
-    · have e : (R.push _)[i]? = some (some f) := e
-      rw [Array.get?_push] at e
-      rw [hsem]
-      by_cases q : i = R.size
-      · rw [if_pos q] at e
-        cases e
-        rw [q, Sem.set_self]; exact nodeClauses_ok ho h.clauses nd
-      · rw [if_neg q] at e
-        rw [Sem.set_other q]; exact h.clauses i f e
-    · rcases look_set (g := g) e with e | ⟨rfl, rfl⟩
-      · rw [List.map_append]; exact get_append (h.ring i n e)
-      · rw [List.map_append, size, ← List.length_map ns (dropNode c.P)]; exact get_snoc _ _
+    split at h
+    · cases h; exact ⟨f', hn, rfl, rfl, rfl, fun _ e => nomatch e⟩
+    · rename_i w
+      split at h
+      · cases h
+      · rename_i z hz
+        cases h; exact ⟨f', hn, rfl, rfl, rfl, fun w' e => by cases e; exact hz⟩
 
-theorem feed_ok {c : Conf} (ho : OccsOk c.F c.occ) {upTo : Nat} : ∀ {ps ps' : List Piece} {s s' : State} {ns : List Node}, Fits c ns s →
-    feed c upTo ps s = .ok (ps', s') → ∃ more, Fits c (ns ++ more) s'
-  | [], _, _, _, ns, h, e => by cases e; exact ⟨[], by rw [List.append_nil]; exact h⟩
-  | .delete i k :: ps, _, ⟨R, g⟩, _, ns, h, e => by unfold feed at e; exact feed_ok ho (h.delete i k) e
-  | .node nd :: ps, _, ⟨R, g⟩, _, ns, h, e => by
+theorem Fits.push {c ns R g r k m q nd f} (ho : OccsOk c.F c.occ) (h : Fits c ns ⟨q, R, g, r⟩) (hf : Stream.known c.w c.O c.occ R k m nd = some f) :
+    Fits c (ns ++ [nd]) ⟨q + 1, R.add q f, g.setD (q % g.size) (some (q, dropNode c.P nd)), r⟩ := by
+  obtain ⟨infos, hi, same⟩ := h.known
+  have hq : q = ns.length := h.count
+  have size : q = infos.size := by
+    have := checkNodes_size hi
+    rw [hq, this]; exact (Nat.zero_add _).symm
+  obtain ⟨f', hn, hv, hc, hcl, hw⟩ := known_ok hf
+  obtain ⟨_, p, hp, s⟩ := node_ok same hn
+  have hsem : sem (ns ++ [nd]) = (sem ns).set q fun σ => Node.eval (sem ns) σ nd := by
+    unfold sem; rw [semFrom_snoc, Nat.zero_add, hq]
+  refine ⟨?_, ⟨infos.push (Info.store p), ?_, ?_⟩, fun i f' e => ?_, fun w e i f' e' => ?_, fun i n e => ?_⟩
+  · show q + 1 = _; rw [hq, List.length_append]; rfl
+  · rw [checkNodes_append, hi]
+    show checkNodes c.O [nd] infos = _
+    unfold checkNodes; rw [hp]; rfl
+  · show AllSame (R.add q f) _
+    rw [size]; exact same.push ⟨hc.trans s.count, s.asc, fun v => by rw [hv]; exact s.mem v⟩
+  · rw [hsem]
+    rcases Table.add_has e with ⟨rfl, rfl⟩ | e
+    · rw [Sem.set_self, hcl]; exact nodeClauses_ok ho h.clauses nd
+    · obtain ⟨_, l, _⟩ := same i f' e
+      rw [Sem.set_other (by rw [size]; exact Nat.ne_of_lt (lt_of_get l))]; exact h.clauses i f' e
+  · have wsize : (weighNodes w c.O ns #[]).size = q := by rw [weighNodes_size, hq]; exact Nat.zero_add _
+    rw [weighNodes_snoc, Array.get?_push, wsize]
+    rcases Table.add_has e' with ⟨rfl, rfl⟩ | e'
+    · rw [if_pos rfl, nodeWeight_ok (h.weights w e) (hw w e)]
+    · have := h.weights w e i f' e'
+      rw [if_neg (by rw [← wsize]; exact Nat.ne_of_lt (lt_of_get this))]; exact this
+  · rcases look_set (g := g) e with e | ⟨rfl, rfl⟩
+    · rw [List.map_append]; exact get_append (h.ring i n e)
+    · rw [List.map_append, hq, ← List.length_map ns (dropNode c.P)]; exact get_snoc _ _
+
+theorem feed_ok {c : Conf} (ho : OccsOk c.F c.occ) {upTo : Nat} : ∀ {ps ps' : List Piece} {s s' : State}, feed c upTo ps s = .ok (ps', s') →
+    (∀ x, s.root = some x → s'.root = some x) ∧ ∀ ns, Fits c ns s → ∃ more, Fits c (ns ++ more) s'
+  | [], _, _, _, e => by cases e; exact ⟨fun _ h => h, fun ns h => ⟨[], by rw [List.append_nil]; exact h⟩⟩
+  | .delete i k :: ps, _, ⟨m, R, g, r⟩, _, e => by
+    unfold feed at e
+    have := feed_ok ho e
+    exact ⟨this.1, fun ns h => this.2 ns (Fits.delete i _ h)⟩
+  | .root i :: ps, _, ⟨m, R, g, r⟩, _, e => by
     unfold feed at e
     split at e
-    · cases e; exact ⟨[], by rw [List.append_nil]; exact h⟩
+    · have := feed_ok ho e
+      refine ⟨fun _ h => ?_, fun ns h => this.2 ns ⟨h.count, h.known, h.clauses, h.weights, h.ring⟩⟩
+      cases h
+    · cases e
+  | .node nd :: ps, _, ⟨m, R, g, r⟩, _, e => by
+    unfold feed at e
+    split at e
+    · cases e; exact ⟨fun _ h => h, fun ns h => ⟨[], by rw [List.append_nil]; exact h⟩⟩
     · split at e
       · cases e
       · rename_i f hf
-        obtain ⟨more, hm⟩ := feed_ok ho (h.push ho hf) e
+        have := feed_ok ho e
+        refine ⟨this.1, fun ns h => ?_⟩
+        obtain ⟨more, hm⟩ := this.2 _ (h.push ho hf)
         exact ⟨nd :: more, by rw [List.append_assoc] at hm; exact hm⟩
 
-theorem allClauses_ok {F : Cnf} {A : Words} {f : Assign → Bool} (h : Holds F f A) :
-    ∀ {G : Cnf} {x : Nat}, (∀ i, G[i]? = F[x + i]?) → allClauses A G x = true → ∀ σ, f σ = true → ∀ c ∈ G, Clause.eval c σ = true
+theorem missing_ok {F : Cnf} {A : Words} {f : Assign → Bool} (h : Holds F f A) :
+    ∀ {G : Cnf} {x : Nat}, (∀ i, G[i]? = F[x + i]?) → missing A G x = none → ∀ σ, f σ = true → ∀ c ∈ G, Clause.eval c σ = true
   | [], _, _, _, _, _, _, hc => by cases hc
   | d :: G, x, hg, e, σ, hs, c, hc => by
-    unfold allClauses at e
-    rw [Bool.and_eq_true, Bool.or_eq_true] at e
-    cases List.mem_cons.mp hc with
-    | inl hc =>
-      subst hc
-      refine e.1.elim (fun hx => h x hx c ?_ σ hs) (fun ht => tautology_ok ht σ)
-      have := hg 0
-      rw [Nat.add_zero] at this; rw [← this]; simp
-    | inr hc =>
-      refine allClauses_ok h (fun i => ?_) e.2 σ hs c hc
-      have := hg (i + 1)
-      rw [show x + 1 + i = x + (i + 1) by omega, ← this]; simp
+    unfold missing at e
+    split at e
+    · rename_i ok
+      rw [Bool.or_eq_true] at ok
+      cases List.mem_cons.mp hc with
+      | inl hc =>
+        subst hc
+        refine ok.elim (fun hx => h x hx c ?_ σ hs) (fun ht => tautology_ok ht σ)
+        have := hg 0
+        rw [Nat.add_zero] at this; rw [← this]; simp
+      | inr hc =>
+        refine missing_ok h (fun i => ?_) e σ hs c hc
+        have := hg (i + 1)
+        rw [show x + 1 + i = x + (i + 1) by omega, ← this]; simp
+    · cases e
 
-theorem finish_ok {c : Conf} {ns : List Node} {s : State} {k : Nat} (h : Fits c ns s) (e : finish c s = .ok k) :
-    Reverse c.n c.O c.F ns c.root k := by
+/-- What is shown of the circuit `ns`. -/
+def Ends (c : Conf) (ns : List Node) (r : Found) : Prop :=
+  Reverse c.n c.O c.F ns r.root r.count ∧ ∀ w, c.w = some w → weigh w c.O ns r.root = r.weight
+
+theorem finish_ok {c : Conf} {s : State} {r : Found} (e : finish c s = .ok r) :
+    s.root = some r.root ∧ ∀ ns, Fits c ns s → Ends c ns r := by
   unfold finish at e
   split at e
-  · rename_i f hr
-    split at e
-    · rename_i hf
-      split at e
-      · rename_i ha
-        cases e
-        obtain ⟨infos, hi, same⟩ := h.known
-        obtain ⟨st, hs, sm⟩ := same.2 c.root f hr
-        have g := full_ok sm hf
-        exact ⟨⟨infos, st, hi, hs, sm.count.symm, g.1, g.2⟩, fun σ e => List.all_eq_true.mpr
-          (allClauses_ok (h.clauses c.root f hr) (fun i => by rw [Nat.zero_add]) ha σ e)⟩
-      · cases e
-    · cases e
   · cases e
+  · rename_i x hx
+    split at e
+    · cases e
+    · rename_i f hr
+      split at e
+      · rename_i hf
+        split at e
+        · rename_i ha
+          cases e
+          refine ⟨hx, fun ns h => ?_⟩
+          have hr := Table.find_has hr
+          obtain ⟨infos, hi, same⟩ := h.known
+          obtain ⟨st, hs, sm⟩ := same x f hr
+          have g := full_ok sm hf
+          refine ⟨⟨⟨infos, st, hi, hs, sm.count.symm, g.1, g.2⟩, fun σ e => List.all_eq_true.mpr
+            (missing_ok (h.clauses x f hr) (fun i => by rw [Nat.zero_add]) ha σ e)⟩, fun w hw => ?_⟩
+          show (weighNodes w c.O ns #[]).getD x .zero = _
+          rw [Array.getD_eq_get?, h.weights w hw x f hr]; rfl
+        · cases e
+      · cases e
 
 /-! ### Side by side -/
 
 theorem Fits.more {c ns s more} (h : Fits c ns s) : ∀ i nd, look s.ring i = some nd → ((ns ++ more).map (dropNode c.P))[i]? = some nd :=
   fun i nd e => by rw [List.map_append]; exact get_append (h.ring i nd e)
 
-def badNode (i : Nat) : String := s!"node {i + 2} is wrong"
-
-/-- `s` is enough to show the count `k`, if the rest of the circuit is fine. -/
-def Rests (c : Conf) (s : State) (k : Nat) : Prop := ∀ ns, Fits c ns s → ∃ more, Reverse c.n c.O c.F (ns ++ more) c.root k
+/-- `s` is enough to show `r`, if the rest of the circuit is fine. -/
+def Rests (c : Conf) (s : State) (r : Found) : Prop :=
+  (∀ x, s.root = some x → r.root = x) ∧ ∀ ns, Fits c ns s → ∃ more, Ends c (ns ++ more) r
 
 /-- The same with the steps `ss` and what follows them. -/
-def Goes (c : Conf) (s : State) (ss : List Step) (db : Db) (m : Marks) (k : Nat) : Prop :=
-  ∀ ns, Fits c ns s → ∃ more t, Reverse c.n c.O c.F (ns ++ more) c.root k ∧
-    runSteps c.n (fun i => ((ns ++ more).map (dropNode c.P))[i]?) (some c.root) (ss ++ t) db m = true
+def Goes (c : Conf) (s : State) (ss : List Step) (db : Live) (m : Marks) (r : Found) : Prop :=
+  (∀ x, s.root = some x → r.root = x) ∧ ∀ ns, Fits c ns s → ∃ more t, Ends c (ns ++ more) r ∧
+    runSteps c.n (fun i => ((ns ++ more).map (dropNode c.P))[i]?) (some r.root) (ss ++ t) db m = true
 
-theorem Rests.feed {c : Conf} (ho : OccsOk c.F c.occ) {upTo ps ps' s s' k} (e : feed c upTo ps s = .ok (ps', s')) (h : Rests c s' k) :
-    Rests c s k := fun ns f => by
-  obtain ⟨m1, f1⟩ := feed_ok ho f e
-  obtain ⟨m2, f2⟩ := h _ f1
-  exact ⟨m1 ++ m2, by rw [List.append_assoc] at f2; exact f2⟩
+theorem Rests.feed {c : Conf} (ho : OccsOk c.F c.occ) {upTo ps ps' s s' r} (e : feed c upTo ps s = .ok (ps', s')) (h : Rests c s' r) :
+    Rests c s r := ⟨fun x hx => h.1 x ((feed_ok ho e).1 x hx), fun ns f => by
+  obtain ⟨m1, f1⟩ := (feed_ok ho e).2 ns f
+  obtain ⟨m2, f2⟩ := h.2 _ f1
+  exact ⟨m1 ++ m2, by rw [List.append_assoc] at f2; exact f2⟩⟩
 
-theorem Goes.feed {c : Conf} (ho : OccsOk c.F c.occ) {upTo ps ps' s s' ss db m k} (e : feed c upTo ps s = .ok (ps', s'))
-    (h : Goes c s' ss db m k) : Goes c s ss db m k := fun ns f => by
-  obtain ⟨m1, f1⟩ := feed_ok ho f e
-  obtain ⟨m2, t, h1, h2⟩ := h _ f1
-  exact ⟨m1 ++ m2, t, by rw [List.append_assoc] at h1; exact h1, by rw [List.append_assoc] at h2; exact h2⟩
+theorem Goes.feed {c : Conf} (ho : OccsOk c.F c.occ) {upTo ps ps' s s' ss db m r} (e : feed c upTo ps s = .ok (ps', s'))
+    (h : Goes c s' ss db m r) : Goes c s ss db m r := ⟨fun x hx => h.1 x ((feed_ok ho e).1 x hx), fun ns f => by
+  obtain ⟨m1, f1⟩ := (feed_ok ho e).2 ns f
+  obtain ⟨m2, t, h1, h2⟩ := h.2 _ f1
+  exact ⟨m1 ++ m2, t, by rw [List.append_assoc] at h1; exact h1, by rw [List.append_assoc] at h2; exact h2⟩⟩
 
-theorem Goes.steps {c s j ss db m rest db' m' k} (e : someSteps c.n (look s.ring) (some c.root) j ss db m = .inr (rest, db', m'))
-    (h : Goes c s rest db' m' k) : Goes c s ss db m k := fun ns f => by
-  obtain ⟨more, t, h1, h2⟩ := h ns f
-  exact ⟨more, t, h1, someSteps_more f.more _ ss db m (by rw [e]; exact h2)⟩
+theorem Goes.steps {c s j ss db m rest db' m' r} (e : someSteps c.n (look s.ring) s.root j ss db m = .inr (rest, db', m'))
+    (h : Goes c s rest db' m' r) : Goes c s ss db m r := ⟨h.1, fun ns f => by
+  obtain ⟨more, t, h1, h2⟩ := h.2 ns f
+  exact ⟨more, t, h1, someSteps_more f.more (fun x hx => congrArg some (h.1 x hx)) _ ss db m (by rw [e]; exact h2)⟩⟩
 
-theorem Goes.last {c s j ss db m k} (e : someSteps c.n (look s.ring) (some c.root) j ss db m = .inl none)
-    (h : Rests c s k) : Goes c s ss db m k := fun ns f => by
-  obtain ⟨more, h1⟩ := h ns f
-  exact ⟨more, [], h1, someSteps_more f.more _ ss db m (by rw [e]; rfl)⟩
+theorem Goes.last {c s j ss db m r} (e : someSteps c.n (look s.ring) s.root j ss db m = .inl none)
+    (h : Rests c s r) : Goes c s ss db m r := ⟨h.1, fun ns f => by
+  obtain ⟨more, h1⟩ := h.2 ns f
+  exact ⟨more, [], h1, someSteps_more f.more (fun x hx => congrArg some (h.1 x hx)) _ ss db m (by rw [e]; rfl)⟩⟩
+
+theorem Rests.last {c s r} (e : finish c s = .ok r) : Rests c s r :=
+  ⟨fun x hx => by rw [(finish_ok e).1] at hx; exact Option.some.inj hx, fun ns f => ⟨[], by rw [List.append_nil]; exact (finish_ok e).2 ns f⟩⟩
 
 /-- The rest of the circuit. `circ`: the next pieces, none at the end. `tell` gets the number of nodes. `back` makes the calls tail
 calls: there can be one for each node. -/
-partial def drain {Q : Nat → Prop} (tell : Nat → IO Unit) (c : Conf) (ho : OccsOk c.F c.occ) (circ : IO (List Piece)) (ps : List Piece)
-    (s : State) (back : ∀ k, Rests c s k → Q k) : IO { r : Except String Nat // ∀ k, r = .ok k → Q k } := do
-  tell s.known.size
-  match h : feed c (s.known.size + 4096) ps s with
-  | .error i => return ⟨.error (badNode i), fun _ e => nomatch e⟩
+partial def drain {Q : Found → Prop} (tell : Nat → IO Unit) (c : Conf) (ho : OccsOk c.F c.occ) (circ : IO (List Piece)) (ps : List Piece)
+    (s : State) (back : ∀ r, Rests c s r → Q r) : IO { r : Except String Found // ∀ x, r = .ok x → Q x } := do
+  tell s.count
+  match h : feed c (s.count + 4096) ps s with
+  | .error e => return ⟨.error e, fun _ e => nomatch e⟩
   | .ok (ps', s') =>
-    let back' : ∀ k, Rests c s' k → Q k := fun k r => back k (r.feed ho h)
+    let back' : ∀ r, Rests c s' r → Q r := fun r g => back r (g.feed ho h)
     if ps'.isEmpty then
       let new ← circ
-      if new.isEmpty then return ⟨finish c s', fun k e => back' k fun ns f => ⟨[], by rw [List.append_nil]; exact finish_ok f e⟩⟩
+      if new.isEmpty then return ⟨finish c s', fun r e => back' r (.last e)⟩
       drain tell c ho circ new s' back'
     else drain tell c ho circ ps' s' back'
 
-def need : List Step → Nat
+/-- The node that the first step waits for: the root comes after all of them. -/
+def need (size : Nat) : List Step → Nat
   | .define _ i _ :: _ => i
-  | _ => 0
+  | _ => size + 4096
+
+def tooFew : List Step → String
+  | .define id i _ :: _ => s!"step {id}: the circuit has no node {i + 2}"
+  | _ => "the circuit has no root"
 
 /-- `ss`: steps that were read and not checked yet, and `ps` pieces of the circuit. -/
-partial def loop {At : Type} {Q : Nat → Prop} (tell : Nat → IO Unit) (c : Conf) (ho : OccsOk c.F c.occ) (circ : IO (List Piece))
-    (src : Source At) (a : At) (ps : List Piece) (s : State) (ss : List Step) (db : Db) (m : Marks)
-    (back : ∀ k, Goes c s ss db m k → Q k) : IO { r : Except String Nat // ∀ k, r = .ok k → Q k } := do
+partial def loop {At : Type} {Q : Found → Prop} (tell : Nat → IO Unit) (c : Conf) (ho : OccsOk c.F c.occ) (circ : IO (List Piece))
+    (src : Source At) (a : At) (ps : List Piece) (s : State) (ss : List Step) (db : Live) (m : Marks)
+    (back : ∀ r, Goes c s ss db m r → Q r) : IO { r : Except String Found // ∀ x, r = .ok x → Q x } := do
   match ss with
   | [] =>
+    tell s.count
     let (new, a) ← src.next a
     if new.isEmpty then return ⟨.error "the proof does not end in the empty clause", fun _ e => nomatch e⟩
-    loop tell c ho circ src a ps s new db m fun k g => back k fun ns f => let ⟨more, t, h1, h2⟩ := g ns f; ⟨more, new ++ t, h1, h2⟩
+    loop tell c ho circ src a ps s new db m fun r g => back r ⟨g.1, fun ns f =>
+      let ⟨more, t, h1, h2⟩ := g.2 ns f; ⟨more, new ++ t, h1, h2⟩⟩
   | st :: sts =>
-    let k := ready s.known.size (st :: sts) 0
+    let k := ready s.count s.root.isSome (st :: sts) 0
     if k = 0 then
       if ps.isEmpty then
         let new ← circ
-        if new.isEmpty then return ⟨.error s!"the circuit has no node {need (st :: sts) + 2}", fun _ e => nomatch e⟩
+        if new.isEmpty then return ⟨.error (tooFew (st :: sts)), fun _ e => nomatch e⟩
         loop tell c ho circ src a new s (st :: sts) db m back
       else
-        match h : feed c (need (st :: sts)) ps s with
-        | .error i => return ⟨.error (badNode i), fun _ e => nomatch e⟩
-        | .ok (ps', s') => loop tell c ho circ src a ps' s' (st :: sts) db m fun k g => back k (g.feed ho h)
+        match h : feed c (need s.count (st :: sts)) ps s with
+        | .error e => return ⟨.error e, fun _ e => nomatch e⟩
+        | .ok (ps', s') => loop tell c ho circ src a ps' s' (st :: sts) db m fun r g => back r (g.feed ho h)
     else
-      match h : someSteps c.n (look s.ring) (some c.root) k (st :: sts) db m with
+      match h : someSteps c.n (look s.ring) s.root k (st :: sts) db m with
       | .inl (some e) => return ⟨.error e, fun _ e => nomatch e⟩
-      | .inl none => drain tell c ho circ ps s fun k r => back k (Goes.last h r)
-      | .inr (rest, db', m') => loop tell c ho circ src a ps s rest db' m' fun k g => back k (g.steps h)
+      | .inl none => drain tell c ho circ ps s fun r g => back r (Goes.last h g)
+      | .inr (rest, db', m') => loop tell c ho circ src a ps s rest db' m' fun r g => back r (g.steps h)
 
 def recent : Nat := 1024
 
-def conf (n : Nat) (P O : Nat → Bool) (F : Cnf) (root : Nat) : Conf := ⟨n, P, O, F, occurrences n F, F.length / 63 + 1, root⟩
+def conf (n : Nat) (P O : Nat → Bool) (F : Cnf) (w : Option Weights) : Conf := ⟨n, P, O, F, w, occurrences n F, F.length / 63 + 1⟩
 
-/-- `nodes`: how many there are. If that is wrong, a right proof can be rejected. -/
-def checkedIO {At : Type} (tell : Nat → IO Unit) (n : Nat) (P O : Nat → Bool) (F : Cnf) (nodes root : Nat) (circ : IO (List Piece))
-    (src : Source At) : IO { r : Except String Nat // ∀ k, r = .ok k → ∃ ns, Checked n P O F ns root k } := do
+def checkedIO {At : Type} (tell : Nat → IO Unit) (n : Nat) (P O : Nat → Bool) (F : Cnf) (w : Option Weights) (circ : IO (List Piece))
+    (src : Source At) : IO { r : Except String Found // ∀ x, r = .ok x → ∃ ns, Checked n P O F ns x.root x.count ∧
+      ∀ w', w = some w' → weigh w' O ns x.root = x.weight } := do
   match hF : inRange n F with
   | false => return ⟨.error "the CNF has a variable that is out of range", fun _ e => nomatch e⟩
   | true =>
-    loop tell (conf n P O F root) (occurrences_ok n F) circ src src.start [] ⟨.mkEmpty nodes, mkArray recent none⟩ []
-      (inputs F) (Marks.empty (2 * (n + nodes) + 4))
-      fun _ g => let ⟨more, t, h1, h2⟩ := g [] (Fits.start _ _); ⟨more, h1, hF, t, _, h2⟩
+    loop tell (conf n P O F w) (occurrences_ok n F) circ src src.start [] (start recent) [] (given F) (Marks.empty (2 * n + 2) 4096)
+      fun _ g => let ⟨more, t, h1, h2⟩ := g.2 [] (Fits.start _ _); ⟨more, ⟨h1.1, hF, t, _, h2⟩, h1.2⟩
 
 /-- Without a proof: the circuit has no other models than the CNF. -/
-def reverseIO (tell : Nat → IO Unit) (n : Nat) (O : Nat → Bool) (F : Cnf) (root : Nat) (circ : IO (List Piece)) :
-    IO { r : Except String Nat // ∀ k, r = .ok k → ∃ ns, Reverse n O F ns root k } :=
-  drain tell (conf n O O F root) (occurrences_ok n F) circ [] ⟨#[], mkArray recent none⟩ fun _ r => r [] (Fits.start _ _)
+def reverseIO (tell : Nat → IO Unit) (n : Nat) (O : Nat → Bool) (F : Cnf) (circ : IO (List Piece)) :
+    IO { r : Except String Found // ∀ x, r = .ok x → ∃ ns, Reverse n O F ns x.root x.count } :=
+  drain tell (conf n O O F none) (occurrences_ok n F) circ [] (start recent) fun _ r =>
+    let ⟨more, h⟩ := r.2 [] (Fits.start _ _); ⟨more, h.1⟩
 
 end Stream
 end Certify

@@ -21,7 +21,10 @@ import Certify.CountCheck
 import Certify.CountParse
 import Certify.Define
 import Certify.Color
-import Certify.Descend
+import Certify.Below
+import Certify.Stream
+import Certify.Table
+import Certify.Words
 import Certify.Domains
 import Certify.Extended
 import Certify.Forward

@@ -1,11 +1,12 @@
 -- SPDX-License-Identifier: MIT
 
 /-
-`checkNodes` with sets of variables as bits, 63 to a word, so that Lean has no big numbers. A node is forgotten after its
-last parent. The main theorem is `run_ok`: if this accepts, `checkNodes` does.
+`checkNode` with sets of variables as bits, 63 to a word, so that Lean has no big numbers. The main theorem is `node_ok`: if
+this accepts, `checkNode` does.
 -/
 import Certify.Sorted
-import Certify.Bits
+import Certify.Below
+import Certify.Table
 
 namespace Certify
 namespace Words
@@ -19,6 +20,8 @@ structure Fast where
   count : Nat
   /-- The clauses that the node implies, only for `Stream.lean`. -/
   clauses : Words := #[]
+  /-- Its weighted count, if there are weights. -/
+  weight : Gauss := .one
 
 /-- Adds the words below `q` of `B`, unless they share a bit with `A`. -/
 def union (B : Words) : (q : Nat) → Words → Option Words
@@ -31,7 +34,7 @@ def union (B : Words) : (q : Nat) → Words → Option Words
       if a &&& b = 0 then union B q (A.set ⟨q, h⟩ (a ||| b)) else none
     else none
 
-def arc (P : Nat → Bool) (R : Array (Option Fast)) : Arc → Words → Nat → Option Fast
+def arc (P : Nat → Bool) (R : Table Fast) : Arc → Words → Nat → Option Fast
   | [], A, c => some { vars := A, count := c }
   | .lit l :: xs, A, c =>
     if h : l.var / 63 < A.size then
@@ -46,7 +49,7 @@ def arc (P : Nat → Bool) (R : Array (Option Fast)) : Arc → Words → Nat →
       if a &&& b = 0 then arc P R xs (A.set ⟨_, h⟩ (a ||| b)) (if P v then 2 * c else c) else none
     else none
   | .node j :: xs, A, c =>
-    match R.getD j none with
+    match R.find j with
     | none => none
     | some f =>
       match union f.vars f.vars.size A with
@@ -80,7 +83,7 @@ def excl (P : Nat → Bool) : (fuel : Nat) → Arc → Arc → Bool
   | f + 1, .lit l :: a, _ :: b => excl P f (.lit l :: a) b
   | f + 1, _ :: a, b => excl P f a b
 
-def node (P : Nat → Bool) (R : Array (Option Fast)) (k : Nat) : Node → Option Fast
+def node (P : Nat → Bool) (R : Table Fast) (k : Nat) : Node → Option Fast
   | [] => none
   | [a] => arc P R a (mkArray k 0) 1
   | a :: b :: n =>
@@ -93,15 +96,6 @@ def node (P : Nat → Bool) (R : Array (Option Fast)) (k : Nat) : Node → Optio
       else none
     | _, _ => none
 
-def forgetArc (last : Array Nat) (i : Nat) : Arc → Array (Option Fast) → Array (Option Fast)
-  | [], R => R
-  | .node j :: a, R => forgetArc last i a (if last.getD j 0 = i then R.setD j none else R)
-  | _ :: a, R => forgetArc last i a R
-
-def forget (last : Array Nat) (i : Nat) : Node → Array (Option Fast) → Array (Option Fast)
-  | [], R => R
-  | a :: n, R => forget last i n (forgetArc last i a R)
-
 def list (A : Words) : List Nat :=
   go A.size []
 where
@@ -112,42 +106,6 @@ where
     | 0, l => l
     | q + 1, l => let w := A.getD q 0; go q (if w = 0 then l else bits w q 63 l)
 
-/-- How many variables each node has. Only a hint: with projection there can be more. -/
-def sizes (ns : List Node) : Array Nat :=
-  ns.foldl (fun s n => s.push (match n with
-    | [] => 0
-    | a :: _ => a.foldl (fun k x => match x with | .node j => k + s.getD j 0 | _ => k + 1) 0)) (.mkEmpty ns.length)
-
-/-- Keeps the variables of all children but the largest, for `descend`. -/
-def keep (sizes : Array Nat) (R : Array (Option Fast)) (H : Array Stored) (n : Node) : Array Stored :=
-  n.foldl (fun H a =>
-    let (kids, main, _) := a.foldl (fun (k, m, s) x => match x with
-      | .node j => let z := sizes.getD j 0; if k = 0 || z > s then (k + 1, j, z) else (k + 1, m, s)
-      | _ => (k, m, s)) (0, 0, 0)
-    if kids < 2 then H else a.foldl (fun H x => match x with
-      | .node j => if j = main then H else
-        match H[j]?, R.getD j none with
-        | some h, some f => if h.vars.size = 0 then H.setD j ⟨pack (list f.vars), 0⟩ else H
-        | _, _ => H
-      | _ => H) H) H
-
-abbrev State := Array Stored × Array (Option Fast)
-
-/-- `sizes`: `none` if nobody needs the hints. Inlined, it would run after `R.push` in `run`, which then copies `R`. -/
-@[noinline] def hints (sizes : Option (Array Nat)) (R : Array (Option Fast)) (H : Array Stored) (n : Node) : Array Stored :=
-  match sizes with
-  | none => H
-  | some z => keep z R H n
-
-def run (P : Nat → Bool) (k : Nat) (last : Array Nat) (sizes : Option (Array Nat)) : List Node → State → Option State
-  | [], s => some s
-  | n :: ns, (H, R) =>
-    match node P R k n with
-    | none => none
-    | some f =>
-      let H := hints sizes R H n
-      run P k last sizes ns (H, forget last R.size n (R.push (some f)))
-
 def allBelow (p : Nat → Bool) : Nat → Bool
   | 0 => true
   | n + 1 => p n && allBelow p n
@@ -155,16 +113,6 @@ def allBelow (p : Nat → Bool) : Nat → Bool
 /-- Only variables up to `n`, and all of those in `P`. -/
 def full (P : Nat → Bool) (n : Nat) (A : Words) : Bool :=
   allBelow (fun v => if 0 < v && v ≤ n then !P v || mem A v else !mem A v) (63 * A.size) && n < 63 * A.size
-
-/-- Is this expected to be faster than lists, without much more memory? -/
-def pays (n : Nat) (ns : List Node) (last sizes : Array Nat) : Bool :=
-  let k := n / 63 + 1
-  let (_, arcs, vars, stored) := ns.foldl (fun (i, a, v, s) n =>
-    let z := sizes.getD i 0
-    (i + 1, a + n.length, v + n.length * z, s + z)) (0, 0, 0, 0)
-  let ends := last.foldl (fun e i => if h : i < e.size then e.set ⟨i, h⟩ (e[i] + 1) else e) (mkArray (ns.length + 1) 0)
-  let (_, most) := ends.foldl (fun (l, m) e => let l := l + 1; (l - e, max m l)) (0, 0)
-  arcs * k ≤ 4 * vars + 2 ^ 24 && most * k * 8 ≤ 2 * stored + 2 ^ 28
 
 /-! ### Correctness -/
 
@@ -264,8 +212,8 @@ structure Same (f : Fast) (p : Info) : Prop where
   asc : ascending p.1 = true
   mem : ∀ v, v ∈ p.1 ↔ mem f.vars v = true
 
-def AllSame (R : Array (Option Fast)) (infos : Array Stored) : Prop :=
-  R.size = infos.size ∧ ∀ (i : Nat) (f : Fast), R[i]? = some (some f) → ∃ s : Stored, infos[i]? = some s ∧ Same f s.info
+def AllSame (R : Table Fast) (infos : Array Stored) : Prop :=
+  ∀ (i : Nat) (f : Fast), R.Has i f → ∃ s : Stored, infos[i]? = some s ∧ Same f s.info
 
 theorem mem_big {A : Words} {v : Nat} (h : mem A v = true) : v / 63 < A.size := by
   rcases Nat.lt_or_ge (v / 63) A.size with l | l
@@ -273,7 +221,7 @@ theorem mem_big {A : Words} {v : Nat} (h : mem A v = true) : v / 63 < A.size := 
   · unfold mem Array.getD at h
     rw [dif_neg (Nat.not_lt_of_le l), Nat.zero_testBit] at h; cases h
 
-theorem arc_ok {P : Nat → Bool} {R : Array (Option Fast)} {infos : Array Stored} (hR : AllSame R infos) :
+theorem arc_ok {P : Nat → Bool} {R : Table Fast} {infos : Array Stored} (hR : AllSame R infos) :
     ∀ {a : Arc} {A : Words} {c : Nat} {vs : List (List Nat)} {f : Fast}, (∀ v, v ∈ vs.join ↔ mem A v = true) → Distinct vs.join →
       (∀ v ∈ vs, Sorted v) → arc P R a A c = some f → f.vars.size = A.size ∧
         ∃ ws, gather P infos a vs c = some (ws, f.count) ∧ (∀ v, v ∈ ws.join ↔ mem f.vars v = true) ∧ Distinct ws.join ∧ ∀ v ∈ ws, Sorted v
@@ -322,12 +270,7 @@ theorem arc_ok {P : Nat → Bool} {R : Array (Option Fast)} {infos : Array Store
         split at h
         · cases h
         · rename_i A' hu
-          have hj : R[j]? = some (some g) := by
-            unfold Array.getD at hg
-            split at hg
-            · rename_i l; rw [Array.getElem?_eq_getElem _ _ l]; exact congrArg some hg
-            · cases hg
-          obtain ⟨st, hs, same⟩ := hR.2 j g hj
+          obtain ⟨st, hs, same⟩ := hR j g (Table.find_has hg)
           obtain ⟨sz, u⟩ := union_ok hu
           have := arc_ok hR (vs := st.info.1 :: vs) (fun v => ?_) ?_ (sorted _ (ascending_sorted same.asc)) h
           · refine ⟨this.1.trans sz, ?_⟩
@@ -488,52 +431,17 @@ theorem node_ok {P R infos k} (hR : AllSame R infos) : ∀ {n : Node} {f : Fast}
       · cases h
     · cases h
 
-theorem AllSame.clear {R infos} (h : AllSame R infos) (j : Nat) : AllSame (R.setD j none) infos := by
-  refine ⟨by rw [Array.size_setD]; exact h.1, fun i f e => ?_⟩
-  unfold Array.setD at e
-  split at e
-  · rename_i hj
-    by_cases q : j = i
-    · subst q; rw [Array.getElem?_set_eq] at e; cases e
-    · rw [Array.getElem?_set_ne R ⟨j, hj⟩ _ q] at e; exact h.2 i f e
-  · exact h.2 i f e
+theorem AllSame.erase {R infos} (h : AllSame R infos) (j : Nat) : AllSame (R.erase j) infos := fun i f e => h i f (Table.erase_has e)
 
-theorem forgetArc_ok {infos last i} : ∀ {a : Arc} {R}, AllSame R infos → AllSame (forgetArc last i a R) infos
-  | [], _, h => h
-  | .lit _ :: a, _, h => forgetArc_ok (a := a) h
-  | .free _ :: a, _, h => forgetArc_ok (a := a) h
-  | .node j :: a, R, h => by
-    unfold forgetArc
-    split
-    · exact forgetArc_ok (a := a) (h.clear j)
-    · exact forgetArc_ok (a := a) h
-
-theorem forget_ok {infos last i} : ∀ {n : Node} {R}, AllSame R infos → AllSame (forget last i n R) infos
-  | [], _, h => h
-  | a :: n, _, h => forget_ok (n := n) (forgetArc_ok (a := a) h)
-
-theorem AllSame.push {R infos f p} (h : AllSame R infos) (s : Same f p) : AllSame (R.push (some f)) (infos.push (Info.store p)) := by
-  refine ⟨by rw [Array.size_push, Array.size_push, h.1], fun i g e => ?_⟩
-  rw [Array.get?_push] at e
+theorem AllSame.push {R infos f p} (h : AllSame R infos) (s : Same f p) : AllSame (R.add infos.size f) (infos.push (Info.store p)) := by
+  intro i g e
   rw [Array.get?_push]
-  by_cases q : i = R.size
-  · rw [if_pos q] at e
-    cases e
-    rw [if_pos (q.trans h.1)]; exact ⟨_, rfl, by rw [Info.store_info]; exact s⟩
-  · rw [if_neg q] at e
-    rw [if_neg fun x => q (x.trans h.1.symm)]; exact h.2 i g e
+  rcases Table.add_has e with ⟨rfl, rfl⟩ | e
+  · rw [if_pos rfl]; exact ⟨_, rfl, by rw [Info.store_info]; exact s⟩
+  · obtain ⟨t, ht, same⟩ := h i g e
+    rw [if_neg (Nat.ne_of_lt (lt_of_get ht))]; exact ⟨t, ht, same⟩
 
-theorem run_ok {P k last sizes} : ∀ {ns : List Node} {s s' : State} {infos : Array Stored}, AllSame s.2 infos →
-    run P k last sizes ns s = some s' → ∃ infos', checkNodes P ns infos = some infos' ∧ AllSame s'.2 infos'
-  | [], _, _, infos, h, e => by cases e; exact ⟨infos, rfl, h⟩
-  | n :: ns, (H, R), s', infos, h, e => by
-    unfold run at e
-    split at e
-    · cases e
-    · rename_i f hf
-      obtain ⟨_, p, hp, s⟩ := node_ok h hf
-      obtain ⟨r, hr, a⟩ := run_ok (s := (_, forget last R.size n (R.push (some f)))) (forget_ok (h.push s)) e
-      exact ⟨r, by unfold checkNodes; rw [hp]; exact hr, a⟩
+theorem AllSame.empty : AllSame .empty #[] := fun _ _ e => (Table.empty_has e).elim
 
 theorem allBelow_ok {p : Nat → Bool} : ∀ {n}, allBelow p n = true → ∀ i, i < n → p i = true
   | 0, _, _, h => absurd h (Nat.not_lt_zero _)
@@ -579,26 +487,6 @@ theorem full_ok {P n f p} (s : Same f p) (h : full P n f.vars = true) :
       rw [Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]; exact ⟨by omega, by omega⟩
     rw [if_pos c, b] at this
     exact ⟨(s.mem x).mpr (by simpa using this), b⟩
-
-/-- `tell`: see `checkNodesIO`. -/
-def runIO (tell : String → Nat → Nat → IO Unit) (total : Nat) (P : Nat → Bool) (k : Nat) (last : Array Nat) (sizes : Option (Array Nat)) :
-    (pieces : Nat) → (ns : List Node) → (s : State) → IO { r : Option State // ∀ s', r = some s' → ∀ infos, AllSame s.2 infos →
-      ∃ infos', checkNodes P ns infos = some infos' ∧ AllSame s'.2 infos' }
-  | 0, ns, s => return ⟨run P k last sizes ns s, fun _ e _ h => run_ok h e⟩
-  | p + 1, ns, s => do
-    tell "structure of the circuit, nodes" s.2.size total
-    match h : run P k last sizes (ns.take 4096) s with
-    | none => return ⟨none, fun _ e => nomatch e⟩
-    | some t =>
-      let ⟨r, g⟩ ← runIO tell total P k last sizes p (ns.drop 4096) t
-      return ⟨r, fun s' e infos a => by
-        obtain ⟨i1, h1, a1⟩ := run_ok a h
-        obtain ⟨i2, h2, a2⟩ := g s' e i1 a1
-        have := checkNodes_append P (ns.drop 4096) (ns.take 4096) infos
-        rw [List.take_append_drop, h1] at this
-        exact ⟨i2, this.trans h2, a2⟩⟩
-
-theorem AllSame.empty : AllSame #[] #[] := ⟨rfl, fun i _ e => absurd (lt_of_get e) (Nat.not_lt_zero i)⟩
 
 end Words
 end Certify

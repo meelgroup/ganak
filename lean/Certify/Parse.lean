@@ -347,29 +347,18 @@ def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step
     let (ids, i) ← idList b id start
     return (.delete ids, { a with i })
 
-/-- What is known about a proof. Its steps are read twice and never kept: first for `skim`, then to check them. -/
+/-- What is known about a proof. Its steps are read once and never kept. -/
 structure Proof where
   vars : Nat
   lits : Array Lit
   start : At
-  /-- For each step, except deletions, the last step that uses its clause, 0 if none does. Not for the clauses
-  of the CNF, they stay in memory anyway. -/
-  lastUse : Array Nat := #[]
-  steps : Nat := 0
-  adds : Nat := 0
-  hints : Nat := 0
-  defs : Nat := 0
-  dels : Nat := 0
 
-/-- From the start of a file that has `size` bytes. -/
-def openProof (b : ByteArray) (size : Nat) : Parse Proof := do
+/-- From the start of a file, for a CNF with `n` variables. -/
+def openProof (b : ByteArray) (n : Nat) : Parse Proof := do
   if !isProof b then .error "not a proof for a circuit"
-  let (n, i) ← number b 8
+  let (k, i) ← number b 8
   let (m, i) ← number b i
-  return { vars := n, lits := objects codeLit (2 * n + 2) size, start := { i, last := m } }
-
-/-- The place of a clause in `lastUse`, none for one of the CNF. -/
-def Proof.place (p : Proof) (id : Nat) : Option Nat := if id ≤ p.start.last then none else some (id - p.start.last - 1)
+  return { vars := k, lits := objects codeLit (2 * k + 2) n, start := { i, last := m } }
 
 /-- All steps that are complete in `b`, which is a part of the file. -/
 def Proof.read (p : Proof) (b : ByteArray) (a : At) : Parse (Array Step × At) := do
@@ -387,83 +376,6 @@ def Proof.read (p : Proof) (b : ByteArray) (a : At) : Parse (Array Step × At) :
         out := out.push s
       | .error e => if e == tooEarly then break else throw e
   return (out, a)
-
-def useIds (b : ByteArray) (base id : Nat) : (k i : Nat) → Array Nat → Array Nat × Nat
-  | 0, i, use => (use, i)
-  | k + 1, i, use =>
-    let r := fast b i
-    if r == 0 then (use, 0) else
-      let h := value r
-      let c := if h % 2 = 1 then h / 2 else id - h / 2
-      useIds b base id k (after i r) (if c ≤ base then use else use.setD (c - base - 1) id)
-
-structure Skim where
-  at_ : At
-  use : Array Nat
-  steps : Nat := 0
-  adds : Nat := 0
-  hints : Nat := 0
-  defs : Nat := 0
-  dels : Nat := 0
-
-/-- Goes through as many steps as are complete, only to know when each clause is used last. Says nothing about a wrong step:
-the second reading does. `at_.node` is not known. -/
-def skim (b : ByteArray) (base : Nat) : (fuel : Nat) → Skim → Skim
-  | 0, s => s
-  | f + 1, ⟨a, use, steps, adds, hints, defs, dels⟩ =>
-    let r := fast b a.i
-    if r == 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
-    let x := value r
-    let i := after a.i r
-    let id := a.last + 1
-    if x % 4 = 0 then
-      let i := skipNumbers b b.size (x / 4) i
-      if i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
-      let r := fast b i
-      if r == 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
-      let k := value r
-      let i := after i r
-      -- all of it is there, so that no hint is counted for a step that is read again
-      if skipNumbers b b.size k i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
-      let (use, i) := useIds b base id k i (use.push 0)
-      if i = 0 then ⟨a, use.pop, steps, adds, hints, defs, dels⟩
-      else skim b base f ⟨⟨i, id, 0⟩, use, steps + 1, adds + 1, hints + k, defs, dels⟩
-    else if x % 4 = 1 then
-      let i := skipNumbers b b.size 1 i
-      if i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩
-      else skim b base f ⟨⟨i, id, 0⟩, use.push 0, steps + 1, adds, hints, defs + 1, dels⟩
-    else if x % 4 = 2 then skim b base f ⟨⟨i, id, 0⟩, use.push 0, steps + 1, adds, hints, defs, dels⟩
-    else
-      let r := fast b i
-      if r == 0 then ⟨a, use, steps, adds, hints, defs, dels⟩ else
-      let i := skipNumbers b b.size (value r) (after i r)
-      if i = 0 then ⟨a, use, steps, adds, hints, defs, dels⟩
-      else skim b base f ⟨⟨i, a.last, 0⟩, use, steps + 1, adds, hints, defs, dels + value r⟩
-
-def Proof.skim (p : Proof) (b : ByteArray) (a : At) : Proof × At :=
-  let ⟨v, l, s, use, steps, adds, hints, defs, dels⟩ := p
-  let r := Certify.skim b s.last b.size ⟨a, use, steps, adds, hints, defs, dels⟩
-  (⟨v, l, s, r.use, r.steps, r.adds, r.hints, r.defs, r.dels⟩, r.at_)
-
-/-- Those that are used for the last time in step `id`. -/
-def dying (use : Array Nat) (base id : Nat) : List Nat → List Nat
-  | [] => []
-  | h :: hs => if h > base && use.getD (h - base - 1) 0 = id then h :: dying use base id hs else dying use base id hs
-
-/-- After each step the deletion of the clauses that no later step uses. -/
-def Proof.withDeletes (p : Proof) (ss : Array Step) : List Step := Id.run do
-  let mut out : Array Step := #[]
-  for s in ss do
-    out := out.push s
-    let (id, hints) ← match s with
-      | .add id _ hs => (id, hs)
-      | .define id .. | .notRoot id => (id, [])
-      | .delete _ => continue
-    let old := dying p.lastUse p.start.last id hints
-    -- the clause itself: used by none
-    let old := if p.lastUse.getD (id - p.start.last - 1) 1 = 0 then id :: old else old
-    if !old.isEmpty then out := out.push (.delete old)
-  return out.toList
 
 /-! ### The circuit, `spec-bdnnf.md`. As with the proof, nothing has to be trusted here. -/
 
@@ -556,36 +468,5 @@ def deletePieces (b : ByteArray) : Parse (List Stream.Piece) := do
     ps := ps.push (.delete (last + gap - 2) (more + 1))
     last := last + gap + more + 1
   return ps.toList
-
-/-- The nodes, the root, and where the definitions are, 0 if there are none. Root 0: false, 1: true, i + 2: node i. -/
-def parseCircuit (b : ByteArray) : Parse (Array Node × Nat × Nat) := do
-  if !isCircuit b then .error "not a circuit"
-  if (← u32 b 8) ≠ 2 then .error "unknown version of the circuit format"
-  let n := (← number b 16).1
-  let items : Items := ⟨objects litItem (2 * n + 2) b.size, objects .free (n + 1) b.size⟩
-  let mut i := 16 + (← u32 b 12)
-  let mut nodes : Array Node := #[]
-  let mut defs := 0
-  while i + 20 ≤ b.size do
-    let kind := b.get! i
-    if b.get! (i + 1) ≠ 0 then
-      .error "the circuit is compressed, run ganak with --uncompressed"
-    let size ← u32 b (i + 8)
-    let mut j := i + 20
-    if kind = 2 then
-      for _ in [0:3] do j := (← number b j).2
-      return (nodes, (← number b j).1, defs)
-    if kind = 3 || kind = 4 then
-      if kind = 3 then defs := j
-      i := j + size + 4
-      continue
-    if kind ≠ 1 then .error "unknown kind of block"
-    for _ in [0:← u32 b (i + 4)] do
-      let (n, k) ← readNode items b (nodes.size + 2) j
-      j := k
-      nodes := nodes.push n
-    if j ≠ i + 20 + size then .error "a block of nodes has the wrong size"
-    i := j + 4
-  .error tooEarly
 
 end Certify

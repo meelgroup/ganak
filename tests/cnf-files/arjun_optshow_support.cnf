@@ -1,9 +1,10 @@
 c c An optshow line that differs from show used to stop Ganak in Arjun's
 c c support minimization ("backwards does not support opt sampling set"),
 c c in every mode. 19 = 1 AND 2 is the only optional variable. 126 projected
-c c models, checked by enumerating all 2^19 assignments.
-c c RUN: %solver --mode 0 --prob 0 %s | %OutputCheck %s
-c c RUN: %solver --mode 1 --prob 0 %s | %OutputCheck %s --check-prefix=MODE1
+c c models, checked by enumerating all 2^19 assignments. Without a normalized
+c c view a direct counter cannot answer before Arjun.
+c c RUN: %solver --mode 0 --prob 0 --normalizework 0 %s | %OutputCheck %s
+c c RUN: %solver --mode 1 --prob 0 --normalizework 0 %s | %OutputCheck %s --check-prefix=MODE1
 c c CHECK: ^c o \[arjun\] keeping projection of 12 out of 19 variables$
 c c CHECK: ^c s exact arb int 126$
 c c MODE1: ^c o \[arjun\] keeping projection of 12 out of 19 variables$

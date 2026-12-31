@@ -72,8 +72,10 @@ def main():
                     for row in clauses:
                         print(*row, 0, file=stream)
                 budget = 1 if shuffled and i % 11 == 0 else 10**8
+                # The normalized view would remove the at-least-one clauses
+                # and leave a different table to the finite-domain counter.
                 cmd = [args.ganak, '--mode', '0', '--threads', '1', '--prob', '0', '--verb', '1',
-                       '--finitework', str(budget), str(path)]
+                       '--normalizework', '0', '--finitework', str(budget), str(path)]
                 output = subprocess.check_output(cmd, text=True, timeout=30)
                 (mass,) = re.findall(r'^c s exact arb int (\d+)$', output, re.M)
                 ran = ' tight decisions ' in output

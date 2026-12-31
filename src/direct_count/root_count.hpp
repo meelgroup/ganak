@@ -28,6 +28,14 @@ struct Options {
     // its copy and the threshold counter within its limit, about a second.
     uint64_t hamming_work = 20'000'000'000;
     uint64_t threshold_work = 100'000'000;
+    // Projected polarity encodings (pseudo-Boolean constraints): BDD steps and
+    // sweep states. A formula of another shape costs one pass over its clauses.
+    // The first attempt is short, so that a formula the search counts in
+    // seconds stays there. The long one runs only after the search has made
+    // polarity_decisions decisions without finishing.
+    uint64_t polarity_work = 2'500'000'000;
+    uint64_t polarity_later_work = 10'000'000'000;
+    uint64_t polarity_decisions = 200'000;
     uint64_t priced_work = priced::default_work;
     uint64_t simplified_work = priced::simplified_work;
     uint64_t simplified_quick = priced::simplified_quick;
@@ -47,10 +55,22 @@ struct Answer {
     bool feasible;
 };
 
+// A formula of the polarity shape that the short attempt did not finish.
+struct Later {
+    uint32_t n;
+    std::vector<std::vector<int>> rows;
+    std::vector<char> visible;
+    FF multiplier;
+};
+
 // Before preprocessing, try the routes compatible with the original
 // sampling set. A decline leaves an equivalent CNF and multiplier.
+// `later`, if given, is set when count_later() could still count the formula.
 std::optional<Answer> count(ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
-                            const CounterConfiguration &conf);
+                            const CounterConfiguration &conf, std::unique_ptr<Later> *later = nullptr);
+
+// The long attempt of the polarity counter.
+std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf);
 
 // After preprocessing: exact elimination on the simplified formula if its
 // width is small. The total includes the multiplier of the formula.

@@ -54,3 +54,4 @@ lean/.lake/
 /scripts/__pycache__
 /todo-nix-release.md
 fuzz-satguide-out/
+fuzz-polarity-out/

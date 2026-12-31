@@ -2136,6 +2136,7 @@ void Counter::decide_lit() {
       << dec_level());
   set_lit(lit, dec_level());
   stats.decisions++;
+  if (conf.give_up_decisions && stats.decisions > conf.give_up_decisions) throw GaveUp();
   branch_opened();
   stats.count_dec++;
   if (conf.sat_guide == 1 && stats.count_dec >= guard_ad.next) guard_adapt();
@@ -5100,6 +5101,7 @@ bool Counter::run_sat_solver(RetState& state, const int sat_check) {
       break;
     }
     stats.decisions++;
+    if (conf.give_up_decisions && stats.decisions > conf.give_up_decisions) throw GaveUp();
     vsads_readjust();
     assert(val(d) == X_TRI);
     Lit l;

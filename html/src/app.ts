@@ -605,6 +605,10 @@ export function parseModels(out: string): number[][] {
     l.trim().split(/\s+/).map(Number).filter((x) => x !== 0));
 }
 
+// bdnnf's own summary, from its messages on stderr
+export const twiseNote = (stderr: string) => stderr.match(/^c o (\d+ samples .*)$/m)?.[1] ?? "";
+export const compactNote = (stderr: string) => stderr.match(/^c o wrote \S+: (.*)$/m)?.[1] ?? "";
+
 function modelGrid(models: number[][], extra: string[] = []): HTMLElement {
   if (!models.length) return el("div", { class: "muted" }, "no models");
   const vars = Array.from(new Set(models.flatMap((m) => m.map(Math.abs)))).sort((a, b) => a - b);
@@ -821,7 +825,7 @@ export const QUERIES: Query[] = [
     assume: true, args: (p) => ["twise", "/c.bdnnf", "-t", p.t, "--seed", p.seed],
     render: (r) => {
       const ms = parseModels(r.stdout);
-      const note = (r.stderr.split("\n").find((l) => l.startsWith("bdnnf twise")) ?? "").replace("bdnnf twise: ", "");
+      const note = twiseNote(r.stderr);
       return el("div", {}, el("div", { class: "muted" }, note), modelGrid(ms));
     },
   },
@@ -833,7 +837,7 @@ export const QUERIES: Query[] = [
   {
     id: "compact", label: "Compact", desc: "Shrinks the circuit: drops the nodes no query can reach and merges identical copies of the same subcircuit. Every answer stays the same; the queries and the download then use the compacted circuit.", params: [], assume: false,
     args: () => ["compact", "/c.bdnnf", "/cc.bdnnf"],
-    render: (r) => el("pre", {}, (r.stderr.split("\n").find((l) => l.startsWith("bdnnf compact")) ?? "").replace("bdnnf compact: ", "")),
+    render: (r) => el("pre", {}, compactNote(r.stderr)),
   },
   {
     id: "dump", label: "Circuit text", desc: "The compiled circuit as text, one node per line (the BDNNF format's text form).", params: [], assume: false,

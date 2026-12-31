@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "project/project_canonical.hpp"
+#include "project/project_hamming.hpp"
+#include "project/project_threshold.hpp"
 #include "frontier/grouped_sweep.hpp"
 #include "placement/placement_count.hpp"
 #include "placement/placement_proof.hpp"
@@ -11,6 +14,7 @@
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
+#include "labels/comparisons.hpp"
 #include "labels/decode.hpp"
 #include "count_proof/hide.hpp"
 #include "count_proof/problem.hpp"
@@ -35,6 +39,80 @@ namespace GanakInt::root {
 namespace {
 using ArjunNS::SimplifiedCNF;
 using Result = std::optional<mpz_class>;
+
+enum class Route { Threshold, Hamming, Search };
+
+// The routes share one canonical copy of the clauses, built on first use.
+std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit, Route route,
+                                std::optional<project_enum::CanonicalFormula> &canonical,
+                                const CounterConfiguration &conf) try {
+    const auto &show = f.get_sampl_vars();
+    if (show.size() > project_enum::max_show || f.get_weights().size() > show.size())
+        return {};
+    // Do not copy a formula that the route would refuse.
+    if (route != Route::Search && !project_enum::eligible_network(f))
+        return {};
+    std::vector<project_enum::Price> prices;
+    for (const auto &[v, w] : f.get_weights()) {
+        // A price on a hidden optional variable needs different semantics.
+        if (mode != 1 || std::find(show.begin(), show.end(), v) == show.end())
+            return {};
+        auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+        auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+        if (!pos || !neg)
+            return {};
+        prices.push_back({v, &pos->val, &neg->val});
+    }
+    circuit::Budget work(limit);
+    project_enum::HammingStats stats;
+    project_enum::threshold::Stats cut;
+    std::optional<project_enum::Result> result;
+    const char *method = "[project]";
+    // Every route pays for the copy, so its result does not depend on
+    // which other routes are enabled.
+    const uint64_t copying = project_enum::CanonicalFormula::cost(f);
+    if (copying > work.remaining())
+        return {};
+    work.charge(copying);
+    if (!canonical)
+        canonical.emplace(f);
+    switch (route) {
+    case Route::Threshold:
+        method = "[threshold]";
+        result = project_enum::threshold::count(*canonical, prices, work, cut);
+        break;
+    case Route::Hamming:
+        method = "[hamming]";
+        result = project_enum::count_hamming(*canonical, prices, work, stats);
+        break;
+    case Route::Search:
+        result = project_enum::Search(canonical->get_clauses(), show, prices, work).count(f.nVars());
+        break;
+    }
+    if (!result) {
+        verb_print(2, method << " declined | work " << work.used());
+        return {};
+    }
+    if (route == Route::Threshold) {
+        verb_print(1, "[threshold] outputs " << cut.outputs << " peak states " << cut.peak
+                                             << " residual queries " << cut.queries);
+    }
+    if (route == Route::Hamming) {
+        verb_print(1, "[hamming] distances " << stats.lo << ".." << stats.hi << " candidates "
+                                             << stats.candidates << " scalar " << stats.scalar
+                                             << " variables " << stats.variables << " thresholds "
+                                             << stats.thresholds);
+    }
+    verb_print(1, method << " counted " << result->models << " models | work " << work.used());
+    auto total = f.get_multiplier_weight()->dup();
+    if (mode == 0)
+        *total *= ArjunNS::FMpz(result->models);
+    else
+        *total *= ArjunNS::FMpq(result->mass);
+    return Answer{std::move(total), result->models != 0};
+} catch (const std::bad_alloc &) {
+    return {};
+}
 
 // Make all eligibility checks before replacing any sampling set or weight.
 void compact_unused(SimplifiedCNF &f, int mode, circuit::Budget &budget) {
@@ -306,6 +384,21 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
     const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
+    if (projected && mode <= 1) {
+        std::optional<project_enum::CanonicalFormula> canonical;
+        if (options.hamming_work) {
+            if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, canonical, conf))
+                return z;
+        }
+        if (options.threshold_work) {
+            if (auto z = enumerate(f, mode, options.threshold_work, Route::Threshold, canonical, conf))
+                return z;
+        }
+        if (options.project_work) {
+            if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
+                return z;
+        }
+    }
     circuit::Budget extra(options.compose_work);
     compact_unused(f, mode, extra);
     const auto n = f.nVars();
@@ -341,6 +434,21 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
+        // A complete system of signed comparisons can exceed the row-copy
+        // limit and the label allowance. Read the immutable literals in
+        // place. Only a verified certificate reaches the long search.
+        if (ordinary && options.comparison_work) {
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(options.comparison_work, detail, &used, [&](circuit::Budget &work) {
+                return labels::comparisons::count(n, f.get_clauses(), work, detail);
+            });
+            if (z || used)
+                verb_print((z ? 1 : 2), "[comparisons] " << (z ? "counted " : "declined ")
+                                                         << (detail.empty() ? "no verified classes" : detail)
+                                                         << " | work " << used);
+            if (z) return integer_answer(*z);
+        }
         // Huge exclusion matrices exceed the signed-row copy limit. Stream
         // the original immutable literals directly into the certificate.
         if (ordinary && !retain && limits.labels) {

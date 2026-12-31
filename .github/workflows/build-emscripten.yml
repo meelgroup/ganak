@@ -5,6 +5,7 @@ on:
     branches: [ "master" ]
   pull_request:
     branches: [ "*" ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -14,7 +15,8 @@ jobs:
     - name: Setup emsdk
       uses: mymindstorm/setup-emsdk@v14
       with:
-        emscripten-version: latest
+        # newer ones support shared libraries, which arjun then builds: the page cannot load them
+        version: 5.0.2
 
     - name: Set EMINSTALL
       run: |
@@ -32,7 +34,8 @@ jobs:
 
     - name: Build GMP for wasm
       run: |
-        wget https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+        wget -nv -T 20 -t 2 https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz ||
+          wget -nv -T 20 -t 5 https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
         tar xf gmp-6.3.0.tar.xz
         cd gmp-6.3.0
         emconfigure ./configure --disable-assembly --host wasm32 --enable-cxx --prefix=$EMINSTALL CFLAGS="-fPIC" CXXFLAGS="-fPIC"
@@ -43,7 +46,8 @@ jobs:
 
     - name: Build MPFR for wasm
       run: |
-        wget https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.1.tar.xz
+        wget -nv -T 20 -t 2 https://www.mpfr.org/mpfr-4.2.1/mpfr-4.2.1.tar.xz ||
+          wget -nv -T 20 -t 5 https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.1.tar.xz
         tar xf mpfr-4.2.1.tar.xz
         cd mpfr-4.2.1
         emconfigure ./configure --host wasm32 --with-gmp=$EMINSTALL --prefix=$EMINSTALL CFLAGS="-fPIC" CXXFLAGS="-fPIC"
@@ -70,179 +74,6 @@ jobs:
         cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
         cd ..
 
-    - name: Checkout Cadical
-      uses: actions/checkout@v4
-      with:
-        repository: meelgroup/cadical
-        ref: master
-        path: cadical
-    - name: Build Cadical for wasm
-      run: |
-        cd cadical
-        mkdir build && cd build
-        emcmake cmake \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=$EMINSTALL \
-          ..
-        emmake make -j$(nproc)
-        emmake make install
-        cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
-        cd ../..
-
-    - name: Checkout Cadiback
-      uses: actions/checkout@v4
-      with:
-        repository: meelgroup/cadiback
-        ref: main
-        path: cadiback
-    - name: Build Cadiback for wasm
-      run: |
-        cd cadiback
-        mkdir build && cd build
-        emcmake cmake \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=$EMINSTALL \
-          -Dcadical_DIR=$GITHUB_WORKSPACE/cadical/build \
-          ..
-        emmake make -j$(nproc)
-        emmake make install
-        cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
-        cd ../..
-
-    - name: Checkout CryptoMiniSat
-      uses: actions/checkout@v4
-      with:
-        repository: msoos/cryptominisat
-        ref: master
-        path: cryptominisat
-        submodules: 'true'
-    - name: Build CryptoMiniSat for wasm
-      run: |
-        cd cryptominisat
-        mkdir build && cd build
-        emcmake cmake \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF \
-          -DENABLE_TESTING=OFF \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=$EMINSTALL \
-          -Dcadical_DIR=$GITHUB_WORKSPACE/cadical/build \
-          -Dcadiback_DIR=$GITHUB_WORKSPACE/cadiback/build \
-          ..
-        emmake make -j$(nproc)
-        emmake make install
-        cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
-        cd ../..
-
-    - name: Checkout treedecomp
-      uses: actions/checkout@v4
-      with:
-        repository: meelgroup/treedecomp
-        ref: main
-        path: treedecomp
-    - name: Build treedecomp for wasm
-      run: |
-        cd treedecomp
-        mkdir build && cd build
-        emcmake cmake \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=$EMINSTALL \
-          ..
-        emmake make -j$(nproc)
-        emmake make install
-        cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
-        cd ../..
-
-    - name: Checkout SBVA
-      uses: actions/checkout@v4
-      with:
-        repository: meelgroup/SBVA
-        ref: master
-        path: sbva
-    - name: Build SBVA
-      run: |
-        cd sbva
-        mkdir build
-        cd build
-        emcmake cmake \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF \
-          -DENABLE_TESTING=OFF \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=$EMINSTALL \
-          -S ..
-        emmake make -j$(nproc)
-        emmake make install
-        cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
-        cd ../..
-
-    - name: Checkout arjun
-      uses: actions/checkout@v4
-      with:
-        repository: meelgroup/arjun
-        ref: master
-        path: arjun
-    - name: Build arjun for wasm
-      run: |
-        cd arjun
-        mkdir build && cd build
-        emcmake cmake \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF \
-          -DENABLE_TESTING=OFF \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=$EMINSTALL \
-          -Dcadical_DIR=$GITHUB_WORKSPACE/cadical/build \
-          -Dcadiback_DIR=$GITHUB_WORKSPACE/cadiback/build \
-          -Dcryptominisat5_DIR=$GITHUB_WORKSPACE/cryptominisat/build \
-          -Dsbva_DIR=$GITHUB_WORKSPACE/sbva/build \
-          -Dtreedecomp_DIR=$GITHUB_WORKSPACE/treedecomp/build \
-          -S ..
-        emmake make -j$(nproc)
-        emmake make install
-        cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
-        cd ../..
-
-    - name: Checkout approxmc
-      uses: actions/checkout@v4
-      with:
-        repository: meelgroup/approxmc
-        ref: master
-        path: approxmc
-        submodules: 'true'
-    - name: Build approxmc for wasm
-      run: |
-        cd approxmc
-        mkdir build && cd build
-        emcmake cmake \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF \
-          -DENABLE_TESTING=OFF \
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -DCMAKE_INSTALL_PREFIX=$EMINSTALL \
-          -Dcryptominisat5_DIR=$GITHUB_WORKSPACE/cryptominisat/build \
-          -Dcadical_DIR=$GITHUB_WORKSPACE/cadical/build \
-          -Dcadiback_DIR=$GITHUB_WORKSPACE/cadiback/build \
-          -Darjun_DIR=$GITHUB_WORKSPACE/arjun/build \
-          -S ..
-        emmake make -j$(nproc)
-        emmake make install
-        cp $EMINSTALL/lib/lib*.a $EMINSTALL/lib/wasm32-emscripten/ 2>/dev/null || true
-        cd ../..
-
     - name: Checkout ganak
       uses: actions/checkout@v4
       with:
@@ -251,7 +82,6 @@ jobs:
     - name: Build ganak for wasm
       run: |
         cd project
-        mkdir -p build && cd build
         emcmake cmake \
           -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=OFF \
@@ -259,26 +89,47 @@ jobs:
           -DNOZLIB=ON \
           -DCMAKE_C_COMPILER_LAUNCHER=ccache \
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-          -Dcryptominisat5_DIR=$GITHUB_WORKSPACE/cryptominisat/build \
-          -Dcadical_DIR=$GITHUB_WORKSPACE/cadical/build \
-          -Dcadiback_DIR=$GITHUB_WORKSPACE/cadiback/build \
-          -Dtreedecomp_DIR=$GITHUB_WORKSPACE/treedecomp/build \
-          -Darjun_DIR=$GITHUB_WORKSPACE/arjun/build \
-          -Dapproxmc_DIR=$GITHUB_WORKSPACE/approxmc/build \
-          ..
-        emmake make -j$(nproc)
-        cd ../..
+          -S . -B build
+        cmake --build build --target ganak-bin bdnnf-bin ganak-model-bin -j$(nproc)
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: ganak-approxmc-arjun-cryptominisat-wasm-js.zip
+        name: ganak-wasm-js
         path: |
-          project/build/ganak.js
-          project/build/ganak.wasm
-          approxmc/build/approxmc.js
-          approxmc/build/approxmc.wasm
-          arjun/build/arjun.js
-          arjun/build/arjun.wasm
-          cryptominisat/build/cryptominisat5.js
-          cryptominisat/build/cryptominisat5.wasm
+          project/build/*.js
+          project/build/*.wasm
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - name: Build and test the web page
+      run: |
+        cd project
+        for t in ganak bdnnf ganak-model; do cp build/$t.js build/$t.wasm html/; done
+        echo "$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M%S)" > html/version.txt
+        cd html
+        npm ci
+        npm test
+        mkdir $GITHUB_WORKSPACE/site
+        cp *.js *.wasm index.html version.txt $GITHUB_WORKSPACE/site/
+
+    - uses: actions/upload-pages-artifact@v4
+      with:
+        path: site
+
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v4

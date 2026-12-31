@@ -31,8 +31,9 @@ struct Options {
     // Projected polarity encodings (pseudo-Boolean constraints): BDD steps and
     // sweep states. A formula of another shape costs one pass over its clauses.
     // The first attempt is short, so that a formula the search counts in
-    // seconds stays there. The long one runs only after the search has made
-    // polarity_decisions decisions without finishing.
+    // seconds stays there: at most polarity_work, and 100'000 a clause. The
+    // long one runs only after the search has made polarity_decisions
+    // decisions without finishing.
     uint64_t polarity_work = 2'500'000'000;
     uint64_t polarity_later_work = 10'000'000'000;
     uint64_t polarity_decisions = 200'000;

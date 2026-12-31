@@ -141,6 +141,9 @@ std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const Count
     return {};
 }
 
+// Work of the short polarity attempt for each clause of the formula.
+constexpr uint64_t polarity_clause_work = 100'000;
+
 std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf,
                                      std::unique_ptr<Later> *later) try {
     const uint32_t n = f.nVars();
@@ -158,8 +161,11 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
     }
     copy->multiplier = f.get_multiplier_weight()->dup();
     bool shape = false;
-    auto z = polarity_count(*copy, options.polarity_work, conf, shape);
-    if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > options.polarity_work)
+    // The search counts a small formula fast, whatever its shape: the short
+    // attempt gets work in proportion to the clauses. The long one is as before.
+    const uint64_t short_work = std::min<uint64_t>(options.polarity_work, polarity_clause_work * input.size());
+    auto z = polarity_count(*copy, short_work, conf, shape);
+    if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > short_work)
         *later = std::move(copy);
     return z;
 } catch (const std::bad_alloc &) {

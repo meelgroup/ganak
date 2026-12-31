@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "count.hpp"
 
+#include <string_view>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <map>
 #include <numeric>
@@ -90,12 +92,32 @@ class Bdd {
     }
     u32 disj(u32 a, u32 b) { return neg(conj(neg(a), neg(b))); }
 
+    // Compose an encoded selector in one pass. Its successors may test
+    // earlier variables (or even the selector itself) in this BDD order.
+    u32 choose(u32 select, u32 lo, u32 hi) {
+        if (lo == hi) return lo;
+        if (mux.empty()) mux.resize(1u << 20);
+        auto &slot = mux[mix(select, lo, hi) & (mux.size() - 1)];
+        if (slot[0] == select + 1 && slot[1] == lo && slot[2] == hi) return slot[3];
+        charge();
+        const auto x = nodes[lo], y = nodes[hi];
+        const u32 v = std::min({select, x.var, y.var});
+        u32 a = x.var == v ? x.lo : lo, b = y.var == v ? y.hi : hi;
+        if (v != select) {
+            a = choose(select, a, y.var == v ? y.lo : hi);
+            b = choose(select, x.var == v ? x.hi : lo, b);
+        }
+        const u32 result = make(v, a, b);
+        slot = {select + 1, lo, hi, result};
+        return result;
+    }
+
     bool wants_collection() const { return nodes.size() > threshold; }
     // Keeps what the roots reach and renumbers the roots.
     void collect(const std::vector<u32 *> &roots) {
         std::vector<u32> map(nodes.size(), 0);
         std::vector<u32> stack;
-        map[0] = map[1] = 1;
+        map.at(0) = map.at(1) = 1;
         for (u32 *r : roots) stack.push_back(*r);
         while (!stack.empty()) {
             const u32 a = stack.back();
@@ -126,6 +148,7 @@ class Bdd {
         for (u32 i = 2; i < nodes.size(); i++) insert(i);
         std::fill(and_cache.begin(), and_cache.end(), std::array<u32, 3>{0, 0, 0});
         std::fill(not_cache.begin(), not_cache.end(), std::array<u32, 2>{0, 0});
+        std::fill(mux.begin(), mux.end(), std::array<u32, 4>{});
         threshold = std::max<u64>(GANAK_POLARITY_COLLECT, 2 * nodes.size());
     }
 
@@ -134,6 +157,7 @@ class Bdd {
         std::vector<u32>().swap(table);
         std::vector<std::array<u32, 3>>().swap(and_cache);
         std::vector<std::array<u32, 2>>().swap(not_cache);
+        std::vector<std::array<u32, 4>>().swap(mux);
         nodes.shrink_to_fit();
     }
 
@@ -142,6 +166,7 @@ class Bdd {
     const u64 limit;
     u64 threshold = GANAK_POLARITY_COLLECT;
     std::vector<u32> table;
+    std::vector<std::array<u32, 4>> mux;
     std::vector<std::array<u32, 3>> and_cache;
     std::vector<std::array<u32, 2>> not_cache;
 
@@ -362,8 +387,9 @@ Polarity count_signs(const Problem &p, const u32 groups) {
 // Marks the covered clauses for sign s. Covered clauses force nothing, so
 // passes repeat until none is found. Returns the covered clauses by their y.
 // seen: all zero, on return too.
+template<bool retry>
 std::vector<std::vector<u32>> mark_covered(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen,
-                                           u64 &work) {
+                                           u64 &work, u64 ceiling) {
     std::vector<std::vector<u32>> backs(p.n + 1);
     std::vector<u32> open;
     for (u32 i = 0; i < p.clauses.size(); i++)
@@ -375,6 +401,8 @@ std::vector<std::vector<u32>> mark_covered(const Problem &p, Polarity &a, const 
             bool hit = false;
             for (int m : p.clauses[j]) {
                 const u32 v = std::abs(m);
+                if constexpr (retry)
+                    if (work == ceiling) throw Decline("orientation work limit");
                 work++;
                 if (v != y && seen[v] == -m) {
                     hit = true;
@@ -390,6 +418,11 @@ std::vector<std::vector<u32>> mark_covered(const Problem &p, Polarity &a, const 
         std::vector<u32> rest;
         for (u32 i : open) {
             const auto &c = p.clauses[i];
+            // Repeated coverage passes also inspect rows with no heads.
+            if constexpr (retry) {
+                if (c.size() + 1 > ceiling - work) throw Decline("orientation work limit");
+                work += c.size() + 1;
+            }
             for (int l : c) seen[std::abs(l)] = l;
             for (int l : c) {
                 const u32 y = std::abs(l);
@@ -490,8 +523,10 @@ std::vector<char> fixed_gates(const Problem &p, const Polarity &a, const u32 s,
 // For sign s: marks the covered clauses, then sorts the clauses with several
 // hidden literals of sign s into plain tests of the least model (all of
 // them on gates with one value) and bad ones.
-void analyse_sign(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen, u64 &work) {
-    const auto backs = mark_covered(p, a, s, seen, work);
+template<bool retry = false>
+void analyse_sign(const Problem &p, Polarity &a, const u32 s, std::vector<int> &seen, u64 &work,
+                  u64 ceiling = UINT64_MAX) {
+    const auto backs = mark_covered<retry>(p, a, s, seen, work, ceiling);
     std::vector<u32> wide;
     for (u32 i = 0; i < p.clauses.size(); i++)
         if (a.owner[i] != UINT32_MAX && a.hidden[i][s] > 1 && !a.covered[s][i]) wide.push_back(i);
@@ -521,6 +556,105 @@ bool choose_signs(Problem &p, const Polarity &a, const u32 groups, std::string &
         p.sign[g] = plus && (!minus || a.tests[g][0] <= a.tests[g][1]) ? 1 : -1;
     }
     return true;
+}
+
+// A signed component label gives the relative orientations of hidden
+// variables. Ask that each pair of hidden literals have opposite signs.
+// Read the original rows: unit propagation can shorten a three-literal
+// definition to an all-negative test, which need not satisfy this rule.
+bool label_pairs(const Problem &p, const std::vector<std::vector<int>> &input, std::vector<int> &label,
+                 std::vector<std::array<int, 3>> &triples) {
+    std::vector<std::vector<int>> edges(p.n + 1);
+    for (const auto &row : input) {
+        std::array<int, 3> hidden{};
+        u32 n = 0;
+        for (int x : row) {
+            if (p.visible[std::abs(x)]) continue;
+            if (n == 3) return false;
+            hidden[n++] = x;
+        }
+        if (n == 3) triples.push_back(hidden);
+        if (n != 2) continue;
+        const int a = std::abs(hidden[0]), b = std::abs(hidden[1]);
+        const int parity = (hidden[0] < 0) == (hidden[1] < 0) ? -1 : 1;
+        edges[a].push_back(parity * b);
+        edges[b].push_back(parity * a);
+    }
+    std::vector<u32> queue;
+    for (u32 v = 1; v <= p.n; ++v) {
+        if (p.visible[v] || label[v]) continue;
+        label[v] = v;
+        queue.assign(1, v);
+        for (u32 i = 0; i < queue.size(); ++i) {
+            const u32 x = queue[i];
+            for (int edge : edges[x]) {
+                const u32 y = std::abs(edge);
+                const int next = edge < 0 ? -label[x] : label[x];
+                if (label[y] && label[y] != next) return false;
+                if (!label[y]) label[y] = next, queue.push_back(y);
+            }
+        }
+    }
+    return true;
+}
+
+// Try to give a triple one positive head. This only proposes a renaming:
+// an all-negative triple could also be legitimate. With two occurrences
+// from one component, equal signs suggest both negative and a positive
+// third. Opposite signs suggest a negative third. Validate the renamed
+// formula from scratch before trusting any gate or clause.
+bool orient_hidden(Problem &p, const std::vector<std::vector<int>> &input) {
+    std::vector<int> label(p.n + 1), fixed(p.n + 1);
+    std::vector<std::array<int, 3>> triples;
+    if (!label_pairs(p, input, label, triples)) return false;
+    auto require = [&](int lit) {
+        auto &slot = fixed[std::abs(lit)];
+        if (slot && slot != lit) return false;
+        slot = lit;
+        return true;
+    };
+    for (auto row : triples) {
+        for (int &x : row) x = x < 0 ? -label[-x] : label[x];
+        for (u32 i = 0; i < 3; ++i) {
+            const int a = row[i], b = row[(i+1)%3], c = row[(i+2)%3];
+            if (a == b && (!require(-a) || !require(c))) return false;
+            if (a == -b && !require(-c)) return false;
+        }
+    }
+    // Complementing a hidden variable is a bijection on its witnesses
+    // for every fixed assignment to the visible variables.
+    for (auto &row : p.clauses) {
+        for (int &x : row) {
+            if (p.visible[std::abs(x)]) continue;
+            const int component = label[std::abs(x)];
+            if ((component < 0) != (fixed[std::abs(component)] < 0)) x = -x;
+        }
+    }
+    return true;
+}
+
+// One attempt on small enough inputs. Bound the scratch graph by the
+// input volume and charge the linear construction and sign census up front.
+// The existing coverage loop may need many rounds, so debit it separately.
+bool retry_signs(Problem &p, const std::vector<std::vector<int>> &input, Polarity &a, u32 groups,
+                 std::vector<int> &seen, u64 loaded, u64 &work, u64 limit) {
+    if (p.n + loaded > (1u << 20) || work >= limit) return false;
+    const u64 cap = std::min<u64>({32'000'000, 64 * loaded, limit - work});
+    const u64 fixed = 4 * (p.n + loaded), reserve = 3 * loaded;
+    if (fixed + reserve > cap) return false;
+    const u64 stop = work + cap;
+    work += fixed;
+    a = {};
+    if (!orient_hidden(p, input)) return false;
+    a = count_signs(p, groups);
+    for (u32 s = 0; s < 2; ++s) {
+        // fixed_gates visits at most one copy of each forcing body
+        // and two of each covered row after the coverage loop.
+        if (reserve > stop - work) throw Decline("orientation work limit");
+        analyse_sign<true>(p, a, s, seen, work, stop - reserve);
+    }
+    std::string ignored;
+    return choose_signs(p, a, groups, ignored);
 }
 
 // Sorts the clauses into those forcing a hidden variable (p.forcing), the
@@ -631,9 +765,13 @@ void build_visible_functions(Problem &p, const std::vector<u32> &plain, u64 &wor
 }
 
 // False: not the shape.
-bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, std::string &detail) {
+bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, std::string &detail,
+             u64 limit = UINT64_MAX) {
     bool any_hidden = false;
-    if (!load_clauses(p, input, work, any_hidden) || !propagate_units(p, work)) return true; // p.unsat
+    const u64 before = work;
+    if (!load_clauses(p, input, work, any_hidden)) return true;
+    const u64 loaded = work - before; // literals plus rows, before propagation
+    if (!propagate_units(p, work)) return true;
     if (!any_hidden) {
         detail = "no hidden variable";
         return false;
@@ -642,7 +780,10 @@ bool analyse(Problem &p, const std::vector<std::vector<int>> &input, u64 &work, 
     Polarity a = count_signs(p, groups);
     std::vector<int> seen(p.n + 1, 0);
     for (u32 s = 0; s < 2; s++) analyse_sign(p, a, s, seen, work);
-    if (!choose_signs(p, a, groups, detail)) return false;
+    if (!choose_signs(p, a, groups, detail)) {
+        if (!retry_signs(p, input, a, groups, seen, loaded, work, limit)) return false;
+        detail.clear();
+    }
     std::vector<std::vector<u32>> group_tests(groups);
     std::vector<u32> plain;
     split_clauses(p, a, group_tests, plain);
@@ -718,26 +859,112 @@ std::vector<u32> arrange(const Problem &p, u32 &placed, u64 &work) {
     return position;
 }
 
-// The BDD of each function over the visible positions. Constant true ones
-// are left out of roots. False: a function is unsatisfiable.
-bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, Stats &stats, std::vector<u32> &roots) {
+#include "split.inc"
+#include "cardinality.inc"
+
+// The assignments under which literal l is false. A hidden literal of the
+// forced sign is false where it is not forced.
+u32 false_when(const Problem &p, const std::vector<u32> &position, Bdd &bdd, const std::vector<u32> &value,
+               int l) {
+    const u32 v = std::abs(l);
+    if (p.visible[v]) return bdd.literal(position[v], l < 0);
+    return (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
+}
+
+// After omitting the forced head, (x | a), (!x | b) force it
+// on ITE(x,!b,!a). The optional resolvent (a | b) adds no cases.
+// Missing a or b is the constant false. Require an exact clause match.
+std::optional<u32> selector(const Problem &p, const std::vector<u32> &position, Bdd &bdd,
+                            const std::vector<u32> &value, u32 y) {
+    const auto &cs = p.forcing[y];
+    if (cs.size() < 2 || cs.size() > 3) return {};
+    std::array<std::array<int, 2>, 3> other{};
+    for (u32 j = 0; j < cs.size(); j++) {
+        const auto &c = p.clauses[cs[j]];
+        if (c.size() > 3) return {};
+        u32 k = 0;
+        for (int l : c) {
+            if (u32(std::abs(l)) == y) continue;
+            if (k >= 2) return {};
+            other[j][k++] = l;
+        }
+    }
+    for (u32 j = 0; j < cs.size(); j++) {
+        for (u32 k = j + 1; k < cs.size(); k++) {
+            for (u32 i = 0; i < 2; i++) {
+                const int x = other[j][i];
+                if (!x || !p.visible[std::abs(x)]) continue;
+                const u32 t = other[k][0] == -x ? 0 : 1;
+                if (other[k][t] != -x) continue;
+                int a = other[j][1 - i], b = other[k][1 - t];
+                if (cs.size() == 3) {
+                    auto [left, right] = other[3 - j - k];
+                    if (!((left == a && right == b) || (left == b && right == a))) continue;
+                }
+                if (x < 0) std::swap(a, b);
+                const u32 lo = a ? false_when(p, position, bdd, value, a) : 1;
+                const u32 hi = b ? false_when(p, position, bdd, value, b) : 1;
+                return bdd.choose(position[std::abs(x)], lo, hi);
+            }
+        }
+    }
+    return {};
+}
+
+// A wide private suffix can make intermediate gate BDDs much larger
+// than the final functions. Do not retain a gate beyond its last use.
+// Disabled (empty) unless selectors are composed.
+struct GateUses {
+    const Problem &p;
+    std::vector<u32> &value;
+    u64 &work;
+    const u64 limit;
+    std::vector<u32> uses;
+    bool enabled() const { return !uses.empty(); }
+    void references(u32 y, u32 c, bool adding) {
+        work += p.clauses[c].size();
+        if (work > limit) throw Decline("work limit");
+        for (int l : p.clauses[c]) {
+            const u32 v = std::abs(l);
+            if (v == y || p.visible[v]) continue;
+            if (adding) uses[v]++;
+            else if (!--uses[v]) value[v] = 0;
+        }
+    }
+    void add(const Problem::Function &f) {
+        if (!enabled()) return;
+        for (u32 y : f.gates)
+            for (u32 c : p.forcing[y]) references(y, c, true);
+        for (u32 c : f.tests) references(0, c, true);
+    }
+    void release_gate(u32 y) {
+        if (!enabled()) return;
+        for (u32 c : p.forcing[y]) references(y, c, false);
+    }
+    void release_test(u32 c) {
+        if (enabled()) references(0, c, false);
+    }
+};
+
+// Build a BDD for each function over the visible positions. Preserve true
+// roots when matching one private range to each function.
+bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, Stats &stats,
+                std::vector<u32> &roots, bool retain, bool selectors, u64 limit) {
     std::vector<u32> value(p.n + 1, 0); // BDD of a gate while its function is built
     roots.reserve(p.functions.size());
-    // The assignments under which every literal of the clause but skip is false.
     auto refute = [&](const std::vector<int> &clause, u32 skip) {
+        // The assignments under which every other literal is false.
         u32 a = 1;
         for (int l : clause) {
-            const u32 v = std::abs(l);
-            if (v == skip) continue;
-            // A hidden literal of the forced sign is false where it is not forced.
-            const u32 x = p.visible[v] ? bdd.literal(position[v], l < 0)
-                          : (l > 0) == (p.sign[p.group[v]] > 0) ? bdd.neg(value[v]) : value[v];
-            a = bdd.conj(a, x);
+            if (u32(std::abs(l)) == skip) continue;
+            a = bdd.conj(a, false_when(p, position, bdd, value, l));
             if (!a) break;
         }
         return a;
     };
+    GateUses uses{p, value, stats.work, limit, std::vector<u32>(selectors ? p.n + 1 : 0, 0)};
     for (const auto &f : p.functions) {
+        uses.add(f);
         std::vector<u32 *> live;
         auto collect = [&](u32 *extra) {
             if (!bdd.wants_collection()) return;
@@ -748,12 +975,16 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
             bdd.collect(live);
         };
         for (u32 y : f.gates) {
-            u32 r = 0;
-            for (u32 c : p.forcing[y]) {
-                r = bdd.disj(r, refute(p.clauses[c], y));
-                if (r == 1) break;
+            const auto direct = selectors ? selector(p, position, bdd, value, y) : std::nullopt;
+            u32 r = direct.value_or(0);
+            if (!direct) {
+                for (u32 c : p.forcing[y]) {
+                    r = bdd.disj(r, refute(p.clauses[c], y));
+                    if (r == 1) break;
+                }
             }
             value[y] = r;
+            uses.release_gate(y);
             stats.gates++;
             collect(nullptr);
         }
@@ -761,11 +992,12 @@ bool build_bdds(const Problem &p, const std::vector<u32> &position, Bdd &bdd, St
         for (u32 c : f.tests) {
             r = bdd.conj(r, bdd.neg(refute(p.clauses[c], 0)));
             if (!r) break;
+            uses.release_test(c);
             collect(&r);
         }
         for (u32 y : f.gates) value[y] = 0;
         if (!r) return false;
-        if (r != 1) roots.push_back(r);
+        if (r != 1 || retain) roots.push_back(r);
         collect(nullptr);
     }
     std::vector<u32 *> live;
@@ -970,37 +1202,227 @@ class Sweep {
     }
 };
 
+// A sweep can reuse the join BDDs in their current order. At a given
+// layer, each function contributes one nonzero residual node to the state.
+// Multiplying the numbers of possible residuals overcounts compatible
+// tuples, giving a conservative work bound without enumerating any tuples.
+struct SweepBound {
+    std::vector<u32> first, last;
+    std::vector<u64> widths;
+    std::vector<u32> earliest;
+    std::vector<int> delta;
+
+    SweepBound(u32 nx, size_t nodes) : widths(nx, 1), earliest(nodes), delta(nx + 1) {}
+
+    u64 include(const Bdd &bdd, u32 root) {
+        // Indices decrease along edges. A node is a possible residual from
+        // just after its earliest parent through its own test, skipped
+        // levels included. Terminal one stays available to the end.
+        std::fill(earliest.begin(), earliest.end(), UINT32_MAX);
+        std::fill(delta.begin(), delta.end(), 0);
+        earliest[root] = 0;
+        first.push_back(bdd.nodes[root].var);
+        last.push_back(0);
+        for (u32 a = root; a >= 2; --a) {
+            if (earliest[a] == UINT32_MAX) continue;
+            const auto &node = bdd.nodes[a];
+            last.back() = std::max(last.back(), node.var);
+            ++delta[earliest[a]];
+            --delta[node.var + 1];
+            for (u32 child : {node.lo, node.hi})
+                earliest[child] = std::min(earliest[child], node.var + 1);
+        }
+        if (earliest[1] != UINT32_MAX) ++delta[earliest[1]];
+        int live = 0;
+        u64 width = 1, peak = 0;
+        for (u32 j = 0; j < widths.size(); ++j) {
+            live += delta[j];
+            widths[j] = std::min<u64>(UINT32_MAX, widths[j] * live);
+            width = std::min(2 * width, widths[j]);
+            peak = std::max(peak, width);
+        }
+        return peak;
+    }
+
+    bool fits(u64 peak, size_t functions) const {
+        // Use the peak, even when a layer contracts. Each buffer is
+        // reserved for at most twice its input width. Three can coexist
+        // during reallocation. Hash slots need at most max(1024, 8*peak).
+        // 512 levels, 4096 functions and UINT32_MAX states per level
+        // keep the memory and work bounds inside 64 bits.
+        const u64 row = 4 * functions + 8 * (widths.size() / 64 + 1);
+        return 4096 + peak * (32 + 6 * row) <= max_sweep_bytes;
+    }
+
+    std::pair<u64, bool> estimate() const {
+        u64 width = 1, total = 0, peak = 0;
+        for (u32 j = 0; j < widths.size(); ++j) {
+            width = std::min(2 * width, widths[j]);
+            peak = std::max(peak, width);
+            u32 touched = 0;
+            for (u32 i = 0; i < first.size(); ++i)
+                if (first[i] <= j && j <= last[i]) ++touched;
+            total += 2 * width * (touched + 1);
+        }
+        return {total, fits(peak, first.size())};
+    }
+};
+
+// Keep the original sweep order for declines that can still afford a retry.
+struct Route {
+    std::vector<u32> arranged, position;
+    Split split;
+    CardPlan card;
+    u32 free_vars = 0;
+    bool join() const { return !split.start.empty() || card.valid(); }
+};
+
+Route prepare(const Problem &p, Stats &stats, u64 limit, bool weighted, PlanObserver on_plan) {
+    Route route;
+    auto &work = stats.work;
+    route.arranged = arrange(p, stats.visible, work);
+    stats.functions = p.functions.size();
+    route.split = split_order(p, route.arranged, stats.visible, weighted, work);
+    if (work > limit) throw Decline("work limit");
+    const char *method = "split";
+    if (route.split.start.empty()) {
+        if (weighted) throw Decline("large shared support");
+        route.card = card_plan(p, route.arranged, stats.visible, work, limit, method);
+    }
+    if (on_plan) on_plan(Stage::Plan, method, work);
+    if (route.join()) {
+        const auto &order = route.card.valid() ? route.card.order : route.split.order;
+        route.position = route.arranged;
+        for (u32 j = 0; j < stats.visible; j++) route.position[order[j]] = j;
+    }
+    // A reordering only permutes placed variables.
+    for (u32 v = 1; v <= p.n; v++)
+        if (p.visible[v] && route.arranged[v] == UINT32_MAX) route.free_vars++;
+    return route;
+}
+
+void clear_join_stats(Stats &stats) {
+    stats.polynomial = false;
+    stats.shared = 0;
+    stats.states = stats.peak = stats.slices = 0;
+}
+
+std::optional<SweepBound> choose_sweep(const Bdd &bdd, const std::vector<u32> &roots, Stats &stats,
+                                       u64 limit, const PolynomialJoin::Forecast &plan, PlanObserver on_plan) try {
+    const u64 slack = limit - stats.work - plan.work;
+    const u64 probe = u64(roots.size()) * (stats.visible + bdd.nodes.size());
+    // Reserve the join, including memoization, in case the sweep cannot
+    // allocate its buffers. The probe itself must also pay for its work.
+    if (probe >= plan.work || probe + plan.suffix_bound > slack) return {};
+    SweepBound bound(stats.visible, bdd.nodes.size());
+    for (u32 root : roots) {
+        stats.work += stats.visible + bdd.nodes.size();
+        // Each nonzero root has at least one live residual at every
+        // level. The product and its doubling bound can only increase.
+        // Stop when even the prefix cannot certify a fit in memory.
+        const u64 peak = bound.include(bdd, root);
+        if (bound.first.size() < roots.size() && !bound.fits(peak, roots.size())) return {};
+    }
+    const auto [work, fits] = bound.estimate();
+    if (on_plan) on_plan(Stage::Prediction, fits ? "sweep-upper" : "sweep-unsliced", work);
+    if (!fits || work >= plan.work - probe || work > slack - probe - plan.suffix_bound) return {};
+    return bound;
+} catch (const std::bad_alloc &) {
+    return {};
+}
+
+mpz_class count_card(const CardPlan &card, const Bdd &bdd, const std::vector<u32> &roots,
+                     Stats &stats, u64 limit, PlanObserver on_plan, u64 join_limit) {
+    PolynomialJoin join(card, bdd.nodes, roots, stats, limit, join_limit, on_plan);
+    const auto plan = join.forecast();
+    if (auto bound = choose_sweep(bdd, roots, stats, limit, plan, on_plan)) {
+        Stats candidate = stats;
+        clear_join_stats(candidate);
+        candidate.before_sweep = stats.work;
+        if (on_plan) on_plan(Stage::Sweep, "sweep-reuse", stats.work);
+        // Preserve the join even if an allocation or a forced test slice
+        // invalidates the no-slicing assumption. Charge any work completed.
+        const u64 trial_limit = limit - plan.work - plan.suffix_bound;
+        try {
+            auto result = Sweep(bdd, roots, bound->first, bound->last, stats.visible,
+                                stats.work, trial_limit, candidate).run();
+            candidate.work = stats.work;
+            stats = candidate;
+            return result;
+        } catch (const std::bad_alloc &) {
+        } catch (const Decline &) {
+        }
+        if (on_plan) on_plan(Stage::Plan, "polynomial-retry", stats.work);
+    }
+    return join.count(plan);
+}
+
+mpz_class count_join(const Problem &p, const Route &route, Stats &stats, u64 limit,
+                     const Prices *prices, PlanObserver on_plan, u64 join_limit) {
+    Bdd bdd(stats.work, limit);
+    std::vector<u32> roots;
+    const bool selectors = route.card.valid() || route.split.block;
+    if (!build_bdds(p, route.position, bdd, stats, roots, true, selectors, limit)) return 0;
+    stats.nodes = bdd.nodes.size();
+    stats.build_work = stats.work;
+    bdd.release_tables();
+    if (!route.split.start.empty()) {
+        stats.shared = route.split.shared;
+        SplitCounter counter{route.split, bdd.nodes, roots, stats, limit};
+        if (prices) return counter.weighted(*prices, p.visible, route.position);
+        return counter.blocks();
+    }
+    return count_card(route.card, bdd, roots, stats, limit, on_plan, join_limit);
+}
+
+mpz_class count_sweep(const Problem &p, const Route &route, Stats &stats, u64 limit, PlanObserver on_plan) {
+    stats.before_sweep = stats.work;
+    if (on_plan) on_plan(Stage::Sweep, stats.fallback ? "sweep-fallback" : "direct-sweep", stats.work);
+    Bdd bdd(stats.work, limit);
+    std::vector<u32> roots;
+    if (!build_bdds(p, route.arranged, bdd, stats, roots, false, false, limit)) return 0;
+    stats.nodes = bdd.nodes.size();
+    stats.build_work = stats.work;
+    bdd.release_tables();
+    std::vector<u32> first, last;
+    variable_ranges(bdd, roots, stats.work, limit, first, last);
+    return Sweep(bdd, roots, first, last, stats.visible, stats.work, limit, stats).run();
+}
+
 } // namespace
 
 std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> &input,
                                const std::vector<char> &visible, const u64 limit, Stats &stats,
-                               std::string &detail) try {
+                               std::string &detail, const Prices *prices, PlanObserver on_plan, u64 join_limit) try {
     u64 &work = stats.work;
     Problem p{n, visible, {}, {}, {}, {}, {}};
-    if (!analyse(p, input, work, detail)) return {};
+    if (!analyse(p, input, work, detail, limit)) return {};
     if (p.unsat) return mpz_class(0);
+    // Leave ordinary weighted formulas to preprocessing when the hidden
+    // groups impose no conditions and only visible clauses remain.
+    if (prices && std::none_of(p.functions.begin(), p.functions.end(),
+                               [](const auto &f) { return !f.gates.empty(); }))
+        throw Decline("no constrained hidden group");
     stats.shape = true;
     if (work > limit) throw Decline("work limit");
-    u32 nx = 0;
-    const auto position = arrange(p, nx, work);
-    stats.visible = nx;
-    stats.functions = p.functions.size();
-
-    Bdd bdd(work, limit);
-    std::vector<u32> roots; // one per function that is not constant
-    if (!build_bdds(p, position, bdd, stats, roots)) return mpz_class(0);
-    stats.nodes = bdd.nodes.size();
-    stats.build_work = work;
-    bdd.release_tables();
-
-    std::vector<u32> first, last;
-    variable_ranges(bdd, roots, work, limit, first, last);
-    mpz_class result = Sweep(bdd, roots, first, last, nx, work, limit, stats).run();
-    // Free variables: visible, in no function.
-    u32 free_vars = 0;
-    for (u32 v = 1; v <= n; v++)
-        if (visible[v] && position[v] == UINT32_MAX) free_vars++;
-    result <<= free_vars;
+    const auto route = prepare(p, stats, limit, prices != nullptr, on_plan);
+    if (route.join()) {
+        try {
+            mpz_class answer = count_join(p, route, stats, limit, prices, on_plan, join_limit);
+            // The weighted split already sums the prices of free variables.
+            if (!prices) answer <<= route.free_vars;
+            return answer;
+        } catch (const Decline &e) {
+            // Weighted joins have no sweep fallback. Never retry spent work.
+            if (prices || work > limit || std::string_view(e.what()) == "work limit") throw;
+            detail = e.what();
+            stats.fallback = true;
+            stats.gates = 0;
+            clear_join_stats(stats);
+        }
+    }
+    mpz_class result = count_sweep(p, route, stats, limit, on_plan);
+    result <<= route.free_vars;
     return result;
 } catch (const Decline &e) {
     detail = e.what();

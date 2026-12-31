@@ -690,6 +690,7 @@ if(ENABLE_TESTING)
     add_test(NAME ${test} COMMAND ${target})
   endfunction()
   add_direct_test(coverage-test coverage_counts)
+  add_direct_test(polarity-orientation-test polarity_orientation)
   add_direct_test(finite-domain-test finite_domain_counts)
   add_direct_test(circuit-count-test circuit_counts)
   add_direct_test(parity-projection-test parity_projection)
@@ -747,6 +748,17 @@ if(ENABLE_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
   add_test(NAME weight_scale_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_weight_scale.py $<TARGET_FILE:ganak-bin>)
+  add_executable(polarity-bound-test tests/polarity_bound.cpp)
+  target_include_directories(polarity-bound-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(polarity-bound-test PRIVATE PkgConfig::GMP)
+  add_test(NAME polarity_bound COMMAND polarity-bound-test)
+  # Polarity private ranges, weighted joins and polynomial joins against
+  # brute force, fixed seeds. The full runs use larger --num and --stress.
+  add_test(NAME polarity_private COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_polarity_private.py --ganak $<TARGET_FILE:ganak-bin> --num 60)
+  add_test(NAME polarity_cardinality COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_polarity_cardinality.py --ganak $<TARGET_FILE:ganak-bin> --num 40 --stress)
+  set_tests_properties(polarity_private polarity_cardinality PROPERTIES TIMEOUT 300)
   # Without Lean, certify_lean is reported as skipped
   if(TARGET cadical AND NOT WIN32)
     set(CERTIFY_LEAN ${CMAKE_CURRENT_SOURCE_DIR}/lean/.lake/build/bin/certify)

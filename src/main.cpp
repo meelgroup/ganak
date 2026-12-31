@@ -427,7 +427,8 @@ void add_ganak_options()
     add_arg("--simpelimwork", direct.simplified_work, "Work limit for exact elimination on the formula after Arjun (modes 0, 1, 2), about 1 ns per unit, 0 = off; also off with --pricedwork 0 (--circuitwork 0 in mode 0)");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
-    add_arg("--polaritywork", direct.polarity_work, "Deterministic work limit for the first, short attempt at projected counting of hidden variables that clauses force one way only, as in encodings of pseudo-Boolean constraints (mode 0), 0 = off. Over the limit: normal counting");
+    add_arg("--polaritywork", direct.polarity_work, "Deterministic work limit for the first, short attempt at projected counting of hidden variables that clauses force one way only, as in encodings of pseudo-Boolean constraints (mode 0, or mode 1 with positive visible prices), 0 = off. Over the limit: normal counting");
+    add_arg("--polarityjoinwork", direct.polarity_join_work, "Maximum predicted polynomial join work on the short polarity attempt, 0 = only the remaining budget. Above this, keep the remaining budget for the sweep. The long attempt is unaffected");
     add_arg("--polaritylaterwork", direct.polarity_later_work, "Work limit for the long attempt of the same counter, made if the search passes --polaritydec decisions without finishing. Over the limit: the search starts again, without the decision limit. At or below --polaritywork: no long attempt");
     add_arg("--polaritydec", direct.polarity_decisions, "Decisions of the search before the long attempt of the polarity counter, 0 = no long attempt");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
@@ -610,6 +611,10 @@ static void shuffle_vars(ArjunNS::SimplifiedCNF& cnf, uint32_t seed) {
 // take effect. Keep Puura's simplification and weight accounting in place.
 static bool skip_support_search(const ArjunNS::SimplifiedCNF& cnf) {
   const auto& show = cnf.get_sampl_vars();
+  // Arjun's backward support minimization exits the program whenever an
+  // optshow line differs from show, in every mode. Keep the given support,
+  // and with it any prices on optshow variables. Same test as Arjun's.
+  if (cnf.get_opt_sampl_vars_set() && cnf.get_opt_sampl_vars() != show) return true;
   return arjun_skip_dup_min_vars && cnf.nVars() >= arjun_skip_dup_min_vars &&
          (mode == 0 || mode == 1) && !etof_conf.all_indep &&
          !show.empty() && show.size() <= 256 && show.size() < cnf.nVars() &&

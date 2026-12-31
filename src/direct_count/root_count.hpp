@@ -34,6 +34,10 @@ struct Options {
     // seconds stays there. The long one runs only after the search has made
     // polarity_decisions decisions without finishing.
     uint64_t polarity_work = 2'500'000'000;
+    // Polynomial units are several times slower than sweep units. Limit
+    // the forecast separately on the short attempt, without spending it
+    // on a decline. The long attempt still has its full work budget.
+    uint64_t polarity_join_work = 0; // 0: no cap beyond the remaining budget
     uint64_t polarity_later_work = 10'000'000'000;
     uint64_t polarity_decisions = 200'000;
     uint64_t priced_work = priced::default_work;

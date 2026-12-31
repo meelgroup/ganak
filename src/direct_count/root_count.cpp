@@ -712,9 +712,11 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
     if (!conf.grouped_sweep) limits.coverage = 0;
     const bool parity = !projected && options.affine_price_work && n <= priced::affine_max_variables &&
                         f.get_clauses().size() <= priced::affine_max_clauses;
+    const bool transform = mode == 1 && !projected && options.priced_slice_work &&
+                           n <= priced::transform_variables && f.get_clauses().size() <= priced::transform_clauses;
     const bool small = n <= priced::max_variables && f.get_clauses().size() <= priced::max_clauses;
     const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0)
-                                   : options.priced_work && f.get_weighted() && (small || parity);
+                                   : options.priced_work && f.get_weighted() && (small || parity || transform);
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
@@ -858,7 +860,10 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 // original limit even when its arithmetic allowance is much larger.
                 circuit::Budget arithmetic(parity ? options.affine_price_work : 0);
                 const auto affine_limit = std::min(budget.remaining(), arithmetic.remaining());
-                auto mass = priced::count(n, rows, visible, *prices, budget, detail);
+                circuit::Budget slices(options.priced_slice_work);
+                auto mass = priced::count(n, rows, visible, *prices, budget, detail, {}, nullptr, nullptr, &slices);
+                if (slices.used())
+                    detail += " slice-work=" + std::to_string(slices.used());
                 if (!mass && affine_limit) {
                     circuit::Budget structure(affine_limit);
                     mass = priced::count_affine(n, rows, visible, *prices, structure, arithmetic, detail);

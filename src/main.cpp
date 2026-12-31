@@ -427,6 +427,7 @@ void add_ganak_options()
     add_arg("--simpelimhead", direct.simplified_head, "Cap of that head start. 0 = the elimination always goes first");
     add_arg("--simpelimwork", direct.simplified_work, "Work limit for exact elimination on the formula after Arjun (modes 0, 1, 2), about 1 ns per unit, 0 = off; also off with --pricedwork 0 (--circuitwork 0 in mode 0)");
     add_arg("--affinepricework", direct.affine_price_work, "Integer work for weighted parity elimination, 0 = off");
+    add_arg("--pricedslicework", direct.priced_slice_work, "Additional work for slices and Walsh transforms of weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--witnesswork", direct.witness_work, "Work limit for compiling projected witnesses and sweeping visible inputs (mode 0), 0 = off");
     add_arg("--exclusionwork", direct.exclusion_work, "Work limit for positive clauses over pairwise exclusions within --groupedsweep, 0 = off");

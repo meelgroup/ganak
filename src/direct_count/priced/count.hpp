@@ -18,6 +18,7 @@ struct Answer {
 };
 
 inline constexpr unsigned max_variables = 32768, max_clauses = 120000;
+inline constexpr unsigned transform_variables = 90000, transform_clauses = 600000;
 inline constexpr size_t max_literals = 500000;
 inline constexpr uint64_t default_work = 100'000'000;
 // Measured 0.8 to 1.7 ns per unit on a loaded machine.
@@ -46,6 +47,10 @@ inline constexpr unsigned cut_width = 36;
 // three quarters of the time of the plan and at most about five minutes.
 inline constexpr uint64_t simplified_first = 30'000'000'000;
 inline constexpr uint64_t simplified_head = 1'000'000'000'000;
+inline constexpr uint64_t default_slice_work = 2'000'000'000'000ULL;
+// Per Walsh attempt, within the slice allowance. The largest Walsh solve
+// on the quantum set used 3.7e9 units (about 6 s).
+inline constexpr uint64_t walsh_work = 40'000'000'000ULL;
 
 // One-based signed DIMACS. Both arrays have n+1 entries, visible[0] = 0. Prices are
 // indexed by the variable and its Boolean value. A hidden variable must
@@ -57,7 +62,7 @@ inline constexpr uint64_t simplified_head = 1'000'000'000'000;
 std::optional<Answer> count(unsigned n, const circuit::Clauses &rows, const circuit::Projection &visible,
                             const Prices &prices, circuit::Budget &budget, std::string &detail,
                             const Limits &limits = {}, const std::vector<unsigned> *hint = nullptr,
-                            uint64_t *postponed = nullptr);
+                            uint64_t *postponed = nullptr, circuit::Budget *slices = nullptr);
 
 // An independent retry on fully visible affine formulas. The first budget
 // pays for the structural test, the second for exact integer arithmetic.

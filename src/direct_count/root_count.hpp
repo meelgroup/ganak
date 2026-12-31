@@ -51,6 +51,7 @@ struct Options {
     uint64_t simplified_first = priced::simplified_first;
     uint64_t simplified_head = priced::simplified_head;
     uint64_t affine_price_work = priced::default_affine_work;
+    uint64_t priced_slice_work = priced::default_slice_work;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;

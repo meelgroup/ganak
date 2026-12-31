@@ -208,7 +208,7 @@ struct Split {
 } // namespace
 
 std::optional<mpq_class> choices(unsigned n, const circuit::Clauses &rows, const priced::Prices *prices,
-                                 circuit::Budget &work, std::string &detail) {
+                                 circuit::Budget &work, std::string &detail, std::string *certificate) {
     if (n < 10 || n > 8192 || rows.size() > 30000) return {};
     try {
         work.charge(5 * n);
@@ -238,13 +238,25 @@ std::optional<mpq_class> choices(unsigned n, const circuit::Clauses &rows, const
             }
             s.price_words = (volume + 63) / 64;
         }
-        if (auto mass = layers::solve(int(n), s.rows, s.groups, prices, work, detail)) return mass;
+        if (auto mass = layers::solve(int(n), s.rows, s.groups, prices, work, detail, certificate)) return mass;
         if (s.patterns > 1'200'000 || s.patterns * s.rows.size() > work.remaining()) return {};
         for (const auto &c : s.rows)
             if (c.empty() || (c.size() == 1 && !s.pin(c.front()))) return mpq_class(0);
         if (!s.propagate(0)) return mpq_class(0);
         auto z = s.sum(0, prices);
         detail += " residuals " + std::to_string(s.leaves);
+        if (certificate) {
+            // Checked mutex groups partition all Boolean assignments into
+            // disjoint choices (including none). Residuals are independently
+            // eliminated by the count-2 checker, not taken from this solver.
+            std::string proof = "count 2\nCW " + std::to_string(s.groups.size()) + "\n";
+            for (const auto &g : s.groups) {
+                proof += std::to_string(g.size());
+                for (int l : g) proof += " " + std::to_string(l);
+                proof += '\n';
+            }
+            *certificate = std::move(proof);
+        }
         return z;
     } catch (const Decline &) {
         return {};

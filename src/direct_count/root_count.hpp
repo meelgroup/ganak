@@ -56,6 +56,7 @@ struct Options {
     uint64_t placement_max_domain = 200'000;
     std::string prover; // of the count proof; empty: all in turn
     std::string temp_file; // for prove()
+    std::string *cert_text = nullptr; // count 2 certificate, only set on a successful route
 };
 
 // The total includes the input multiplier. Zero mass can still be feasible.

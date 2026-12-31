@@ -30,6 +30,19 @@ static unsigned brute(int n, const circuit::Clauses &rows, const circuit::Clause
 }
 
 int main() {
+    // Both rows are blocked on the hidden variable 2. Clause IDs must
+    // stay one-based and a decline must not publish a partial trace.
+    {
+        circuit::Clauses rows{{2, 1}, {-2, -1}};
+        mpz_class answer;
+        std::string trace = "untouched";
+        projected_forcing::Counter c;
+        if (c.count(2, rows, {1, 2}, answer, &trace) || trace != "untouched")
+            return 1;
+        if (!c.count(2, rows, {1}, answer, &trace) || answer != 2 ||
+            trace != "X 1 2 0\nX 2 -2 0\n")
+            return 1;
+    }
     std::mt19937 rnd(1909);
     int counted = 0, exhausted = 0;
     for (int test = 0; test < 1000; ++test) {

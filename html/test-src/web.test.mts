@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EXAMPLES, QUERIES, parseCnf, fracDecimal, parseModels } from "../app.js";
+import { EXAMPLES, QUERIES, parseCnf, fracDecimal, parseModels, twiseNote, compactNote } from "../app.js";
 import { runTool } from "./tools.mjs";
 
 const example = (prefix: string) => {
@@ -102,7 +102,8 @@ test("compact: the page's command; the result verifies and answers the same", as
     const r = await bdnnf(cnf, args, {}, ["/cc.bdnnf"]);
     assert.equal(r.status, 0, r.stderr);
     const cc = r.files["/cc.bdnnf"];
-    assert.ok(cc && cc.length <= (await circuit(cnf)).length);
+    // compact adds the CLEAN property
+    assert.ok(cc && cc.length <= (await circuit(cnf)).length + " CLEAN".length);
     const on = (c: Uint8Array, a: string[]) => runTool("bdnnf", a, { "/c.bdnnf": c, "/in.cnf": cnf });
     assert.equal((await on(cc, ["verify", "/c.bdnnf", "-q"])).status, 0);
     for (const q of [["count", "/c.bdnnf", "--cnf", "/in.cnf"], ["lits", "/c.bdnnf"],
@@ -182,13 +183,18 @@ test("t-wise: samples cover every satisfiable pair (twise-check)", async () => {
   assert.equal(chk.status, 0, chk.stdout);
 });
 
+test("compact and t-wise: the page finds bdnnf's summary line", async () => {
+  assert.match(compactNote((await bdnnf(CAR, pageArgs("compact").args)).stderr), /^\d+ nodes, from \d+/);
+  assert.match(twiseNote((await bdnnf(CAR, pageArgs("twise").args)).stderr), /^\d+ samples cover every/);
+});
+
 test("draw circuit writes a Graphviz graph", async () => {
   const r = await bdnnf(CAR, ["dot", "/c.bdnnf", "/c.dot"], {}, ["/c.dot"]);
   assert.match(new TextDecoder().decode(r.files["/c.dot"]), /^digraph/m);
 });
 
 test("circuit text names the format and the variables", async () => {
-  assert.match((await bdnnf(CAR, ["dump", "/c.bdnnf"])).stdout, /^bdnnf 1 nvars 12/);
+  assert.match((await bdnnf(CAR, ["dump", "/c.bdnnf"])).stdout, /^bdnnf 2 nvars 12/);
 });
 
 test("an unsatisfiable formula: count 0, sampling explains why it cannot", async () => {

@@ -1,0 +1,14 @@
+c c Multiple hidden witnesses, free projected bit 3 and a budget decline.
+c c RUN: %solver --projectwork 100000 %s | %OutputCheck %s --check-prefix=FAST
+c c RUN: %solver --projectwork 1 %s | %OutputCheck %s --check-prefix=FALLBACK
+p cnf 6 4
+c t pmc
+c p show 1 2 3 0
+1 4 0
+2 -4 0
+5 6 0
+-5 -6 0
+c c FAST: ^c o \[project\] counted 6 models
+c c FAST: ^s SATISFIABLE$
+c c FAST: ^c s exact arb int 6$
+c c FALLBACK: ^c s exact arb int 6$

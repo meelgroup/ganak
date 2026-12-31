@@ -1,0 +1,37 @@
+c c Four inputs at distance one or two from zero. The chain forbids selecting both 1 and 2.
+c c RUN: %solver --prob 0 --hammingwork 10000000 %s | %OutputCheck %s
+c c RUN: %solver --prob 0 --hammingwork 1 %s | %OutputCheck %s --check-prefix=LOW
+c c CHECK: ^c o \[hamming\] distances 1\.\.2 candidates 10 scalar 0 variables 8 thresholds 1$
+c c CHECK: ^c o \[hamming\] counted 9 models
+c c CHECK: ^s SATISFIABLE$
+c c CHECK: ^c s exact arb int 9$
+c c LOW: ^c s exact arb int 9$
+p cnf 20 26
+c t pmc
+c p show 4 2 3 1 0
+-1 5 0
+1 -5 0
+-2 6 0
+2 -6 0
+-3 7 0
+3 -7 0
+-4 8 0
+4 -8 0
+5 6 7 8 0
+-5 -6 -7 0
+-5 -6 -8 0
+-5 -7 -8 0
+-6 -7 -8 0
+-1 9 0
+-9 10 0
+-10 11 0
+-11 12 0
+-12 13 0
+-13 14 0
+-14 15 0
+-15 16 0
+-16 17 0
+-17 18 0
+-18 19 0
+-19 20 0
+-20 -2 0

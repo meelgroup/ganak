@@ -15,6 +15,7 @@
 #include "cover_diagram.hpp"
 #include "upsets.hpp"
 #include "tensors.hpp"
+#include "project/guarded.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -761,6 +762,17 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
         // the unscaled integer count proves the CNF satisfiable.
         return Answer{std::move(total), z != 0};
     };
+    // Its own limits cannot be held to the view pool, so the input only.
+    // An unprojected count would leave a requested certificate empty.
+    if (mode == 0 && options.guarded && !pool && (projected || !options.cert_text)) {
+        std::string detail;
+        if (auto z = guarded::count(f, projected, options.guarded_reverse, detail)) {
+            verb_print(1, "[guarded] " << detail);
+            write_projection();
+            return integer_answer(*z);
+        }
+        verb_print(2, "[guarded] declined: " << detail);
+    }
     // Extend only the large unweighted projection case. The smaller
     // formulas retain the existing portfolio and work limits below.
     if (mode == 0 && projected && options.limits.circuit && f.get_weights().empty() &&

@@ -59,6 +59,8 @@ struct Options {
     uint64_t priced_slice_work = priced::default_slice_work;
     uint64_t tensor_work = 1ULL << 37;
     uint64_t comparison_work = 600'000'000'000;
+    int guarded = 1;
+    int guarded_reverse = 0;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;
     uint64_t placement_max_domain = 200'000;

@@ -704,6 +704,13 @@ if(ENABLE_TESTING)
       --ganak $<TARGET_FILE:ganak-bin> --num 150)
   endif()
   add_subdirectory(tests/cnf-files)
+  add_test(NAME guarded_fuzz COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_guarded.py $<TARGET_FILE:ganak-bin> --cases 8)
+  add_test(NAME schedule_projected_fuzz COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_schedule.py $<TARGET_FILE:ganak-bin> --cases 8)
+  # One full cycle covers both widths, 4-6 instructions and each near miss.
+  add_test(NAME schedule_ordinary_fuzz COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_schedule.py $<TARGET_FILE:ganak-bin> --ordinary --cases 24)
   add_test(NAME buddy-fuzz COMMAND buddy-fuzz --num 500 --seed 1)
   add_executable(frontier-count-test tests/frontier_counts.cpp)
   target_include_directories(frontier-count-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -442,6 +442,8 @@ void add_ganak_options()
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--projcspwork", direct.projected_csp_work, "Work limit for counting a projected formula that decodes as a constraint problem over small finite domains, by search over the domains (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--guarded", direct.guarded, "Count projections with guarded SAT witnesses or certified schedules, and ordinary schedules with unique extensions (0 = off)");
+    add_arg("--guardedreverse", direct.guarded_reverse, "Reverse operand search and schedule order in guarded counting");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
     add_arg("--placementcnt", direct.placement, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");

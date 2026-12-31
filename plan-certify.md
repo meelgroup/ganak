@@ -274,12 +274,12 @@ Off by default; normal counting must not get slower.
 2b. `[done]` **Lean checker**, in `lean/`: core Lean 4 only (no Mathlib), no `sorry`, only the
    standard axioms `propext` and `Quot.sound`. `certify CNF CIRCUIT [PROOF]`:
    - Counting rules (`Count.lean`), circuits (`Circuit.lean`), and the reverse direction, i.e.
-     every model of the circuit satisfies the CNF (`Reverse.lean`, `Descend.lean`). Without a proof this
-     gives a lower bound, `checkReverse_le`.
+     every model of the circuit satisfies the CNF (`Reverse.lean`, `Stream.lean`). Without a proof this
+     gives a lower bound, `Reverse.le`.
    - Forward direction, as one LRAT proof (`Rup.lean`, `Forward.lean`): every node gets a
      variable, its definition gives the clauses `node ∨ ¬arc`, and `CNF ∧ definitions ∧ ¬root`
-     must be refuted. `check_sound`: the printed number is the CNF's model count.
-     `check_equiv`: the circuit has exactly the CNF's models.
+     must be refuted. `Checked.sound`: the printed number is the CNF's model count.
+     `Checked.equiv`: the circuit has exactly the CNF's models.
    - At first the proof came from the SAT call of step 1. Learnt clauses
      and node lemmas (step 3) are steps of the same kind, so the checker stays as it is.
    - Trusted: Lean itself, the definition of `modelCount` (`Basic.lean`), and the reader of
@@ -566,30 +566,31 @@ Off by default; normal counting must not get slower.
   | `2023_133` | 163 s, 4.9 GB | 90 s, 4.6 GB | circuit 23 s + proof 28 s |
 
   `cake_ddnnf` needs its own marks in the circuit file for the last two, else it runs out of 12 GB.
-- `[done]` **Streaming check** (`Stream.lean`, 2026-12-31): circuit and proof are read side by side, in one pass, so that both
-  directions see the same nodes. Per node: its variables, count and implied clauses, as bits, until its delete frame
-  (`spec-bdnnf.md` 3.2, written by `ganak --certify`, byte for byte those of `cake_ddnnf`'s `add_deletes`, checked by
-  `bdnnf verify`). Of the arcs only the last 1024 nodes': the proof is never more than one node behind in the four below.
-  The theorem: there are nodes and a proof, those that were read, that the specification accepts.
-  - Whole check, two at a time for the last two:
+- `[done]` **Streaming check** (`Stream.lean`, 2026-12-31), the only one (decided): circuits can have terabytes, so nothing is ever
+  loaded, and what the stream rejects is rejected. Circuit and proof are read side by side, once, so that both directions see
+  the same nodes; also with weights, projection and Arjun's definitions, and from pipes. The theorem: there are nodes and a
+  proof, those that were read, that the specification accepts.
+  - Of a node: its variables, count, weight and implied clauses, as bits, until its delete frame (`spec-bdnnf.md` 3.2). Of a
+    clause: itself, until its deletion. Both are in hash tables by number (`Table.lean`), as large as what is in use. Of the arcs
+    only the last 1024 nodes': the proof was never more than one node behind.
+  - `ganak --certify` writes the deletions when the files are complete, in one pass from the end: the first use it sees is the
+    last one, so it only has the IDs in use in memory (`bdnnf_deletes.hpp`, `proof_deletes.hpp`). It needs disk space
+    for a second copy meanwhile. In the circuit they are byte for byte those of `cake_ddnnf`'s `add_deletes`.
+  - A circuit of several blocks without delete frames is refused.
+  - Removed: the check in memory, the pass from the root (`Descend.lean`), and the estimates that chose between methods.
+  - Against `cake_ddnnf` (2026-12-31), `--arjun 0 --maxcache 2500`, up to 10 checks at a time, one run each. Both read the
+    circuit with Ganak's delete frames; cake's proof went through its `reuse_ids` first (not in its time: 16 s, 424 MB for
+    the last one). Cake has its default heap limit, its peak may be more than it needs. All counts agree.
 
-    | | in memory | stream |
-    |---|---|---|
-    | `2024_054` | 0.40 s, 123 MB | 0.37 s, 45 MB |
-    | `2023_081` | 2.9 s, 191 MB | 4.1 s, 74 MB |
-    | `2024_174` | 62 s (alone), 4.3 GB | 90 s, 1.45 GB |
-    | `2023_133` | 86 s (alone), 4.6 GB | 96 s, 0.37 GB |
-
-  - In memory as before: weights, definitions (Arjun), files without delete frames and over 20000 nodes, pipes, and whatever
-    the stream rejects, for the messages. 400 random CNFs: no right proof was rejected by the stream.
-  - `[todo]` What still grows with the file: 8 bytes per proof step (the clause IDs), 8 per node, 16 per node for the marks. IDs
-    that are used again, as with `reuse_ids` of `cake_ddnnf`, would remove the first.
-  - `[todo]` Speed: `2023_081` has 216 literals per arc, each of them in many clauses.
-  - `[todo]` Weights and definitions as a stream.
-- `[todo]` Rejecting is slow: when `descend` fails, `impliesAll` tries every clause by itself (21 s for a 1 MB circuit
-  with one wrong clause).
+    | | circuit, proof | Ganak | Lean | cake |
+    |---|---|---|---|---|
+    | `2023_066` | 43 MB, 137 MB | 30 s, 169 MB | 31 s, 48 MB | 6 s, 266 MB |
+    | `2023_133` | 172 MB, 653 MB | 122 s, 677 MB | 153 s, 319 MB | 61 s, 1.05 GB |
+    | `2024_174` | 127 MB, 390 MB | 102 s, 1.6 GB | 156 s, 320 MB | 65 s, 2.1 GB |
+    | `2023_082` | 365 MB, 1.3 GB | 162 s, 2.8 GB | 270 s, 447 MB | 101 s, 2.1 GB |
+    | `2024_168` | 981 MB, 3.7 GB | 541 s, 2.7 GB | 616 s, 464 MB | 209 s, 4.2 GB |
+  - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
-- `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
 - `[done]` Lemmas of evicted cache entries are deleted (`keep_nodes`).
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.

@@ -300,6 +300,19 @@ There are two proofs: `out.proof` shows that the circuit misses no model of the 
 CNF ([format](spec-proof.md)), and `out.proof.arjun` that preprocessing kept the models of the
 input ([format](https://github.com/meelgroup/arjun/blob/master/spec-certify.md)).
 
+### One certificate: `--unicert`
+
+For unweighted counts, projected or not, Ganak can also write one certificate of the count, that covers preprocessing, too:
+
+```bash
+./ganak --unicert out.cert in.cnf
+check-arjun out.cert in.cnf        # PROVEN and the count
+```
+
+It is for [a generic checker](https://github.com/chris-ai1/model-counting-proof-language), that knows nothing about circuits or
+preprocessing: a certificate calls functions of a library that is proven in Lean. The search is the same as with `--compile`,
+but no circuit is written.
+
 ## Probabilistic models: `ganak-model`
 
 `ganak-model` turns a readable probabilistic model into a weighted projected

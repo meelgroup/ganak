@@ -110,5 +110,6 @@ protected:
 
 std::unique_ptr<Compiler> make_null_compiler();
 std::unique_ptr<Compiler> make_ddnnf_compiler(Counter& counter, const std::string& fname);
+std::unique_ptr<Compiler> make_unicert_compiler(Counter& counter);
 
 }

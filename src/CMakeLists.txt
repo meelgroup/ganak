@@ -57,8 +57,10 @@ set(SOURCES
     components/comp_archetype.cpp
     components/comp_management.cpp
     compiler.cpp
+    unicert_compiler.cpp
     counter.cpp
     proof/lrat_log.cpp
+    proof/unicert.cpp
     outer_counter.cpp
     proof/sat_proof.cpp
     statistics.cpp

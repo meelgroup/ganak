@@ -801,6 +801,7 @@ if(ENABLE_TESTING)
   add_direct_test(arc-conflicts-test arc_conflicts)
   add_direct_test(arc-process-test arc_process)
   add_direct_test(arc-prices-test arc_prices)
+  add_direct_test(spool-test spool)
   add_direct_test(lrat-log-test lrat_log)
   target_link_libraries(lrat-log-test PRIVATE ganak)
   if(ZSTD_FOUND)
@@ -864,11 +865,13 @@ if(ENABLE_TESTING)
       target_compile_options(scpog-check PRIVATE -w)
       set_target_properties(scpog-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
     endif()
-    foreach(mode tools lean arjun weights count scpog)
+    # certify_unicert is skipped, without a checkout of https://github.com/chris-ai1/model-counting-proof-language, built with: lake build check-arjun
+    set(PROOF_LANGUAGE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../model-counting-proof-language CACHE PATH "Checkout of the proof language, for its checker")
+    foreach(mode tools lean arjun weights count scpog unicert)
       add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}
         $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN}
-        ${PROJECT_BINARY_DIR}/scpog-check)
+        ${PROJECT_BINARY_DIR}/scpog-check ${PROOF_LANGUAGE_DIR}/.lake/build/bin/check-arjun)
       set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     endforeach()
   endif()

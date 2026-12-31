@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog GANAK BDNNF LEAN_CHECKER SCPOG_CHECK"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog|unicert GANAK BDNNF LEAN_CHECKER SCPOG_CHECK CHECK_ARJUN"""
 
 import gzip
 import itertools
@@ -16,7 +16,7 @@ from fractions import Fraction
 import to_binary
 
 SKIP = 77
-MODE, GANAK, BDNNF, LEAN, SCPOG = sys.argv[1:6]
+MODE, GANAK, BDNNF, LEAN, SCPOG, GENERIC = sys.argv[1:7]
 
 
 def clauses(s):
@@ -163,6 +163,40 @@ def check_scpog(name, n, cls, want, projected=False):
                 die(f"{name}: scpog-check says {got}, there are {want}")
             rejected[p[1]] += got is None
     return {"judged": 1, "witness": rejected["t"], "product": rejected["p"], "step": rejected["a"]}
+
+
+def check_unicert(name, n, cls, want, projected=False):
+    """--unicert, with and without Arjun, for a checker that knows only our library. Damaged, it never proves another count."""
+    def proven(cert):
+        rc, out, err = run(GENERIC, cert, "f.cnf")
+        if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
+            die(f"{name}: check-arjun, exit {rc}:\n{out}{err}")
+        return int(out.split()[1]) if rc == 0 else None
+    total = {"zero": want == 0}
+    for arjun in ("0", "1"):
+        rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", "f.cnf")
+        if rc != 0 or count(out) != want:
+            die(f"{name}: --unicert, exit {rc}:\n{out}{err}")
+        left = [f for f in os.listdir() if f.startswith("cert.")]
+        if left:
+            die(f"{name}: --unicert leaves {left}")
+        if proven("cert") != want:
+            die(f"{name}: check-arjun does not prove {want}")
+        with open("cert") as f:
+            lines = f.read().splitlines()
+        for i in range(1, len(lines), 1 + len(lines) // 5):  # its last number is another one, or it is not there
+            last = re.search(r"\d+(?=\D*$)", lines[i])
+            for bad in ([lines[i][:last.start()] + str(int(last[0]) + 1) + lines[i][last.end():]], []):
+                write("bad", "\n".join(lines[:i] + bad + lines[i + 1:]) + "\n")
+                got = proven("bad")
+                if got not in (None, want):
+                    die(f"{name}: check-arjun proves {got}, there are {want}")
+                total["rejected"] = total.get("rejected", 0) + (got is None)
+        total["with Arjun" if any(" := back " in x for x in lines) else "without"] = 1
+        total["learnt"] = total.get("learnt", 0) + any(" := learn " in x for x in lines)
+        total["split"] = total.get("split", 0) + any(" := split " in x for x in lines)
+        os.remove("cert")
+    return total
 
 
 def check_tools(name, n, cls, want, projected=False):
@@ -541,6 +575,9 @@ def main():
     if MODE == "scpog" and not os.path.exists(SCPOG):
         print("SKIPPED: no scpog-check, configure with -DSCPOG_DIR=<checkout of github.com/rebryant/scpog>")
         sys.exit(SKIP)
+    if MODE == "unicert" and not os.path.exists(GENERIC):
+        print("SKIPPED: no check-arjun, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
+        sys.exit(SKIP)
     if MODE == "arjun":
         with tempfile.TemporaryDirectory() as d:
             os.chdir(d)
@@ -558,7 +595,7 @@ def main():
             check_weights()
             os.chdir("/")
         return
-    check = {"tools": check_tools, "lean": check_lean, "scpog": check_scpog, "count": check_count}[MODE]
+    check = {"tools": check_tools, "lean": check_lean, "scpog": check_scpog, "unicert": check_unicert, "count": check_count}[MODE]
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
@@ -582,7 +619,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

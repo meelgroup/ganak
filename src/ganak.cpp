@@ -62,7 +62,7 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
   // circuit is one self-contained file. The bag-splitting path below would renumber
   // vars per bag and overwrite the file each bag. Internal component analysis still
   // decomposes disconnected parts, so the count is unchanged.
-  if (!cdat->conf.compile_fname.empty()) {
+  if (cdat->conf.compiling()) {
     OuterCounter out_cnt(cdat->conf, cdat->fg->dup());
     out_cnt.new_vars(cdat->nvars);
     out_cnt.set_indep_support(cdat->indeps);

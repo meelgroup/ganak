@@ -554,8 +554,16 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
             // cheaper of both: first of a decomposition that costs next to
             // nothing. FlowCutter's cuts are worth their time only if that
             // plan is expensive or declined, and its width near the cap.
+            // Not if a lower bound of the treewidth already rules out every
+            // order: the decompositions of a wide graph can take a minute.
             int width = 0;
-            plan.order = decomposition_order(f.nVars(), plan.rows, conf, false, width);
+            const uint64_t before = budget.used();
+            const bool wide = budget.limited(priced::bound_work, [&](circuit::Budget &trial) {
+                return priced::too_wide(f.nVars(), plan.rows, limits.width, trial);
+            });
+            verb_print(2, "[priced] lower bound of the width " << (wide ? "over " : "not over ") << limits.width
+                          << " | work " << budget.used() - before);
+            if (!wide) plan.order = decomposition_order(f.nVars(), plan.rows, conf, false, width);
             attempt(std::min(ceiling, options.simplified_first));
             if (!mass) {
                 bool again = plan.estimate && ceiling > options.simplified_first;

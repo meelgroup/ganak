@@ -26,10 +26,11 @@ struct Variable {
     bool fixed = false;
 };
 
+inline constexpr uint64_t default_work = 20'000'000'000ULL;
 struct Budget {
-    uint64_t used = 0;
+    uint64_t used = 0, limit = default_work;
     bool pay(uint64_t n) {
-        if (n > 20'000'000'000ULL - used) return false;
+        if (n > limit - used) return false;
         used += n;
         return true;
     }

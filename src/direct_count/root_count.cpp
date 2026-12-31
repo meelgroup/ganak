@@ -1009,14 +1009,14 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
             std::string detail;
             auto priced_left = options.priced_work;
 #ifdef GANAK_CONTROL_CADICAL
-            if (mode == 0 && !options.cert_text) {
+            if (mode == 0) {
                 circuit::Budget budget(limits.circuit);
                 project_cover::Stats stats;
                 auto cover = limits_left.attempt(budget, limits_left.cover, [&](circuit::Budget &work) {
                     return project_cover::count(n, rows, visible, work, stats);
                 });
                 report("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
-                if (cover) return integer_answer(*cover);
+                if (cover) { write_projection(); return integer_answer(*cover); }
                 project_horn::Stats closure;
                 uint64_t start = budget.used();
                 auto all = limits_left.attempt(budget, limits_left.rules, [&](circuit::Budget &work) {
@@ -1024,7 +1024,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 });
                 report("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
                        budget.used() - start);
-                if (all) return integer_answer(*all);
+                if (all) { write_projection(); return integer_answer(*all); }
                 project_greedy::Stats preferences;
                 start = budget.used();
                 auto total = limits_left.attempt(budget, limits_left.strategy, [&](circuit::Budget &work) {
@@ -1032,10 +1032,10 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 });
                 report("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",
                        budget.used() - start);
-                if (total) return integer_answer(*total);
+                if (total) { write_projection(); return integer_answer(*total); }
                 limits.circuit = budget.remaining();
             }
-            if (projected && mode <= 1 && !options.cert_text) {
+            if (projected && mode <= 1) {
                 auto &remaining = mode == 0 ? limits.circuit : priced_left;
                 circuit::Budget work(std::min<uint64_t>(1U << 25, remaining));
                 order_witness::Strategy strategy;
@@ -1044,7 +1044,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 report("order-witness", all, std::to_string(strategy.edges.size()) + " exchanges", work.used());
                 if (all) {
                     const size_t shown = std::count(visible.begin(), visible.end(), uint8_t(1));
-                    if (mode == 0 && f.get_weights().empty()) return integer_answer(mpz_class(1) << shown);
+                    if (mode == 0 && f.get_weights().empty()) { write_projection(); return integer_answer(mpz_class(1) << shown); }
                     if (mode == 1 && f.get_weights().size() <= shown) {
                         mpz_class free = mpz_class(1) << (shown - f.get_weights().size());
                         mpq_class mass(free);
@@ -1066,6 +1066,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                             mass *= sum;
                         }
                         if (valid) {
+                            write_projection();
                             auto total = f.get_multiplier_weight()->dup();
                             *total *= ArjunNS::FMpq(mass);
                             return Answer{std::move(total), true};

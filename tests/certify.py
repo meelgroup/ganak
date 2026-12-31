@@ -182,6 +182,10 @@ def check_unicert(name, n, cls, want, projected=False):
             die(f"{name}: --unicert leaves {left}")
         if proven("cert") != want:
             die(f"{name}: check-arjun does not prove {want}")
+        rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert.gz", "f.cnf")
+        if rc != 0 or proven("cert.gz") != want:
+            die(f"{name}: --unicert with .gz, exit {rc}:\n{out}{err}")
+        os.remove("cert.gz")
         with open("cert") as f:
             lines = f.read().splitlines()
         for i in range(1, len(lines), 1 + len(lines) // 5):  # its last number is another one, or it is not there
@@ -192,9 +196,9 @@ def check_unicert(name, n, cls, want, projected=False):
                 if got not in (None, want):
                     die(f"{name}: check-arjun proves {got}, there are {want}")
                 total["rejected"] = total.get("rejected", 0) + (got is None)
-        total["with Arjun" if any(" := back " in x for x in lines) else "without"] = 1
-        total["learnt"] = total.get("learnt", 0) + any(" := learn " in x for x in lines)
-        total["split"] = total.get("split", 0) + any(" := split " in x for x in lines)
+        total["with Arjun" if any(x.startswith("back ") for x in lines) else "without"] = 1
+        total["learnt"] = total.get("learnt", 0) + any(re.search(r"(^|:= )learn ", x) for x in lines)
+        total["split"] = total.get("split", 0) + any(x.startswith("split ") for x in lines)
         os.remove("cert")
     return total
 

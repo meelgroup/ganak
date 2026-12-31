@@ -69,7 +69,12 @@ public:
 
 private:
   [[noreturn]] void fail(const std::string& m) const;
-  template <class... T> Address call(const char* fn, const T... args);
+  // An argument: an entry, that is not needed after this if `last`
+  struct Entry { Address a = 0; bool last = false; };
+  void add(Entry x);
+  void add(Address a) { add(Entry{a}); }
+  void add(const std::string& data) { lines += data; }
+  template <class... T> Address call(const char* fn, const T&... args);
   Address literal(const char* type, const std::string& value);
   void forget(const std::vector<Address>& xs);
   void flush();
@@ -88,9 +93,10 @@ private:
   void write_clauses();
   void write_components();
   Address write_component(const Component& c);
-  // The components of a side as one. made: what is not needed after that
-  Address product(const std::vector<int>& kids, std::vector<Address>& made);
-  void add_side(const Side& s);
+  Entry use(int component);
+  // The components of each side as one. The next line has to use them
+  void products(const Component& c, Entry (&to)[2]);
+  void add_side(std::string& to, const Side& s) const;
 
   const std::string name;
   const std::string temp;

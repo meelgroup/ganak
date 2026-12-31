@@ -310,7 +310,7 @@ check-arjun out.cert in.cnf        # PROVEN and the count
 
 It is for [a generic checker](https://github.com/chris-ai1/model-counting-proof-language), that knows nothing about circuits or
 preprocessing: a certificate calls functions of a library that is proven in Lean. The search is the same as with `--compile`,
-but no circuit is written.
+but no circuit is written. If the name ends in `.gz`, the certificate is compressed with `gzip`; the checker reads that, too.
 
 ## Probabilistic models: `ganak-model`
 

@@ -2,6 +2,8 @@
 
 #include "unicert.hpp"
 
+#include <arjun/arjun.h>
+
 #include <charconv>
 #include <cstdlib>
 #include <gmpxx.h>
@@ -38,13 +40,13 @@ std::string bits(const std::set<int>& vars) {
 
 UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), clauses(temp + ".clauses"), components(temp + ".components") {
   std::remove(name.c_str());
-  f = std::fopen(temp.c_str(), "wb");
+  f = ArjunNS::Arjun::UniCert::open(name, temp);
   if (!f) fail("cannot write " + temp);
   std::fputs("library arjun\n", f);
 }
 
 UniCert::~UniCert() {
-  if (f) std::fclose(f);
+  if (f) (void)ArjunNS::Arjun::UniCert::close(name, f);
   if (!complete) std::remove(temp.c_str());
 }
 
@@ -53,18 +55,18 @@ void UniCert::fail(const std::string& m) const {
   std::exit(EXIT_FAILURE);
 }
 
-template <class... T> UniCert::Address UniCert::call(const char* fn, const T... args) {
-  add_num(lines, next);
-  lines += " := ";
+// The last entry is -1, the one before it -2, .. , and the checker deletes what is named like this
+void UniCert::add(const Entry x) { add_num(lines, x.last ? x.a - next : x.a); }
+
+template <class... T> UniCert::Address UniCert::call(const char* fn, const T&... args) {
   lines += fn;
-  ((lines += ' ', add_num(lines, args)), ...);
+  ((lines += ' ', add(args)), ...);
   lines += '\n';
   return next++;
 }
 
 UniCert::Address UniCert::literal(const char* type, const std::string& value) {
-  add_num(lines, next);
-  lines += " := literal ";
+  lines += "literal ";
   lines += type;
   lines += ' ';
   lines += value;
@@ -182,10 +184,7 @@ void UniCert::write_clauses() {
   std::string steps;
   auto write = [&] {
     if (steps.empty()) return;
-    const Address x = literal("list(Rup)", "[" + steps + "]");
-    const Address d = call("learn", learnt, x);
-    forget({learnt, x});
-    learnt = d;
+    learnt = call("learn", Entry{learnt, true}, "[" + steps + "]");
     steps.clear();
     flush();
   };
@@ -209,66 +208,60 @@ void UniCert::write_clauses() {
   if (clauses.failed) fail("cannot use " + temp + ".clauses");
 }
 
-UniCert::Address UniCert::product(const std::vector<int>& kids, std::vector<Address>& made) {
-  if (kids.empty()) return empty;
-  Address x = address[kids[0]];
-  for (size_t i = 1; i < kids.size(); i++) {
-    x = call("product", x, address[kids[i]]);
-    made.push_back(x);
+UniCert::Entry UniCert::use(const int component) { return {address[component], --uses[component] == 0}; }
+
+void UniCert::products(const Component& c, Entry (&to)[2]) {
+  const int sides = c.decision == 0 ? 1 : 2;
+  for (int b = 0; b < sides; b++) {
+    const auto& kids = c.sides[b].kids;
+    to[b] = {empty};
+    if (kids.size() < 2) continue;
+    to[b] = use(kids[0]);
+    for (size_t i = 1; i < kids.size(); i++) to[b] = {call("product", to[b], use(kids[i])), true};
   }
-  return x;
+  // These are used in the next line, so after the ones above
+  for (int b = 0; b < sides; b++) if (c.sides[b].kids.size() == 1) to[b] = use(c.sides[b].kids[0]);
 }
 
-void UniCert::add_side(const Side& s) {
-  lines += '[';
-  add_list(lines, s.lits);
-  lines += ',';
-  add_list(lines, s.chosen);
-  lines += ',';
-  add_list(lines, s.free);
-  lines += ",[";
+void UniCert::add_side(std::string& to, const Side& s) const {
+  to += '[';
+  add_list(to, s.lits);
+  to += ',';
+  add_list(to, s.chosen);
+  to += ',';
+  add_list(to, s.free);
+  to += ",[";
   bool first = true;
   for (const auto h : s.hints) {
-    if (!first) lines += ',';
+    if (!first) to += ',';
     first = false;
-    add_num(lines, h <= from.num_clauses ? h - 1 : place[h - from.num_clauses - 1]);
+    add_num(to, h <= from.num_clauses ? h - 1 : place[h - from.num_clauses - 1]);
   }
-  lines += "]]";
+  to += "]]";
 }
 
 UniCert::Address UniCert::write_component(const Component& c) {
-  std::vector<Address> done;
-  const Address p = product(c.sides[0].kids, done);
+  Entry kids[2];
+  products(c, kids);
+  std::string s;
   Address r;
   if (c.decision == 0) {
-    std::string a;
-    add_list(a, c.assumed);
-    const Address x = literal("list(int)", a), y = next++;
-    add_num(lines, y);
-    lines += " := literal Branch ";
-    add_side(c.sides[0]);
-    lines += '\n';
-    r = call("imply", learnt, index, p, x, y);
-    done.push_back(x);
-    done.push_back(y);
+    std::string assumed;
+    add_list(assumed, c.assumed);
+    add_side(s, c.sides[0]);
+    r = call("imply", learnt, index, kids[0], assumed, s);
   } else {
-    const Address q = product(c.sides[1].kids, done), s = next++;
-    add_num(lines, s);
-    lines += " := literal Split [";
-    add_list(lines, c.assumed);
-    lines += ',';
-    add_num(lines, c.decision);
-    lines += ',';
-    add_side(c.sides[0]);
-    lines += ',';
-    add_side(c.sides[1]);
-    lines += "]\n";
-    r = call("split", learnt, index, p, q, s);
-    done.push_back(s);
+    s = '[';
+    add_list(s, c.assumed);
+    s += ',';
+    add_num(s, c.decision);
+    s += ',';
+    add_side(s, c.sides[0]);
+    s += ',';
+    add_side(s, c.sides[1]);
+    s += ']';
+    r = call("split", learnt, index, kids[0], kids[1], s);
   }
-  for (int b = 0; b < (c.decision == 0 ? 1 : 2); b++)
-    for (const int k : c.sides[b].kids) if (--uses[k] == 0) done.push_back(address[k]);
-  forget(done);
   if (lines.size() > max_line) flush();
   return r;
 }
@@ -322,7 +315,7 @@ void UniCert::no_model() {
 void UniCert::finish() {
   if (!complete) fail("the search did not finish");
   complete = false;
-  const bool ok = std::ferror(f) == 0 && std::fclose(f) == 0;
+  const bool ok = ArjunNS::Arjun::UniCert::close(name, f);
   f = nullptr;
   if (!ok || std::rename(temp.c_str(), name.c_str()) != 0) fail("cannot write " + name);
   complete = true;

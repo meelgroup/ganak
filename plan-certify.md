@@ -607,6 +607,20 @@ Off by default; normal counting must not get slower.
   - The clean-up took 38 s for `2023_082`, spread over decoding, hash tables and allocations. Now 19 s with 30 MB of memory
     (`2024_174`: 11.2 to 4.8 s, `2023_066`: 1.0 to 0.5 s; same output): a flat hash table, short numbers decoded inline, and
     nodes copied, not rebuilt. The table's Ganak times are from before this.
+  - Can Ganak help with the sets of clauses that each node implies? Measured on finished circuits (3M nodes at most): words
+    of these sets read or written per node, if all are, only those from the first to the last that is not 0, or only those
+    that are not 0. "Order": clauses by their first variable in an elimination tree.
+
+    | | all (now) | first to last | the same, order | not 0 | the same, order | share of Lean's time |
+    |---|---|---|---|---|---|---|
+    | `2023_066` | 260 | 193 | 176 | 54 | 39 | 16% |
+    | `2023_133` | 9588 | 4171 | 1164 | 165 | 155 | 10% |
+    | `2024_174` | 271 | 178 | 177 | 57 | 58 | 22% |
+    | `2023_082` | 124 | 20 | 18 | 16 | 15 | 4% |
+
+    So no order from Ganak: without the empty words it hardly matters. Marking what no parent needs is no use either
+    (`2023_066`: 19.1 of 19.3 words are needed). Allocating and freeing is 22 to 33% of the time, checking steps 11 to 39%.
+  - `[todo]` Sets without their empty words, for clauses and variables.
   - `[todo]` Clauses as flat arrays instead of linked lists: allocating and freeing is still over a quarter of the time.
   - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.

@@ -7,6 +7,7 @@ fit in memory. The main theorem is `loop`'s: if it accepts, then the nodes and s
 -/
 import Certify.Progress
 import Certify.Weighted
+import Certify.Sparse
 
 namespace Certify
 namespace Stream
@@ -37,104 +38,78 @@ def andWords (B : Words) : Nat → Words → Words
   | 0, A => A
   | q + 1, A => andWords B q (if h : q < A.size then A.set ⟨q, h⟩ (A[q] &&& B.getD q 0) else A)
 
-/-- What the children imply. That of a single child is not copied. -/
-def kids (R : Table Fast) : Arc → Option Words → Option Words
-  | [], A => A
-  | .node j :: a, A => kids R a (match R.find j with
-    | some f => (match A with
-      | none => some f.clauses
-      | some A => some (orWords f.clauses f.clauses.size A))
-    | none => A)
-  | _ :: a, A => kids R a A
+/-! The same without checks of the bounds: with a proof that they hold -/
 
-def lits (occ : Array Occ) : Arc → Words → Words
-  | [], A => A
-  | .lit l :: a, A => lits occ a (match occ.getD l.code (.few #[]) with
-    | .few ws => addWords ws (ws.size / 2) A
-    | .many w => orWords w w.size A)
-  | _ :: a, A => lits occ a A
+def orF (B : Words) : (q : Nat) → (A : Words) → q ≤ B.size → q ≤ A.size → Words
+  | 0, A, _, _ => A
+  | q + 1, A, h, g =>
+    let b := B[q]'h
+    if b = 0 then orF B q A (Nat.le_of_succ_le h) (Nat.le_of_succ_le g)
+    else orF B q (A.set ⟨q, g⟩ (A[q]'g ||| b)) (Nat.le_of_succ_le h) (by rw [Array.size_set]; exact Nat.le_of_succ_le g)
 
-def arcClauses (occ : Array Occ) (R : Table Fast) (k : Nat) (a : Arc) : Words :=
-  lits occ a (match kids R a none with | some A => A | none => mkArray k 0)
+def andF (B : Words) : (q : Nat) → (A : Words) → q ≤ B.size → q ≤ A.size → Words
+  | 0, A, _, _ => A
+  | q + 1, A, h, g =>
+    andF B q (A.set ⟨q, g⟩ (A[q]'g &&& B[q]'h)) (Nat.le_of_succ_le h) (by rw [Array.size_set]; exact Nat.le_of_succ_le g)
 
-def nodeClauses (occ : Array Occ) (R : Table Fast) (k : Nat) : Node → Words
-  | [] => #[]
-  | [a] => arcClauses occ R k a
-  | a :: b :: n =>
-    let A := arcClauses occ R k a
-    andWords (nodeClauses occ R k (b :: n)) A.size A
+theorem orF_eq {B : Words} : ∀ {q : Nat} {A : Words} (h : q ≤ B.size) (g : q ≤ A.size), orF B q A h g = orWords B q A
+  | 0, _, _, _ => rfl
+  | q + 1, A, h, g => by
+    unfold orF orWords
+    dsimp only
+    rw [getD_eq h]
+    split
+    · exact orF_eq _ _
+    · rw [dif_pos (show q < A.size from g)]; exact orF_eq _ _
 
-/-! The same for flat nodes, see `Flat.lean` -/
+theorem andF_eq {B : Words} : ∀ {q : Nat} {A : Words} (h : q ≤ B.size) (g : q ≤ A.size), andF B q A h g = andWords B q A
+  | 0, _, _, _ => rfl
+  | q + 1, A, h, g => by
+    unfold andF andWords
+    rw [getD_eq h, dif_pos (show q < A.size from g)]; exact andF_eq _ _
+
+def orAll (B A : Words) : Words := if h : B.size ≤ A.size then orF B B.size A (Nat.le_refl _) h else orWords B B.size A
+
+def andAll (B A : Words) : Words := if h : A.size ≤ B.size then andF B A.size A h (Nat.le_refl _) else andWords B A.size A
+
+theorem orAll_eq (B A : Words) : orAll B A = orWords B B.size A := by
+  unfold orAll; split
+  · exact orF_eq _ _
+  · rfl
+
+theorem andAll_eq (B A : Words) : andAll B A = andWords B A.size A := by
+  unfold andAll; split
+  · exact andF_eq _ _
+  · rfl
 
 open Flat (at' arcAt view views)
 
-def kidsF (R : Table Fast) (A : Parts) : (k : Nat) → Option Words → Option Words
-  | 0, W => W
-  | k + 1, W =>
-    let x := at' A (k + 1)
-    kidsF R A k (if x % 4 = 0 then W else if x % 4 = 1 then W else match R.find (x / 4) with
-      | some f => (match W with
-        | none => some f.clauses
-        | some W => some (orWords f.clauses f.clauses.size W))
-      | none => W)
+/-- Adds the clauses that the last `i` items of an arc imply. `occ`: the clauses of each literal. -/
+def addArc (occ : Array Occ) (R : Table Fast) (A : Parts) : (i : Nat) → Words → Words
+  | 0, D => D
+  | i + 1, D =>
+    let x := at' A (i + 1)
+    addArc occ R A i (if x % 4 = 0 then
+        match occ.getD (Codes.flip (x / 4)) (.few #[]) with
+        | .few ws => addWords ws (ws.size / 2) D
+        | .many w => orAll w D
+      else if x % 4 = 1 then D
+      else match R.find (x / 4) with
+        | some f => addWords f.clauses (f.clauses.size / 2) D
+        | none => D)
 
-def litsF (occ : Array Occ) (A : Parts) : (k : Nat) → Words → Words
-  | 0, W => W
-  | k + 1, W =>
-    let x := at' A (k + 1)
-    litsF occ A k (if x % 4 = 0 then match occ.getD (Codes.flip (x / 4)) (.few #[]) with
-      | .few ws => addWords ws (ws.size / 2) W
-      | .many w => orWords w w.size W
-      else W)
-
-def arcClausesF (occ : Array Occ) (R : Table Fast) (k : Nat) (A : Parts) : Words :=
-  litsF occ A A.size (match kidsF R A A.size none with | some W => W | none => mkArray k 0)
-
-def nodeClausesF (occ : Array Occ) (R : Table Fast) (k : Nat) (N : Flat) : (t : Nat) → Words
+/-- Which clauses the OR of the last `t` arcs implies, in `k` words. -/
+def orArcs (occ : Array Occ) (R : Table Fast) (k : Nat) (N : Flat) : (t : Nat) → Words
   | 0 => #[]
-  | 1 => arcClausesF occ R k (arcAt N 1)
+  | 1 => let A := arcAt N 1; addArc occ R A A.size (mkArray k 0)
   | t + 2 =>
-    let W := arcClausesF occ R k (arcAt N (t + 2))
-    andWords (nodeClausesF occ R k N (t + 1)) W.size W
+    let A := arcAt N (t + 2)
+    let W := addArc occ R A A.size (mkArray k 0)
+    andAll (orArcs occ R k N (t + 1)) W
 
-theorem kidsF_eq {R : Table Fast} {A : Parts} : ∀ {k : Nat} {W : Option Words}, k ≤ A.size → kidsF R A k W = kids R (view A k) W
-  | 0, _, _ => by rw [Flat.view_zero]; rfl
-  | k + 1, W, h => by
-    unfold kidsF
-    dsimp only
-    rw [Flat.view_succ A h, kidsF_eq (Nat.le_of_succ_le h)]
-    by_cases h0 : at' A (k + 1) % 4 = 0
-    · rw [if_pos h0, Flat.item_lit h0]; rfl
-    · rw [if_neg h0]
-      by_cases h1 : at' A (k + 1) % 4 = 1
-      · rw [if_pos h1, Flat.item_free h1]; rfl
-      · rw [if_neg h1, Flat.item_node h0 h1]; rfl
-
-theorem litsF_eq {occ : Array Occ} {A : Parts} : ∀ {k : Nat} {W : Words}, k ≤ A.size → litsF occ A k W = lits occ (view A k) W
-  | 0, _, _ => by rw [Flat.view_zero]; rfl
-  | k + 1, W, h => by
-    unfold litsF
-    dsimp only
-    rw [Flat.view_succ A h, litsF_eq (Nat.le_of_succ_le h)]
-    by_cases h0 : at' A (k + 1) % 4 = 0
-    · rw [if_pos h0, Flat.item_lit h0, Codes.flip_eq]; rfl
-    · rw [if_neg h0]; rcases Flat.not_lit h0 with ⟨_, e⟩ | ⟨_, e⟩ <;> rw [e] <;> rfl
-
-theorem arcClausesF_eq (occ : Array Occ) (R : Table Fast) (k : Nat) (A : Parts) : arcClausesF occ R k A = arcClauses occ R k (Flat.arc A) := by
-  unfold arcClausesF arcClauses
-  rw [litsF_eq (Nat.le_refl _), kidsF_eq (Nat.le_refl _), Flat.view_all]
-
-theorem nodeClausesF_eq {occ : Array Occ} {R : Table Fast} {k : Nat} {N : Flat} : ∀ {t : Nat}, t ≤ N.size →
-    nodeClausesF occ R k N t = nodeClauses occ R k (views N t)
-  | 0, _ => by rw [Flat.views_zero]; rfl
-  | 1, h => by rw [Flat.views_succ N h, Flat.views_zero]; exact arcClausesF_eq _ _ _ _
-  | t + 2, h => by
-    have h' := Nat.le_of_succ_le h
-    have ih := nodeClausesF_eq (occ := occ) (R := R) (k := k) h'
-    unfold nodeClausesF
-    dsimp only
-    rw [ih, arcClausesF_eq, Flat.views_succ N h, Flat.views_succ N h']
-    rfl
+def nodeSet (occ : Array Occ) (R : Table Fast) (k : Nat) (N : Flat) : Sparse :=
+  let W := orArcs occ R k N N.size
+  Sparse.pack W W.size #[] (Nat.le_refl _)
 
 /-! ### The clauses of each literal -/
 
@@ -212,36 +187,14 @@ theorem nodeWeightF_eq {w P R} {N : Flat} : ∀ {t : Nat}, t ≤ N.size → node
     dsimp only
     rw [Flat.views_succ N h, nodeWeightF_eq (Nat.le_of_succ_le h), arcWeightF_eq (Nat.le_refl _), Flat.view_all]; rfl
 
-/-- What to keep of a node. -/
-def known (w : Option Weights) (O : Nat → Bool) (occ : Array Occ) (R : Table Fast) (k m : Nat) (nd : Node) : Option Fast :=
-  match node O R k nd with
-  | none => none
-  | some f =>
-    match w with
-    | none => some { f with clauses := nodeClauses occ R m nd }
-    | some w =>
-      match nodeWeight w O R nd with
-      | none => none
-      | some z => some { f with clauses := nodeClauses occ R m nd, weight := z }
-
-/-- The same. Not inlined: `R` is changed right after it. -/
-@[noinline] def knownF (w : Option Weights) (O : Nat → Bool) (occ : Array Occ) (R : Table Fast) (k m : Nat) (N : Flat) : Option Fast :=
+/-- What to keep of a node. Not inlined: `R` is changed right after it. -/
+@[noinline] def known (w : Option Weights) (O : Nat → Bool) (occ : Array Occ) (R : Table Fast) (k m : Nat) (N : Flat) : Option Fast :=
   match Flat.nodeF O R k N N.size with
   | none => none
   | some f =>
-    match w with
-    | none => some { f with clauses := nodeClausesF occ R m N N.size }
-    | some w =>
-      match nodeWeightF w O R N N.size with
-      | none => none
-      | some z => some { f with clauses := nodeClausesF occ R m N N.size, weight := z }
-
-theorem knownF_eq (w O occ R k m) (N : Flat) : knownF w O occ R k m N = known w O occ R k m N.node := by
-  unfold knownF known
-  rw [Flat.nodeF_eq (Nat.le_refl _), nodeClausesF_eq (Nat.le_refl _), Flat.views_all]
-  cases w with
-  | none => rfl
-  | some w => dsimp only; rw [nodeWeightF_eq (Nat.le_refl _), Flat.views_all]
+    match (match w with | none => some .one | some w => nodeWeightF w O R N N.size : Option Gauss) with
+    | none => none
+    | some z => some { f with clauses := nodeSet occ R m N, weight := z }
 
 /-- The last nodes, node `i` at `i % size`. -/
 abbrev Ring := Array (Option (Nat × Flat))
@@ -289,7 +242,7 @@ def feed (c : Conf) (upTo : Nat) : List Piece → State → Except String (List 
     | some _ => .error "the circuit has two roots"
   | .node nd :: ps, ⟨m, R, g, r⟩ =>
     if upTo < m then .ok (.node nd :: ps, ⟨m, R, g, r⟩) else
-    match knownF c.w c.O c.occ R (c.n / 63 + 1) c.words nd with
+    match known c.w c.O c.occ R (c.n / 63 + 1) c.words nd with
     | none => .error s!"node {m + 2} of the circuit is wrong: {whyNotNode c.O R (c.n / 63 + 1) nd.node}"
     | some f => feed c upTo ps ⟨m + 1, R.add m f, g.setD (m % g.size) (some (m, nd.dropF c.P)), r⟩
 
@@ -320,7 +273,7 @@ def finish (c : Conf) (s : State) : Except String Found :=
     | none => .error "the circuit does not have its root node"
     | some f =>
       if full c.O c.n f.vars then
-        match missing f.clauses c.F 0 with
+        match missing (addWords f.clauses (f.clauses.size / 2) (mkArray c.words 0)) c.F 0 with
         | none => .ok ⟨r, f.count, f.weight⟩
         | some (x, d) => .error s!"the circuit has a model that violates clause {x + 1} of the CNF, {showLits d}"
       else .error (whyNotFull c.O c.n f.vars)
@@ -334,7 +287,7 @@ def ready (size : Nat) (root : Bool) : List Step → Nat → Nat
 
 /-! ### Correctness -/
 
-/-- `ws`, as in `Occ.few`, has only clauses that `f` implies. -/
+/-- `ws` has only clauses that `f` implies. -/
 def Few (F : Cnf) (f : Assign → Bool) (ws : Array Nat) : Prop := ∀ t x, x / 63 = ws.getD (2 * t) 0 →
   (ws.getD (2 * t + 1) 0).testBit (x % 63) = true → ∀ c, F[x]? = some c → ∀ σ, f σ = true → Clause.eval c σ = true
 
@@ -414,8 +367,14 @@ def OccOk (F : Cnf) (l : Lit) : Occ → Prop
 
 def OccsOk (F : Cnf) (occ : Array Occ) : Prop := ∀ (l : Lit) o, occ[l.code]? = some o → OccOk F l o
 
+theorem few_iff {F : Cnf} {f : Assign → Bool} {S : Sparse} : Few F f S ↔ ∀ x, Sparse.Has S x → ∀ c, F[x]? = some c → ∀ σ, f σ = true → Clause.eval c σ = true :=
+  ⟨fun h x ⟨t, a, b⟩ => h t x a b, fun h t x a b => h x ⟨t, a, b⟩⟩
+
+theorem Few.mono {F} {f g : Assign → Bool} {S} (h : Few F g S) (e : ∀ σ, f σ = true → g σ = true) : Few F f S :=
+  fun t x a b c hc σ hs => h t x a b c hc σ (e σ hs)
+
 def ClausesOk (F : Cnf) (S : Sem) (R : Table Fast) : Prop :=
-  ∀ (i : Nat) (f : Fast), R.Has i f → Holds F (S i) f.clauses
+  ∀ (i : Nat) (f : Fast), R.Has i f → Few F (S i) f.clauses
 
 theorem getD_some {α} {a : Array α} {i : Nat} {d x : α} (h : a.getD i d = x) : a[i]? = some x ∨ d = x := by
   unfold Array.getD at h
@@ -423,69 +382,70 @@ theorem getD_some {α} {a : Array α} {i : Nat} {d x : α} (h : a.getD i d = x) 
   · rename_i l; exact .inl (by rw [Array.getElem?_eq_getElem _ _ l]; exact congrArg some h)
   · exact .inr h
 
-theorem kids_ok {F : Cnf} {S : Sem} {R : Table Fast} (hR : ClausesOk F S R) {f : Assign → Bool} :
-    ∀ {a : Arc} {A : Option Words}, (∀ σ, f σ = true → Arc.eval S σ a = true) → (∀ B, A = some B → Holds F f B) →
-      ∀ B, kids R a A = some B → Holds F f B
-  | [], _, _, h => h
-  | x :: a, A, hf, h => by
-    have h1 : ∀ σ, f σ = true → x.eval S σ = true := fun σ e => List.all_eq_true.mp (hf σ e) x (List.mem_cons_self _ _)
-    have h2 : ∀ σ, f σ = true → Arc.eval S σ a = true := fun σ e =>
-      List.all_eq_true.mpr fun y hy => List.all_eq_true.mp (hf σ e) y (List.mem_cons_of_mem _ hy)
-    cases x with
-    | free v => exact kids_ok (a := a) hR h2 h
-    | lit l => exact kids_ok (a := a) hR h2 h
-    | node j =>
-      refine kids_ok (a := a) hR h2 ?_
-      split
-      · rename_i g e
-        have hg : Holds F f g.clauses := (hR j g (Table.find_has e)).mono h1
-        cases A with
-        | none => intro B e; cases e; exact hg
-        | some A => intro B e; cases e; exact orWords_ok hg (h A rfl)
-      · exact h
+theorem Few.empty {F f} : Few F f #[] := few_iff.mpr fun _ h => absurd h Sparse.not_has
 
-theorem lits_ok {F : Cnf} {S : Sem} {occ : Array Occ} (ho : OccsOk F occ) {f : Assign → Bool} :
-    ∀ {a : Arc} {A : Words}, (∀ σ, f σ = true → Arc.eval S σ a = true) → Holds F f A → Holds F f (lits occ a A)
-  | [], _, _, h => h
-  | x :: a, A, hf, h => by
-    have h1 : ∀ σ, f σ = true → x.eval S σ = true := fun σ e => List.all_eq_true.mp (hf σ e) x (List.mem_cons_self _ _)
-    have h2 : ∀ σ, f σ = true → Arc.eval S σ a = true := fun σ e =>
-      List.all_eq_true.mpr fun y hy => List.all_eq_true.mp (hf σ e) y (List.mem_cons_of_mem _ hy)
-    cases x with
-    | free v => exact lits_ok (a := a) ho h2 h
-    | node j => exact lits_ok (a := a) ho h2 h
-    | lit l =>
-      refine lits_ok (a := a) ho h2 ?_
+theorem addArc_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Table Fast} (ho : OccsOk F occ) (hR : ClausesOk F S R)
+    {A : Parts} {f : Assign → Bool} : ∀ {i : Nat} {D : Words}, i ≤ A.size → (∀ σ, f σ = true → Arc.eval S σ (view A i) = true) →
+      Holds F f D → Holds F f (addArc occ R A i D)
+  | 0, _, _, _, h => h
+  | i + 1, D, hi, hf, h => by
+    rw [Flat.view_succ A hi] at hf
+    have h1 : ∀ σ, f σ = true → (Flat.item (at' A (i + 1))).eval S σ = true := fun σ e => List.all_eq_true.mp (hf σ e) _ (List.mem_cons_self _ _)
+    unfold addArc
+    refine addArc_ok ho hR (Nat.le_of_succ_le hi) (fun σ e => List.all_eq_true.mpr fun y hy =>
+      List.all_eq_true.mp (hf σ e) y (List.mem_cons_of_mem _ hy)) ?_
+    dsimp only
+    by_cases h0 : at' A (i + 1) % 4 = 0
+    · rw [if_pos h0]
+      rw [Flat.item_lit h0] at h1
+      rw [Codes.flip_eq]
       split
       · rename_i ws e
         rcases getD_some e with e | e
-        · exact addWords_ok (fun t x hx hb c hc σ hs => ho l _ e t x hx hb c hc σ (h1 σ hs)) h
+        · exact addWords_ok (Few.mono (ho _ _ e) h1) h
         · cases e; exact h
       · rename_i w e
         rcases getD_some e with e | e
-        · exact orWords_ok (Holds.mono (ho l _ e) h1) h
+        · rw [orAll_eq]; exact orWords_ok (Holds.mono (ho _ _ e) h1) h
         · cases e
+    · rw [if_neg h0]
+      by_cases g : at' A (i + 1) % 4 = 1
+      · rw [if_pos g]; exact h
+      · rw [if_neg g]
+        rw [Flat.item_node h0 g] at h1
+        split
+        · rename_i u e; exact addWords_ok ((hR _ u (Table.find_has e)).mono h1) h
+        · exact h
 
-theorem arcClauses_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Table Fast} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R)
-    (a : Arc) : Holds F (fun σ => Arc.eval S σ a) (arcClauses occ R k a) := by
-  unfold arcClauses
-  refine lits_ok (S := S) ho (fun _ e => e) ?_
-  split
-  · rename_i B e; exact kids_ok hR (fun _ e => e) (fun _ e => by cases e) B e
-  · exact Holds.zero
-
-theorem nodeClauses_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Table Fast} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R) :
-    ∀ nd : Node, Holds F (fun σ => Node.eval S σ nd) (nodeClauses occ R k nd)
-  | [] => fun x hx => absurd (mem_big hx) (Nat.not_lt_zero _)
-  | [a] => (arcClauses_ok ho hR a).mono fun σ e => by simpa [Node.eval] using e
-  | a :: b :: n => by
-    intro x hx c hc σ hs
-    have hx := andWords_ok (B := nodeClauses occ R k (b :: n)) hx
-    have hs : (Arc.eval S σ a || Node.eval S σ (b :: n)) = true := hs
+theorem orArcs_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Table Fast} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R)
+    {N : Flat} : ∀ {t : Nat}, t ≤ N.size → Holds F (fun σ => Node.eval S σ (views N t)) (orArcs occ R k N t)
+  | 0, _ => fun x hx => absurd (mem_big hx) (Nat.not_lt_zero _)
+  | 1, ht => by
+    refine (addArc_ok ho hR (A := arcAt N 1) (f := fun σ => Arc.eval S σ (Flat.arc (arcAt N 1))) (Nat.le_refl _)
+      (fun σ e => by rw [Flat.view_all]; exact e) Holds.zero).mono fun σ hs => ?_
+    rw [Flat.views_succ N ht, Flat.views_zero] at hs
+    simpa [Node.eval] using hs
+  | t + 2, ht => by
+    have ih := orArcs_ok (k := k) (t := t + 1) ho hR (Nat.le_of_succ_le ht)
+    have p := addArc_ok ho hR (A := arcAt N (t + 2)) (D := mkArray k 0) (f := fun σ => Arc.eval S σ (Flat.arc (arcAt N (t + 2))))
+      (Nat.le_refl _) (fun σ e => by rw [Flat.view_all]; exact e) Holds.zero
+    intro x hx d hd σ hs
+    unfold orArcs at hx
+    dsimp only at hx
+    rw [andAll_eq] at hx
+    have m := andWords_ok (B := orArcs occ R k N (t + 1)) hx
+    rw [Flat.views_succ N ht] at hs
+    have hs : (Arc.eval S σ (Flat.arc (arcAt N (t + 2))) || Node.eval S σ (views N (t + 1))) = true := hs
     rw [Bool.or_eq_true] at hs
     cases hs with
-    | inl hs => exact arcClauses_ok ho hR a x hx.1 c hc σ hs
-    | inr hs => exact nodeClauses_ok ho hR (b :: n) x (hx.2 (mem_big hx.1)) c hc σ hs
+    | inl hs => exact p x m.1 d hd σ hs
+    | inr hs => exact ih x (m.2 (mem_big m.1)) d hd σ hs
+
+theorem nodeSet_ok {F : Cnf} {S : Sem} {occ : Array Occ} {R : Table Fast} {k : Nat} (ho : OccsOk F occ) (hR : ClausesOk F S R)
+    (N : Flat) : Few F (fun σ => Node.eval S σ N.node) (nodeSet occ R k N) := by
+  have h := orArcs_ok (k := k) (N := N) ho hR (Nat.le_refl _)
+  rw [Flat.views_all] at h
+  exact few_iff.mpr fun x hx => h x ((Sparse.pack_ok (S := #[]) _ rfl x hx).resolve_left Sparse.not_has)
 
 /-! The clauses of each literal -/
 
@@ -553,22 +513,13 @@ theorem noteAll_ok {F : Cnf} : ∀ {G : Cnf} {x : Nat} {t}, (∀ i, G[i]? = F[x 
     · have := hg 0
       rw [Nat.add_zero] at this; rw [← this]; simp
 
-theorem getD_push {A : Array Nat} (x i : Nat) : (A.push x).getD i 0 = if i = A.size then x else A.getD i 0 := by
-  have key : ∀ (B : Array Nat), B.getD i 0 = (B[i]?).getD 0 := fun B => by
-    unfold Array.getD
-    split
-    · rename_i h; rw [Array.getElem?_eq_getElem _ _ h]; rfl
-    · rename_i h; rw [Array.getElem?_len_le B (Nat.le_of_not_lt h)]; rfl
-  rw [key, key, Array.get?_push]
-  split <;> rfl
-
 theorem flat_ok {F : Cnf} {l : Lit} : ∀ {ws : List (Nat × Nat)} {A : Array Nat}, ListOk F l ws → Few F l.eval A → A.size % 2 = 0 →
     Few F l.eval (flat ws A)
   | [], _, _, h, _ => h
   | (q, b) :: ws, A, hw, h, even => by
     unfold flat
     refine flat_ok (fun p hp => hw p (List.mem_cons_of_mem _ hp)) (fun t x hx hb => ?_) (by rw [Array.size_push, Array.size_push]; omega)
-    rw [getD_push, getD_push, Array.size_push] at hx hb
+    rw [Sparse.getD_push, Sparse.getD_push, Array.size_push] at hx hb
     by_cases e : 2 * t = A.size
     · rw [if_neg (by omega), if_pos e] at hx
       rw [if_pos (by omega)] at hb
@@ -576,10 +527,6 @@ theorem flat_ok {F : Cnf} {l : Lit} : ∀ {ws : List (Nat × Nat)} {A : Array Na
     · rw [if_neg (by omega), if_neg e] at hx
       rw [if_neg (by omega), if_neg (by omega)] at hb
       exact h t x hx hb
-
-theorem Few.empty {F f} : Few F f #[] := fun t x _ hb => by
-  have : (#[] : Array Nat).getD (2 * t + 1) 0 = 0 := rfl
-  rw [this, Nat.zero_testBit] at hb; cases hb
 
 theorem pack_ok {F l k ws} (h : ListOk F l ws) : OccOk F l (pack k ws) := by
   have := flat_ok h Few.empty rfl
@@ -725,30 +672,34 @@ theorem Fits.delete {c ns m g r} (i : Nat) : ∀ k {R}, Fits c ns ⟨m, R, g, r�
   | k + 1, R, h => Fits.delete i k (R := R.erase (i + k)) ⟨h.count, by obtain ⟨infos, a, b⟩ := h.known; exact ⟨infos, a, b.erase _⟩,
       fun j f e => h.clauses j f (Table.erase_has e), fun w hw j f e => h.weights w hw j f (Table.erase_has e), h.ring⟩
 
-theorem known_ok {w O occ R k m nd f} (h : Stream.known w O occ R k m nd = some f) : ∃ f', node O R k nd = some f' ∧ f.vars = f'.vars ∧
-    f.count = f'.count ∧ f.clauses = nodeClauses occ R m nd ∧ ∀ w', w = some w' → nodeWeight w' O R nd = some f.weight := by
+theorem known_ok {w O occ R k m f} {N : Flat} (h : Stream.known w O occ R k m N = some f) :
+    ∃ f', node O R k N.node = some f' ∧ f.vars = f'.vars ∧ f.count = f'.count ∧ f.clauses = nodeSet occ R m N ∧
+      ∀ w', w = some w' → nodeWeight w' O R N.node = some f.weight := by
   unfold Stream.known at h
+  rw [Flat.nodeF_eq (Nat.le_refl _), Flat.views_all] at h
   split at h
   · cases h
   · rename_i f' hn
     split at h
-    · cases h; exact ⟨f', hn, rfl, rfl, rfl, fun _ e => nomatch e⟩
-    · rename_i w
-      split at h
-      · cases h
-      · rename_i z hz
-        cases h; exact ⟨f', hn, rfl, rfl, rfl, fun w' e => by cases e; exact hz⟩
+    · cases h
+    · rename_i z hz
+      cases h
+      refine ⟨f', hn, rfl, rfl, rfl, fun w' e => ?_⟩
+      subst e
+      rw [← Flat.views_all, ← nodeWeightF_eq (Nat.le_refl _)]; exact hz
 
-theorem Fits.push {c ns R g r k m q f} {N : Flat} (ho : OccsOk c.F c.occ) (h : Fits c ns ⟨q, R, g, r⟩) (hf : knownF c.w c.O c.occ R k m N = some f) :
+theorem Fits.push {c ns R g r k m q f} {N : Flat} (ho : OccsOk c.F c.occ) (h : Fits c ns ⟨q, R, g, r⟩)
+    (hf : Stream.known c.w c.O c.occ R k m N = some f) :
     Fits c (ns ++ [N.node]) ⟨q + 1, R.add q f, g.setD (q % g.size) (some (q, N.dropF c.P)), r⟩ := by
-  rw [knownF_eq] at hf
-  generalize hN : N.node = nd at hf ⊢
   obtain ⟨infos, hi, same⟩ := h.known
   have hq : q = ns.length := h.count
   have size : q = infos.size := by
     have := checkNodes_size hi
     rw [hq, this]; exact (Nat.zero_add _).symm
   obtain ⟨f', hn, hv, hc, hcl, hw⟩ := known_ok hf
+  have set := nodeSet_ok (k := m) ho h.clauses N
+  rw [← hcl] at set
+  generalize hN : N.node = nd at hn hw set ⊢
   obtain ⟨_, p, hp, s⟩ := node_ok same hn
   have hsem : sem (ns ++ [nd]) = (sem ns).set q fun σ => Node.eval (sem ns) σ nd := by
     unfold sem; rw [semFrom_snoc, Nat.zero_add, hq]
@@ -761,7 +712,7 @@ theorem Fits.push {c ns R g r k m q f} {N : Flat} (ho : OccsOk c.F c.occ) (h : F
     rw [size]; exact same.push ⟨hc.trans s.count, s.asc, fun v => by rw [hv]; exact s.mem v⟩
   · rw [hsem]
     rcases Table.add_has e with ⟨rfl, rfl⟩ | e
-    · rw [Sem.set_self, hcl]; exact nodeClauses_ok ho h.clauses nd
+    · rw [Sem.set_self]; exact set
     · obtain ⟨_, l, _⟩ := same i f' e
       rw [Sem.set_other (by rw [size]; exact Nat.ne_of_lt (lt_of_get l))]; exact h.clauses i f' e
   · have wsize : (weighNodes w c.O ns #[]).size = q := by rw [weighNodes_size, hq]; exact Nat.zero_add _
@@ -844,7 +795,7 @@ theorem finish_ok {c : Conf} {s : State} {r : Found} (e : finish c s = .ok r) :
           obtain ⟨st, hs, sm⟩ := same x f hr
           have g := full_ok sm hf
           refine ⟨⟨⟨infos, st, hi, hs, sm.count.symm, g.1, g.2⟩, fun σ e => List.all_eq_true.mpr
-            (missing_ok (h.clauses x f hr) (fun i => by rw [Nat.zero_add]) ha σ e)⟩, fun w hw => ?_⟩
+            (missing_ok (addWords_ok (h.clauses x f hr) Holds.zero) (fun i => by rw [Nat.zero_add]) ha σ e)⟩, fun w hw => ?_⟩
           show (weighNodes w c.O ns #[]).getD x .zero = _
           rw [Array.getD_eq_get?, h.weights w hw x f hr]; rfl
         · cases e

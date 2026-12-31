@@ -620,7 +620,12 @@ Off by default; normal counting must not get slower.
 
     So no order from Ganak: without the empty words it hardly matters. Marking what no parent needs is no use either
     (`2023_066`: 19.1 of 19.3 words are needed). Allocating and freeing is 22 to 33% of the time, checking steps 11 to 39%.
-  - `[todo]` Sets without their empty words, for clauses and variables.
+  - The clause sets of the nodes are kept without their empty words (`Sparse.lean`), but put together in arrays of all words.
+    Billions of instructions and MB, before and after: `2023_066` 6.5, 45 and 6.5, 43; `2023_133` 133, 243 and 120, 166;
+    `2024_174` 303, 236 and 299, 110; `2023_082` 1119, 361 and 1139, 314. So less memory, but hardly faster. Putting them together
+    without the empty words as well was slower (`2024_174`: 491): of the 550 words that go into an OR there, 502 are from
+    literals, whose sets are 60% full, and such a word costs about 7 times as much.
+  - `[todo]` The same for the variable sets: likely also memory only.
   - Clauses and hints are flat arrays of numbers, as the proof file has them, not linked lists (`Codes.lean`). Each alone on the
     machine, with cleaned-up files:
 

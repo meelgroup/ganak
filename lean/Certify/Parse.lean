@@ -252,7 +252,7 @@ def nextNode (last d : Nat) : Parse Nat := do
   return x
 
 /-- A list of IDs: odd for a clause of the CNF, else the distance from `now`. -/
-def idList (b : ByteArray) (now i : Nat) : Parse (List Nat × Nat) := do
+def idList (b : ByteArray) (now i : Nat) : Parse (Array Nat × Nat) := do
   let (k, i) ← number b i
   let mut i := i
   let mut ids : Array Nat := #[]
@@ -260,7 +260,7 @@ def idList (b : ByteArray) (now i : Nat) : Parse (List Nat × Nat) := do
     let (h, j) ← number b i
     i := j
     ids := ids.push (if h % 2 = 1 then h / 2 else now - h / 2)
-  return (ids.toList, i)
+  return (ids, i)
 
 /-- As `idList`, after the length. The place is 0 if it fails. -/
 def fastIds (b : ByteArray) (now : Nat) : (k i : Nat) → Array Nat → Array Nat × Nat
@@ -283,10 +283,8 @@ def objects {α} (f : Nat → α) (k size : Nat) : Array α := (Array.range (min
 
 @[inline] def shared {α} (t : Array α) (f : Nat → α) (i : Nat) : α := if h : i < t.size then t[i] else f i
 
-def codeLit (c : Nat) : Lit := ⟨c / 2, c % 2 = 0⟩
-
 /-- The literals of a step: `before` is the last variable of the CNF, `node` the last node. -/
-def fastLits (b : ByteArray) (n : Nat) (lits : Array Lit) : (k i before node : Nat) → Array Lit → Array Lit × Nat × Nat
+def fastLits (b : ByteArray) (n : Nat) : (k i before node : Nat) → Codes → Codes × Nat × Nat
   | 0, i, _, node, c => (c, i, node)
   | k + 1, i, before, node, c =>
     let r := fast b i
@@ -297,26 +295,28 @@ def fastLits (b : ByteArray) (n : Nat) (lits : Array Lit) : (k i before node : N
       let neg := l / 2 % 2
       if l % 2 = 0 then
         let v := before + d
-        fastLits b n lits k i v node (c.push (shared lits codeLit (2 * v + neg)))
+        fastLits b n k i v node (c.push (2 * v + neg))
       else
         let node := if d % 2 = 0 then node + d / 2 else node - (d / 2 + 1)
-        if node < 2 then (c, 0, 0) else fastLits b n lits k i before node (c.push (codeLit (2 * (n + node - 1) + neg)))
+        if node < 2 then (c, 0, 0) else fastLits b n k i before node (c.push (2 * (n + node - 1) + neg))
 
 /-- A step with literals. -/
-def fastStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Option (Step × At) :=
+def fastStep (b : ByteArray) (n : Nat) (a : At) : Option (Step × At) :=
   let r := fast b a.i
   if r == 0 || value r % 4 != 0 then none else
-    let (c, i, node) := fastLits b n lits (value r / 4) (after a.i r) 0 a.node #[]
+    let k := value r / 4
+    let (c, i, node) := fastLits b n k (after a.i r) 0 a.node (.mkEmpty (min k b.size))
     if i = 0 then none else
       let r := fast b i
       if r == 0 then none else
         let id := a.last + 1
-        let (hs, i) := fastIds b id (value r) (after i r) #[]
-        if i = 0 then none else some (.add id c.toList hs.toList, ⟨i, id, node⟩)
+        let k := value r
+        let (hs, i) := fastIds b id k (after i r) (.mkEmpty (min k b.size))
+        if i = 0 then none else some (.add id c hs, ⟨i, id, node⟩)
 
 /-- Reads one step of a proof, `spec-proof.md`, for a CNF with `n` variables. Nothing has to be trusted here:
 a proof that is read wrongly can only be rejected. -/
-def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step × At) := do
+def readStep (b : ByteArray) (n : Nat) (a : At) : Parse (Step × At) := do
   let (x, start) ← number b a.i
   let rest := x / 4
   let id := a.last + 1
@@ -325,7 +325,7 @@ def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step
     let mut i := start
     let mut node := a.node
     let mut before := 0
-    let mut c : Array Lit := #[]
+    let mut c : Codes := #[]
     for _ in [0:rest] do
       let (l, j) ← number b i
       i := j
@@ -335,9 +335,9 @@ def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step
       else
         node ← nextNode node (l / 4)
         v := n + node - 1
-      c := c.push (shared lits codeLit (2 * v + l / 2 % 2))
+      c := c.push (2 * v + l / 2 % 2)
     let (hints, j) ← idList b id i
-    return (.add id c.toList hints, ⟨j, id, node⟩)
+    return (.add id c hints, ⟨j, id, node⟩)
   | 1 =>
     let node ← nextNode a.node rest
     let (arc, i) ← number b start
@@ -350,7 +350,6 @@ def readStep (b : ByteArray) (n : Nat) (lits : Array Lit) (a : At) : Parse (Step
 /-- What is known about a proof. Its steps are read once and never kept. -/
 structure Proof where
   vars : Nat
-  lits : Array Lit
   start : At
 
 /-- From the start of a file, for a CNF with `n` variables. -/
@@ -358,19 +357,19 @@ def openProof (b : ByteArray) (n : Nat) : Parse Proof := do
   if !isProof b then .error "not a proof for a circuit"
   let (k, i) ← number b 8
   let (m, i) ← number b i
-  return { vars := k, lits := objects codeLit (2 * k + 2) n, start := { i, last := m } }
+  return { vars := k, start := { i, last := m } }
 
 /-- All steps that are complete in `b`, which is a part of the file. -/
 def Proof.read (p : Proof) (b : ByteArray) (a : At) : Parse (Array Step × At) := do
   let mut a := a
   let mut out : Array Step := #[]
   while a.i < b.size do
-    match fastStep b p.vars p.lits a with
+    match fastStep b p.vars a with
     | some (s, a') =>
       a := a'
       out := out.push s
     | none =>
-      match readStep b p.vars p.lits a with
+      match readStep b p.vars a with
       | .ok (s, a') =>
         a := a'
         out := out.push s

@@ -621,7 +621,16 @@ Off by default; normal counting must not get slower.
     So no order from Ganak: without the empty words it hardly matters. Marking what no parent needs is no use either
     (`2023_066`: 19.1 of 19.3 words are needed). Allocating and freeing is 22 to 33% of the time, checking steps 11 to 39%.
   - `[todo]` Sets without their empty words, for clauses and variables.
-  - `[todo]` Clauses as flat arrays instead of linked lists: allocating and freeing is still over a quarter of the time.
+  - Clauses and hints are flat arrays of numbers, as the proof file has them, not linked lists (`Codes.lean`). Each alone on the
+    machine, with cleaned-up files:
+
+    | | Lean before | Lean | cake |
+    |---|---|---|---|
+    | `2023_066` | 0.68 s, 46 MB | 0.45 s, 45 MB | 0.31 s, 266 MB |
+    | `2023_133` | 19.2 s, 266 MB | 13.3 s, 267 MB | 7.8 s, 1.05 GB |
+    | `2024_174` | 30.3 s, 234 MB | 23.9 s, 230 MB | 17.3 s, 1.05 GB |
+    | `2023_082` | 157 s, 447 MB | 97 s, 365 MB | 76 s, 4.2 GB |
+  - `[todo]` The same for the nodes of the circuit, which are still lists: most of the allocating and freeing that is left.
   - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).

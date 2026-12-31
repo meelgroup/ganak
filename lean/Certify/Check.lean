@@ -15,7 +15,7 @@ def inputs (F : Cnf) : Db := ofList (none :: F.map some)
 
 def giveAll : Nat → Cnf → Live → Live
   | _, [], db => db
-  | i, c :: F, db => giveAll (i + 1) F (db.add i c)
+  | i, c :: F, db => giveAll (i + 1) F (db.add i (.ofClause c))
 
 /-- The same as a table. -/
 def given (F : Cnf) : Live := giveAll 1 F .empty
@@ -27,7 +27,7 @@ theorem giveAll_ok {τ : Assign} : ∀ {F : Cnf} {i : Nat} {db : Live}, Cnf.eval
   | [], _, _, _, h => h
   | c :: F, _, _, e, h => by
     have e := List.all_eq_true.mp e
-    exact giveAll_ok (F := F) (List.all_eq_true.mpr fun d m => e d (List.mem_cons_of_mem _ m)) (h.add (e c (List.mem_cons_self _ _)))
+    exact giveAll_ok (F := F) (List.all_eq_true.mpr fun d m => e d (List.mem_cons_of_mem _ m)) (h.add ((Codes.eval_ofClause _ _).trans (e c (List.mem_cons_self _ _))))
 
 theorem given_ok {τ : Assign} {F : Cnf} (h : Cnf.eval F τ = true) : LiveOk τ (given F) :=
   giveAll_ok h fun _ _ e => (Table.empty_has e).elim

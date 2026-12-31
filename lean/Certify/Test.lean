@@ -122,28 +122,34 @@ def many : Cnf := (List.range 130).map fun _ => [p 1, p 2]
 #guard reverse 4 all ([n 1] :: many) two 2 = none
 #guard Stream.look #[some (4, [[]]), none] 4 = some [[]]
 #guard Stream.look #[some (4, [[]]), none] 2 = none
-#guard Stream.ready 2 false [.delete [1], .define 5 1 0, .define 6 2 0, .notRoot 7] 0 = 2
-#guard Stream.ready 3 false [.define 6 2 0, .notRoot 7, .delete [1]] 0 = 1 && Stream.ready 3 true [.define 6 2 0, .notRoot 7, .delete [1]] 0 = 3
+#guard Stream.ready 2 false [.delete #[1], .define 5 1 0, .define 6 2 0, .notRoot 7] 0 = 2
+#guard Stream.ready 3 false [.define 6 2 0, .notRoot 7, .delete #[1]] 0 = 1 && Stream.ready 3 true [.define 6 2 0, .notRoot 7, .delete #[1]] 0 = 3
 
 /-! ### the whole check. Clause 1 is the input, node 0 is variable 3. -/
 def check (n : Nat) (P : Nat → Bool) (F : Cnf) (ns : List Node) (root : Nat) (proof : List Step) : Option Nat :=
   if runSteps n (fun i => (ns.map (dropNode P))[i]?) (some root) proof (given F) (Marks.empty (2 * n + 2) 3) then reverse n P F ns root else none
+def _root_.Certify.Step.lits (id : Nat) (c : Clause) (hints : List Nat) : Step := .add id (.ofClause c) (ofList hints)
 def proof : List Step :=
-  [.define 2 0 0, .define 3 0 1, .add 4 [p 3, n 1] [2], .add 5 [p 3] [4, 1, 3], .notRoot 6, .add 7 [] [5, 6]]
+  [.define 2 0 0, .define 3 0 1, .lits 4 [p 3, n 1] [2], .lits 5 [p 3] [4, 1, 3], .notRoot 6, .lits 7 [] [5, 6]]
 #guard check 2 all F nodes 0 proof = some 3
+#guard (Codes.ofClause [p 1, n 2]).lits = [p 1, n 2] && (defClause 2 1 [.lit (p 1), .free 2, .node 0]).lits = [p 4, n 1, n 3]
+def flat (F : Cnf) (c : Clause) (hints : List Nat) : Bool := (Certify.follows (given F) (.empty 20) (.ofClause c) (ofList hints)).1
+#guard flat [[p 1, p 2], [n 1, p 2]] [p 2] [1, 2]
+#guard flat [[p 1, p 2, p 2]] [p 1, p 2] [1] && flat [[p 2, p 2], [n 2]] [] [1, 2] -- a literal twice
+#guard !flat [[p 1, p 2], [n 1, p 2]] [p 2] [1] && !flat [[p 1, p 2]] [] [1] && !flat [[p 1]] [p 1] [] && !flat [[p 1]] [p 1] [2]
 #guard check 2 all F nodes 0 proof.dropLast = none
 #guard check 2 all F nodes 0 [] = none
-#guard check 2 all F nodes 0 (.delete [1] :: proof) = none
+#guard check 2 all F nodes 0 (.delete #[1] :: proof) = none
 #guard check 2 all F nodes 0 (.define 2 0 2 :: (proof.drop 1)) = none -- no such arc
 #guard check 2 all F nodes 0 (.define 2 1 0 :: (proof.drop 1)) = none -- no such node
 #guard check 1 all F nodes 0 proof = none
 /-- `1 2` alone has too few models of `1 ∨ 2`. -/
 def small : List Node := [[[.lit (p 1), .lit (p 2)]]]
 #guard reverse 2 all F small 0 = some 1
-#guard check 2 all F small 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]] = none
-#guard checkUnsat 1 [[p 1], [n 1]] [.add 3 [] [1, 2]]
+#guard check 2 all F small 0 [.define 2 0 0, .notRoot 3, .lits 4 [] [2, 3]] = none
+#guard checkUnsat 1 [[p 1], [n 1]] [.lits 3 [] [1, 2]]
 #guard !checkUnsat 1 [[p 1], [n 1]] []
-#guard !checkUnsat 1 [[p 1], [n 1]] [.notRoot 3, .add 4 [] [1, 2]]
+#guard !checkUnsat 1 [[p 1], [n 1]] [.notRoot 3, .lits 4 [] [1, 2]]
 
 /-- As the program does it: the pieces and the steps one at a time. -/
 def sideBySide (ps : List Stream.Piece) (ss : List Step) : IO String := do
@@ -163,7 +169,7 @@ def sideBySide (ps : List Stream.Piece) (ss : List Step) : IO String := do
 /-- info: "node 2 of the circuit is wrong: two parts of an AND share a variable" -/
 #guard_msgs in #eval sideBySide (pieces [[[.lit (p 1), .free 1]]] 0) proof
 /-- info: "step 4: hint 2 does not exist" -/
-#guard_msgs in #eval sideBySide (pieces nodes 0) (proof.take 2 ++ .delete [2] :: proof.drop 2)
+#guard_msgs in #eval sideBySide (pieces nodes 0) (proof.take 2 ++ .delete #[2] :: proof.drop 2)
 
 /-! ### projection -/
 #guard projCount 2 (only [1]) F = 2
@@ -181,14 +187,14 @@ def wide : List Node := [[[.lit (p 1), .free 3], [.lit (n 1), .lit (p 2)]]]
 #guard reverse 3 (only [1]) F wide 0 = some 2
 #guard reverse 3 all F wide 0 = none
 #guard reverse 2 (only [1]) F wide 0 = none -- there is no variable 3
-def projProof : List Step := [.define 2 0 0, .define 3 0 1, .add 4 [p 3] [2, 3], .notRoot 5, .add 6 [] [4, 5]]
+def projProof : List Step := [.define 2 0 0, .define 3 0 1, .lits 4 [p 3] [2, 3], .notRoot 5, .lits 6 [] [4, 5]]
 #guard check 2 (only [1]) F nodes 0 projProof = some 2
 #guard check 2 all F nodes 0 projProof = none
 #guard check 2 (only [2]) F nodes 0 projProof = none
 -- `1` alone lacks the model where 1 is false
 #guard reverse 2 (only [1]) F [[[.lit (p 1), .free 2]]] 0 = some 1
-#guard check 2 (only [1]) F [[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]] = none
-#guard (check 2 (only []) F [[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .add 4 [] [2, 3]]) = some 1
+#guard check 2 (only [1]) F [[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .lits 4 [] [2, 3]] = none
+#guard (check 2 (only []) F [[[.lit (p 1), .free 2]]] 0 [.define 2 0 0, .notRoot 3, .lits 4 [] [2, 3]]) = some 1
 
 /-! ### packed lists -/
 def fewBytes : Packed → Nat → Bool
@@ -274,7 +280,7 @@ def steps (b : ByteArray) : Parse (List Step) := do
 def bin (bs : List UInt8) : Parse (List Step) := steps ⟨magic.data ++ bs.toArray⟩
 def binProof : List UInt8 := [2, 2, 17, 0, 8, 4, 6, 2, 3, 5, 2, 3, 2, 3, 5, 0, 2, 4, 2]
 def binProofIsRight : Parse (List Step) → Bool
-  | .ok [.define 3 0 0, .add 4 c [1, 2], .notRoot 5, .delete [1, 2], .add 6 [] [4, 5]] => c = [p 1, n 2]
+  | .ok [.define 3 0 0, .add 4 c #[1, 2], .notRoot 5, .delete #[1, 2], .add 6 #[] #[4, 5]] => c.lits = [p 1, n 2]
   | _ => false
 def shorter : Parse (List Step) → Bool
   | .ok steps => steps.length < 5
@@ -284,7 +290,7 @@ def shorter : Parse (List Step) → Bool
 #guard (List.range (binProof.length - 1)).all fun k => shorter (bin (binProof.take (k + 1)))
 -- nodes 4 and 3 are the variables 5 and 4; there is no node 1
 def nodeLits : Parse (List Step) → Bool
-  | .ok [.add 1 c []] => c = [p 5, n 4]
+  | .ok [.add 1 c #[]] => c.lits = [p 5, n 4]
   | _ => false
 #guard nodeLits (bin [2, 0, 8, 33, 7, 0])
 #guard !good (bin [2, 0, 9, 0])

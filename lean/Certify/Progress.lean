@@ -30,7 +30,7 @@ def Db.there (db : Db) (i : Nat) : Bool := match db[i]? with | some (some _) => 
 
 def whyNotAdd (db : Live) (m : Marks) (c : Clause) (hints : List Nat) : String :=
   if hints.all fun i => (db.find i).isSome then
-    s!"{showLits c} does not follow from its hints: {whyNot (assume m.clear c) (hints.filterMap fun i => (db.find i).map (i, ·))}"
+    s!"{showLits c} does not follow from its hints: {whyNot (assume m.clear c) (hints.filterMap fun i => (db.find i).map (i, ·.lits))}"
   else noHint (fun i => (db.find i).isSome) hints
 
 def badId (id : Nat) : String := s!"step {id}: its ID is not larger than all before it"
@@ -40,8 +40,8 @@ def someSteps (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) : Nat 
   | 0, ss, db, m => .inr (ss, db, m)
   | _ + 1, [], _, _ => .inl (some "the proof does not end in the empty clause")
   | k + 1, .add id c hints :: ss, db, m =>
-    match rupIds db (assume m.clear c) hints with
-    | (false, m) => .inl (some s!"step {id}: {whyNotAdd db m c hints}")
+    match follows db m c hints with
+    | (false, m) => .inl (some s!"step {id}: {whyNotAdd db m c.lits hints.toList}")
     | (true, m) => if c.isEmpty then .inl none else someSteps n nodes root k ss (db.add id c) m
   | k + 1, .define id i j :: ss, db, m =>
     match nodes i with
@@ -50,13 +50,13 @@ def someSteps (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) : Nat 
       match nd[j]? with
       | none => .inl (some s!"step {id}: node {i + 2} has no arc {j}")
       | some a =>
-        if a.all (itemInRange n) then someSteps n nodes root k ss (db.add id (⟨n + 1 + i, true⟩ :: a.filterMap (negItem n))) m
+        if a.all (itemInRange n) then someSteps n nodes root k ss (db.add id (defClause n i a)) m
         else .inl (some s!"step {id}: arc {j} of node {i + 2} has a variable that is not in the CNF")
   | k + 1, .notRoot id :: ss, db, m =>
     match root with
     | none => .inl (some s!"step {id}: there is no root")
-    | some r => someSteps n nodes root k ss (db.add id [⟨n + 1 + r, false⟩]) m
-  | k + 1, .delete ids :: ss, db, m => someSteps n nodes root k ss (remove db ids) m
+    | some r => someSteps n nodes root k ss (db.add id #[2 * (n + 1 + r) + 1]) m
+  | k + 1, .delete ids :: ss, db, m => someSteps n nodes root k ss (remove ids ids.size db) m
 
 /-- If the steps so far are fine and the rest, `t`, is, then all are. -/
 def Fine (n : Nat) (nodes : Nat → Option Node) (root : Option Nat) (t : List Step) : Sum (Option String) Rest → Prop
@@ -73,14 +73,14 @@ theorem someSteps_more {n : Nat} {nodes nodes' : Nat → Option Node} {root root
     unfold someSteps at h
     rw [List.cons_append]
     unfold runSteps
-    cases hr : rupIds db (assume m.clear c) hints with
+    cases hr : follows db m c hints with
     | mk ok m' =>
       rw [hr] at h
       cases ok with
       | false => cases h
       | true =>
         dsimp only at h ⊢
-        cases hc : List.isEmpty c with
+        cases hc : c.isEmpty with
         | true => rfl
         | false =>
           simp only [hc, Bool.false_or, if_neg Bool.false_ne_true] at h ⊢

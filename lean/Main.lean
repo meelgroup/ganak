@@ -109,10 +109,10 @@ structure Counts where
   dels : Nat := 0
 
 def Counts.add (c : Counts) : Step → Counts
-  | .add _ _ hs => { c with steps := c.steps + 1, adds := c.adds + 1, hints := c.hints + hs.length }
+  | .add _ _ hs => { c with steps := c.steps + 1, adds := c.adds + 1, hints := c.hints + hs.size }
   | .define .. => { c with steps := c.steps + 1, defs := c.defs + 1 }
   | .notRoot _ => { c with steps := c.steps + 1 }
-  | .delete is => { c with steps := c.steps + 1, dels := c.dels + is.length }
+  | .delete is => { c with steps := c.steps + 1, dels := c.dels + is.size }
 
 /-- The steps of a proof for a CNF with `n` variables, a few at a time. -/
 def openSteps (file : String) (n : Nat) (seen : IO.Ref Counts) : IO (Source Pos) := do
@@ -363,7 +363,7 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
       -- the proof of a circuit that is just "true" has no steps
       let m := pre.out.length
       let src := if (← c.root.get) == some 1 then { src with next := fun a =>
-        return ([.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]], a) } else src
+        return ([.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) #[] #[m + 1, m + 2]], a) } else src
       match ← timed (Arjun.compiledIO tell pre (inp.weights.map (·.weights)) next defs src) with
       | (⟨.ok (x, _), _⟩, ms) =>
         report ms

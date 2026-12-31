@@ -595,6 +595,16 @@ Off by default; normal counting must not get slower.
     bits from a table instead of Lean's shift, which uses GMP, a loop for the literals in the circuit, nodes without hidden
     variables are not copied): 13.6 s to 9.3 s alone, circuit only 5.2 s to 2.7 s. To profile: `moreLeancArgs := #["-O3",
     "-fno-omit-frame-pointer"]` in the lakefile, `perf record --call-graph fp`.
+  - With the clean-up (cake now without `reuse_ids`, one Lean and one cake check at a time). Ganak ran next to other jobs:
+
+    | | nodes needed | circuit, proof | Ganak | Lean | cake |
+    |---|---|---|---|---|---|
+    | `2023_066` | 6% | 2.9 MB, 9.6 MB | 31 s, 178 MB | 0.8 s, 48 MB | 0.3 s, 266 MB |
+    | `2023_133` | 14% | 49 MB, 187 MB | 127 s, 688 MB | 23 s, 265 MB | 8 s, 1.05 GB |
+    | `2024_174` | 40% | 51 MB, 159 MB | 103 s, 1.7 GB | 38 s, 235 MB | 17 s, 1.05 GB |
+    | `2023_082` | 99.99% | 365 MB, 1.3 GB | 210 s, 2.8 GB | 193 s, 447 MB | 78 s, 4.2 GB |
+    | `2024_168` | 60% | 591 MB, 2.3 GB | 595 s, 2.7 GB | 280 s, 463 MB | 119 s, 4.2 GB |
+  - `[todo]` The clean-up is slow: 39 s for `2023_082`, with 23 MB of memory. Not profiled yet.
   - `[todo]` Clauses as flat arrays instead of linked lists: allocating and freeing is still over a quarter of the time.
   - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.

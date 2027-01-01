@@ -55,7 +55,8 @@ def check(name, want, arjun, extra=(), need=None):
     for strict in ("0", "1"):
         if os.path.exists("cert"):
             os.remove("cert")
-        rc, out = run(GANAK, "--arjun", arjun, *extra, "--unicert", "cert", "--unicertstrict", strict, "f.cnf")
+        # --unicertsteps 0: no proof by diagrams, which tests/unicert_diagrams.py is for
+        rc, out = run(GANAK, "--arjun", arjun, *extra, "--unicertsteps", "0", "--unicert", "cert", "--unicertstrict", strict, "f.cnf")
         if rc != 0 or count(out) != want:
             die(f"{name}, strict {strict}: count {count(out)} instead of {want}, exit {rc}", out)
         none = "c s certificate none" in out

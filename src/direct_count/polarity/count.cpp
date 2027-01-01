@@ -215,6 +215,7 @@ struct Problem {
     };
     std::vector<Function> functions;
     bool unsat = false; // an empty clause, or one after unit propagation
+    std::vector<int> units; // the literals that unit propagation made true, in its order
 };
 
 u32 find(std::vector<u32> &parent, u32 x) {
@@ -289,6 +290,7 @@ bool propagate_units(Problem &p, u64 &work) {
             value[std::abs(open)] = open, queue.push_back(std::abs(open));
         }
     }
+    for (u32 v : queue) p.units.push_back(value[v]);
     if (queue.empty()) return true;
     std::vector<std::vector<int>> kept;
     for (auto &c : p.clauses) {
@@ -1390,6 +1392,71 @@ mpz_class count_sweep(const Problem &p, const Route &route, Stats &stats, u64 li
 }
 
 } // namespace
+
+std::optional<Order> order(const u32 n, const std::vector<std::vector<int>> &input, const std::vector<char> &visible,
+                           const u64 limit, u64 &work) try {
+    Problem p{n, visible, {}, {}, {}, {}, {}};
+    std::string detail;
+    if (!analyse(p, input, work, detail, limit) || work > limit) return {};
+    Order o;
+    o.position.assign(n + 1, UINT32_MAX);
+    o.rank.assign(n + 1, UINT32_MAX);
+    o.cone.assign(n + 1, UINT32_MAX);
+    o.fixed.assign(n + 1, 0);
+    for (int l : p.units) o.fixed[std::abs(l)] = l;
+    u32 next = 0;
+    if (!p.unsat) {
+        u32 placed = 0;
+        o.position = arrange(p, placed, work);
+        // Depth first over the forcing clauses: a variable is numbered after those that its clauses read. A cycle, which
+        // only variables that no test needs can be on, is cut where it is met.
+        std::vector<char> state(n + 1, 0);
+        std::vector<std::array<u32, 3>> stack;
+        auto cone = [&](u32 y, u32 at) {
+            if (at != UINT32_MAX && (o.cone[y] == UINT32_MAX || o.cone[y] < at)) o.cone[y] = at;
+        };
+        for (u32 root = 1; root <= n; root++) {
+            if (visible[root] || state[root] || o.fixed[root]) continue;
+            state[root] = 1;
+            stack.push_back({root, 0, 0});
+            while (!stack.empty()) {
+                auto &[y, ci, li] = stack.back();
+                if (ci >= p.forcing[y].size()) {
+                    const u32 done = y;
+                    state[done] = 2;
+                    o.rank[done] = next++;
+                    stack.pop_back();
+                    if (!stack.empty()) cone(stack.back()[0], o.cone[done]);
+                    continue;
+                }
+                const auto &c = p.clauses[p.forcing[y][ci]];
+                if (li >= c.size()) {
+                    ci++, li = 0;
+                    continue;
+                }
+                const u32 v = std::abs(c[li++]);
+                if (++work > limit) return {};
+                if (v == y) continue;
+                if (visible[v]) cone(y, o.position[v]);
+                else if (state[v] == 2) cone(y, o.cone[v]);
+                else if (state[v] == 0) {
+                    state[v] = 1;
+                    stack.push_back({v, 0, 0});
+                }
+            }
+        }
+    }
+    // What unit propagation fixed leaves first, in the order of the propagation
+    for (size_t i = p.units.size(); i-- > 0;) {
+        const u32 v = std::abs(p.units[i]);
+        if (!visible[v]) o.rank[v] = next++;
+    }
+    return o;
+} catch (const Decline &) {
+    return {};
+} catch (const std::bad_alloc &) {
+    return {};
+}
 
 std::optional<mpz_class> count(const u32 n, const std::vector<std::vector<int>> &input,
                                const std::vector<char> &visible, const u64 limit, Stats &stats,

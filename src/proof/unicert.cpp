@@ -133,6 +133,20 @@ UniCert::Address UniCert::entry(const char* type, const std::string& value) {
   return next++;
 }
 
+UniCert::Address UniCert::problem(const uint32_t nvars, const std::vector<std::vector<int>>& cls, const std::set<int>& shown) {
+  std::string p = "[[";
+  add_num(p, nvars);
+  p += ",[";
+  for (size_t i = 0; i < cls.size(); i++) {
+    if (i > 0) p += ',';
+    add_list(p, cls[i]);
+  }
+  p += "]],";
+  add_list(p, shown);
+  p += ']';
+  return entry("Problem", p);
+}
+
 void UniCert::forget(const std::vector<Address>& xs) {
   bool any = false;
   for (const auto x : xs) {
@@ -343,8 +357,8 @@ UniCert::Address UniCert::write_component(const Component& c) {
 }
 
 // The answer is about the input
-void UniCert::end(const Address counted) {
-  if (from.reduced != -1) (void)call("back", from.reduced, counted);
+void UniCert::end(const Address counted, const bool of_input) {
+  if (from.reduced != -1 && !of_input) (void)call("back", from.reduced, counted);
   flush();
   complete = true;
 }

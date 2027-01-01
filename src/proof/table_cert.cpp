@@ -56,7 +56,7 @@ public:
       kind[v] = shown;
     }
     if (cls.empty()) throw Stop{"no clause"};
-    if (!out.started() && f.shown != f.decided) throw Stop{"no proof that the shown variables determine the others"};
+    if (!cert.after_start() && f.shown != f.decided) throw Stop{"no proof that the shown variables determine the others"};
 
     // The scopes first: nothing is written for a problem that is too wide
     std::vector<std::vector<int>> scopes(cls.size());
@@ -85,7 +85,7 @@ public:
     begun = true;
     out.library("tables");
     Address formula = -1;
-    if (out.started()) {
+    if (cert.after_start()) {
       implied = out.implied();
       determined = out.determined();
     } else {

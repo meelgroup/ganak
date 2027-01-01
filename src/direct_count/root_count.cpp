@@ -615,7 +615,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                                          const CounterConfiguration &conf, uint64_t &csp_left,
                                          WitnessLimits &limits_left, uint64_t *pool = nullptr);
 
-// --unicert: the count of a route, with its proof by tables if there is one. With `strict` the proof comes first, and
+// --unicert: the count of a route, with its proof by tables, or else by decision diagrams, if there is one. With `strict` the proof comes first, and
 // without it the route does not run: then the search counts, which writes its own proof.
 template<class Route>
 static std::optional<Answer> with_proof(const Options &options, const CounterConfiguration &conf, Route route) {
@@ -630,7 +630,20 @@ static std::optional<Answer> with_proof(const Options &options, const CounterCon
         else
             verb_print(1, "[unicert] no proof by tables: " << (options.tables.width ? stats.why : "switched off")
                           << " | work " << stats.work);
-        return counted;
+        if (counted) return counted;
+        dd_cert::Stats dd;
+        const auto by_diagrams = options.diagrams.steps ? dd_cert::prove(*cert, options.diagrams, dd) : std::nullopt;
+        if (by_diagrams)
+            verb_print(1, "[unicert] proof by diagrams: " << dd.relations << " diagrams, " << dd.taken_out
+                          << " hidden variables taken out, largest " << dd.largest << " nodes, counted " << dd.last
+                          << " nodes, " << dd.steps << " steps, " << dd.hidden << " for the hidden variables | work "
+                          << dd.work);
+        else
+            verb_print(1, "[unicert] no proof by diagrams: " << (options.diagrams.steps ? dd.why : "switched off")
+                          << " | " << dd.relations << " diagrams, " << dd.taken_out << " hidden variables taken out, largest "
+                          << dd.largest << " nodes, " << dd.steps << " steps, " << dd.hidden
+                          << " for the hidden variables | work " << dd.work);
+        return by_diagrams;
     };
     if (cert->strict) {
         const auto counted = prove();
@@ -714,7 +727,10 @@ static std::optional<Answer> count_input(SimplifiedCNF &f, int mode, const Optio
 }
 
 std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf) {
-    return with_proof(options, conf, [&] {
+    // `later` is the input. After Arjun the certificate is about another problem, so the proof starts from the input again
+    Options input = options;
+    if (input.unicert_input) input.unicert = input.unicert_input;
+    return with_proof(input, conf, [&] {
         bool shape;
         return polarity_count(later, options.polarity_later_work, conf, shape);
     });

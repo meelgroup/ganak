@@ -85,10 +85,12 @@ public:
   Address literal(const char* type, const std::string& value);
   // Data as an entry of the certificate, for what many calls use
   Address entry(const char* type, const std::string& value);
+  // The input as an entry, for a route that counts it after Arjun's part, which has deleted entry 0 by then
+  Address problem(uint32_t nvars, const std::vector<std::vector<int>>& cls, const std::set<int>& shown);
   // Entries and data that are not used again
   void forget(const std::vector<Address>& xs);
-  // The end. counted: a Counted of the problem of start(), or of the input if there was no start()
-  void end(Address counted);
+  // The end. counted: a Counted of the problem of start(), or of the input if there was no start(), or if of_input
+  void end(Address counted, bool of_input = false);
   // A place in the certificate, and back to it: the lines since then are gone
   struct Mark { long at = 0; Address next = 0; std::string library; };
   Mark mark();
@@ -189,8 +191,13 @@ public:
   using Formula = RouteFormula;
   // problem: the address of the problem that the route counts
   // formula: is only called if a route asks for it, and then once
-  RouteCert(UniCert& _out, const bool _strict, std::function<Address()> _problem, std::function<Formula()> _formula = {})
-    : out(_out), strict(_strict), problem(std::move(_problem)), make_formula(std::move(_formula)) {}
+  // of_input: after Arjun, but the problem is the input, which a route counts that kept it
+  RouteCert(UniCert& _out, const bool _strict, std::function<Address()> _problem, std::function<Formula()> _formula = {},
+            const bool _of_input = false)
+    : out(_out), strict(_strict), of_input(_of_input), problem(std::move(_problem)), make_formula(std::move(_formula)) {}
+
+  // The certificate has what UniCert::implied() and determined() give for the problem
+  [[nodiscard]] bool after_start() const { return !of_input && out.started(); }
 
   const Formula& formula() {
     if (!made && make_formula) known = make_formula();
@@ -203,7 +210,7 @@ public:
     return problem();
   }
   void done(const Address counted) {
-    out.end(counted);
+    out.end(counted, of_input);
     proven = true;
   }
   void cancel() { out.rewind(from); }
@@ -212,6 +219,7 @@ public:
 
   UniCert& out;
   const bool strict;
+  const bool of_input;
 
 private:
   const std::function<Address()> problem;

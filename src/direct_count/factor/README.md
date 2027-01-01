@@ -32,12 +32,15 @@ before Arjun and reads the clauses in place.
    list of the distinct ones, so a million table rows with a thousand
    different weights need four bytes each. Weights of variables that are in no
    clause, and `w(-Y)` of every gate, are kept apart as exact numbers.
-4. **Plan.** Greedy elimination: always the domain whose tables span the
+4. **Order.** Greedy elimination: always the domain whose tables span the
    fewest cells. A hidden domain is quantified (OR) and needs tables without
    weights; a visible one is summed and has to wait until no table joins it
-   with a hidden domain. The plan is run without data first. It declines if a
-   table would exceed the memory limits or if the cell operations of all
-   passes exceed the work limit.
+   with a hidden domain. The first pass (step 5) chooses the order and the
+   others follow it. It may use the work limit divided by the number of
+   passes, so a decline costs one such share and not the whole limit. An
+   order chosen without data would not do: it cannot know which tables come
+   out constant, and on Bayesian networks with 20 to 28 nodes it overestimated
+   the work 4 to 128 times.
 5. **Exact arithmetic.** Table `T` times the least common denominator `L_T`
    of its values is an integer table bounded by `M_T`. So with `D` the product
    of the `L_T`, `D` times the sum is an integer `N` with
@@ -54,8 +57,13 @@ before Arjun and reads the clauses in place.
 - a clause with the same variable twice, or an empty clause;
 - a factor or an intermediate table of more than 2^27 cells, or more than
   2^27 cells alive at once (1 GiB of residues);
-- the planned cell operations times the number of primes exceed `--factorwork`
-  (default 2e10 table cells; 0 turns the route off);
+- the cells of the tables, plus the cell operations of the first pass times
+  the number of primes, exceed `--factorwork` (default 2^28 table cells, a
+  second or two; 0 turns the route off). With a larger limit the route is
+  slower than the search on inputs that the search solves in seconds;
+- steps 1 and 2 are a few passes over the clauses and have their own
+  allowance of 64 units per literal, so a large input is never declined for
+  its size;
 - the total is zero: whether the CNF is satisfiable is then left to the
   normal pipeline.
 

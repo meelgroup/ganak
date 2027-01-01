@@ -305,7 +305,7 @@ struct Problem {
 };
 
 // Steps 1 to 3 of the README: private gates, domains, tables.
-void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats, Problem &P) {
+void read(const Source &src, const Limits &limits, Budget &linear, Budget &budget, Stats &stats, Problem &P) {
     const unsigned n = src.variables;
     if (src.clauses >= none || n >= (1u << 30)) decline("too large");
     auto code = [](int l) { return 2 * size_t(var_of(l)) + (l < 0); };
@@ -327,7 +327,7 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
         std::vector<u32> occ(2 * size_t(n) + 2), bin(2 * size_t(n) + 2), last(2 * size_t(n) + 2), seen(n + 1, none);
         for (size_t i = 0; i < src.clauses; ++i) {
             src.row(i, row);
-            budget.charge(row.size() + 1);
+            linear.charge(row.size() + 1);
             if (row.empty()) decline("an empty clause");
             for (int l : row) {
                 const size_t v = size_t(var_of(l));
@@ -357,7 +357,7 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
         if (src.visible)
             for (unsigned v = 1; v <= n; ++v)
                 if (hidden(int(v)) && (weight(int(v)) || weight(-int(v)))) decline("a weight on a hidden variable");
-        budget.charge(4 * u64(n) + src.clauses);
+        linear.charge(4 * u64(n) + src.clauses);
         // The other literal of each binary clause with the negated output of a candidate.
         std::vector<int> other(total);
         std::vector<u32> where(total);
@@ -383,7 +383,7 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
                 if (l != y) inputs.push_back(-l);
             std::sort(inputs.begin(), inputs.end());
             std::sort(other.begin() + slot[v], other.begin() + slot[v + 1]);
-            budget.charge(2 * inputs.size() + 1);
+            linear.charge(2 * inputs.size() + 1);
             bool ok = inputs.size() == slot[v + 1] - slot[v] && std::equal(inputs.begin(), inputs.end(), other.begin() + slot[v]);
             // Two outputs that define each other: only one of them goes. A visible
             // output is a function of the visible assignment only if its inputs are.
@@ -415,14 +415,14 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
     for (size_t i = 0; i < src.clauses; ++i) {
         if (skip[i]) continue;
         src.row(i, row);
-        budget.charge(row.size() + 1);
+        linear.charge(row.size() + 1);
         rest.push_back(u32(i));
         for (int l : row) used[size_t(var_of(l))] = 1;
         if (row.size() == 2) pairs.push_back(pair_key(row[0], row[1]));
     }
     skip = {};
     std::sort(pairs.begin(), pairs.end());
-    budget.charge(pairs.size());
+    linear.charge(pairs.size());
 
     // Exactly-one groups: a clause whose literals exclude each other pairwise.
     // A variable is in at most one group, the first in the order of the clauses.
@@ -434,7 +434,7 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
         for (int l : row) ok = ok && dom.of[size_t(var_of(l))] == none && hidden(l) == h;
         for (size_t a = 0; a < row.size() && ok; ++a)
             for (size_t b = a + 1; b < row.size() && ok; ++b) {
-                budget.charge(1);
+                linear.charge(1);
                 ok = std::binary_search(pairs.begin(), pairs.end(), pair_key(-row[a], -row[b]));
             }
         if (!ok) continue;
@@ -466,7 +466,7 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
             allowed[f + i] = 0;
             return;
         }
-        budget.charge(dom.first[d + 1] - f);
+        linear.charge(dom.first[d + 1] - f);
         for (u32 j = f; j < dom.first[d + 1]; ++j)
             if (j != f + i) allowed[j] = 0;
     };
@@ -554,7 +554,7 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
             falses = falses || weight(-dom.member[f + j]);
         }
         if (!any && !falses) continue;
-        budget.charge(4 * u64(m));
+        linear.charge(4 * u64(m));
         if (!falses) {
             for (u32 j = 0; j < m; ++j)
                 if (const mpq_class *w = weight(dom.member[f + j])) unary(d, j, *w);
@@ -612,7 +612,7 @@ class Elimination {
     std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
     std::vector<u32> joint, found, out;
 
-    void gather(u32 d) {
+    u64 gather(u32 d) {
         found.clear();
         joint.clear();
         ++marker;
@@ -633,6 +633,7 @@ class Elimination {
         h.resize(kept);
         std::sort(joint.begin(), joint.end());
         budget.charge(cost);
+        return cost;
     }
 
     // A hidden domain is quantified inside the sum over the visible ones: a
@@ -695,9 +696,10 @@ class Elimination {
     }
 
     void eliminate(u32 d) {
-        gather(d);
+        work = plus(work, gather(d));
         done[d] = 1;
         ++eliminated;
+        if (!replay) order.push_back(d);
         if (found.empty()) {
             if (field && !dom.hidden[d]) scalar = field->mul(scalar, field->enter(dom.size[d]));
             return;
@@ -714,10 +716,6 @@ class Elimination {
             decline("a table of 2^" + std::to_string(int(dom.bits(out))) + " cells after " + std::to_string(eliminated - 1) +
                     " of " + std::to_string(dom.count()) + " domains");
         peak = std::max(peak, plus(plus(live, gathered), out_cells));
-        // The plan stops as soon as it is known not to fit, not at its end.
-        if (!field && !limits.plan_only && times(work, passes) > budget.remaining())
-            decline("the elimination needs " + std::to_string(passes) + " passes of more than 2^" +
-                    std::to_string(int(std::log2(double(work)))) + " cell operations");
         Factor result;
         result.scope = out;
         result.cells = out_cells;
@@ -741,13 +739,15 @@ class Elimination {
             for (u32 u : out) holders[u].push_back(u32(factors.size()));
             factors.push_back(std::move(result));
         }
-        for (u32 u : out) rank(u);
+        if (!replay)
+            for (u32 u : out) rank(u);
     }
 
   public:
     u64 scalar = 0;               // the product of the numbers, as a residue
-    u64 passes = 1;               // that the plan is for
-    u64 work = 0, live = 0, peak = 0;
+    u64 work = 0, live = 0, peak = 0; // work: what one pass charges
+    std::vector<u32> order;       // the domains as it eliminated them
+    bool replay = false;
     double widest = 0;
     u64 eliminated = 0;
 
@@ -767,6 +767,12 @@ class Elimination {
             for (u32 u : m.scope) holders[u].push_back(t);
             factors.push_back(std::move(f2));
         }
+    }
+
+    // In the order of an earlier pass.
+    void run(const std::vector<u32> &earlier) {
+        replay = true;
+        for (u32 d : earlier) eliminate(d);
     }
 
     void run() {
@@ -843,23 +849,28 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
     const u64 primes = (bound.bits + 1 + 60) / 61;
     stats.primes = primes;
 
-    Elimination plan(dom, P.store, limits, budget, nullptr, nullptr);
-    plan.passes = primes;
-    try {
-        plan.run();
-    } catch (...) {
-        stats.eliminated = plan.eliminated;
-        stats.widest_log2 = plan.widest;
-        throw;
+    auto note = [&](const Elimination &e) {
+        stats.eliminated = e.eliminated;
+        stats.widest_log2 = e.widest;
+        stats.peak_cells = e.peak;
+        stats.pass_log2 = std::log2(double(std::max<u64>(e.work, 1)));
+    };
+    if (limits.plan_only) {
+        // Without data: an upper bound, as no table is known to come out constant.
+        Elimination plan(dom, P.store, limits, budget, nullptr, nullptr);
+        try {
+            plan.run();
+        } catch (...) {
+            note(plan);
+            throw;
+        }
+        note(plan);
+        decline("only the plan was asked for");
     }
-    stats.eliminated = plan.eliminated;
-    stats.plan_log2 = std::log2(double(std::max<u64>(plan.work, 1)));
-    stats.widest_log2 = plan.widest;
-    stats.peak_cells = plan.peak;
-    if (limits.plan_only) decline("only the plan was asked for");
 
     mpz_class total = 0, modulus = 1, big_prime, step;
     std::vector<u64> residues(P.values.size());
+    std::vector<u32> order;
     u64 prime = u64(1) << 62;
     for (u64 found = 0; found < primes;) {
         prime = prime_below(prime);
@@ -876,7 +887,26 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
         budget.charge(64 * P.values.size());
         if (!usable) continue;
         Elimination pass(dom, P.store, limits, budget, &field, &residues);
-        pass.run();
+        if (!found) {
+            // The first pass chooses the order, within its share of the work:
+            // the others follow it and cost no more.
+            u64 share = budget.remaining() / primes;
+            share -= std::min<u64>(share, 64 * P.values.size());
+            try {
+                budget.limited(share, [&](Budget &) { pass.run(); });
+            } catch (const circuit::OutOfBudget &) {
+                note(pass);
+                decline("the elimination needs " + std::to_string(primes) + " passes of more than 2^" +
+                        std::to_string(int(std::log2(double(std::max<u64>(share, 1))))) + " cell operations");
+            } catch (...) {
+                note(pass);
+                throw;
+            }
+            note(pass);
+            order = std::move(pass.order);
+        } else {
+            pass.run(order);
+        }
         const u64 r = field.leave(field.mul(pass.scalar, field.enter(residue(denominator, big_prime))));
         // total + modulus * step = r modulo the prime
         const u64 have = residue(total, big_prime), m = residue(modulus, big_prime);
@@ -903,7 +933,7 @@ std::string summary(const Stats &s) {
     std::ostringstream o;
     o << "gates " << s.gates << " weighted " << s.weighted_gates << " domains " << s.domains << " groups " << s.groups
       << " tables " << s.tables << " cells " << s.table_cells << " values " << s.values << " primes " << s.primes
-      << " pass 2^" << std::lround(s.plan_log2) << " widest 2^" << std::lround(s.widest_log2) << " peak cells " << s.peak_cells;
+      << " pass 2^" << std::lround(s.pass_log2) << " widest 2^" << std::lround(s.widest_log2) << " peak cells " << s.peak_cells;
     return o.str();
 }
 } // namespace
@@ -912,9 +942,19 @@ std::optional<Answer> count(const Source &source, const Limits &limits, Budget &
     Stats local;
     Stats &s = stats ? *stats : local;
     s = {};
+    // Finding the gates and the groups is a few passes over the clauses.
+    u64 size = u64(source.variables) + source.clauses;
+    for (size_t i = 0; i < source.clauses; ++i) size += source.size(i);
+    Budget linear(plus(1024, times(64, size)));
     try {
         Problem problem(source.variables);
-        read(source, limits, budget, s, problem);
+        try {
+            read(source, limits, linear, budget, s, problem);
+        } catch (...) {
+            s.read_work = linear.used();
+            throw;
+        }
+        s.read_work = linear.used();
         Answer answer{solve(problem, limits, budget, s), true};
         detail = summary(s);
         return answer;

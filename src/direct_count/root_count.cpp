@@ -243,8 +243,10 @@ std::optional<Answer> factors(const SimplifiedCNF &f, bool projected, const Opti
     source.visible = projected ? &visible : nullptr;
     circuit::Budget budget(options.factor_work);
     std::string detail;
-    const auto z = factor::count(source, factor::Limits{}, budget, detail);
-    verb_print((z ? 1 : 2), "[factor] " << (z ? "counted " : "declined ") << detail << " | work " << budget.used());
+    factor::Stats stats;
+    const auto z = factor::count(source, factor::Limits{}, budget, detail, &stats);
+    verb_print((z ? 1 : 2), "[factor] " << (z ? "counted " : "declined ") << detail << " | read " << stats.read_work
+                                << " work " << budget.used());
     if (!z) return {};
     auto total = f.get_multiplier_weight()->dup();
     *total *= ArjunNS::FMpq(z->total);

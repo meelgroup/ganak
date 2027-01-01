@@ -26,7 +26,9 @@ struct Limits {
     bool plan_only = false;
 };
 
-inline constexpr uint64_t default_work = 20'000'000'000;
+// For the tables and the elimination, in table cells: a second or two. Finding
+// the gates is not in it: that has an allowance of its own, by input size.
+inline constexpr uint64_t default_work = uint64_t(1) << 28;
 
 // Filled as far as the attempt got, also on a decline.
 struct Stats {
@@ -35,10 +37,11 @@ struct Stats {
     uint64_t tables = 0, table_cells = 0;   // factors before elimination
     uint64_t values = 0;                    // distinct rationals in them
     uint64_t primes = 0;
-    double plan_log2 = 0;   // cell operations of one elimination pass, planned
-    double widest_log2 = 0; // cells of the largest joint table in the plan
+    double pass_log2 = 0;   // cell operations of the first elimination pass (or of the plan)
+    double widest_log2 = 0; // cells of its largest joint table
     uint64_t peak_cells = 0;
-    uint64_t eliminated = 0; // domains the plan got through
+    uint64_t eliminated = 0; // domains it got through
+    uint64_t read_work = 0;  // charged for finding gates and groups, outside the budget
 };
 
 struct Answer {

@@ -4,13 +4,21 @@
 // certificate is a list of calls of functions of a library that is proven there; what a call returns has an address, by which
 // later ones use it. Arjun writes its part itself, before the search. The search only logs its clauses and components: many of
 // them are of branches that a later conflict discards. At the end, those that the count needs are written.
+//
+// With weights, the certificate is for the library "warjun", and the lines of the search are those of "weights": wimply, wsplit
+// and wproduct in place of imply, split and product. That library does not reduce the numbers it computes, so the number of a
+// component is computed here, too, and written in lowest terms where that differs (wsame).
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <gmpxx.h>
+#include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "proof/spool.hpp"
@@ -21,6 +29,13 @@ class UniCert {
 public:
   using Address = int64_t;
 
+  // The number (re + im i) / den, with den > 0
+  struct Num {
+    mpz_class re = 1, im = 0, den = 1;
+  };
+  // Of each variable v, at v - 1: the weight of v and that of -v, as the checker reads them from the CNF
+  using Weights = std::vector<std::array<Num, 2>>;
+
   // The file gets its name only when the certificate is complete
   explicit UniCert(const std::string& fname);
   ~UniCert();  // removes what is not complete
@@ -30,6 +45,10 @@ public:
   // For temporary files, too
   [[nodiscard]] const std::string& temp_name() const { return temp; }
   FILE* file() { return f; }
+
+  // The first line. With weights, the count is a weighted one; only the search can be certified then, not Arjun
+  void begin(std::unique_ptr<Weights> w = nullptr);
+  [[nodiscard]] bool weighted() const { return weights != nullptr; }
 
   struct Start {
     Address next = 1;         // the first free address (0 is the input)
@@ -90,8 +109,11 @@ private:
   void write_components();
   Address write_component(const Component& c);
   Entry use(int component);
-  // The components of each side as one. The next line has to use them
-  void products(const Component& c, Entry (&to)[2]);
+  // The components of each side as one. The next line has to use them. x: their numbers, with weights
+  void products(const Component& c, Entry (&to)[2], Num (&x)[2]);
+  // With weights: the number of a side whose components have the number x
+  void times_side(Num& x, const Side& s) const;
+  [[nodiscard]] const Num& weight(int lit) const;
   void add_side(std::string& to, const Side& s) const;
 
   const std::string name;
@@ -101,6 +123,9 @@ private:
   Address next = 1;
   Start from;
   Address det = 0, index = 0, empty = 0;
+  std::unique_ptr<Weights> weights;
+  std::unordered_map<int, Num> value;  // with weights: of each component that is written and still used
+  Num last_value;                      // of the one that write_component() wrote
   Address learnt = 0;            // all clauses so far
   bool complete = false;
 

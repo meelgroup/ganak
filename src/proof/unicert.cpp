@@ -36,13 +36,37 @@ std::string bits(const std::set<int>& vars) {
   for (const int v : vars) mpz_setbit(s.get_mpz_t(), (mp_bitcnt_t)v);
   return "=" + s.get_str();
 }
+
+using Num = UniCert::Num;
+
+// As numMul and numAdd of the library: nothing is reduced
+Num times(const Num& a, const Num& b) { return {a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re, a.den * b.den}; }
+Num plus(const Num& a, const Num& b) { return {a.re * b.den + b.re * a.den, a.im * b.den + b.im * a.den, a.den * b.den}; }
+
+// To lowest terms. False if it was like that
+bool reduce(Num& x) {
+  mpz_class g;
+  mpz_gcd(g.get_mpz_t(), x.re.get_mpz_t(), x.im.get_mpz_t());
+  mpz_gcd(g.get_mpz_t(), g.get_mpz_t(), x.den.get_mpz_t());
+  if (g == 1) return false;
+  x.re /= g;
+  x.im /= g;
+  x.den /= g;
+  return true;
+}
+
+std::string text(const Num& x) { return "[" + x.re.get_str() + "," + x.im.get_str() + "," + x.den.get_str() + "]"; }
 }
 
 UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), clauses(temp + ".clauses"), components(temp + ".components") {
   std::remove(name.c_str());
   f = ArjunNS::Arjun::UniCert::open(name, temp);
   if (!f) fail("cannot write " + temp);
-  std::fputs("library arjun input\n", f);
+}
+
+void UniCert::begin(std::unique_ptr<Weights> w) {
+  weights = std::move(w);
+  std::fputs(weights ? "library warjun input\n" : "library arjun input\n", f);
 }
 
 UniCert::~UniCert() {
@@ -81,6 +105,17 @@ void UniCert::flush() {
 void UniCert::start(const Start& s) {
   from = s;
   next = s.next;
+  if (weights) {
+    // The search of the library "weights" decides only shown variables, and starts from the input
+    if (s.reduced != -1 || s.determined != -1 || s.shown != s.decided) fail("with weights, only the search can be certified");
+    const Address formula = call("wformula", s.problem);
+    learnt = call("start", formula);
+    index = call("index", learnt);
+    const Address w = call("weights", s.problem);
+    empty = call("wempty", learnt, bits(s.shown), w);
+    forget({formula, w});
+    return;
+  }
   const Address formula = call("formula", s.problem);
   learnt = call("start", formula);
   index = call("index", learnt);
@@ -185,19 +220,41 @@ void UniCert::write_clauses() {
   if (clauses.failed) fail("cannot use " + temp + ".clauses");
 }
 
-UniCert::Entry UniCert::use(const int component) { return {address[component], --uses[component] == 0}; }
+UniCert::Entry UniCert::use(const int component) {
+  const bool last = --uses[component] == 0;
+  if (last && weights) value.erase(component);
+  return {address[component], last};
+}
 
-void UniCert::products(const Component& c, Entry (&to)[2]) {
+void UniCert::products(const Component& c, Entry (&to)[2], Num (&x)[2]) {
   const int sides = c.decision == 0 ? 1 : 2;
+  const char* fn = weights ? "wproduct" : "product";
   for (int b = 0; b < sides; b++) {
     const auto& kids = c.sides[b].kids;
     to[b] = {empty};
+    x[b] = Num();
+    if (weights) for (const int k : kids) x[b] = kids.size() == 1 ? value.at(k) : times(x[b], value.at(k));
     if (kids.size() < 2) continue;
     to[b] = use(kids[0]);
-    for (size_t i = 1; i < kids.size(); i++) to[b] = {call("product", to[b], use(kids[i])), true};
+    for (size_t i = 1; i < kids.size(); i++) to[b] = {call(fn, to[b], use(kids[i])), true};
   }
   // These are used in the next line, so after the ones above
   for (int b = 0; b < sides; b++) if (c.sides[b].kids.size() == 1) to[b] = use(c.sides[b].kids[0]);
+}
+
+// 1 for a variable that is not shown
+const Num& UniCert::weight(const int lit) const {
+  static const Num one;
+  const int v = std::abs(lit);
+  return from.shown.count(v) ? (*weights)[v - 1][lit < 0] : one;
+}
+
+// As "factor" of the library: the weights of the literals, and for a free variable the sum of its two
+void UniCert::times_side(Num& x, const Side& s) const {
+  Num f;
+  for (const int l : s.lits) f = times(f, weight(l));
+  for (const int v : s.free) if (from.shown.count(v)) f = times(f, plus(weight(v), weight(-v)));
+  x = times(x, f);
 }
 
 void UniCert::add_side(std::string& to, const Side& s) const {
@@ -219,14 +276,15 @@ void UniCert::add_side(std::string& to, const Side& s) const {
 
 UniCert::Address UniCert::write_component(const Component& c) {
   Entry kids[2];
-  products(c, kids);
+  Num x[2];
+  products(c, kids, x);
   std::string s;
   Address r;
   if (c.decision == 0) {
     std::string assumed;
     add_list(assumed, c.assumed);
     add_side(s, c.sides[0]);
-    r = call("imply", learnt, index, kids[0], assumed, s);
+    r = call(weights ? "wimply" : "imply", learnt, index, kids[0], assumed, s);
   } else {
     s = '[';
     add_list(s, c.assumed);
@@ -237,7 +295,16 @@ UniCert::Address UniCert::write_component(const Component& c) {
     s += ',';
     add_side(s, c.sides[1]);
     s += ']';
-    r = call("split", learnt, index, kids[0], kids[1], s);
+    r = call(weights ? "wsplit" : "split", learnt, index, kids[0], kids[1], s);
+  }
+  if (weights) {
+    times_side(x[0], c.sides[0]);
+    if (c.decision != 0) {
+      times_side(x[1], c.sides[1]);
+      x[0] = plus(x[0], x[1]);
+    }
+    if (reduce(x[0])) r = call("wsame", Entry{r, true}, text(x[0]));
+    last_value = std::move(x[0]);
   }
   if (lines.size() > max_line) flush();
   return r;
@@ -270,12 +337,14 @@ void UniCert::root(const Side& s) {
     if (uses[i] == 0) return;
     read(r, (int)i, c);
     address[i] = write_component(c);
+    if (weights) value[(int)i] = std::move(last_value);
   });
   if (components.failed) fail("cannot use " + temp + ".components");
   c.assumed.clear();
   c.decision = 0;
   c.sides[0] = s;
-  end(call("whole", write_component(c), det, from.problem));
+  const Address all = write_component(c);
+  end(weights ? call("wwhole", Entry{all, true}, from.problem) : call("whole", all, det, from.problem));
 }
 
 void UniCert::no_model() {
@@ -285,7 +354,7 @@ void UniCert::no_model() {
   s.hints.push_back(empty_clause);
   need_clauses(s);
   write_clauses();
-  end(call("unsat", learnt, "=" + std::to_string(place[empty_clause - from.num_clauses - 1]), from.problem));
+  end(call(weights ? "wunsat" : "unsat", learnt, "=" + std::to_string(place[empty_clause - from.num_clauses - 1]), from.problem));
 }
 
 void UniCert::finish() {

@@ -80,6 +80,10 @@ u64 prime_below(u64 x) {
 
 // The distinct rationals of the tables. A cell holds the number of one: 0 is 0 and 1 is 1.
 class Values {
+    u64 stored = 0;
+    static u64 limbs(const mpq_class &q) {
+        return mpz_size(q.get_num_mpz_t()) + mpz_size(q.get_den_mpz_t());
+    }
     std::vector<mpq_class> list;
     std::unordered_multimap<u64, u32> index;
     std::unordered_map<u64, u32> products;
@@ -101,11 +105,14 @@ class Values {
     u32 intern(const mpq_class &q, Budget &budget) {
         if (q == 0) return 0;
         if (q == 1) return 1;
+        budget.charge(limbs(q));
         const u64 h = hash(q);
         for (auto [it, end] = index.equal_range(h); it != end; ++it)
             if (list[it->second] == q) return it->second;
         if (list.size() >= none) decline("too many distinct values");
         budget.charge(16);
+        stored += 24 + limbs(q);
+        if (stored > (1ULL << 21)) decline("value storage");
         list.push_back(q);
         index.emplace(h, u32(list.size() - 1));
         return u32(list.size() - 1);
@@ -119,6 +126,9 @@ class Values {
         const u64 key = u64(a) << 32 | b;
         if (const auto it = products.find(key); it != products.end()) return it->second;
         budget.charge(16);
+        const u64 x = limbs(list[a]), y = limbs(list[b]);
+        if (stored + x + y + 24 > (1ULL << 21)) decline("product storage");
+        budget.charge(x * y);
         const u32 id = intern(mpq_class(list[a] * list[b]), budget);
         products.emplace(key, id);
         return id;
@@ -828,6 +838,8 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
     // |N| <= (assignments of the domains) * (product of the M_T).
     std::vector<mpz_class> denominators;
     Bits bound;
+    std::vector<u32> live;
+    u64 reduction_work = 0, denominator_limbs = 0;
     if (!limits.plan_only) {
         std::vector<u32> stamp(P.values.size(), none), present;
         mpz_class lcm, size, x;
@@ -837,14 +849,24 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
             for (u64 c = 0; c < m.cells; ++c) {
                 const u32 id = P.store.ids[m.at + c];
                 if (stamp[id] == t) continue;
+                if (stamp[id] == none) {
+                    live.push_back(id);
+                    reduction_work += 64 + mpz_size(P.values[id].get_den_mpz_t()) + mpz_size(P.values[id].get_num_mpz_t());
+                }
                 stamp[id] = t;
                 present.push_back(id);
             }
             budget.charge(m.cells + 8 * present.size());
             lcm = 1;
             size = 1;
-            for (u32 id : present) mpz_lcm(lcm.get_mpz_t(), lcm.get_mpz_t(), P.values[id].get_den_mpz_t());
             for (u32 id : present) {
+                budget.charge(mpz_size(lcm.get_mpz_t()) * mpz_size(P.values[id].get_den_mpz_t()));
+                mpz_lcm(lcm.get_mpz_t(), lcm.get_mpz_t(), P.values[id].get_den_mpz_t());
+            }
+            if (lcm != 1) denominator_limbs += mpz_size(lcm.get_mpz_t());
+            if (denominator_limbs > (1ULL << 20)) decline("denominator storage");
+            for (u32 id : present) {
+                budget.charge(mpz_size(lcm.get_mpz_t()) * (mpz_size(P.values[id].get_num_mpz_t()) + mpz_size(P.values[id].get_den_mpz_t())));
                 x = abs(P.values[id].get_num()) * (lcm / P.values[id].get_den());
                 if (x > size) size = x;
             }
@@ -891,21 +913,23 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
         const Field field(prime);
         big_prime = circuit::integer(prime);
         bool usable = true;
-        for (u32 id = 0; id < P.values.size() && usable; ++id) {
+        // Only final table entries need residues. Charge the growing CRT operands too.
+        budget.charge(reduction_work + denominator_limbs + 8 * (found + 1));
+        for (u32 id : live) {
             const u64 den = residue(P.values[id].get_den(), big_prime);
-            usable = den != 0;
+            if (!den) { usable = false; break; }
             u64 r = field.enter(residue(P.values[id].get_num(), big_prime));
             if (den != 1) r = field.mul(r, field.inverse(field.enter(den)));
             residues[id] = r;
         }
-        budget.charge(64 * P.values.size());
+
         if (!usable) continue;
         Elimination pass(dom, P.store, limits, budget, &field, &residues);
         if (!found) {
             // The first pass chooses the order, within its share of the work:
             // the others follow it and cost no more.
             u64 share = budget.remaining() / primes;
-            share -= std::min<u64>(share, 64 * P.values.size());
+            share -= std::min<u64>(share, reduction_work);
             try {
                 budget.limited(share, [&](Budget &) { pass.run(); });
             } catch (const circuit::OutOfBudget &) {

@@ -302,6 +302,15 @@ std::optional<Answer> few_solutions(const SimplifiedCNF &f, const Options &optio
     const auto &show = f.get_sampl_vars();
     const auto &weights = f.get_weights();
     const unsigned limit = options.solution_limit;
+    // Simplification is not conflict limited. Reserve input work and bound
+    // the size of the parity system before constructing a solver.
+    uint64_t prep = uint64_t(f.nVars()) + f.get_clauses().size();
+    if (prep >= options.solution_work || prep > 100000) return {};
+    for (const auto &cl : f.get_clauses()) {
+        prep += cl.size();
+        if (prep >= options.solution_work || prep > 100000) return {};
+    }
+    const uint64_t search_limit = options.solution_work - prep;
     if (!circuit::within_limits(f.nVars(), f.get_clauses())) return {};
     if (const size_t in = parity_variables(f); 2 * in < f.nVars() || !in) {
         verb_print(2, "[solutions] declined parity constraints on " << in << " of " << f.nVars() << " variables");
@@ -318,15 +327,15 @@ std::optional<Answer> few_solutions(const SimplifiedCNF &f, const Options &optio
     std::vector<uint8_t> sole; // by variable: the only true literal of some clause
     while (consistent) {
         const uint64_t used = solver.get_sum_conflicts();
-        if (used >= options.solution_work) {
+        if (used >= search_limit) {
             why = "conflict limit";
             break;
         }
-        solver.set_max_confl(options.solution_work - used);
+        solver.set_max_confl(search_limit - used);
         // finds the XORs, which solve() does only after many conflicts
         auto answer = found ? CMSat::l_Undef : solver.simplify();
         if (answer == CMSat::l_Undef) {
-            solver.set_max_confl(options.solution_work - std::min(options.solution_work, solver.get_sum_conflicts()));
+            solver.set_max_confl(search_limit - std::min(search_limit, solver.get_sum_conflicts()));
             answer = solver.solve();
         }
         if (answer == CMSat::l_False) break;

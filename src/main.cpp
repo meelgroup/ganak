@@ -417,7 +417,7 @@ void add_ganak_options()
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
-    add_arg("--solutionwork", direct.solution_work, "Conflict limit for finding all solutions of a weighted input that is mostly parity constraints with CryptoMiniSat (XOR recovery and Gauss-Jordan) before Arjun, and summing their weights when there are at most 16, 0 = off");
+    add_arg("--solutionwork", direct.solution_work, "Input and conflict limit for finding all solutions of a weighted input that is mostly parity constraints with CryptoMiniSat (XOR recovery and Gauss-Jordan) before Arjun, and summing their weights when there are at most 16, 0 = off");
     add_arg("--factorwork", direct.factor_work, "Work limit, in table cells, for summing weighted private gate outputs out into factors over finite domains and eliminating these before Arjun (mode 1), 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");

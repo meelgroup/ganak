@@ -266,6 +266,22 @@ std::optional<Answer> run(const Case &c, std::string &detail, uint64_t work = 1'
 int main(int argc, char **argv) try {
     const unsigned cases = argc > 1 ? unsigned(std::stoul(argv[1])) : 30000;
     const uint64_t seed = argc > 2 ? std::stoull(argv[2]) : 1;
+    // Many gates write the same cell. Retaining their growing products
+    // must lead to a bounded decline even though the tables are tiny.
+    Case repeated;
+    repeated.n = 3503;
+    repeated.visible.assign(repeated.n + 1, 1);
+    repeated.weight.assign(repeated.n + 1, {1, 1});
+    repeated.rows = {{-1, 3}, {-2, -3}};
+    mpz_class power;
+    mpz_ui_pow_ui(power.get_mpz_t(), 3, 160);
+    for (int y = 4; y <= int(repeated.n); ++y) {
+        repeated.weight[y][1] = power;
+        repeated.rows.insert(repeated.rows.end(), {{y, -1, -2}, {-y, 1}, {-y, 2}});
+    }
+    std::string reason;
+    const auto result = run(repeated, reason);
+    check(!result && reason.find("storage") != std::string::npos, "product storage: " + reason);
     Rng rng(seed);
     unsigned counted = 0, zero = 0, no_gate = 0;
     for (unsigned i = 0; i < cases; ++i) {

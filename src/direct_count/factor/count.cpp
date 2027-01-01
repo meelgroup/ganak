@@ -134,6 +134,7 @@ struct Domains {
     std::vector<int> member;     // by value: the literal that is true only there
     std::vector<u32> compact;    // by value: its index among the allowed ones
     std::vector<u32> size;       // by domain: allowed values
+    std::vector<double> log_size;
     std::vector<uint8_t> hidden; // by domain
     std::vector<uint8_t> plain;  // by domain: a single variable
 
@@ -153,7 +154,7 @@ struct Domains {
     }
     double bits(const std::vector<u32> &scope) const {
         double b = 0;
-        for (u32 d : scope) b += std::log2(double(size[d]));
+        for (u32 d : scope) b += log_size[d];
         return b;
     }
     u64 cells(const std::vector<u32> &scope) const {
@@ -493,6 +494,8 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
         if (!c) decline("the count is zero");
         dom.size[d] = c;
     }
+    dom.log_size.resize(dom.count());
+    for (u32 d = 0; d < dom.count(); ++d) dom.log_size[d] = std::log2(double(dom.size[d]));
     allowed = {};
 
     // The tables: a clause is 0 where its literals are all false, a gate is the
@@ -711,6 +714,10 @@ class Elimination {
             decline("a table of 2^" + std::to_string(int(dom.bits(out))) + " cells after " + std::to_string(eliminated - 1) +
                     " of " + std::to_string(dom.count()) + " domains");
         peak = std::max(peak, plus(plus(live, gathered), out_cells));
+        // The plan stops as soon as it is known not to fit, not at its end.
+        if (!field && !limits.plan_only && times(work, passes) > budget.remaining())
+            decline("the elimination needs " + std::to_string(passes) + " passes of more than 2^" +
+                    std::to_string(int(std::log2(double(work)))) + " cell operations");
         Factor result;
         result.scope = out;
         result.cells = out_cells;
@@ -739,6 +746,7 @@ class Elimination {
 
   public:
     u64 scalar = 0;               // the product of the numbers, as a residue
+    u64 passes = 1;               // that the plan is for
     u64 work = 0, live = 0, peak = 0;
     double widest = 0;
     u64 eliminated = 0;
@@ -774,11 +782,27 @@ class Elimination {
     }
 };
 
-mpq_class product(std::vector<mpq_class> &x, size_t lo, size_t hi) {
+// By halves, so that the factors of a long product stay of similar size.
+template <class T> T product(const std::vector<T> &x, size_t lo, size_t hi) {
+    if (hi == lo) return T(1);
     if (hi - lo == 1) return x[lo];
     const size_t mid = lo + (hi - lo) / 2;
-    return product(x, lo, mid) * product(x, mid, hi);
+    return T(product(x, lo, mid) * product(x, mid, hi));
 }
+
+// An upper bound on the bits of a product of positive integers, without the product.
+struct Bits {
+    u64 bits = 0;
+    mpz_class part = 1;
+    void multiply(const mpz_class &x) {
+        part *= x;
+        if (mpz_sizeinbase(part.get_mpz_t(), 2) > 4096) flush();
+    }
+    void flush() {
+        bits += mpz_sizeinbase(part.get_mpz_t(), 2);
+        part = 1;
+    }
+};
 
 // Steps 4 and 5 of the README: the plan, then one elimination per prime.
 mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) {
@@ -786,7 +810,8 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
     // Table T times its denominator L_T is a table of integers of size at most
     // M_T. With D the product of the L_T, D times the sum is an integer N,
     // |N| <= (assignments of the domains) * (product of the M_T).
-    mpz_class denominator = 1, bound = 1;
+    std::vector<mpz_class> denominators;
+    Bits bound;
     if (!limits.plan_only) {
         std::vector<u32> stamp(P.values.size(), none), present;
         mpz_class lcm, size, x;
@@ -807,16 +832,19 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
                 x = abs(P.values[id].get_num()) * (lcm / P.values[id].get_den());
                 if (x > size) size = x;
             }
-            denominator *= lcm;
-            bound *= size;
+            if (lcm != 1) denominators.push_back(lcm);
+            bound.multiply(size);
         }
-        for (u32 d = 0; d < dom.count(); ++d) bound *= dom.size[d];
+        for (u32 d = 0; d < dom.count(); ++d) bound.multiply(circuit::integer(dom.size[d]));
     }
-    // Every prime is above 2^61, and their product has to exceed 2 |N|.
-    const u64 primes = (mpz_sizeinbase(bound.get_mpz_t(), 2) + 1 + 60) / 61;
+    bound.flush();
+    const mpz_class denominator = product(denominators, 0, denominators.size());
+    // Every prime is above 2^61, and their product has to exceed 2 |N| < 2^(bits + 1).
+    const u64 primes = (bound.bits + 1 + 60) / 61;
     stats.primes = primes;
 
     Elimination plan(dom, P.store, limits, budget, nullptr, nullptr);
+    plan.passes = primes;
     try {
         plan.run();
     } catch (...) {
@@ -829,8 +857,6 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
     stats.widest_log2 = plan.widest;
     stats.peak_cells = plan.peak;
     if (limits.plan_only) decline("only the plan was asked for");
-    if (times(plan.work, primes) > budget.remaining())
-        decline("the elimination needs " + std::to_string(primes) + " passes of 2^" + std::to_string(int(stats.plan_log2)) + " cell operations");
 
     mpz_class total = 0, modulus = 1, big_prime, step;
     std::vector<u64> residues(P.values.size());

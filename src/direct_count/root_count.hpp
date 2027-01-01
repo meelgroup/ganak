@@ -7,6 +7,8 @@
 #include "counter_config.hpp"
 #include "coverage/count.hpp"
 #include "priced/count.hpp"
+#include "proof/cover_cert.hpp"
+#include "proof/witness_record.hpp"
 #include "proof/table_cert.hpp"
 #include "proof/unicert.hpp"
 #include <arjun/arjun.h>
@@ -69,11 +71,14 @@ struct Options {
     std::string prover; // of the count proof; empty: all in turn
     std::string temp_file; // for prove()
     std::string *cert_text = nullptr; // count 2 certificate, only set on a successful route
-    // --unicert: where the proof of the count of a route goes. So far there is one proof for all routes, by tables, if
-    // the problem that the route counts is narrow enough (table_cert.hpp). Without it, a route counts without a proof,
+    // --unicert: where the proof of the count of a route goes. There are two proofs for all routes: by tables, if
+    // the problem that the route counts is narrow enough (table_cert.hpp), and by a witness cover, if it is projected and
+    // almost every way to set the shown variables is part of a model (cover_cert.hpp). Without it, a route counts without a proof,
     // or with `strict` does not run
     RouteCert *unicert = nullptr;
     table_cert::Limits tables;
+    cover_cert::Limits cover;
+    WitnessRecord *witnesses = nullptr; // where a route that counts the input itself leaves its witnesses, for the proof
 };
 
 // The total includes the input multiplier. Zero mass can still be feasible.

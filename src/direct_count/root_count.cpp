@@ -615,40 +615,76 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                                          const CounterConfiguration &conf, uint64_t &csp_left,
                                          WitnessLimits &limits_left, uint64_t *pool = nullptr);
 
-// --unicert: the count of a route, with its proof by tables if there is one. With `strict` the proof comes first, and
-// without it the route does not run: then the search counts, which writes its own proof.
+// --unicert: the count of a route, with its proof if there is one. The proofs by tables and by a witness cover do not
+// follow the route: with `strict` they come first. If there is none, the route may still leave its own witnesses
+// (WitnessRecord), and if they do not give a proof either, its count is not used: then the search counts, which writes
+// its own proof.
 template<class Route>
 static std::optional<Answer> with_proof(const Options &options, const CounterConfiguration &conf, Route route) {
     RouteCert *cert = options.unicert;
-    if (!cert) return route();
-    auto prove = [&] {
-        table_cert::Stats stats;
-        const auto counted = options.tables.width ? table_cert::prove(*cert, options.tables, stats) : std::nullopt;
-        if (counted)
-            verb_print(1, "[unicert] proof by tables: " << stats.tables << " tables, width " << stats.width << ", "
-                          << stats.cells << " numbers | work " << stats.work);
-        else
+    if (!cert) return route(options);
+    WitnessRecord record;
+    Options recording = options;
+    recording.witnesses = options.cover.witnesses ? &record : nullptr;
+    auto prove = [&](const bool from_route) -> std::optional<RouteCert::Address> {
+        cover_cert::Stats cover;
+        if (!from_route) {
+            table_cert::Stats stats;
+            const auto counted = options.tables.width ? table_cert::prove(*cert, options.tables, stats) : std::nullopt;
+            if (counted) {
+                verb_print(1, "[unicert] proof by tables: " << stats.tables << " tables, width " << stats.width << ", "
+                              << stats.cells << " numbers | work " << stats.work);
+                return counted;
+            }
             verb_print(1, "[unicert] no proof by tables: " << (options.tables.width ? stats.why : "switched off")
                           << " | work " << stats.work);
-        return counted;
+        }
+        // For a projected problem: almost every way to set the shown variables is part of a model
+        const auto temp = cert->out.temp_name() + ".sat";
+        const auto covered = !options.cover.witnesses ? std::nullopt
+            : from_route ? cover_cert::prove(*cert, options.cover, cover, temp, &record)
+                         : cover_cert::prove(*cert, options.cover, cover, temp);
+        if (covered)
+            verb_print(1, "[unicert] proof by a witness cover: " << cover.dropped << " blocked clauses, " << cover.kept
+                          << " others, " << (cover.strategies ? std::to_string(cover.strategies)
+                                + (from_route ? " witnesses of the route with " : " strategies with ")
+                                + std::to_string(cover.gates) + " gates, " : std::to_string(cover.witnesses) + " witnesses, ")
+                          << (cover.cube < 0 ? "no rejected cube" : "a rejected cube of " + std::to_string(cover.cube) + " literals")
+                          << ", " << cover.steps << " proof steps | work " << cover.work);
+        else
+            verb_print(1, "[unicert] no proof by " << (from_route ? "the witnesses of the route: " : "a witness cover: ")
+                          << (options.cover.witnesses ? cover.why : "switched off") << " | work " << cover.work);
+        return covered;
     };
     if (cert->strict) {
-        const auto counted = prove();
-        if (!counted) return std::nullopt;
+        const auto counted = prove(false);
         std::optional<Answer> z;
         try {
-            z = route();
+            z = route(recording);
         } catch (...) {
-            cert->cancel();
+            if (counted) cert->cancel();
             throw;
         }
-        if (z) cert->done(*counted);
-        else cert->cancel();
-        return z;
+        if (counted) {
+            if (z) cert->done(*counted);
+            else cert->cancel();
+            return z;
+        }
+        if (!z) return z;
+        if (!record.values.empty())
+            if (const auto by_route = prove(true)) {
+                cert->done(*by_route);
+                return z;
+            }
+        verb_print(1, "[unicert] a direct route counted without a proof: its count is not used");
+        return std::nullopt;
     }
-    auto z = route();
-    if (z)
-        if (const auto counted = prove()) cert->done(*counted);
+    auto z = route(recording);
+    if (z) {
+        auto counted = prove(false);
+        if (!counted && !record.values.empty()) counted = prove(true);
+        if (counted) cert->done(*counted);
+    }
     return z;
 }
 
@@ -661,7 +697,7 @@ static std::optional<Answer> count_input(SimplifiedCNF &f, int mode, const Optio
 
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                             const CounterConfiguration &conf, std::unique_ptr<Later> *later) {
-    return with_proof(options, conf, [&] { return count_input(f, mode, options, conf, later); });
+    return with_proof(options, conf, [&](const Options &with) { return count_input(f, mode, with, conf, later); });
 }
 
 static std::optional<Answer> count_input(SimplifiedCNF &f, int mode, const Options &options,
@@ -678,7 +714,7 @@ static std::optional<Answer> count_input(SimplifiedCNF &f, int mode, const Optio
     }
 #endif
     // A certificate must describe the input, not the normalized view.
-    if (mode <= 1 && options.normalize_work && !options.cert_text) {
+    if (mode <= 1 && options.normalize_work && !options.cert_text && !options.unicert) {
         circuit::Budget work(options.normalize_work);
         auto view = prepare_view(f, mode, work);
         if (view.formula) {
@@ -714,9 +750,9 @@ static std::optional<Answer> count_input(SimplifiedCNF &f, int mode, const Optio
 }
 
 std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf) {
-    return with_proof(options, conf, [&] {
+    return with_proof(options, conf, [&](const Options &with) {
         bool shape;
-        return polarity_count(later, options.polarity_later_work, conf, shape);
+        return polarity_count(later, with.polarity_later_work, conf, shape);
     });
 }
 
@@ -1133,6 +1169,8 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                     verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
                                                       << text << " | work " << used);
                 };
+                // --unicert: the witnesses of the route that counts, if it counts the input as it is
+                WitnessRecord *record = pool || original != n ? nullptr : options.witnesses;
                 circuit::Budget budget(limits.circuit);
                 project_cover::Stats stats;
                 auto cover = limits_left.attempt(budget, limits_left.cover, [&](circuit::Budget &work) {
@@ -1143,19 +1181,21 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 project_horn::Stats closure;
                 uint64_t start = budget.used();
                 auto all = limits_left.attempt(budget, limits_left.rules, [&](circuit::Budget &work) {
-                    return project_horn::count(n, rows, visible, work, closure);
+                    return project_horn::count(n, rows, visible, work, closure, nullptr, record);
                 });
                 witness("projection-rules", bool(all), std::to_string(closure.witnesses) + " witnesses",
                         budget.used() - start);
                 if (all) { write_projection(); return integer_answer(*all); }
                 project_greedy::Stats preferences;
                 start = budget.used();
+                if (record) record->clear();
                 auto total = limits_left.attempt(budget, limits_left.strategy, [&](circuit::Budget &work) {
-                    return project_greedy::count(n, rows, visible, work, preferences);
+                    return project_greedy::count(n, rows, visible, work, preferences, nullptr, record);
                 });
                 witness("projection-strategy", bool(total), std::to_string(preferences.witnesses) + " strategies",
                         budget.used() - start);
                 if (total) { write_projection(); return integer_answer(*total); }
+                if (record) record->clear();
                 limits.circuit = budget.remaining();
             }
             if (projected && mode <= 1) {
@@ -1369,7 +1409,8 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
 
 std::optional<Answer> count_postponed(const SimplifiedCNF &f, int mode, const Options &options,
                                       const CounterConfiguration &conf, SimplifiedPlan &plan) {
-    return with_proof(options, conf, [&]() -> std::optional<Answer> {
+    // After the simplifier the witnesses of a route are not over the input: none is recorded
+    return with_proof(options, conf, [&](const Options &) -> std::optional<Answer> {
         try {
             return eliminate(f, mode, options, conf, plan, false, UINT64_MAX);
         } catch (const std::bad_alloc &) {
@@ -1383,7 +1424,7 @@ static std::optional<Answer> eliminate_simplified(const SimplifiedCNF &f, int mo
 
 std::optional<Answer> count_simplified(const SimplifiedCNF &f, int mode, const Options &options,
                                        const CounterConfiguration &conf, SimplifiedPlan *later) {
-    return with_proof(options, conf, [&] { return eliminate_simplified(f, mode, options, conf, later); });
+    return with_proof(options, conf, [&](const Options &) { return eliminate_simplified(f, mode, options, conf, later); });
 }
 
 static std::optional<Answer> eliminate_simplified(const SimplifiedCNF &f, int mode, const Options &options,

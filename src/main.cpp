@@ -1472,7 +1472,18 @@ int main(int argc, char *argv[]) try {
     verb_print(1, "[buddy] not thread-safe, turned off with --threads");
     conf.do_buddy = 0;
   }
+  const size_t num_weights = cnf.get_weights().size();
   cnf.clean_idiotic_mccomp_weights();
+  if (unicert && cnf.get_weights().size() != num_weights) {
+    // Weights on hidden variables do not count, and Ganak drops them. The checker's reader refuses such a file, so
+    // the count is not certified: an ordinary run, and the output says so
+    unicert.reset();
+    std::remove(conf.unicert_fname.c_str());
+    if (conf.verb) cout << "c o [unicert] UNCERTIFIED: the input has weights on variables that are not shown, which the"
+      << " checker does not accept. " << conf.unicert_fname << " is not written" << endl;
+    conf.unicert_fname.clear();
+    uncertified = true;
+  }
   cnf.check_cnf_sampl_sanity();
   cnf.check_cnf_vars();
   verb_print(1, "CNF projection set size: " << cnf.get_sampl_vars().size());

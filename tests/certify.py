@@ -457,6 +457,13 @@ def check_wunicert():
     rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "f.cnf")
     if rc != 0 or value(out) != want or "certificate none" in out or proven("cert") != want:
         die(f"--unicert with weights, exit {rc}, expected {want}:\n{out}{err}")
+    # A weight on a hidden variable does not count, and the checker refuses the file: the count is there, without a certificate
+    write("h.cnf", "c t pwmc\np cnf 4 3\nc p show 1 2 3 0\nc p weight 1 0.25 0\nc p weight 2 1/3 0\nc p weight -2 2 0\nc p weight 4 0.5 0\n"
+          "1 2 0\n-2 3 4 0\n-1 -4 0\n")
+    write("cert", "old\n")
+    rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "h.cnf")
+    if rc != 0 or value(out) != want or "\nc s certificate none\n" not in out or "UNCERTIFIED" not in out or os.path.exists("cert"):
+        die(f"--unicert with a weight on a hidden variable, exit {rc}, expected {want} without a certificate:\n{out}{err}")
     # A CNF without weights has the certificate of an unweighted count, also with --mode 1
     write("u.cnf", "p cnf 3 2\n1 2 0\n-2 3 0\n")
     rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "u.cnf")

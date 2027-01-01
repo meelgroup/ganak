@@ -25,7 +25,11 @@ struct Decline : std::runtime_error {
 #define GANAK_POLARITY_COLLECT 4'000'000
 #endif
 constexpr u64 max_nodes = 48'000'000;      // BDD nodes held at once
-constexpr u64 max_live = 20'000'000;       // BDD nodes after a collection
+// BDD nodes after a collection: one per live_share units of the work limit,
+// within these bounds. A BDD step costs about ten sweep steps and counts as
+// one, so functions that keep growing would use a short limit many times
+// over in time. The functions of pseudo-Boolean constraints stay small.
+constexpr u64 min_live = 4'000'000, max_live = 20'000'000, live_share = 625;
 // Memory of the sweep: its layers and its table. Tests lower it to exercise slicing.
 #ifndef GANAK_POLARITY_SWEEP_BYTES
 #define GANAK_POLARITY_SWEEP_BYTES (2300ull << 20)
@@ -53,7 +57,8 @@ class Bdd {
     std::vector<Node> nodes;
     u64 ops = 0;
 
-    explicit Bdd(u64 &work_, u64 limit_) : work(work_), limit(limit_) {
+    explicit Bdd(u64 &work_, u64 limit_)
+        : work(work_), limit(limit_), live_limit(std::clamp(limit_ / live_share, min_live, max_live)) {
         nodes.push_back({UINT32_MAX, 0, 0});
         nodes.push_back({UINT32_MAX, 1, 1});
         table.assign(1u << 16, 0);
@@ -141,7 +146,7 @@ class Bdd {
         }
         nodes.resize(next);
         for (u32 *r : roots) *r = map[*r];
-        if (nodes.size() > max_live) throw Decline("functions too large");
+        if (nodes.size() > live_limit) throw Decline("functions too large");
         size_t size = 1u << 16;
         while (size < 2 * nodes.size()) size <<= 1;
         table.assign(size, 0);
@@ -163,7 +168,7 @@ class Bdd {
 
   private:
     u64 &work;
-    const u64 limit;
+    const u64 limit, live_limit;
     u64 threshold = GANAK_POLARITY_COLLECT;
     std::vector<u32> table;
     std::vector<std::array<u32, 4>> mux;

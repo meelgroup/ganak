@@ -184,6 +184,9 @@ std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const Count
     return {};
 }
 
+// Work of the short polarity attempt for each clause of the formula.
+constexpr uint64_t polarity_clause_work = 100'000;
+
 // Scale each visible pair by a common denominator. Every visible
 // assignment picks exactly one of the two weights. With strictly positive
 // prices a zero sum also certifies infeasibility.
@@ -253,9 +256,12 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
     copy->multiplier = f.get_multiplier_weight()->dup();
     if (mode == 1) return weighted_polarity(f, *copy, options, conf);
     bool shape = false;
+    // The search counts a small formula fast, whatever its shape: the short
+    // attempt gets work in proportion to the clauses. The long one is as before.
+    const uint64_t short_work = std::min<uint64_t>(options.polarity_work, polarity_clause_work * input.size());
     const uint64_t join_limit = options.polarity_join_work ? options.polarity_join_work : UINT64_MAX;
-    auto z = polarity_count(*copy, options.polarity_work, conf, shape, join_limit);
-    if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > options.polarity_work)
+    auto z = polarity_count(*copy, short_work, conf, shape, join_limit);
+    if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > short_work)
         *later = std::move(copy);
     return z;
 } catch (const std::bad_alloc &) {

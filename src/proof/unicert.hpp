@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -41,6 +42,7 @@ public:
     int64_t num_clauses = 0;
   };
   void start(const Start& s);
+  [[nodiscard]] Address search_problem() const { return from.problem; }
 
   // A clause by unit propagation over the clauses with these IDs, returns its ID. 1.. are those of the problem
   int64_t learn(const std::vector<int>& cl, const std::vector<int64_t>& hints);
@@ -64,6 +66,32 @@ public:
   // To its name. Exits if something is wrong
   void finish();
 
+  // --- For a direct route, which counts instead of the search: see RouteCert.
+  // An argument of a call: an entry, or data that is written in the call, such as "[1,2]", "true" or number(5)
+  struct Arg {
+    Arg(const Address a) : entry(a) {}
+    Arg(std::string _data) : data(std::move(_data)) {}
+    Arg(const char* _data) : data(_data) {}
+    Address entry = -1;
+    std::string data;
+  };
+  [[nodiscard]] static std::string number(const int64_t n) { return "=" + std::to_string(n); }
+  // A call of a function of the library
+  Address apply(const char* fn, const std::vector<Arg>& args);
+  // Data for calls: it is no entry of the certificate, each call that gets it has it written inside. What this returns
+  // is only for apply() and forget(). type: as the library names it, and the parameter has to have this type
+  Address literal(const char* type, const std::string& value);
+  // Data as an entry of the certificate, for what many calls use
+  Address entry(const char* type, const std::string& value);
+  // Entries and data that are not used again
+  void forget(const std::vector<Address>& xs);
+  // The end. counted: a Counted of the problem of start(), or of the input if there was no start()
+  void end(Address counted);
+  // A place in the certificate, and back to it: the lines since then are gone
+  struct Mark { long at = 0; Address next = 0; };
+  Mark mark();
+  void rewind(const Mark& m);
+
 private:
   [[noreturn]] void fail(const std::string& m) const;
   // An argument: an entry, that is not needed after this if `last`
@@ -72,9 +100,7 @@ private:
   void add(Address a) { add(Entry{a}); }
   void add(const std::string& data) { lines += data; }
   template <class... T> Address call(const char* fn, const T&... args);
-  void forget(const std::vector<Address>& xs);
   void flush();
-  void end(Address counted);
 
   int log(const std::vector<int>& assumed, int decision, const Side& yes, const Side* no);
   void log(const Side& s);
@@ -96,8 +122,11 @@ private:
 
   const std::string name;
   const std::string temp;
+  const bool gz;                 // the name ends in .gz: compressed at the end, as a route may take lines back
   FILE* f = nullptr;
   std::string lines;             // not written yet
+  std::vector<std::string> data; // of literal(): what it returned is -2 - its place here
+  std::vector<size_t> unused;    // places in data
   Address next = 1;
   Start from;
   Address det = 0, index = 0, empty = 0;
@@ -112,6 +141,42 @@ private:
   std::vector<int64_t> place;    // of each clause of the log in the certificate, -1: not needed
   std::vector<uint32_t> uses;    // of each component
   std::vector<Address> address;  // of each component
+};
+
+// What a direct route gets of --unicert. A route that can prove its count writes the lines of the proof:
+//
+//   const auto p = cert.begin();           // the problem that the route counts, a Problem of the library
+//   const auto c = cert.out.apply(...);    // ... its steps, up to a Counted of p
+//   cert.done(c);                          // or cert.cancel(), which takes the lines back
+//
+// A route that cannot does nothing. Then the caller reports its count as uncertified, or, if `strict`, the route has to
+// decline before it counts, so that the search counts and writes the certificate.
+class RouteCert {
+public:
+  using Address = UniCert::Address;
+  // problem: the address of the problem that the route counts
+  RouteCert(UniCert& _out, const bool _strict, std::function<Address()> _problem)
+    : out(_out), strict(_strict), problem(std::move(_problem)) {}
+
+  Address begin() {
+    from = out.mark();
+    return problem();
+  }
+  void done(const Address counted) {
+    out.end(counted);
+    proven = true;
+  }
+  void cancel() { out.rewind(from); }
+  // The certificate is that of a route
+  [[nodiscard]] bool certified() const { return proven; }
+
+  UniCert& out;
+  const bool strict;
+
+private:
+  const std::function<Address()> problem;
+  UniCert::Mark from;
+  bool proven = false;
 };
 
 }

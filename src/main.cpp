@@ -136,6 +136,9 @@ string certify_fname;
 bool certify_count = false; // --certify without a circuit
 bool certify_197 = false; // count 2 (independent direct-route checker)
 std::unique_ptr<UniCert> unicert;
+std::unique_ptr<RouteCert> route_cert;  // of unicert, for the direct routes
+int unicert_strict = 0;
+bool uncertified = false;  // --unicert, but a direct route counted without a proof
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
@@ -244,6 +247,7 @@ void add_ganak_options()
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them), pr197 (count 2)");
     add_arg("--certify", certify_fname, "Write a proof to this file. With --compile: a Lean-checkable circuit proof. Without --compile, needs --arjun 0: of the count, if a direct counter can prove it. With --prover pr197 (no --arjun 0 needed): a count 2 proof for the supported integer/rational direct routes, checked by scripts/certify197.py, not by lean/ (scripts/count-proof-v2.md). If the route cannot prove its count this is an error");
     add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile");
+    add_arg("--unicertstrict", unicert_strict, "With --unicert: 1 = a direct route that cannot prove its count does not run, the search counts and writes the certificate. 0 = it runs, and if it counts, no certificate is written and the output says UNCERTIFIED");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -514,6 +518,10 @@ void parse_supported_options(int argc, char** argv) {
             msg = "only one CNF can be given, there is also " + msg.substr(old.size());
         std::cerr << "ERROR: " << msg << std::endl;
         exit(EXIT_FAILURE);
+    }
+    if (unicert_strict && conf.unicert_fname.empty()) {
+      cerr << "ERROR: --unicertstrict needs --unicert" << endl;
+      exit(EXIT_FAILURE);
     }
     if (!conf.unicert_fname.empty()) {
       const char* why = !conf.compile_fname.empty() ? "cannot be used with --compile" : !certify_fname.empty() ? "cannot be used with --certify"
@@ -1245,6 +1253,8 @@ static void print_count(const FF& cnt, const char* status, bool projected, doubl
         << std::fixed << (cpu_time() - start_time) << endl;
 
     cout << "s " << status << endl;
+    // --unicert: no checker can confirm this count
+    if (uncertified) cout << "c s certificate none" << endl;
     if (mode == 0 || mode == 1 || mode == 2 || mode == 6 || mode == 7) {
       std::stringstream ss;
       ss << std::scientific << setprecision(40);
@@ -1382,6 +1392,25 @@ static void* gmp_realloc(void* p, size_t, size_t n) {
 }
 static void gmp_free(void* p, size_t) { std::free(p); }
 
+// A direct route counted instead of the search. With --unicert, it has either written the proof of its count, or there
+// is no certificate: the file does not exist, and the output says so.
+static void route_counted() {
+  if (!unicert) return;
+  if (route_cert->certified()) {
+    unicert->finish();
+    verb_print(1, "[unicert] wrote " << conf.unicert_fname << size_of_file(conf.unicert_fname));
+    return;
+  }
+  direct.unicert = nullptr;
+  conf.unicert = nullptr;
+  route_cert.reset();
+  unicert.reset();
+  uncertified = true;
+  // Also "c s certificate none", at any verbosity
+  if (conf.verb) cout << "c o [unicert] UNCERTIFIED: a direct route counted without a proof, " << conf.unicert_fname
+    << " is not written. With --unicertstrict 1 the search counts instead" << endl;
+}
+
 // Counts with the search. With a long attempt of the polarity counter pending
 // (later), the search gives up after --polaritydec decisions and the long
 // attempt runs; if that fails as well, the search starts again without the
@@ -1400,6 +1429,7 @@ static std::optional<FF> search_count(const CNF& cnf, std::unique_ptr<root::Late
     if (conf.verb) cout << "c o [polarity] the search passed " << conf.give_up_decisions
       << " decisions, trying the long attempt" << endl;
     if (auto result = root::count_later(*later, direct, conf)) {
+      route_counted();
       print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
                   cnf.get_projected(), start_time);
       return std::nullopt;
@@ -1544,6 +1574,19 @@ int main(int argc, char *argv[]) try {
     cerr << "ERROR: --unicert is only for unweighted counting" << endl;
     exit(EXIT_FAILURE);
   }
+  // What the certificate counts over: the projection, or all variables
+  auto shown_vars = [&] {
+    std::set<int> shown;
+    if (conf.compile_projected) shown.insert(conf.compile_proj.begin(), conf.compile_proj.end());
+    else for (uint32_t v = 1; v <= cnf.nVars(); v++) shown.insert((int)v);
+    return shown;
+  };
+  if (unicert) {
+    // Before Arjun, a route counts the input
+    route_cert = std::make_unique<RouteCert>(*unicert, unicert_strict != 0,
+      [] { return UniCert::Address(0); });
+    direct.unicert = route_cert.get();
+  }
   if (!certify_fname.empty() && mode > 2) {
     cerr << "ERROR: --certify is only for --mode 0, 1 and 2" << endl;
     exit(EXIT_FAILURE);
@@ -1587,8 +1630,12 @@ int main(int argc, char *argv[]) try {
   // one runs if the search makes --polaritydec decisions without finishing.
   std::unique_ptr<root::Later> polarity_later;
   // Compilation and debug exports require every original variable identity.
-  if (!conf.compiling() && debug_arjun_cnf.empty()) {
-    if (auto result = root::count(cnf, mode, direct, conf, &polarity_later)) {
+  if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
+    // A route that declines may leave another CNF with the same count, but the certificate is about the input
+    std::optional<ArjunNS::SimplifiedCNF> copy;
+    if (unicert) copy = cnf;
+    if (auto result = root::count(copy ? *copy : cnf, mode, direct, conf, &polarity_later)) {
+      route_counted();
       print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
                   cnf.get_projected(), start_time);
       mpfr_free_cache();
@@ -1629,9 +1676,7 @@ int main(int argc, char *argv[]) try {
   if (conf.compiling()) {
     if (unicert && !compile_arjun) {
       const int64_t num = (int64_t)in_file.size();
-      std::set<int> shown;
-      if (conf.compile_projected) shown.insert(conf.compile_proj.begin(), conf.compile_proj.end());
-      else for (uint32_t v = 1; v <= cnf.nVars(); v++) shown.insert((int)v);
+      const auto shown = shown_vars();
       unicert->start({1, 0, -1, -1, shown, shown, num});
     }
     if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
@@ -1660,8 +1705,13 @@ int main(int argc, char *argv[]) try {
       if (compile_check_thorough) run_compile_check_thorough(compile_orig_cls, fp, pdef);
     }
   }
+  // After Arjun, a route counts what the search would
+  if (unicert) {
+    route_cert = std::make_unique<RouteCert>(*unicert, unicert_strict != 0, [&] { return unicert->search_problem(); });
+    direct.unicert = route_cert.get();
+  }
   // The search cannot be left from several threads, or towards ApproxMC.
-  if (num_threads != 1 || debug_threads || conf.appmc_timeout >= 0 || conf.compiling())
+  if (num_threads != 1 || debug_threads || conf.appmc_timeout >= 0 || !conf.compile_fname.empty())
     polarity_later.reset();
   if (polarity_later) conf.give_up_decisions = direct.polarity_decisions;
   // Only the counter gets scaled weights: in Arjun, a variable set to a
@@ -1678,12 +1728,13 @@ int main(int argc, char *argv[]) try {
   root::SimplifiedPlan plan;
   const bool head_start = direct.simplified_head && num_threads == 1 && !debug_threads && conf.appmc_timeout <= 0;
   auto print_direct = [&](root::Answer& result) {
+    route_counted();
     if (unscale) *result.total *= *unscale;
     print_count(result.total, result.total->is_zero() ? zero_status.decide() : "SATISFIABLE",
                 cnf.get_projected(), start_time);
     mpfr_free_cache();
   };
-  if (!conf.compiling() && debug_arjun_cnf.empty()) {
+  if (conf.compile_fname.empty() && debug_arjun_cnf.empty()) {
     if (auto result = root::count_simplified(cnf, mode, direct, conf, head_start ? &plan : nullptr)) {
       print_direct(*result);
       return 0;

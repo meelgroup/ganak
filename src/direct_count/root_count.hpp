@@ -7,6 +7,7 @@
 #include "counter_config.hpp"
 #include "coverage/count.hpp"
 #include "priced/count.hpp"
+#include "proof/unicert.hpp"
 #include <arjun/arjun.h>
 
 namespace GanakInt::root {
@@ -67,6 +68,9 @@ struct Options {
     std::string prover; // of the count proof; empty: all in turn
     std::string temp_file; // for prove()
     std::string *cert_text = nullptr; // count 2 certificate, only set on a successful route
+    // --unicert: where a route writes the proof of its count. No route does so yet: with `strict` none counts
+    RouteCert *unicert = nullptr;
+    [[nodiscard]] bool needs_proof() const { return unicert && unicert->strict; }
 };
 
 // The total includes the input multiplier. Zero mass can still be feasible.

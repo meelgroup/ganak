@@ -166,7 +166,8 @@ def check_scpog(name, n, cls, want, projected=False):
 
 
 def check_unicert(name, n, cls, want, projected=False):
-    """--unicert, with and without Arjun, for a checker that knows only our library. Damaged, it never proves another count."""
+    """--unicert, with and without Arjun, for a checker that knows only our library. Damaged, it never proves another count.
+    Where a direct route counts without a proof, there is no certificate, and --unicertstrict 1 gets one from the search."""
     def proven(cert):
         rc, out, err = run(GENERIC, cert, "f.cnf")
         if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
@@ -174,16 +175,27 @@ def check_unicert(name, n, cls, want, projected=False):
         return int(out.split()[1]) if rc == 0 else None
     total = {"zero": want == 0}
     for arjun in ("0", "1"):
+        write("cert", "of an earlier run\n")
+        more = []
         rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", "f.cnf")
         if rc != 0 or count(out) != want:
             die(f"{name}: --unicert, exit {rc}:\n{out}{err}")
+        if "c s certificate none" in out:
+            # A direct route counted, and it has no proof: no file, and the search can count instead
+            if os.path.exists("cert") or "UNCERTIFIED" not in out:
+                die(f"{name}: an uncertified count with a certificate, or without a warning:\n{out}")
+            total["uncertified"] = 1
+            more = ["--unicertstrict", "1"]
+            rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", *more, "f.cnf")
+            if rc != 0 or count(out) != want or "certificate none" in out or "UNCERTIFIED" in out:
+                die(f"{name}: --unicertstrict 1, exit {rc}:\n{out}{err}")
         left = [f for f in os.listdir() if f.startswith("cert.")]
         if left:
             die(f"{name}: --unicert leaves {left}")
         if proven("cert") != want:
             die(f"{name}: check-arjun does not prove {want}")
-        rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert.gz", "f.cnf")
-        if rc != 0 or proven("cert.gz") != want:
+        rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert.gz", *more, "f.cnf")
+        if rc != 0 or proven("cert.gz") != want or os.path.exists("cert.gz.tmp"):
             die(f"{name}: --unicert with .gz, exit {rc}:\n{out}{err}")
         os.remove("cert.gz")
         with open("cert") as f:
@@ -623,7 +635,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "uncertified"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

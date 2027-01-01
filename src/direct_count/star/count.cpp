@@ -964,7 +964,7 @@ Automaton compile(const Leaf &leaf, const std::vector<unsigned> &position, unsig
 
 // ---------------------------------------------------------------- arithmetic modulo a prime
 
-using u128 = unsigned __int128;
+__extension__ typedef unsigned __int128 u128;
 
 uint64_t mul(uint64_t a, uint64_t b, uint64_t p) { return uint64_t(u128(a) * b % p); }
 uint64_t power(uint64_t a, uint64_t e, uint64_t p) {

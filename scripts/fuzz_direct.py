@@ -29,7 +29,7 @@ def ordinary_search(enabled=()):
     """Disable competing root counters, except those explicitly enabled."""
     switches = ("--finitework", "--circuitwork", "--placementcnt", "--pricedwork",
                 "--relationwork", "--composework", "--coveragework", "--groupedsweep",
-                "--labelwork", "--controlwork", "--elimwork")
+                "--labelwork", "--controlwork", "--elimwork", "--starwork")
     return [arg for option in switches if option not in enabled for arg in (option, "0")]
 
 

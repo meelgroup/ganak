@@ -10,6 +10,7 @@ namespace GanakInt::coverage {
 namespace weighted {
 namespace {
 using Integers = std::vector<std::array<Z, 2>>; // per variable: false, true
+constexpr uint64_t preparation_work = 2'000'000'000;
 
 bool plain(const Integers &w, unsigned v) { return w[v][0] == 1 && w[v][1] == 1; }
 
@@ -126,12 +127,17 @@ std::optional<Answer> count(unsigned n, const circuit::Clauses &rows, const Weig
         denominator *= common;
     }
     const CNF cnf(n, rows, budget);
-    detail = "no selector rows";
+    if (cnf.selectors.empty())
+        detail = "no selector rows";
     for (const Cut &cut : cnf.selectors) {
         try {
-            const auto layout = separate(cnf, cut, RowKind::Selector, budget);
-            need(layout.blocks >= 1 && layout.blocks <= 32, "block count");
-            auto sys = build(layout, scaled, budget);
+            // Reading the blocks is bounded apart from the sum itself, so
+            // that a wide or irregular input is declined early.
+            auto sys = budget.limited(preparation_work, [&](Budget &work) {
+                const auto layout = separate(cnf, cut, RowKind::Selector, work);
+                need(layout.blocks >= 1 && layout.blocks <= 32, "block count");
+                return build(layout, scaled, work);
+            });
             sys.nonnegative = nonnegative;
             Report report;
             auto describe = [&] {

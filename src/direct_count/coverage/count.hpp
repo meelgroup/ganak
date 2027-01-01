@@ -21,9 +21,10 @@ std::optional<mpz_class> count(unsigned variables, const circuit::Clauses &claus
 
 // Weighted selector covers: blocks of private variables whose optional
 // selectors must cover shared rows, with a rational weight on any literal.
-// The work is the number of field operations over all primes.
+// The work counts operations on eight residues; the default is about what
+// one hour allows.
 namespace weighted {
-constexpr uint64_t default_work = 4'000'000'000'000ULL;
+constexpr uint64_t default_work = 1'000'000'000'000ULL;
 using Weights = std::vector<std::array<mpq_class, 2>>; // per variable 1..n: false, true
 struct Answer {
     mpq_class total;

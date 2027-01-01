@@ -634,6 +634,9 @@ Off by default; normal counting must not get slower.
   - The hash table as flat arrays (linear probing) was tried and dropped: 2 to 7% more instructions, and no clear gain in
     cycles. Its cost is cache misses, which both have. Spreading the numbers made it worse (`2023_082`), as clauses used
     together have numbers near each other; with 16 in a row kept together it was even, measured on a busy machine.
+  - The variables of an arc start as those of its first child, not as none (`arc0Fast`, as cake does): `2023_082` 1086 to 1054 G
+    instructions and about 4% fewer cycles, `2024_174` +0.3% and about 3% fewer cycles, `2023_133` and `2023_066` +1% and no
+    clear change in cycles. Measured side by side on a busy machine.
   - `[todo]` Reading the proof without lists. No threads: decided against.
   - Clauses and hints are flat arrays of numbers, as the proof file has them, not linked lists (`Codes.lean`). Each alone on the
     machine, with cleaned-up files:

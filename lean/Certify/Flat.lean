@@ -82,12 +82,227 @@ def allExcl (P : Nat → Bool) (N : Flat) (A : Parts) : (t : Nat) → Bool
     let B := arcAt N (t + 1)
     (exclF P A B (A.size + B.size) A.size B.size || exclusive P (arc A) (arc B)) && allExcl P N A t
 
+/-! An arc can start from the variables of its first child instead of from none: what comes before that child is only
+literals and free variables, and these can be added before or after it. -/
+
+def arc0 (P : Nat → Bool) (R : Table Fast) (A : Parts) (n : Nat) : Option Fast := arcF P R A A.size (mkArray n 0) 1
+
+/-- One more than the first child in the last `k` items, 0 if there is none. -/
+def firstChild (A : Parts) : (k : Nat) → Nat
+  | 0 => 0
+  | k + 1 => let x := at' A (k + 1); if x % 4 = 0 then firstChild A k else if x % 4 = 1 then firstChild A k else x / 4 + 1
+
+/-- `arcF` when `W` already has the first child, whose count is `fc`. -/
+def arcRest (P : Nat → Bool) (R : Table Fast) (A : Parts) (fc : Nat) : (k : Nat) → Words → Nat → Option Fast
+  | 0, _, _ => none
+  | k + 1, W, c =>
+    let x := at' A (k + 1)
+    let v := x / 4
+    if x % 4 = 0 then
+      let v := v / 2
+      if h : v / 63 < W.size then
+        let a := W[v / 63]
+        let b := bit (v % 63)
+        if a &&& b = 0 then arcRest P R A fc k (W.set ⟨_, h⟩ (a ||| b)) c else none
+      else none
+    else if x % 4 = 1 then
+      if h : v / 63 < W.size then
+        let a := W[v / 63]
+        let b := bit (v % 63)
+        if a &&& b = 0 then arcRest P R A fc k (W.set ⟨_, h⟩ (a ||| b)) (if P v then 2 * c else c) else none
+      else none
+    else arcF P R A k W (fc * c)
+
+def arc0Fast (P : Nat → Bool) (R : Table Fast) (A : Parts) (n : Nat) : Option Fast :=
+  match firstChild A A.size with
+  | 0 => arcF P R A A.size (mkArray n 0) 1
+  | v + 1 =>
+    match R.find v with
+    | none => arcF P R A A.size (mkArray n 0) 1
+    | some f => if f.vars.size = n then arcRest P R A f.count A.size f.vars 1 else arcF P R A A.size (mkArray n 0) 1
+
+/-- Adds the bits `b` to word `q`, if none of them is in it. -/
+def put (q b : Nat) (W : Words) : Option Words :=
+  if h : q < W.size then if W[q] &&& b = 0 then some (W.set ⟨q, h⟩ (W[q] ||| b)) else none else none
+
+theorem bits_or {a b c : Nat} : (a ||| b) &&& c = 0 ↔ a &&& c = 0 ∧ b &&& c = 0 := by
+  have e : (a ||| b) &&& c = (a &&& c) ||| (b &&& c) := Nat.eq_of_testBit_eq fun i => by
+    rw [Nat.testBit_and, Nat.testBit_or, Nat.testBit_or, Nat.testBit_and, Nat.testBit_and, Bool.and_or_distrib_right]
+  rw [e]
+  constructor
+  · intro h
+    constructor
+    · refine Nat.eq_of_testBit_eq fun i => ?_
+      have := congrArg (·.testBit i) h
+      simp only [Nat.testBit_or, Nat.zero_testBit, Bool.or_eq_false_iff] at this
+      rw [this.1, Nat.zero_testBit]
+    · refine Nat.eq_of_testBit_eq fun i => ?_
+      have := congrArg (·.testBit i) h
+      simp only [Nat.testBit_or, Nat.zero_testBit, Bool.or_eq_false_iff] at this
+      rw [this.2, Nat.zero_testBit]
+  · rintro ⟨h, g⟩; rw [h, g]; rfl
+
+theorem or_swap (a b c : Nat) : (a ||| b) ||| c = (a ||| c) ||| b := Nat.eq_of_testBit_eq fun i => by
+  simp only [Nat.testBit_or]; cases a.testBit i <;> cases b.testBit i <;> cases c.testBit i <;> rfl
+
+theorem and_swap (a b : Nat) : a &&& b = b &&& a := Nat.eq_of_testBit_eq fun i => by
+  simp only [Nat.testBit_and]; exact Bool.and_comm _ _
+
+theorem put_some {q b : Nat} {W X : Words} : put q b W = some X ↔ ∃ h : q < W.size, W[q] &&& b = 0 ∧ X = W.set ⟨q, h⟩ (W[q] ||| b) := by
+  unfold put
+  constructor
+  · intro e
+    split at e
+    · rename_i h
+      split at e
+      · rename_i g; cases e; exact ⟨h, g, rfl⟩
+      · cases e
+    · cases e
+  · rintro ⟨h, g, rfl⟩; rw [dif_pos h, if_pos g]
+
+theorem set_swap {A : Words} {q p x y : Nat} (hq : q < A.size) (hp : p < A.size) (e : q ≠ p) :
+    (A.set ⟨q, hq⟩ x).set ⟨p, by rw [Array.size_set]; exact hp⟩ y = (A.set ⟨p, hp⟩ y).set ⟨q, by rw [Array.size_set]; exact hq⟩ x := by
+  refine Array.ext _ _ (by simp only [Array.size_set]) fun i h1 h2 => ?_
+  simp only [Array.size_set] at h1
+  rw [Array.getElem_set, Array.getElem_set, Array.getElem_set, Array.getElem_set]
+  by_cases a : q = i
+  · rw [if_pos a, if_neg (fun b => e (a.trans b.symm)), if_pos a]
+  · rw [if_neg a, if_neg a]
+
+theorem put_twice {q b p c : Nat} {W X Y : Words} (h : put q b W = some X) (g : put p c X = some Y) :
+    ∃ Z, put p c W = some Z ∧ put q b Z = some Y := by
+  obtain ⟨hq, hb, rfl⟩ := put_some.mp h
+  obtain ⟨hp, hc, rfl⟩ := put_some.mp g
+  have hp' : p < W.size := by rw [Array.size_set] at hp; exact hp
+  rw [Array.getElem_set] at hc
+  by_cases e : q = p
+  · subst e
+    rw [if_pos rfl, bits_or] at hc
+    refine ⟨_, put_some.mpr ⟨hp', hc.1, rfl⟩, put_some.mpr ⟨by rw [Array.size_set]; exact hq, ?_, ?_⟩⟩
+    · rw [Array.getElem_set, if_pos rfl, bits_or]; exact ⟨hb, by rw [and_swap]; exact hc.2⟩
+    · rw [Array.getElem_set, Array.getElem_set, if_pos rfl, if_pos rfl, Array.set_set, Array.set_set, or_swap]
+  · rw [if_neg e] at hc
+    refine ⟨_, put_some.mpr ⟨hp', hc, rfl⟩, put_some.mpr ⟨by rw [Array.size_set]; exact hq, ?_, ?_⟩⟩
+    · rw [Array.getElem_set, if_neg (fun h => e h.symm)]; exact hb
+    · rw [Array.getElem_set, Array.getElem_set, if_neg e, if_neg (fun h => e h.symm)]
+      exact set_swap hq hp' e
+
+theorem put_comm (q b p c : Nat) (W : Words) : (put q b W).bind (put p c) = (put p c W).bind (put q b) := by
+  have one : ∀ {q b p c : Nat} {Y}, (put q b W).bind (put p c) = some Y → (put p c W).bind (put q b) = some Y := fun h => by
+    obtain ⟨X, a, b⟩ := Option.bind_eq_some.mp h
+    obtain ⟨Z, c, d⟩ := put_twice a b
+    exact Option.bind_eq_some.mpr ⟨Z, c, d⟩
+  cases h : (put q b W).bind (put p c) with
+  | some Y => exact (one h).symm
+  | none =>
+    cases g : (put p c W).bind (put q b) with
+    | none => rfl
+    | some Y => rw [one g] at h; cases h
+
+theorem put_bind {α : Type} (q b : Nat) (W : Words) (f : Words → Option α) :
+    (put q b W).bind f = if h : q < W.size then if W[q] &&& b = 0 then f (W.set ⟨q, h⟩ (W[q] ||| b)) else none else none := by
+  unfold put
+  split
+  · split <;> rfl
+  · rfl
+
+theorem union_succ (B : Words) (q : Nat) (A : Words) :
+    union B (q + 1) A = if B.getD q 0 = 0 then union B q A else (put q (B.getD q 0) A).bind (union B q) := by
+  rw [put_bind]; rfl
+
+theorem put_union (q b : Nat) (B : Words) : ∀ (n : Nat) (W : Words), (put q b W).bind (union B n) = (union B n W).bind (put q b)
+  | 0, W => by cases h : put q b W <;> (show _ = put q b W; rw [h]; rfl)
+  | n + 1, W => by
+    rw [union_succ]
+    by_cases z : B.getD n 0 = 0
+    · rw [if_pos z, ← put_union q b B n W]
+      exact congrArg _ (funext fun A => by rw [union_succ, if_pos z])
+    · rw [if_neg z, show union B (n + 1) = fun A => (put n (B.getD n 0) A).bind (union B n) from
+        funext fun A => by rw [union_succ, if_neg z], ← Option.bind_assoc, put_comm, Option.bind_assoc, Option.bind_assoc]
+      exact congrArg _ (funext fun A => put_union q b B n A)
+
+theorem union_none {B : Words} : ∀ {q : Nat} {A : Words}, A.size = B.size → q ≤ B.size → (∀ p, p < q → A.getD p 0 = 0) →
+    (∀ p, q ≤ p → A.getD p 0 = B.getD p 0) → union B q A = some B
+  | 0, A, hs, _, _, h => congrArg some (Array.ext _ _ hs fun i h1 h2 => by
+      have := h i (Nat.zero_le _); rw [Words.getD_pos h1, Words.getD_pos h2] at this; exact this)
+  | q + 1, A, hs, hq, z, h => by
+    have hA : q < A.size := by omega
+    rw [union_succ]
+    split
+    · rename_i b
+      refine union_none hs (by omega) (fun p hp => z p (by omega)) fun p hp => ?_
+      by_cases e : p = q
+      · rw [e, b]; exact z q (by omega)
+      · exact h p (by omega)
+    · have a : A[q] = 0 := by rw [← Words.getD_pos hA]; exact z q (by omega)
+      rw [put_bind, dif_pos hA, a, if_pos (Nat.zero_and _), Nat.zero_or]
+      refine union_none (by rw [Array.size_set]; exact hs) (by omega) (fun p hp => ?_) fun p hp => ?_
+      · rw [Words.getD_set hA, if_neg (by omega)]; exact z p (by omega)
+      · rw [Words.getD_set hA]
+        split
+        · rename_i e; rw [e]
+        · exact h p (by omega)
+
+theorem arcRest_eq {P : Nat → Bool} {R : Table Fast} {A : Parts} {v : Nat} {f : Fast} (hf : R.find v = some f) :
+    ∀ {k : Nat} {W : Words} {c : Nat}, firstChild A k = v + 1 →
+      (union f.vars f.vars.size W).bind (fun X => arcRest P R A f.count k X c) = arcF P R A k W c
+  | 0, _, _, h => by cases h
+  | k + 1, W, c, h => by
+    have lit : ∀ (u d : Nat), firstChild A k = v + 1 →
+        (union f.vars f.vars.size W).bind (fun X => (put (u / 63) (bit (u % 63)) X).bind fun X => arcRest P R A f.count k X d) =
+        (put (u / 63) (bit (u % 63)) W).bind fun X => arcF P R A k X d := fun u d e => by
+      rw [← Option.bind_assoc, ← put_union, Option.bind_assoc]
+      exact congrArg _ (funext fun X => arcRest_eq hf e)
+    unfold firstChild at h
+    dsimp only at h
+    unfold arcRest
+    conv => rhs; unfold arcF
+    dsimp only
+    by_cases h0 : at' A (k + 1) % 4 = 0
+    · rw [if_pos h0] at h
+      have := lit (at' A (k + 1) / 4 / 2) c h
+      simp only [put_bind] at this
+      simp only [if_pos h0]
+      exact this
+    · rw [if_neg h0] at h
+      by_cases h1 : at' A (k + 1) % 4 = 1
+      · rw [if_pos h1] at h
+        have := lit (at' A (k + 1) / 4) (if P (at' A (k + 1) / 4) then 2 * c else c) h
+        simp only [put_bind] at this
+        simp only [if_neg h0, if_pos h1]
+        exact this
+      · rw [if_neg h1] at h
+        have e : at' A (k + 1) / 4 = v := Nat.succ.inj h
+        simp only [if_neg h0, if_neg h1, e, hf]
+        cases union f.vars f.vars.size W <;> rfl
+
+@[csimp] theorem arc0_fast : @arc0 = @arc0Fast := by
+  funext P R A n
+  unfold arc0 arc0Fast
+  split
+  · rfl
+  · rename_i v e
+    split
+    · rfl
+    · rename_i f hf
+      split
+      · rename_i hn
+        have z : ∀ p, (mkArray n 0 : Words).getD p 0 = 0 := fun p => by
+          unfold Array.getD
+          split
+          · exact Array.getElem_mkArray _ _ _
+          · rfl
+        rw [← arcRest_eq (P := P) hf e, union_none (by rw [Array.size_mkArray, hn]) (Nat.le_refl _) (fun p _ => z p) fun p hp => by
+          rw [z]; unfold Array.getD; rw [dif_neg (Nat.not_lt_of_le hp)]]
+        rfl
+      · rfl
+
 def nodeF (P : Nat → Bool) (R : Table Fast) (k : Nat) (N : Flat) : (t : Nat) → Option Fast
   | 0 => none
-  | 1 => let A := arcAt N 1; arcF P R A A.size (mkArray k 0) 1
+  | 1 => let A := arcAt N 1; arc0 P R A k
   | t + 2 =>
     let A := arcAt N (t + 2)
-    match arcF P R A A.size (mkArray k 0) 1, nodeF P R k N (t + 1) with
+    match arc0 P R A k, nodeF P R k N (t + 1) with
     | some f, some g =>
       if f.vars.size = g.vars.size && allExcl P N A (t + 1) then
         match join P g.vars f.vars.size f.vars with
@@ -214,7 +429,7 @@ theorem nodeF_eq {P : Nat → Bool} {R : Table Fast} {k : Nat} {N : Flat} : ∀ 
     have ih := nodeF_eq (P := P) (R := R) (k := k) h'
     have ex := allExcl_eq (P := P) (A := arcAt N (t + 2)) h'
     rw [views_succ N h]
-    unfold nodeF
+    unfold nodeF arc0
     dsimp only
     rw [ih, ex, arcF_eq (Nat.le_refl _), view_all, views_succ N h']
     rfl

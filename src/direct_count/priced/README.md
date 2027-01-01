@@ -78,7 +78,11 @@ graph at next to no cost. Its bags, from the leaves up, give a second
 elimination order, subject to the same rule for hidden neighbors. The plan
 with fewer table cells is taken. Only if that plan is declined or costs more
 than `--simpelimfirst`, and the decomposition has width 36 or less,
-FlowCutter also computes cuts, with a ninth of the counter's iterations. A
+FlowCutter also computes cuts, with a ninth of the counter's iterations. For
+a plan that waits for the counter (next paragraph) the cuts wait as well,
+until the counter has stopped at its limit: they take seconds, and the
+counter may be done before. Their order is then used if its plan is the
+cheaper one. A
 graph that the counter would not decompose (`--tdmaxdensity`,
 `--tdmaxedgeratio`) is not decomposed here either.
 

@@ -25,8 +25,9 @@ static int write(const std::string& name) {
     problems++;
     return UniCert::Address(0);
   });
-  // A route that finds out late that it has no proof
+  // A route that finds out late that it has no proof, and had asked for another library
   auto p = route.begin();
+  cert.library("tables");
   (void)cert.apply("formula", {p});
   route.cancel();
   if (route.certified()) {
@@ -63,8 +64,9 @@ int main(int argc, char** argv) {
   got << in.rdbuf();
   in.close();
   if (argc <= 1) std::remove(name.c_str());
-  const std::string want =
-    "library arjun input\n"
+  std::string first = "library arjun input";
+  first.resize(8 + UniCert::max_library + 6, ' ');  // all first lines have this length
+  const std::string want = first + "\n"
     "formula 0\n"
     "start 1\n"
     "index 2\n"

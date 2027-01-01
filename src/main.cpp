@@ -138,6 +138,7 @@ bool certify_197 = false; // count 2 (independent direct-route checker)
 std::unique_ptr<UniCert> unicert;
 std::unique_ptr<RouteCert> route_cert;  // of unicert, for the direct routes
 int unicert_strict = 0;
+uint32_t unicert_nvars = 0;  // the variables of the problem that the certificate starts from
 bool uncertified = false;  // --unicert, but a direct route counted without a proof
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
@@ -247,6 +248,8 @@ void add_ganak_options()
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them), pr197 (count 2)");
     add_arg("--certify", certify_fname, "Write a proof to this file. With --compile: a Lean-checkable circuit proof. Without --compile, needs --arjun 0: of the count, if a direct counter can prove it. With --prover pr197 (no --arjun 0 needed): a count 2 proof for the supported integer/rational direct routes, checked by scripts/certify197.py, not by lean/ (scripts/count-proof-v2.md). If the route cannot prove its count this is an error");
     add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile");
+    add_arg("--unicertwidth", direct.tables.width, "With --unicert: a direct route proves its count by tables if no table needs more than this many variables. The checker computes 2^width numbers for such a table. 0 = no such proofs");
+    add_arg("--unicertcells", direct.tables.cells, "With --unicert: and if all tables of such a proof together have at most this many numbers");
     add_arg("--unicertstrict", unicert_strict, "With --unicert: 1 = a direct route that cannot prove its count does not run, the search counts and writes the certificate. 0 = it runs, and if it counts, no certificate is written and the output says UNCERTIFIED");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
@@ -1583,8 +1586,10 @@ int main(int argc, char *argv[]) try {
   };
   if (unicert) {
     // Before Arjun, a route counts the input
+    unicert_nvars = cnf.nVars();
     route_cert = std::make_unique<RouteCert>(*unicert, unicert_strict != 0,
-      [] { return UniCert::Address(0); });
+      [] { return UniCert::Address(0); },
+      [&] { return RouteCert::Formula{cnf.nVars(), std::shared_ptr<const vector<vector<int>>>(std::shared_ptr<void>(), &in_file), shown_vars(), shown_vars()}; });
     direct.unicert = route_cert.get();
   }
   if (!certify_fname.empty() && mode > 2) {
@@ -1677,6 +1682,7 @@ int main(int argc, char *argv[]) try {
     if (unicert && !compile_arjun) {
       const int64_t num = (int64_t)in_file.size();
       const auto shown = shown_vars();
+      unicert_nvars = cnf.nVars();
       unicert->start({1, 0, -1, -1, shown, shown, num});
     }
     if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
@@ -1707,7 +1713,13 @@ int main(int argc, char *argv[]) try {
   }
   // After Arjun, a route counts what the search would
   if (unicert) {
-    route_cert = std::make_unique<RouteCert>(*unicert, unicert_strict != 0, [&] { return unicert->search_problem(); });
+    route_cert = std::make_unique<RouteCert>(*unicert, unicert_strict != 0, [&] { return unicert->search_problem(); },
+      [&, with_arjun = compile_arjun] {
+        RouteCert::Formula f{unicert_nvars, nullptr, unicert->started_from().shown, unicert->started_from().decided};
+        if (!with_arjun) f.clauses = std::shared_ptr<const vector<vector<int>>>(std::shared_ptr<void>(), &in_file);
+        else if (auto cls = unicert->search_clauses(in_file)) f.clauses = std::make_shared<vector<vector<int>>>(std::move(*cls));
+        return f;
+      });
     direct.unicert = route_cert.get();
   }
   // The search cannot be left from several threads, or towards ApproxMC.

@@ -6,7 +6,6 @@
 #include <array>
 #include <cstring>
 #include <queue>
-#include <unordered_map>
 
 namespace GanakInt::star {
 namespace {
@@ -591,14 +590,6 @@ struct Pool {
     }
 };
 
-struct SetHash {
-    size_t operator()(const std::vector<uint32_t> &s) const {
-        uint64_t h = 0xCBF29CE484222325ULL;
-        for (uint32_t x : s) h = (h ^ x) * 0x100000001B3ULL;
-        return size_t(h ^ (h >> 29));
-    }
-};
-
 // A state of the sweep is a set of alternatives; an alternative is the set
 // of clauses that have a placed variable, an unplaced one and no true
 // literal yet. Hidden variables are existential: both values go into the
@@ -606,15 +597,25 @@ struct SetHash {
 // whatever completes it completes the smaller one.
 class Sweep {
     struct Layer {
-        Pool open; // alternatives
-        std::vector<std::vector<uint32_t>> states;
-        uint64_t cost = 0; // alternatives over all states
+        Pool open;                   // alternatives
+        std::vector<uint32_t> items; // the alternatives of every state, ascending within a state
+        std::vector<uint32_t> start; // state i is items[start[i]] .. items[start[i + 1]]
+
+        size_t count() const { return start.size() - 1; }
+        uint64_t cost() const { return items.size(); } // alternatives over all states
+        void clear() {
+            items.clear();
+            start.assign(1, 0);
+        }
     };
     struct Trial {
         Layer layer;
         std::vector<int32_t> next;
+        std::vector<uint32_t> table; // the states of `layer` by content, open addressing
         bool aborted = false;
     };
+    // What a new state costs beyond its alternatives: sorting, hashing, a probe.
+    static constexpr uint64_t state_work = 16;
     struct Key {
         uint64_t cost;
         size_t states;
@@ -640,6 +641,7 @@ class Sweep {
     std::vector<uint64_t> sat[2], add[2], close, scratch;
     std::vector<int32_t> memo[2];
     std::vector<uint32_t> ids, keep;
+    std::vector<std::pair<unsigned, uint32_t>> by_size;
 
   public:
     Automaton out;
@@ -652,12 +654,12 @@ class Sweep {
         cur.open.reset(1);
         const uint64_t empty = 0;
         cur.open.intern(&empty);
-        cur.states.push_back({0});
-        cur.cost = 1;
+        cur.items = {0};
+        cur.start = {0, 1};
         out.width.push_back(1);
     }
 
-    bool dead() const { return cur.states.empty(); }
+    bool dead() const { return cur.count() == 0; }
 
     // A separator variable, in its turn.
     void place(unsigned v) {
@@ -694,7 +696,7 @@ class Sweep {
             };
             collect();
             for (unsigned v : candidates)
-                if (!consider(v, cur.cost)) dirty[v] = 0;
+                if (!consider(v, cur.cost())) dirty[v] = 0;
             if (!found) {
                 unsigned fewest = none;
                 for (unsigned v : group)
@@ -709,7 +711,7 @@ class Sweep {
 
   private:
     Key key_of(unsigned v, const Trial &t) const {
-        return {t.layer.cost, t.layer.states.size(), far.dist[v], leaf.degree(v), v};
+        return {t.layer.cost(), t.layer.count(), far.dist[v], leaf.degree(v), v};
     }
 
     // The unplaced variables that share a clause with v; also left in open_count[v].
@@ -796,57 +798,80 @@ class Sweep {
         }
         // A clause that v opens stays unsatisfied under the value that makes its literal false.
         new_slots(v, [&](uint32_t code, uint32_t s) { add[!(code & 1)][s / 64] |= 1ULL << (s % 64); });
-        budget.charge(leaf.degree(v) * 2 + w * 5 + cur.open.size() * 2 + 1);
+        budget.charge(leaf.degree(v) * 2 + w * 5 + cur.open.size() * 2 + cur.count() * 2 + 1);
 
-        t.layer.open.reset(w);
-        t.layer.states.clear();
-        t.layer.cost = 0;
+        Layer &to = t.layer;
+        to.open.reset(w);
+        to.clear();
         t.aborted = false;
-        t.next.assign(cur.states.size() * 2, -1);
+        t.next.assign(cur.count() * 2, -1);
+        t.table.assign(64, none);
         memo[0].assign(cur.open.size(), -2);
         memo[1].assign(cur.open.size(), -2);
         scratch.resize(w);
-        std::unordered_map<std::vector<uint32_t>, int32_t, SetHash> index;
         const bool hidden = leaf.kind[v] == Hidden;
         auto step = [&](uint32_t id, unsigned b) {
             int32_t &known = memo[b][id];
             if (known != -2) return known;
-            budget.charge(3 * w + 2);
+            budget.charge(3 * w + 8);
             const uint64_t *from = cur.open.at(id);
             bool conflict = false;
             for (unsigned i = 0; i < w; ++i) {
                 scratch[i] = (from[i] & ~sat[b][i]) | add[b][i];
                 conflict |= (scratch[i] & close[i]) != 0;
             }
-            return known = conflict ? -1 : int32_t(t.layer.open.intern(scratch.data()));
+            return known = conflict ? -1 : int32_t(to.open.intern(scratch.data()));
         };
+        auto hash_of = [](const uint32_t *x, size_t n) {
+            uint64_t h = 0xCBF29CE484222325ULL;
+            for (size_t i = 0; i < n; ++i) h = (h ^ x[i]) * 0x100000001B3ULL;
+            return size_t(h ^ (h >> 29));
+        };
+        // The state of the alternatives in `ids`.
         auto state = [&]() -> int32_t {
-            minimal(t.layer.open);
+            budget.charge(2 * ids.size() + state_work);
+            minimal(to.open);
             if (ids.empty()) return -1;
-            budget.charge(ids.size() + 1);
-            const auto [it, fresh_state] = index.emplace(ids, int32_t(t.layer.states.size()));
-            if (fresh_state) {
-                t.layer.states.push_back(ids);
-                t.layer.cost += ids.size();
+            size_t at = hash_of(ids.data(), ids.size()) & (t.table.size() - 1);
+            for (; t.table[at] != none; at = (at + 1) & (t.table.size() - 1)) {
+                const uint32_t s = t.table[at];
+                if (to.start[s + 1] - to.start[s] == ids.size() &&
+                    std::equal(ids.begin(), ids.end(), to.items.begin() + to.start[s]))
+                    return int32_t(s);
             }
-            return it->second;
+            const uint32_t s = uint32_t(to.count());
+            to.items.insert(to.items.end(), ids.begin(), ids.end());
+            to.start.push_back(uint32_t(to.items.size()));
+            t.table[at] = s;
+            if (size_t(s + 1) * 2 > t.table.size()) {
+                t.table.assign(t.table.size() * 2, none);
+                for (uint32_t i = 0; i <= s; ++i) {
+                    size_t slot_ = hash_of(&to.items[to.start[i]], to.start[i + 1] - to.start[i]) &
+                                   (t.table.size() - 1);
+                    while (t.table[slot_] != none) slot_ = (slot_ + 1) & (t.table.size() - 1);
+                    t.table[slot_] = i;
+                }
+            }
+            return int32_t(s);
         };
-        for (size_t i = 0; i < cur.states.size(); ++i) {
+        for (size_t i = 0; i < cur.count(); ++i) {
+            const uint32_t *from = &cur.items[cur.start[i]], *end = &cur.items[0] + cur.start[i + 1];
             if (hidden) {
                 ids.clear();
-                for (uint32_t id : cur.states[i])
+                for (const uint32_t *id = from; id != end; ++id)
                     for (unsigned b = 0; b < 2; ++b)
-                        if (const int32_t to = step(id, b); to >= 0) ids.push_back(uint32_t(to));
+                        if (const int32_t next = step(*id, b); next >= 0) ids.push_back(uint32_t(next));
                 t.next[2 * i] = state();
             } else {
                 for (unsigned b = 0; b < 2; ++b) {
                     ids.clear();
-                    for (uint32_t id : cur.states[i])
-                        if (const int32_t to = step(id, b); to >= 0) ids.push_back(uint32_t(to));
+                    for (const uint32_t *id = from; id != end; ++id)
+                        if (const int32_t next = step(*id, b); next >= 0) ids.push_back(uint32_t(next));
                     t.next[2 * i + b] = state();
                 }
             }
-            if (t.layer.cost > bound) {
+            budget.charge(2 * size_t(end - from));
+            if (to.cost() > bound) {
                 t.aborted = true;
                 return;
             }
@@ -864,8 +889,7 @@ class Sweep {
             for (unsigned i = 0; i < w; ++i) c += unsigned(__builtin_popcountll(pool.at(id)[i]));
             return c;
         };
-        std::vector<std::pair<unsigned, uint32_t>> by_size;
-        by_size.reserve(ids.size());
+        by_size.clear();
         for (uint32_t id : ids) by_size.push_back({bits(id), id});
         std::sort(by_size.begin(), by_size.end());
         keep.clear();
@@ -918,8 +942,8 @@ class Sweep {
         out.order.push_back(v);
         out.kind.push_back(leaf.kind[v]);
         out.next.push_back(std::move(t.next));
-        out.width.push_back(unsigned(cur.states.size()));
-        budget.charge(cur.states.size() + 1);
+        out.width.push_back(unsigned(cur.count()));
+        budget.charge(cur.count() + 1);
     }
 };
 
@@ -1242,7 +1266,7 @@ uint64_t sum_all(const Chain &a, uint64_t p, Budget &budget) {
 // ---------------------------------------------------------------- the count
 
 std::optional<mpz_class> solve(const Input &in, const Split &split, uint64_t work_left, uint64_t product_work,
-                               Budget &budget, std::string &detail, Stats &stats) {
+                               Budget &budget, std::string &detail, std::string &stage, Stats &stats) {
     const unsigned separators = unsigned(split.separator.size());
     stats.separator = separators;
     if (separators > max_separator) {
@@ -1258,6 +1282,8 @@ std::optional<mpz_class> solve(const Input &in, const Split &split, uint64_t wor
     std::vector<Automaton> automata;
     std::vector<std::vector<unsigned>> levels;
     for (const Leaf &leaf : leaves) {
+        stage = "leaf " + std::to_string(automata.size() + 1) + " of " + std::to_string(leaves.size()) + " (" +
+                std::to_string(leaf.vars.size()) + " variables, separator " + std::to_string(separators) + ")";
         // One leaf may not spend more than a quarter of what the whole search may.
         automata.push_back(
             budget.limited(work_left / 4, [&](Budget &b) { return compile(leaf, position, separators, b); }));
@@ -1279,6 +1305,8 @@ std::optional<mpz_class> solve(const Input &in, const Split &split, uint64_t wor
     // The count is below 2^letters. Take primes below 2^61 until their product exceeds it.
     const size_t primes = size_t(in.letters) / 60 + 1;
     stats.primes = unsigned(primes);
+    stage = "the product of " + std::to_string(leaves.size()) + " leaves (separator " + std::to_string(separators) +
+            ")";
     Budget product(product_work);
     mpz_class total = 0, modulus = 1;
     uint64_t p = (1ULL << 61) + 1;
@@ -1330,9 +1358,11 @@ std::optional<mpz_class> run(unsigned n, const Clauses &clauses, const Projectio
     s = Stats{};
     Budget budget(work);
     detail.clear();
+    std::string stage = "unit propagation";
     std::optional<mpz_class> result;
     try {
         const Input in = propagate(n, clauses, visible, budget);
+        stage = "the search for a separator";
         if (in.conflict) {
             detail = "contradiction by unit propagation";
             result = mpz_class(0);
@@ -1340,10 +1370,10 @@ std::optional<mpz_class> run(unsigned n, const Clauses &clauses, const Projectio
             detail = "no clauses";
             result = mpz_class(1) << in.free_visible;
         } else if (const auto parts = split(in, budget, detail)) {
-            result = solve(in, *parts, work, product_work, budget, detail, s);
+            result = solve(in, *parts, work, product_work, budget, detail, stage, s);
         }
     } catch (const circuit::OutOfBudget &) {
-        detail = "work limit";
+        detail = "work limit in " + stage;
     } catch (const std::bad_alloc &) {
         detail = "memory";
     }
@@ -1356,7 +1386,9 @@ std::optional<mpz_class> count(unsigned n, const Clauses &clauses, const Project
                                uint64_t product_work, std::string &detail, Stats *stats) {
     return run(n, clauses, visible, work, product_work, detail, stats,
                [](const Input &in, Budget &budget, std::string &why) {
-                   return Components(in, budget).search(why);
+                   // The search for a separator may not spend more than a quarter of the work.
+                   return budget.limited(budget.remaining() / 4,
+                                         [&](Budget &b) { return Components(in, b).search(why); });
                });
 }
 

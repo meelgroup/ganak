@@ -205,7 +205,7 @@ void corner_cases() {
     check(star::count(3, {{1}, {-1, 2}}, nullptr, work, product_work, detail) == mpz_class(2), "units");
     check(!star::count(2, {{1, 2}}, nullptr, work, product_work, detail), "nothing to separate");
     check(!star::count(6, {{1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}, nullptr, 3, product_work, detail) &&
-              detail == "work limit",
+              detail.rfind("work limit in ", 0) == 0,
           "work limit");
 }
 } // namespace

@@ -27,9 +27,11 @@
 #include <cryptominisat5/cryptominisat.h>
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <numeric>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
 
 namespace GanakInt::root {
@@ -253,6 +255,131 @@ std::optional<Answer> factors(const SimplifiedCNF &f, bool projected, const Opti
     return Answer{std::move(total), z->feasible};
 }
 
+// The variables that are in a parity constraint of 3 to 6 variables, written
+// as its 4 to 32 clauses.
+size_t parity_variables(const SimplifiedCNF &f) {
+    struct Row {
+        uint64_t key;
+        uint32_t signs, clause;
+    };
+    std::vector<Row> rows;
+    std::vector<uint32_t> vars;
+    const auto &clauses = f.get_clauses();
+    for (uint32_t i = 0; i < clauses.size(); ++i) {
+        const auto &clause = clauses[i];
+        if (clause.size() < 3 || clause.size() > 6) continue;
+        vars.clear();
+        for (auto l : clause) vars.push_back(2 * l.var() + l.sign());
+        std::sort(vars.begin(), vars.end());
+        uint64_t key = clause.size();
+        uint32_t signs = 0;
+        for (size_t j = 0; j < vars.size(); ++j) {
+            key = (key ^ (vars[j] >> 1)) * 0x9E3779B97F4A7C15ULL;
+            signs |= (vars[j] & 1) << j;
+        }
+        // the clauses of one constraint have the same variables and the same parity of negations
+        rows.push_back({2 * key + (std::popcount(signs) & 1), signs, i});
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return std::tie(x.key, x.signs) < std::tie(y.key, y.signs); });
+    std::vector<uint8_t> in(f.nVars());
+    for (size_t a = 0, b; a < rows.size(); a = b) {
+        size_t distinct = 0;
+        for (b = a; b < rows.size() && rows[b].key == rows[a].key; ++b) distinct += b == a || rows[b].signs != rows[b - 1].signs;
+        const auto &clause = clauses[rows[a].clause];
+        if (distinct == size_t(1) << (clause.size() - 1))
+            for (auto l : clause) in[l.var()] = 1;
+    }
+    return size_t(std::count(in.begin(), in.end(), 1));
+}
+
+// Few solutions of a weighted input whose variables are mostly in parity
+// constraints, and a refutation of any other solution: the search needs
+// Gauss-Jordan elimination there, which CryptoMiniSat does on the XORs that
+// it recovers from the clauses. Without weights the circuit route counts
+// such an input. Sums the weights of the solutions in the field of the
+// formula, so for every mode, and over the sampling set.
+std::optional<Answer> few_solutions(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
+    const auto &show = f.get_sampl_vars();
+    const auto &weights = f.get_weights();
+    const unsigned limit = options.solution_limit;
+    if (!circuit::within_limits(f.nVars(), f.get_clauses())) return {};
+    if (const size_t in = parity_variables(f); 2 * in < f.nVars() || !in) {
+        verb_print(2, "[solutions] declined parity constraints on " << in << " of " << f.nVars() << " variables");
+        return {};
+    }
+    CMSat::SATSolver solver;
+    solver.new_vars(f.nVars());
+    bool consistent = true;
+    for (const auto &clause : f.get_clauses())
+        if (!(consistent = solver.add_clause(clause))) break;
+    auto total = f.fg->zero();
+    unsigned found = 0;
+    const char *why = nullptr;
+    std::vector<uint8_t> sole; // by variable: the only true literal of some clause
+    while (consistent) {
+        const uint64_t used = solver.get_sum_conflicts();
+        if (used >= options.solution_work) {
+            why = "conflict limit";
+            break;
+        }
+        solver.set_max_confl(options.solution_work - used);
+        // finds the XORs, which solve() does only after many conflicts
+        auto answer = found ? CMSat::l_Undef : solver.simplify();
+        if (answer == CMSat::l_Undef) {
+            solver.set_max_confl(options.solution_work - std::min(options.solution_work, solver.get_sum_conflicts()));
+            answer = solver.solve();
+        }
+        if (answer == CMSat::l_False) break;
+        if (answer == CMSat::l_Undef) {
+            why = "conflict limit";
+            break;
+        }
+        if (found == limit) {
+            why = "more solutions";
+            break;
+        }
+        const auto &model = solver.get_model();
+        if (!found) {
+            // A sampling variable that can be flipped alone gives another solution.
+            sole.assign(f.nVars(), 0);
+            for (const auto &clause : f.get_clauses()) {
+                uint32_t held = UINT32_MAX;
+                unsigned holds = 0;
+                for (auto l : clause)
+                    if (model[l.var()] == (l.sign() ? CMSat::l_False : CMSat::l_True)) {
+                        held = l.var();
+                        if (++holds == 2) break;
+                    }
+                if (holds == 1) sole[held] = 1;
+            }
+            size_t free = 0;
+            for (auto v : show) free += !sole[v];
+            if (free >= limit) {
+                why = "more solutions by single flips";
+                break;
+            }
+        }
+        auto term = f.fg->one();
+        std::vector<CMSat::Lit> block;
+        for (auto v : show) {
+            const bool value = model[v] == CMSat::l_True;
+            block.emplace_back(v, value);
+            if (const auto it = weights.find(v); it != weights.end()) *term *= *(value ? it->second.pos : it->second.neg);
+        }
+        *total += *term;
+        ++found;
+        consistent = !block.empty() && solver.add_clause(block);
+    }
+    const uint64_t conflicts = solver.get_sum_conflicts();
+    if (why) {
+        verb_print(2, "[solutions] declined " << why << " after " << found << " | conflicts " << conflicts);
+        return {};
+    }
+    verb_print(1, "[solutions] counted " << found << " solution(s), then none | conflicts " << conflicts);
+    *total *= *f.get_multiplier_weight();
+    return Answer{std::move(total), found != 0};
+}
+
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
     auto p = placement::decode(f.nVars(), f.get_clauses());
     if (!p) {
@@ -371,6 +498,13 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
             if (auto z = factors(f, projected, options, conf)) return z;
         } catch (const std::bad_alloc &) {
             verb_print(2, "[factor] declined out of memory");
+        }
+    }
+    if (options.solution_work && f.get_weighted()) {
+        try {
+            if (auto z = few_solutions(f, options, conf)) return z;
+        } catch (const std::bad_alloc &) {
+            verb_print(2, "[solutions] declined out of memory");
         }
     }
     circuit::Budget extra(options.compose_work);

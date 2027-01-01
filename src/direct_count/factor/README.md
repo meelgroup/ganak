@@ -53,7 +53,9 @@ before Arjun and reads the clauses in place.
 
 ## Declines
 
-- no weighted private gate output (the cost is then the two passes of step 1);
+- no weighted private gate output with two or more inputs (the cost is then
+  the two passes of step 1): a weighted unit or equivalence alone is left to
+  Arjun and the other routes;
 - a clause with the same variable twice, or an empty clause;
 - a factor or an intermediate table of more than 2^27 cells, or more than
   2^27 cells alive at once (1 GiB of residues);

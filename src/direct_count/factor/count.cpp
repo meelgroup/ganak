@@ -321,6 +321,7 @@ void read(const Source &src, const Limits &limits, Budget &linear, Budget &budge
     std::vector<u32> gate_clause(n + 1); // the clause with that literal
     std::vector<uint8_t> state(n + 1);   // 1: a gate output that is summed out, 2: an input of one
     std::vector<uint8_t> skip(src.clauses); // a clause of such a gate
+    bool wide = false; // a weighted gate of two or more inputs
     {
         // A private output Y of an AND of k literals occurs in one clause of k+1
         // literals, and its negation in k binary clauses, one per input.
@@ -399,9 +400,12 @@ void read(const Source &src, const Limits &limits, Budget &linear, Budget &budge
             for (u64 j = slot[v]; j < slot[v + 1]; ++j) skip[where[j]] = 1;
             ++stats.gates;
             stats.weighted_gates += weight(y) || weight(-y);
+            wide = wide || (inputs.size() >= 2 && (weight(y) || weight(-y)));
         }
     }
-    if (!stats.weighted_gates) decline("no weighted private gate output");
+    // A weighted unit or equivalence alone is no reason for tables: Arjun and
+    // the other routes take it at least as well.
+    if (!wide) decline("no weighted private gate output of two or more inputs");
 
     // The other clauses. Those of two literals tell which literals exclude each other.
     std::vector<u32> rest;

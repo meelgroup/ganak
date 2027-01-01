@@ -297,9 +297,15 @@ int main(int argc, char **argv) try {
     check(counted * 4 >= cases, "the generator rarely makes the structure: " + std::to_string(counted) + " of " + std::to_string(cases));
     for (unsigned i = 0; i < 60; ++i) {
         mpq_class expected;
-        const Case c = network(rng, pick(rng, 2, 6), pick(rng, 2, 4), pick(rng, 0, 3), expected);
+        const unsigned parents = pick(rng, 0, 3);
+        const Case c = network(rng, pick(rng, 2, 6), pick(rng, 2, 4), parents, expected);
         std::string detail;
         const auto answer = run(c, detail);
+        // Without parents every gate has one input, which the route leaves to Arjun.
+        if (!parents && !answer) {
+            check(detail.rfind("no weighted private gate output of two or more inputs", 0) == 0, "network " + std::to_string(i) + ": " + detail);
+            continue;
+        }
         check(answer && answer->total == expected, "network " + std::to_string(i) + ": " + detail);
     }
     std::cout << "factor: " << counted << " of " << cases << " counted, " << zero << " zero, " << no_gate << " without a gate\n";

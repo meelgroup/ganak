@@ -124,6 +124,11 @@ struct Part {
     unsigned variables = 0;
     std::vector<unsigned> rows;
     std::vector<Guard> guards;
+    // Global names, for counters that attach weights: the private variable
+    // of each local column and the literal of each selector slot as it
+    // stands in its row.
+    std::vector<unsigned> members;
+    std::vector<int> names;
 };
 // Arbitrary local constraints, with implication guards allowing optional
 // private witnesses. Enumerate 64 assignments per word. No assumption of
@@ -210,8 +215,10 @@ inline Layout separate(const CNF &cnf, const Cut &cut, RowKind kind, Budget &bud
                  "shared-row selectors within one component");
             slot[v] = int(part.rows.size());
             part.rows.push_back(row);
+            part.names.push_back(selector[v] < 0 ? -int(v) : int(v));
         } else {
             slot[v] = int(++part.variables);
+            part.members.push_back(v);
             need(optional || part.variables <= max_cut_variables, "cut components");
             layout.wide |= part.variables > max_private_variables;
         }

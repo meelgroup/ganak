@@ -189,6 +189,20 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
     f = std::move(fresh);
 }
 
+std::optional<coverage::weighted::Answer> count_covers(const SimplifiedCNF &f, const circuit::Clauses &rows,
+                                                       circuit::Budget &budget, std::string &detail) {
+    coverage::weighted::Weights weights(f.nVars() + 1, {mpq_class(1), mpq_class(1)});
+    for (const auto &[v, w] : f.get_weights()) {
+        if (v >= f.nVars()) return {};
+        for (unsigned bit = 0; bit < 2; ++bit) {
+            auto *q = dynamic_cast<const ArjunNS::FMpq *>(bit ? w.pos.get() : w.neg.get());
+            if (!q) return {};
+            weights[v + 1][bit] = q->val;
+        }
+    }
+    return coverage::weighted::count(f.nVars(), rows, weights, budget, detail);
+}
+
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
                                            std::string &detail) {
@@ -355,9 +369,12 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     if (ordinary) limits.enumerate = control::detail::enumerate;
 #endif
     if (!conf.grouped_sweep) limits.coverage = 0;
-    const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0)
-                                   : options.priced_work && f.get_weighted() && n <= priced::max_variables &&
-                                         f.get_clauses().size() <= priced::max_clauses;
+    const bool priced = mode != 0 && options.priced_work && f.get_weighted() && n <= priced::max_variables &&
+                        f.get_clauses().size() <= priced::max_clauses;
+    // Selector covers with rational weights on any literal, all variables counted.
+    const bool covers = mode == 1 && !projected && options.cover_work && n <= coverage::max_variables &&
+                        f.get_clauses().size() <= coverage::max_clauses;
+    const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0) : priced || covers;
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
@@ -428,16 +445,33 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
             } else {
-                circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
-                report("priced", bool(mass), detail, budget.used());
-                if (mass) {
-                    auto total = f.get_multiplier_weight()->dup();
-                    if (mode == 1)
-                        *total *= ArjunNS::FMpq(mass->total.real);
-                    else
-                        *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
-                    return Answer{std::move(total), mass->feasible};
+                if (priced) {
+                    circuit::Budget budget(options.priced_work);
+                    auto mass = count_prices(f, mode, rows, visible, budget, detail);
+                    report("priced", bool(mass), detail, budget.used());
+                    if (mass) {
+                        auto total = f.get_multiplier_weight()->dup();
+                        if (mode == 1)
+                            *total *= ArjunNS::FMpq(mass->total.real);
+                        else
+                            *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
+                        return Answer{std::move(total), mass->feasible};
+                    }
+                }
+                if (covers) {
+                    circuit::Budget budget(options.cover_work);
+                    std::optional<coverage::weighted::Answer> mass;
+                    try {
+                        mass = count_covers(f, rows, budget, detail);
+                    } catch (const circuit::OutOfBudget &) {
+                        detail = "work limit" + (detail.empty() ? "" : ", " + detail);
+                    }
+                    report("cover", bool(mass), detail, budget.used());
+                    if (mass) {
+                        auto total = f.get_multiplier_weight()->dup();
+                        *total *= ArjunNS::FMpq(mass->total);
+                        return Answer{std::move(total), mass->feasible};
+                    }
                 }
             }
         }

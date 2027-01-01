@@ -197,7 +197,11 @@ void minima(unsigned bits, unsigned leaves, std::mt19937 &rng) {
 }
 
 void corner_cases() {
+    Clauses zero{{1}, {-1}};
+    for (auto &row : zero) for (int i = 2; i <= 62; ++i) row.push_back(i);
+    for (int i = 63; i <= 123; ++i) zero.push_back({1, i});
     std::string detail;
+    check(star::count(123, zero, nullptr, work, product_work, detail) == (mpz_class(1) << 122) - 1, "zero residue");
     const Projection some{0, 1, 0, 1};
     check(star::count(3, {}, nullptr, work, product_work, detail) == mpz_class(8), "no clauses");
     check(star::count(3, {}, &some, work, product_work, detail) == mpz_class(4), "no clauses, projected");

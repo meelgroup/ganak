@@ -276,7 +276,7 @@ class Components {
             size_t kept = 0;
             for (unsigned v : cut) {
                 const unsigned total = touched(v);
-                if (roots.size() <= 1) {
+                if (roots.size() <= 1 && total <= half) {
                     join(v, total);
                     again = true;
                     continue;
@@ -586,6 +586,7 @@ struct Pool {
     }
     // Same sets and ids with more words.
     void widen(unsigned w) {
+        room(data.capacity() + uint64_t(size()) * w);
         std::vector<uint64_t> wide(size_t(size()) * w);
         for (uint32_t i = 0; i < size(); ++i) std::copy(at(i), at(i) + words, &wide[size_t(i) * w]);
         const uint32_t count = size();
@@ -792,7 +793,11 @@ class Sweep {
     void evaluate(unsigned v, uint64_t bound, Trial &t) {
         unsigned needed = fresh;
         new_slots(v, [&](uint32_t, uint32_t s) { needed = std::max(needed, s + 1); });
-        if (needed > cur.open.words * 64) cur.open.widen((needed + 63) / 64);
+        if (needed > cur.open.words * 64) {
+            const unsigned words = (needed + 63) / 64;
+            budget.charge(uint64_t(cur.open.size()) * words * 2);
+            cur.open.widen(words);
+        }
         const unsigned w = cur.open.words;
         for (auto *m : {&sat[0], &sat[1], &add[0], &add[1], &close}) m->assign(w, 0);
         for (const uint32_t *k = leaf.begin(v); k != leaf.end(v); ++k) {
@@ -1057,12 +1062,13 @@ struct Compiled {
 
 Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint64_t p, Budget &budget) {
     const unsigned n = unsigned(a.order.size());
+    uint64_t held = 0;
     // Rows of `m` are vectors over layer `from`; move them to layer `to`.
     auto run = [&](std::vector<uint64_t> &m, unsigned rows, unsigned from, unsigned to) {
         std::vector<uint64_t> out;
         for (unsigned t = from; t < to; ++t) {
             const unsigned w = a.width[t], w2 = a.width[t + 1];
-            room(uint64_t(rows) * w2);
+            room(held + m.capacity() + out.capacity() + uint64_t(rows) * w2);
             budget.charge(size_t(rows) * (w * 2 + w2) + 1);
             out.assign(size_t(rows) * w2, 0);
             const bool hidden = a.kind[t] == Hidden;
@@ -1082,7 +1088,6 @@ Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint
         }
     };
     Compiled c;
-    uint64_t held = 0; // cells of the matrices made so far
     std::vector<unsigned> cuts;
     for (unsigned t = 0; t < n; ++t)
         if (a.kind[t] == Sep) cuts.push_back(t);
@@ -1100,8 +1105,8 @@ Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint
         const unsigned rows = a.width[t], w1 = a.width[t + 1];
         c.chain.mats.emplace_back();
         for (unsigned b = 0; b < 2; ++b) {
-            held += 2 * uint64_t(rows) * w1;
-            room(held);
+            room(held + alpha.capacity() + uint64_t(rows) * w1);
+            held += alpha.capacity();
             budget.charge(size_t(rows) * w1 + 1);
             std::vector<uint64_t> m(size_t(rows) * w1);
             for (unsigned i = 0; i < rows; ++i)
@@ -1110,6 +1115,7 @@ Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint
             if (k == 0) {
                 // Fold the initial vector into the first pair.
                 const unsigned w = a.width[to];
+                room(held + m.capacity() + w);
                 std::vector<uint64_t> first(w);
                 budget.charge(size_t(rows) * w + 1);
                 for (unsigned j = 0; j < w; ++j) {
@@ -1119,6 +1125,9 @@ Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint
                 }
                 m.swap(first);
             }
+            held -= alpha.capacity();
+            held += m.capacity();
+            room(held);
             c.chain.mats.back()[b] = std::move(m);
         }
         c.chain.dims.push_back(a.width[to]);
@@ -1251,6 +1260,8 @@ Chain reversed(const Chain &a) {
 // Keep only what a prefix reaches, then only what a suffix can tell apart.
 Chain reduce(const Chain &a, const Chain *leaf, uint64_t p, Budget &budget) {
     const Chain f = forward(a, leaf, p, budget);
+    // A zero rank annihilates this prime only. Never reverse an empty basis.
+    if (f.dims.back() == 0) return {};
     budget.charge(f.mats.size() + 1);
     Chain out = reversed(forward(reversed(f), nullptr, p, budget));
     out.level = a.level;
@@ -1341,7 +1352,9 @@ std::optional<mpz_class> solve(const Input &in, const Split &split, uint64_t wor
                 continue;
             }
             const Chain leaf = reduce(c.chain, nullptr, p, product);
+            if (leaf.dims.empty()) { scalar = 0; break; }
             all = reduce(all, &leaf, p, product);
+            if (all.dims.empty()) { scalar = 0; break; }
             // The first prime is a lower bound for each of the others.
             if (i == 0 && product.used() > product_work / primes) {
                 detail = "the product would need more than " + std::to_string(product.used() * primes) +
@@ -1353,7 +1366,7 @@ std::optional<mpz_class> solve(const Input &in, const Split &split, uint64_t wor
                 for (unsigned d : all.dims) stats.product_rank = std::max(stats.product_rank, d);
             }
         }
-        const uint64_t residue = mul(scalar, sum_all(all, p, product), p);
+        const uint64_t residue = scalar ? mul(scalar, sum_all(all, p, product), p) : 0;
         // Chinese remaindering: total + modulus * t = residue (mod p).
         const uint64_t have = mpz_fdiv_ui(total.get_mpz_t(), p);
         const uint64_t m = mpz_fdiv_ui(modulus.get_mpz_t(), p);

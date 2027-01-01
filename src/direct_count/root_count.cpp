@@ -310,6 +310,12 @@ static std::optional<Answer> star_count(const SimplifiedCNF &f, const Options &o
     const unsigned n = f.nVars();
     if (!n || f.get_clauses().empty()) return {};
     try {
+        uint64_t cost = uint64_t(n) + f.get_clauses().size();
+        if (cost > options.star_work) return {};
+        for (const auto &clause : f.get_clauses()) {
+            cost += clause.size();
+            if (cost > options.star_work) return {};
+        }
         circuit::Clauses rows;
         rows.reserve(f.get_clauses().size());
         for (const auto &clause : f.get_clauses()) {

@@ -185,7 +185,7 @@ jobs:
       run: |
         git clone -q https://github.com/chris-ai1/model-counting-proof-language
         cd model-counting-proof-language
-        git checkout -q 979deb9d29494fece4b9d4f4238a8b4360470d85
+        git checkout -q 37f2d852999ece80a6d6981038182b11ddd366aa
         ~/.elan/bin/lake build check-arjun
 
     - name: Test (non-Windows)

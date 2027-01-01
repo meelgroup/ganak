@@ -1632,8 +1632,7 @@ int main(int argc, char *argv[]) try {
       std::set<int> shown;
       if (conf.compile_projected) shown.insert(conf.compile_proj.begin(), conf.compile_proj.end());
       else for (uint32_t v = 1; v <= cnf.nVars(); v++) shown.insert((int)v);
-      const auto p = unicert->problem(cnf.nVars(), in_file, shown);
-      unicert->start({p + 1, p, -1, -1, shown, shown, num});
+      unicert->start({1, 0, -1, -1, shown, shown, num});
     }
     if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
     else set_compile_map(cnf, compile_arjun);

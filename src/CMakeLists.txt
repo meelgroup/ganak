@@ -173,7 +173,7 @@ add_library(ganak-direct STATIC
     direct_count/finite_domain/flat_ternary.cpp
     direct_count/finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
-add_executable(ganak-bin main.cpp direct_count/root_count.cpp proof/dd_cert.cpp direct_count/coverage/exclusions.cpp direct_count/project/guarded.cpp)
+add_executable(ganak-bin main.cpp direct_count/root_count.cpp proof/dd_cert.cpp proof/horn_cert.cpp direct_count/coverage/exclusions.cpp direct_count/project/guarded.cpp)
 if(TARGET cadical)
     target_link_libraries(ganak-bin PRIVATE cadical)
     target_compile_definitions(ganak-bin PRIVATE GANAK_CONTROL_CADICAL)

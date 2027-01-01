@@ -355,6 +355,8 @@ def main():
     nv, cls, show = read_cnf(args.cnf)
     assert show is not None, 'no show set'
     multiplier, support, common, cubes = read_cert(args.cert)
+    if len(set(map(abs, common))) != len(common):
+        ap.error("duplicate variable in common literals")
     args.multiplier = multiplier
     assert len(set(support)) == len(support)
     assert all(abs(l) in set(support) for c in cubes + [common] for l in c), 'cube literal outside the support'

@@ -424,7 +424,7 @@ void add_ganak_options()
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
-    add_arg("--complementwork", complement_options.work, "Work limit (SAT propagations) for counting a projected input through the visible assignments that have no extension (mode 0), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--complementwork", complement_options.work, "Work limit (SAT propagations and preprocessing reservations) for counting a projected input through the visible assignments that have no extension (mode 0), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--complementrepairs", complement_options.repairs, "With --complementwork: at most this many repairs of Arjun's function synthesis for the hidden variables that interpolation does not define, 0 = off");
     add_arg("--complementsamples", complement_options.samples, "With --complementwork: random visible assignments that the gate tries; with at most log2 of this many visible variables, all of them are tried and counted");
     add_arg("--complementcert", complement_options.cert, "Write the cubes of visible assignments with no extension that --complementwork found to this file");
@@ -1291,6 +1291,8 @@ void check_files(const string& cnf) {
     exit(EXIT_FAILURE);
   };
   const vector<std::pair<string, string>> outs{
+    {"--complementcert", complement_options.cert},
+    {"--complementcert CNF", complement_options.cert.empty() ? "" : complement_options.cert + ".cnf"},
     {"--compile", conf.compile_fname}, {"--certify", certify_fname}, {"--arjundebugcnf", debug_arjun_cnf}};
   for (size_t i = 0; i < outs.size(); i++) {
     if (cnf != "-" && same_output(outs[i].second, cnf)) fail(outs[i].first + " would overwrite the input CNF");
@@ -1553,6 +1555,9 @@ int main(int argc, char *argv[]) try {
               input_projected, start_time, &counter);
   mpfr_free_cache();
   return 0;
+} catch (const std::ios_base::failure& e) {
+  cerr << "ERROR: file I/O failed: " << e.what() << endl;
+  return EXIT_FAILURE;
 } catch (const std::bad_alloc&) {
   std::fputs("ERROR: Ganak ran out of memory.\n", stderr);
   return EXIT_FAILURE;

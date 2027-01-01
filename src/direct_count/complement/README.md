@@ -55,8 +55,11 @@ settles the projection in a second, the route would only repeat it, slower.
 
 One unit of work is a propagation of a SAT call, plus one per assumption and
 one per 64 literals of the cover. `--complementwork` (default 4,000,000,000,
-0 = off) bounds the total; the SAT calls get conflict limits from what is
-left. No clock is read.
+0 = off) also charges copies, synthesis reservations and encoding. SAT calls get conflict limits from what is
+left. A call may overshoot, in which case the route declines immediately.
+Arjun has no global interrupt for synthesis. The route caps input volume,
+reserves work before each phase and limits interpolation per variable,
+cover ticks and repair count. No clock is read.
 
 A cover with many cubes is hopeless long before the allowance is used. When
 the number of cubes reaches a power of two (from 64), random assignments with

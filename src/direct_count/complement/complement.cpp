@@ -44,7 +44,7 @@ struct Solver {
         auto a = assumps;
         const lbool r = s.solve(&a);
         *used += s.get_last_propagations() + assumps.size() + 1;
-        if (r == l_Undef && (cap >= left || *used >= limit)) throw OutOfWork();
+        if (*used >= limit || (r == l_Undef && cap >= left)) throw OutOfWork();
         return r;
     }
 };
@@ -65,7 +65,13 @@ struct Encoder {
         : defs(_defs), visible(_visible), out(_out), of_var(_visible.size(), CMSat::lit_Undef),
           state(_visible.size(), 0) {}
 
+    mutable uint64_t remaining = 0;
+    void tick() const {
+        if (!remaining) throw OutOfWork();
+        --remaining;
+    }
     Lit fresh() {
+        tick();
         out.new_var();
         return Lit(out.nVars() - 1, false);
     }
@@ -76,6 +82,7 @@ struct Encoder {
         if (state[root] == 2) return;
         vector<uint32_t> stack{root};
         while (!stack.empty()) {
+            tick();
             const uint32_t v = stack.back();
             if (state[v] == 2) {
                 stack.pop_back();
@@ -113,6 +120,7 @@ struct Encoder {
         std::unordered_map<const AIG *, char> seen;
         vector<const AIG *> stack{root.get()};
         while (!stack.empty()) {
+            tick();
             const AIG *n = stack.back();
             stack.pop_back();
             if (!seen.emplace(n, 1).second) continue;
@@ -129,6 +137,7 @@ struct Encoder {
     Lit edge(const aig_lit &root) {
         vector<const AIG *> stack{root.get()};
         while (!stack.empty()) {
+            tick();
             const AIG *n = stack.back();
             if (node.count(n)) {
                 stack.pop_back();
@@ -175,7 +184,19 @@ struct Route {
     Route(const SimplifiedCNF &_f, const Options &_options, const CounterConfiguration &_conf)
         : f(_f), options(_options), conf(_conf), extend(&used, _options.work), miss(&used, _options.work) {}
 
+    uint64_t volume = 0;
+    void charge(uint64_t amount) {
+        if (amount >= options.work - used) throw OutOfWork();
+        used += amount;
+    }
     bool gate() {
+        volume = uint64_t(f.nVars()) + f.get_clauses().size();
+        if (volume > 2000000) return decline("input size");
+        for (const auto &cl : f.get_clauses()) {
+            volume += cl.size();
+            if (volume > 2000000) return decline("input size");
+        }
+        charge(volume);
         const uint32_t n = f.nVars();
         visible.assign(n, 0);
         for (uint32_t v : f.get_sampl_vars()) visible[v] = 1;
@@ -239,6 +260,7 @@ struct Route {
     uint32_t dropped = 0;
     bool drop_defined() {
         const uint32_t n = f.nVars();
+        charge(3 * volume);
         Solver two(&used, options.work);
         two.s.new_vars(3 * n);
         auto copy = [n](Lit l) { return Lit(l.var() + n, l.sign()); };
@@ -286,6 +308,10 @@ struct Route {
     // is checked against the clauses, and the end of the loop is a proof that
     // the functions extend everything else.
     bool functions(SimplifiedCNF &s) {
+        // Arjun has per-variable conflict caps, no global synthesis interrupt.
+        // Reserve the entire interpolation allowance before entering each pass.
+        if (volume > 250000) return decline("synthesis size");
+        charge(volume);
         s.set_need_aig();
         s.new_vars(f.nVars());
         for (const auto &cl : f.get_clauses()) s.add_clause(cl);
@@ -295,17 +321,31 @@ struct Route {
         ArjunNS::Arjun arjun;
         arjun.set_verb(conf.verb >= 3 ? 1 : 0);
         ArjunNS::Arjun::InterpConf iconf;
+        const uint64_t hidden = f.nVars() - show.size();
+        const uint64_t reserve = hidden * iconf.interp_max_confl + volume;
         if (options.puura) {
+            charge(volume * 8);
             ArjunNS::SimpConf simp;
             s = arjun.standalone_get_simplified_cnf(s, simp);
         }
-        if (!s.all_ys_defined()) arjun.standalone_autarky(s);
-        if (!s.all_ys_defined()) arjun.standalone_extend_synth(s, iconf);
-        if (!s.all_ys_defined()) arjun.standalone_backward_round_synth(s, iconf);
+        if (!s.all_ys_defined()) {
+            charge(reserve);
+            arjun.standalone_autarky(s);
+        }
+        if (!s.all_ys_defined()) {
+            charge(reserve);
+            arjun.standalone_extend_synth(s, iconf);
+        }
+        if (!s.all_ys_defined()) {
+            charge(reserve);
+            arjun.standalone_backward_round_synth(s, iconf);
+        }
         if (!s.all_ys_defined()) {
             // A few models of the clauses may extend every visible assignment
             // that the functions so far leave open.
             ArjunNS::Arjun::CoverConf cover;
+            if (!options.cover_ticks) throw OutOfWork();
+            charge(options.cover_ticks);
             cover.max_ticks = options.cover_ticks;
             vector<lbool> unused;
             arjun.standalone_cover(s, cover, unused);
@@ -313,6 +353,8 @@ struct Route {
         if (!s.all_ys_defined() && options.repairs) {
             ArjunNS::Arjun::CegrConf cegr;
             cegr.cegr_base = 1; // start from constants: the learnt start is not in every Arjun build
+            if (options.repairs < 0) throw OutOfWork();
+            charge(volume * uint64_t(options.repairs));
             cegr.max_repairs = options.repairs;
             cegr.seed = conf.seed;
             s = arjun.standalone_cegr(std::move(s), cegr);
@@ -322,8 +364,11 @@ struct Route {
     }
 
     bool encode(const SimplifiedCNF &s) {
+        charge(volume * 3);
         miss.s.new_vars(f.nVars());
         Encoder enc(s, visible, miss.s);
+        const uint64_t allowance = std::min<uint64_t>(options.work - used, 8000000);
+        enc.remaining = allowance;
         vector<Lit> some_false;
         for (const auto &cl : f.get_clauses()) {
             vector<Lit> mapped;
@@ -336,6 +381,7 @@ struct Route {
             for (Lit l : mapped) miss.s.add_clause({~t, ~l});
             some_false.push_back(t);
         }
+        charge(allowance - enc.remaining);
         miss.s.add_clause(some_false);
         return true;
     }
@@ -377,7 +423,7 @@ struct Route {
                 bool inside = true;
                 for (Lit l : cubes[c]) inside &= rejected[i][l.var()] == (l.sign() ? l_False : l_True);
                 covered[i] = inside;
-                used += cubes[c].size() / 8 + 1;
+                charge(cubes[c].size() / 8 + 1);
             }
             hit += covered[i];
         }
@@ -466,7 +512,7 @@ struct Route {
             lits += cube->size();
             cubes.push_back(std::move(*cube));
             // The counter has to read the cover.
-            used += lits / 64;
+            charge(lits / 64);
             if (cubes.size() == 1) shared = cubes[0];
             else {
                 both.clear();
@@ -518,6 +564,7 @@ struct Route {
         {
             // The CNF after Arjun, which the cover is about.
             std::ofstream c(options.cert + ".cnf");
+            c.exceptions(std::ios::failbit | std::ios::badbit);
             c << "p cnf " << f.nVars() << " " << f.get_clauses().size() << "\nc p show ";
             for (uint32_t v : f.get_sampl_vars()) c << v + 1 << " ";
             c << "0\n";
@@ -525,8 +572,10 @@ struct Route {
                 for (Lit l : cl) c << (l.sign() ? "-" : "") << l.var() + 1 << " ";
                 c << "0\n";
             }
+            c.close();
         }
         std::ofstream o(options.cert);
+        o.exceptions(std::ios::failbit | std::ios::badbit);
         auto put = [&](const vector<Lit> &c) {
             for (Lit l : c) o << (l.sign() ? "-" : "") << l.var() + 1 << " ";
             o << "0\n";
@@ -539,6 +588,7 @@ struct Route {
         o << "0\ncommon ";
         put(common);
         for (const auto &c : cubes) put(c);
+        o.close();
     }
 };
 

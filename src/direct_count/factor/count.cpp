@@ -266,7 +266,7 @@ struct Store {
         Master &m = tables[it->second];
         if (r) m.weighted = true;
         if (limits.plan_only) return;
-        budget.charge(cube.cells + k);
+        budget.charge(cube.cells + k + 32); // the 32: finding the table
         stride.resize(k);
         u64 s = 1;
         for (size_t j = k; j--;) {
@@ -495,8 +495,14 @@ void read(const Source &src, const Limits &limits, Budget &linear, Budget &budge
         dom.size[d] = c;
     }
     dom.log_size.resize(dom.count());
-    for (u32 d = 0; d < dom.count(); ++d) dom.log_size[d] = std::log2(double(dom.size[d]));
+    double bits = 0;
+    for (u32 d = 0; d < dom.count(); ++d) bits += dom.log_size[d] = std::log2(double(dom.size[d]));
     allowed = {};
+    // The total can be as large as the number of assignments, which alone asks
+    // for this many primes (step 5), and a pass has a step for every domain.
+    if (!limits.plan_only && bits / 61 * dom.count() > double(budget.remaining()))
+        decline("the elimination needs more than " + std::to_string(u64(bits / 61)) + " passes over " +
+                std::to_string(dom.count()) + " domains");
 
     // The tables: a clause is 0 where its literals are all false, a gate is the
     // ratio of the two weights of its output where its inputs are all true.
@@ -840,6 +846,10 @@ mpq_class solve(Problem &P, const Limits &limits, Budget &budget, Stats &stats) 
             }
             if (lcm != 1) denominators.push_back(lcm);
             bound.multiply(size);
+            // A pass reads every table, so this many passes cannot fit: no need for the whole bound.
+            if (times(bound.bits / 61, P.store.total) > budget.remaining())
+                decline("the elimination needs more than " + std::to_string(bound.bits / 61) + " passes over 2^" +
+                        std::to_string(int(std::log2(double(P.store.total)))) + " table cells");
         }
         for (u32 d = 0; d < dom.count(); ++d) bound.multiply(circuit::integer(dom.size[d]));
     }

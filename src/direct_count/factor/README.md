@@ -57,6 +57,9 @@ before Arjun and reads the clauses in place.
 - a clause with the same variable twice, or an empty clause;
 - a factor or an intermediate table of more than 2^27 cells, or more than
   2^27 cells alive at once (1 GiB of residues);
+- the passes cannot fit, known before the tables are built: the assignments
+  of the domains alone ask for `bits / 61` primes, and a pass has a step for
+  every domain (so about 128,000 Boolean domains are the most that can fit);
 - the cells of the tables, plus the cell operations of the first pass times
   the number of primes, exceed `--factorwork` (default 2^28 table cells, a
   second or two; 0 turns the route off). With a larger limit the route is

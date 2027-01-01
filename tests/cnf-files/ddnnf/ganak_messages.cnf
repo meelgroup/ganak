@@ -42,8 +42,8 @@ c c RUN: not %solver --arjun 0 --compile no_such_file --certify ./no_such_file %
 c c CHECK: ^ERROR: --compile and --certify are the same file$
 c c RUN: not %solver --unicert %t.u --compile %t.c %s >> %t.log 2>&1
 c c CHECK: ^ERROR: --unicert cannot be used with --compile$
-c c RUN: not %solver --unicert %t.u --mode 1 %s >> %t.log 2>&1
-c c CHECK: ^ERROR: --unicert is only for unweighted counting, --mode 0$
+c c RUN: not %solver --unicert %t.u --mode 3 %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --unicert is only for --mode 0, 1 and 2$
 c c RUN: not %solver --unicert %t.cnf %t.cnf >> %t.log 2>&1
 c c CHECK: ^ERROR: --unicert would overwrite the input CNF$
 c c RUN: %solver --unicert %t.u %s >> %t.log 2>&1

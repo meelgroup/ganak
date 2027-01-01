@@ -55,7 +55,8 @@ def check(name, want, arjun, extra=(), need=None):
     for strict in ("0", "1"):
         if os.path.exists("cert"):
             os.remove("cert")
-        rc, out = run(GANAK, "--arjun", arjun, *extra, "--unicert", "cert", "--unicertstrict", strict, "f.cnf")
+        # Without the proofs by a witness cover, which come first for a projected count: they have their own test
+        rc, out = run(GANAK, "--arjun", arjun, *extra, "--unicertcover", "0", "--unicert", "cert", "--unicertstrict", strict, "f.cnf")
         if rc != 0 or count(out) != want:
             die(f"{name}, strict {strict}: count {count(out)} instead of {want}, exit {rc}", out)
         none = "c s certificate none" in out

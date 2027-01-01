@@ -61,6 +61,7 @@ set(SOURCES
     counter.cpp
     proof/lrat_log.cpp
     proof/unicert.cpp
+    proof/cover_cert.cpp
     proof/table_cert.cpp
     outer_counter.cpp
     proof/sat_proof.cpp

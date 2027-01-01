@@ -142,7 +142,8 @@ inline void exclude(const Clause &order, const std::vector<Clauses> &buckets,
 
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
                                      const Projection &visible, Budget &budget,
-                                     Stats &stats, Clauses *certificate = nullptr) try {
+                                     Stats &stats, Clauses *certificate = nullptr,
+                                     WitnessRecord *record = nullptr) try {
     if (!within_limits(n, rows) || visible.size() != n+1) return {};
     // Require both polarities of some hidden bit to have a row with
     // otherwise visible literals. Reject non-normalized clauses.
@@ -193,6 +194,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
         buckets[var_of(row.front())].push_back(std::move(row));
     }
     Master master(n, budget);
+    master.keep(record, sorted.original, sorted.visible);
     Clause shown, value(n+1);
     for (int v = 1; v <= int(n); ++v) {
         if (sorted.visible[v]) {
@@ -222,6 +224,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
             }
         }
         exclude(order, buckets, original, master, value);
+        master.keep(sorted.original, value);
         ++stats.witnesses;
     }
     return mpz_class(1) << shown.size();

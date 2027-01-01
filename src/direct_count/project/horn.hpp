@@ -3,6 +3,7 @@
 
 #include "rule_order.hpp"
 #include "sat_limit.hpp"
+#include "proof/witness_record.hpp"
 #include <map>
 
 namespace GanakInt::project_horn {
@@ -142,6 +143,7 @@ struct Master {
     uint64_t inputs = 0;
     Budget &budget;
     std::map<Clause, int> gates;
+    WitnessRecord *record = nullptr; // for --unicert: every gate
 
     Master(unsigned n, Budget &b) : last(n+1), budget(b) {
         solver.set("quiet", 1);
@@ -165,6 +167,7 @@ struct Master {
         if (gates.size() > (1U << 19) || (inputs += it->first.size()) > (1U << 22))
             throw Decline{};
         int v = it->second = ++last;
+        if (record) record->gates.emplace_back(v, it->first);
         for (int l : it->first) {
             solver.add(-v);
             solver.add(l);
@@ -174,6 +177,25 @@ struct Master {
         for (int l : it->first) solver.add(-l);
         solver.add(0);
         return v;
+    }
+
+    // The variables of `original` (signed, as RuleOrder gives them) are the inputs 2.. of the circuit
+    void keep(WitnessRecord *to, const Clause &original, const Projection &shown) {
+        record = to;
+        if (!record) return;
+        record->clear();
+        record->inputs.assign(original.size() + 1, 0);
+        for (size_t v = 1; v < original.size(); ++v)
+            if (shown[v]) record->inputs[v + 1] = original[v];
+    }
+    // A witness. value[v]: what variable v is, as a literal of the circuit. With `head`: what the literal head[v] is
+    void keep(const Clause &original, const Clause &value, const Clause *head = nullptr) {
+        if (!record) return;
+        auto &to = record->values.emplace_back(original.size(), 0);
+        for (size_t v = 1; v < original.size(); ++v) {
+            const int is = head && (*head)[v] < 0 ? -value[v] : value[v];
+            to[var_of(original[v])] = original[v] > 0 ? is : -is;
+        }
     }
 
     // For given primary values the least rule closure is contained in
@@ -203,7 +225,8 @@ struct Stats {
 
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
                                      const Projection &visible, Budget &budget,
-                                     Stats &stats, Clauses *certificate = nullptr) try {
+                                     Stats &stats, Clauses *certificate = nullptr,
+                                     WitnessRecord *record = nullptr) try {
     if (!within_limits(n, rows) || visible.size() != n + 1) return {};
     // Bound repeated propagation on inputs with long chains.
     budget.limited(1U << 25, [&](Budget &work) {
@@ -223,6 +246,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
         }
     }
     Master master(n, budget);
+    master.keep(record, ordered.original, ordered.visible);
     Solver original;
     original.set("quiet", 1);
     for (const auto &row : ordered.rows) {
@@ -248,6 +272,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
             if (certificate) certificate->back().push_back(ordered.original[v] * value[v]);
         }
         master.exclude(rules, value);
+        master.keep(ordered.original, value, &rules.head);
         ++stats.witnesses;
     }
     return mpz_class(1) << rules.shown.size();

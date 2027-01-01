@@ -34,15 +34,17 @@ struct Solver {
         s.set_verbosity(0);
         s.set_find_xors(false);
     }
-    lbool solve(const vector<Lit> &assumps) {
+    // A call that cannot end within the allowance is a decline. With a cap,
+    // a call that would pass the cap gives l_Undef instead.
+    lbool solve(const vector<Lit> &assumps, uint64_t cap = UINT64_MAX) {
         if (*used >= limit) throw OutOfWork();
         calls++;
-        // A call that cannot end within the allowance is a decline.
-        s.set_max_confl(1 + (limit - *used) / 64);
+        const uint64_t left = limit - *used;
+        s.set_max_confl(1 + std::min(left, cap) / 64);
         auto a = assumps;
         const lbool r = s.solve(&a);
         *used += s.get_last_propagations() + assumps.size() + 1;
-        if (r == l_Undef) throw OutOfWork();
+        if (r == l_Undef && (cap >= left || *used >= limit)) throw OutOfWork();
         return r;
     }
 };
@@ -186,6 +188,16 @@ struct Route {
         extend.s.new_vars(n);
         for (const auto &cl : f.get_clauses()) extend.s.add_clause(cl);
         // Count the smaller side: most visible assignments must extend.
+        uint32_t extended = sample_gate();
+        if (extended < options.samples && drop_defined()) extended = sample_gate();
+        if (2 * (options.samples - extended) > options.samples)
+            return decline("most sampled visible assignments have no extension");
+        detail = std::to_string(extended) + " of " + std::to_string(options.samples) + " samples extend";
+        if (dropped) detail += " | " + std::to_string(dropped) + " defined visible variables hidden";
+        return true;
+    }
+
+    uint32_t sample_gate() {
         std::mt19937_64 rng(conf.seed * 0x9E3779B97F4A7C15ULL + 12345);
         uint32_t extended = 0;
         vector<Lit> x;
@@ -193,10 +205,53 @@ struct Route {
             x.clear();
             for (uint32_t v : show) x.emplace_back(v, rng() & 1);
             extended += extend.solve(x) == l_True;
-            if (2 * (i + 1 - extended) > options.samples)
-                return decline("most sampled visible assignments have no extension");
         }
-        detail = std::to_string(extended) + " of " + std::to_string(options.samples) + " samples extend";
+        return extended;
+    }
+
+    // A visible variable that the others define in every model halves the
+    // visible assignments with an extension, and its cubes are as many as the
+    // prime implicants of its definition. Hiding it keeps the count. Arjun's
+    // support search may leave such a variable when its own budget runs out,
+    // depending on the order of the variables. Padoa: two copies of the
+    // clauses that agree on the other visible variables cannot differ on it.
+    uint32_t dropped = 0;
+    bool drop_defined() {
+        const uint32_t n = f.nVars();
+        Solver two(&used, options.work);
+        two.s.new_vars(3 * n);
+        auto copy = [n](Lit l) { return Lit(l.var() + n, l.sign()); };
+        vector<Lit> cl;
+        for (const auto &c : f.get_clauses()) {
+            two.s.add_clause(c);
+            cl.clear();
+            for (Lit l : c) cl.push_back(copy(l));
+            two.s.add_clause(cl);
+        }
+        // Variable 2n + v: v is the same in both copies.
+        for (uint32_t v : show) {
+            const Lit e(2 * n + v, false), a(v, false), b = copy(a);
+            two.s.add_clause({~e, ~a, b});
+            two.s.add_clause({~e, a, ~b});
+        }
+        const uint64_t cap = options.work / (4 * show.size() + 4);
+        vector<Lit> assumps;
+        for (uint32_t v : show) {
+            assumps.clear();
+            for (uint32_t u : show)
+                if (u != v && visible[u]) assumps.emplace_back(2 * n + u, false);
+            assumps.emplace_back(v, false);
+            assumps.push_back(~copy(Lit(v, false)));
+            if (two.solve(assumps, cap) == l_False) {
+                visible[v] = 0;
+                dropped++;
+            }
+        }
+        if (!dropped) return false;
+        vector<uint32_t> kept;
+        for (uint32_t v : show)
+            if (visible[v]) kept.push_back(v);
+        show.swap(kept);
         return true;
     }
 
@@ -436,8 +491,12 @@ struct Route {
             for (Lit l : c) o << (l.sign() ? "-" : "") << l.var() + 1 << " ";
             o << "0\n";
         };
-        o << "c visible assignments with no extension: all of the 'common' literals and one of the cubes\n";
-        o << "common ";
+        o << "c count = multiplier * (2^|support| - #(assignments of the support with all 'common' literals and one "
+             "of the cubes))\n";
+        o << "multiplier " << *f.get_multiplier_weight() << "\n";
+        o << "support ";
+        for (uint32_t v : show) o << v + 1 << " ";
+        o << "0\ncommon ";
         put(common);
         for (const auto &c : cubes) put(c);
     }

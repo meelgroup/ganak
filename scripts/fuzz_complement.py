@@ -10,6 +10,8 @@
 # encodings, and plain random clauses. Variables are renamed and complemented,
 # clauses and literals shuffled. The count is compared with an enumeration of
 # all assignments; the work limit is random, so that some runs stop midway.
+# The cover that the route writes (--complementcert) is checked the same way:
+# its cubes must be exactly the assignments of the support with no extension.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,28 +20,79 @@ import re
 import subprocess
 
 
-def brute(nv, clauses, show):
-    """Number of assignments to `show` with an extension to a model."""
+def tables(nv):
+    """full, var: bit a of var[v] says that v is true in assignment a."""
     size = 1 << nv
     full = (1 << size) - 1
-    var = [0] * (nv + 1)  # bit a of var[v]: v is true in assignment a
+    var = [0] * (nv + 1)
     for v in range(1, nv + 1):
         block = 1 << (v - 1)
         pattern = ((1 << block) - 1) << block
         reps = size // (2 * block)
         var[v] = sum(pattern << (2 * block * i) for i in range(reps)) if reps < 64 else \
             int(("1" * block + "0" * block) * reps, 2)
+    return full, var
+
+
+def projection(nv, clauses, show):
+    """The assignments to `show` with an extension to a model, as a set of
+    assignments in which every other variable is false."""
+    full, var = tables(nv)
+    lit = lambda l: var[l] if l > 0 else full ^ var[-l]
     models = full
     for c in clauses:
         m = 0
         for l in c:
-            m |= var[l] if l > 0 else full ^ var[-l]
+            m |= lit(l)
         models &= m
     shown = set(show)
     for v in range(1, nv + 1):
         if v not in shown:  # exists v: fold the v = 1 half onto the v = 0 half
             models = (models | (models >> (1 << (v - 1)))) & (full ^ var[v])
-    return bin(models).count("1")
+    return models
+
+
+def brute(nv, clauses, show):
+    """Number of assignments to `show` with an extension to a model."""
+    return bin(projection(nv, clauses, show)).count("1")
+
+
+def check_cover(path, nv, clauses, show, want):
+    """The file of --complementcert against brute force: exactly the
+    assignments of the support with all common literals and one whole cube
+    have no extension, and the count follows from that."""
+    support, common, cubes, multiplier = None, None, [], None
+    for line in open(path):
+        t = line.split()
+        if t[0] == "c":
+            continue
+        if t[0] == "multiplier":
+            multiplier = int(t[1])
+        elif t[0] == "support":
+            support = [int(x) for x in t[1:-1]]
+        elif t[0] == "common":
+            common = [int(x) for x in t[1:-1]]
+        else:
+            cubes.append([int(x) for x in t[:-1]])
+    full, var = tables(nv)
+    lit = lambda l: var[l] if l > 0 else full ^ var[-l]
+    inside = full
+    for v in range(1, nv + 1):
+        if v not in support:
+            inside &= full ^ var[v]
+    rejected = 0
+    for cube in cubes:
+        m = full
+        for l in cube:
+            m &= lit(l)
+        rejected |= m
+    for l in common:
+        rejected &= lit(l)
+    if projection(nv, clauses, support) != inside & ~rejected:
+        return "the cubes are not the assignments of the support with no extension"
+    if bin(inside & ~rejected).count("1") * multiplier != want:
+        return "multiplier and support do not give the count of the show set"
+    return ""
 
 
 def gate(rng, cls, out, ins, one_sided):
@@ -127,13 +180,17 @@ def main():
             print("c p show", *show, 0, file=stream)
             for c in cls:
                 print(*c, 0, file=stream)
+        cert = directory / f"complement-{seed}.cover"
+        cert.unlink(missing_ok=True)
         work = rng.choice([200, 3000, 100000, 4000000000, 4000000000, 4000000000])
         # The other root counters would answer first on inputs this small.
         others = [a for o in ("--finitework", "--circuitwork", "--pricedwork", "--relationwork", "--composework",
                               "--coveragework", "--labelwork", "--controlwork", "--elimwork", "--hammingwork",
                               "--thresholdwork", "--projectwork") for a in (o, "0")]
         cmd = [args.ganak, "--mode", "0", "--prob", "0", "--verb", "2", "--seed", str(rng.randrange(100)),
-               *others, "--complementwork", str(work), str(path)]
+               *others, "--complementwork", str(work), "--complementcert", str(cert), str(path)]
+        if rng.random() < 0.3:  # keep the show set: the route has to hide defined shown variables itself
+            cmd[1:1] = ["--skipdupminvars", "1"]
         want = brute(nv, cls, show)
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=args.t)
@@ -142,19 +199,28 @@ def main():
             return "timeout", ""
         got = re.findall(r"^c s exact arb int (\d+)$", proc.stdout, re.M)
         route = re.search(r"\[complement\] (counted|cover|declined)[^|\n]*", proc.stdout)
+        hid = "defined visible variables hidden" in proc.stdout
         if proc.returncode or len(got) != 1 or int(got[0]) != want:
             print(f"seed {seed}: exit {proc.returncode}, got {got}, brute force {want}, route {route and route[0]}\n"
                   f"  {' '.join(cmd)}", flush=True)
             return "failed", ""
+        if route and route[1] != "declined":
+            wrong = check_cover(cert, nv, cls, show, want)
+            if wrong:
+                print(f"seed {seed}: {wrong}\n  {' '.join(cmd)}", flush=True)
+                return "failed", ""
+            cert.unlink()
         path.unlink()
-        return "matched", route[1] if route else "not tried"
+        return "matched", (route[1] if route else "not tried") + (" hid" if hid else "")
 
     with ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(one, range(args.seed, args.seed + args.num)))
     outcomes = [r[0] for r in results]
-    kinds = [r[1] for r in results]
+    hidden = sum(r[1].endswith(" hid") for r in results)
+    kinds = [r[1].removesuffix(" hid") for r in results]
     print(f"{args.num} runs, {kinds.count('counted')} counted by the route, {kinds.count('cover')} through a cover, "
           f"{kinds.count('declined')} declined, {kinds.count('not tried')} not tried, "
+          f"{hidden} hid defined shown variables, "
           f"{outcomes.count('matched')} matched, {outcomes.count('timeout')} timeouts, "
           f"{outcomes.count('failed')} failures (base seed {args.seed})")
     raise SystemExit(int("failed" in outcomes or "timeout" in outcomes))

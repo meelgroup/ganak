@@ -882,7 +882,7 @@ if(ENABLE_TESTING)
     add_test(NAME unicert_tables COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unicert_tables.py
       $<TARGET_FILE:ganak-bin> ${PROOF_LANGUAGE_DIR}/.lake/build/bin 120 1)
     set_tests_properties(unicert_tables PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
-    # Random projected CNFs: the proofs by a witness cover, and certificates with one number changed
+    # Random projected CNFs: the proofs by a witness cover and by the cubes of the route projection-cover, and certificates with one number changed
     add_test(NAME unicert_cover COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unicert_cover.py
       $<TARGET_FILE:ganak-bin> ${PROOF_LANGUAGE_DIR}/.lake/build/bin 120 1)
     set_tests_properties(unicert_cover PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)

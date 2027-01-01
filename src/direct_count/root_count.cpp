@@ -646,7 +646,9 @@ static std::optional<Answer> with_proof(const Options &options, const CounterCon
                          : cover_cert::prove(*cert, options.cover, cover, temp);
         if (covered)
             verb_print(1, "[unicert] proof by a witness cover: " << cover.dropped << " blocked clauses, " << cover.kept
-                          << " others, " << (cover.strategies ? std::to_string(cover.strategies)
+                          << " others, " << (cover.guarded ? std::to_string(cover.guarded) + " witnesses of the route with cubes in "
+                                + std::to_string(cover.families) + " families, "
+                              : cover.strategies ? std::to_string(cover.strategies)
                                 + (from_route ? " witnesses of the route with " : " strategies with ")
                                 + std::to_string(cover.gates) + " gates, " : std::to_string(cover.witnesses) + " witnesses, ")
                           << (cover.cube < 0 ? "no rejected cube" : "a rejected cube of " + std::to_string(cover.cube) + " literals")
@@ -671,7 +673,7 @@ static std::optional<Answer> with_proof(const Options &options, const CounterCon
             return z;
         }
         if (!z) return z;
-        if (!record.values.empty())
+        if (!record.empty())
             if (const auto by_route = prove(true)) {
                 cert->done(*by_route);
                 return z;
@@ -682,7 +684,7 @@ static std::optional<Answer> with_proof(const Options &options, const CounterCon
     auto z = route(recording);
     if (z) {
         auto counted = prove(false);
-        if (!counted && !record.values.empty()) counted = prove(true);
+        if (!counted && !record.empty()) counted = prove(true);
         if (counted) cert->done(*counted);
     }
     return z;
@@ -1174,10 +1176,11 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                 circuit::Budget budget(limits.circuit);
                 project_cover::Stats stats;
                 auto cover = limits_left.attempt(budget, limits_left.cover, [&](circuit::Budget &work) {
-                    return project_cover::count(n, rows, visible, work, stats);
+                    return project_cover::count(n, rows, visible, work, stats, nullptr, record);
                 });
                 witness("projection-cover", bool(cover), std::to_string(stats.witnesses) + " witnesses", budget.used());
                 if (cover) { write_projection(); return integer_answer(*cover); }
+                if (record) record->clear();
                 project_horn::Stats closure;
                 uint64_t start = budget.used();
                 auto all = limits_left.attempt(budget, limits_left.rules, [&](circuit::Budget &work) {

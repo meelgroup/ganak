@@ -7,7 +7,8 @@
 // hidden variables that together give a model for each way to set the shown ones, and writes down the proof of a SAT solver
 // that nothing is left out. If a few fixed ways are not enough, it takes strategies: ways to set the hidden variables that
 // depend on the shown ones. These need no function of cover.lib: each hidden variable is defined as a circuit, with the
-// functions that Arjun's part of the certificate uses (follows, define, reduce).
+// functions that Arjun's part of the certificate uses (follows, define, reduce). A route may also hand over witnesses that
+// are each for a cube of the shown variables, in families: then the proof is the function cubes of cubes.lib.
 
 #pragma once
 
@@ -25,6 +26,7 @@ struct Limits {
   unsigned strategies = 64;        // if that many witnesses are not enough: ways that depend on the shown variables, 0: none
   uint64_t bytes = 4ULL << 30;     // of the steps of a proof with strategies
   uint64_t work = 400'000'000;     // literals looked at, and 1000 for each conflict of the SAT solver
+  uint64_t cube_work = 8'000'000'000;  // the same, for the witnesses of a route that are guarded by cubes: there are many
 };
 
 struct Stats {
@@ -33,6 +35,8 @@ struct Stats {
   unsigned witnesses = 0;
   unsigned strategies = 0;
   uint64_t gates = 0;              // of the circuits of the strategies
+  unsigned families = 0;           // of the witnesses of a route that are guarded by cubes
+  uint64_t guarded = 0;            // these witnesses
   int cube = -1;                   // literals of the rejected cube, -1: there is none
   uint64_t steps = 0;              // of the proofs of the SAT solver
   uint64_t work = 0;

@@ -13,7 +13,7 @@
 namespace GanakInt::complement {
 
 // One unit is a propagation of a SAT call (plus one per assumption).
-inline constexpr uint64_t default_work = 20'000'000'000;
+inline constexpr uint64_t default_work = 4'000'000'000;
 
 struct Options {
     uint64_t work = default_work; // 0 = off

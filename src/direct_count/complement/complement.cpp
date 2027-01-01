@@ -236,6 +236,7 @@ struct Route {
         }
         if (!s.all_ys_defined() && options.repairs) {
             ArjunNS::Arjun::CegrConf cegr;
+            cegr.cegr_base = 1; // start from constants: the learnt start is not in every Arjun build
             cegr.max_repairs = options.repairs;
             cegr.seed = conf.seed;
             s = arjun.standalone_cegr(std::move(s), cegr);
@@ -261,6 +262,54 @@ struct Route {
         }
         miss.s.add_clause(some_false);
         return true;
+    }
+
+    // Random visible assignments with no extension, drawn inside the cube of
+    // the literals that all cubes so far share. They measure how much of
+    // that part the cover has reached.
+    vector<vector<lbool>> rejected; // by variable
+    vector<char> covered;
+    size_t seen_cubes = 0;
+
+    void sample(const vector<char> &fixed, const vector<Lit> &shared) {
+        std::mt19937_64 rng(conf.seed * 0x9E3779B97F4A7C15ULL + 54321);
+        vector<char> in_shared(f.nVars(), 0);
+        for (Lit l : shared) in_shared[l.var()] = 1;
+        vector<Lit> x;
+        rejected.clear();
+        for (uint32_t i = 0; i < 64 * options.samples && rejected.size() < 4 * options.samples; i++) {
+            x = shared;
+            for (uint32_t v : show)
+                if (!fixed[v] && !in_shared[v]) x.emplace_back(v, rng() & 1);
+            if (extend.solve(x) != l_False) continue;
+            rejected.emplace_back(f.nVars(), l_Undef);
+            for (Lit l : x) rejected.back()[l.var()] = l.sign() ? l_False : l_True;
+        }
+        covered.assign(rejected.size(), 0);
+        seen_cubes = 0;
+    }
+
+    // The cubes so far all lie in the sampled part and come in no order of
+    // size, so its covered share grows at most linearly with the work: stop
+    // when that line ends beyond the allowance.
+    bool affordable(const vector<vector<Lit>> &cubes, const vector<char> &fixed, const vector<Lit> &shared) {
+        if (rejected.size() < options.samples / 4) sample(fixed, shared);
+        if (rejected.size() < options.samples / 4) return true; // too few to measure
+        size_t hit = 0;
+        for (size_t i = 0; i < rejected.size(); i++) {
+            for (size_t c = seen_cubes; c < cubes.size() && !covered[i]; c++) {
+                bool inside = true;
+                for (Lit l : cubes[c]) inside &= rejected[i][l.var()] == (l.sign() ? l_False : l_True);
+                covered[i] = inside;
+                used += cubes[c].size() / 8 + 1;
+            }
+            hit += covered[i];
+        }
+        seen_cubes = cubes.size();
+        const long double projected = (long double)used * rejected.size() / std::max<size_t>(hit, 1);
+        if (projected <= (long double)options.work) return true;
+        return decline("cover too large: " + std::to_string(cubes.size()) + " cubes cover " + std::to_string(hit) +
+                       " of " + std::to_string(rejected.size()) + " sampled assignments with no extension");
     }
 
     // A minimal subset of the literals of x with no extension; nullopt: x extends.
@@ -303,7 +352,7 @@ struct Route {
         vector<Lit> common;
         vector<char> fixed(f.nVars(), 0);
         vector<vector<Lit>> cubes;
-        vector<Lit> x, clause;
+        vector<Lit> x, clause, shared, both;
         bool empty = false;
         uint64_t lits = 0;
         while (!empty && miss.solve({}) == l_True) {
@@ -334,9 +383,18 @@ struct Route {
             cubes.push_back(std::move(*cube));
             // The counter has to read the cover.
             used += lits / 64;
-            if ((cubes.size() & (cubes.size() - 1)) == 0)
+            if (cubes.size() == 1) shared = cubes[0];
+            else {
+                both.clear();
+                std::set_intersection(shared.begin(), shared.end(), cubes.back().begin(), cubes.back().end(),
+                                      std::back_inserter(both));
+                shared.swap(both);
+            }
+            if (cubes.size() >= options.samples && (cubes.size() & (cubes.size() - 1)) == 0) {
                 verb_print(2, "[complement] cubes " << cubes.size() << " common literals " << common.size()
-                                                    << " | work " << used);
+                                                    << " shared so far " << shared.size() << " | work " << used);
+                if (!affordable(cubes, fixed, shared)) return {};
+            }
         }
 
         // Visible assignments: 2^n. Without an extension: those with `common`

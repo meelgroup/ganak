@@ -155,6 +155,7 @@ int prime_field = -1;
 int strip_opt_indep = 0;
 root::Options direct;
 complement::Options complement_options;
+complement::Result complement_result;
 uint32_t shuffle_vars_seed = 0;
 FG fg = nullptr;
 
@@ -634,6 +635,20 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
                   << " out of " << cnf.nVars() << " variables");
   } else {
     arjun.standalone_minimize_indep(cnf, iconf, elim.all_indep);
+  }
+  // A projection that nearly every assignment of the independent support
+  // extends: count the rest. The cover's clauses are prime and all its
+  // variables visible, so nothing is left to eliminate.
+  if (mode == 0 && debug_arjun_cnf.empty() && certify_fname.empty()) {
+    complement_result = complement::rewrite(cnf, complement_options, conf);
+    if (complement_result.kind != complement::Result::Kind::declined) {
+      if (complement_result.kind == complement::Result::Kind::replaced) {
+        disconnected_allowed = true;
+        cnf.renumber_sampling_vars_for_ganak();
+      }
+      verb_print(1, "Arjun T: " << (cpu_time()-my_time));
+      return;
+    }
   }
   arjun.set_extend_ccnr(arjun_extend_ccnr);
   if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {
@@ -1461,20 +1476,7 @@ int main(int argc, char *argv[]) try {
     }
   }
 
-  // A projection that nearly every visible assignment extends: count the rest.
-  std::optional<mpz_class> complement_add;
   const bool input_projected = cnf.get_projected();
-  if (mode == 0 && conf.compile_fname.empty() && debug_arjun_cnf.empty() && certify_fname.empty()) {
-    auto r = complement::rewrite(cnf, complement_options, conf);
-    if (r.kind == complement::Result::Kind::counted) {
-      FF total = cnf.get_multiplier_weight()->dup();
-      *total *= ArjunNS::FMpz(r.value);
-      print_count(total, total->is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", input_projected, start_time);
-      mpfr_free_cache();
-      return 0;
-    }
-    if (r.kind == complement::Result::Kind::replaced) complement_add = r.value;
-  }
 
   if (!conf.certify_fname.empty()) {
     // ORs on optional vars are exclusive only given the CNF. Arjun's proof shows it
@@ -1487,11 +1489,17 @@ int main(int argc, char *argv[]) try {
   // Run Arjun
   ArjunNS::Arjun arjun;
   if (compile_arjun) run_arjun_compile(arjun, cnf);
-  else if (!do_arjun || complement_add) {
-    // The cover's clauses are prime and all its variables visible: nothing to eliminate
+  else if (!do_arjun) {
     cnf.renumber_sampling_vars_for_ganak();
     disconnected_allowed = true;
   } else run_arjun(cnf);
+  if (complement_result.kind == complement::Result::Kind::counted) {
+    FF total = cnf.get_multiplier_weight()->dup();
+    *total *= ArjunNS::FMpz(complement_result.value);
+    print_count(total, total->is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", input_projected, start_time);
+    mpfr_free_cache();
+    return 0;
+  }
   cnf.remove_equiv_weights();
   if (strip_opt_indep) cnf.strip_opt_sampling_vars();
   if (shuffle_vars_seed) shuffle_vars(cnf, shuffle_vars_seed);
@@ -1540,7 +1548,7 @@ int main(int argc, char *argv[]) try {
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || !conf.compile_fname.empty()) {
     auto cnt = counter.count(bits_jobs, num_threads, debug_threads);
-    if (complement_add) *cnt += ArjunNS::FMpz(*complement_add);
+    if (complement_result.kind == complement::Result::Kind::replaced) *cnt += ArjunNS::FMpz(complement_result.value);
     *total *= *cnt;
   }
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",

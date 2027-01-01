@@ -127,7 +127,7 @@ def main():
             print("c p show", *show, 0, file=stream)
             for c in cls:
                 print(*c, 0, file=stream)
-        work = rng.choice([200, 3000, 100000, 20000000000, 20000000000, 20000000000])
+        work = rng.choice([200, 3000, 100000, 4000000000, 4000000000, 4000000000])
         # The other root counters would answer first on inputs this small.
         others = [a for o in ("--finitework", "--circuitwork", "--pricedwork", "--relationwork", "--composework",
                               "--coveragework", "--labelwork", "--controlwork", "--elimwork", "--hammingwork",

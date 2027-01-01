@@ -631,7 +631,10 @@ Off by default; normal counting must not get slower.
   - Where the time goes in `2023_082` before that: proof steps 23%, reading the proof 18%, variable sets 16%, hash table 12%,
     clause sets 10%, reading the circuit 8%. In all of it, freeing is 23% and allocating 7%. Of its variable sets 13 of 61 words
     are not empty.
-  - `[todo]` The hash table without linked lists, and reading the proof without lists. No threads: decided against.
+  - The hash table as flat arrays (linear probing) was tried and dropped: 2 to 7% more instructions, and no clear gain in
+    cycles. Its cost is cache misses, which both have. Spreading the numbers made it worse (`2023_082`), as clauses used
+    together have numbers near each other; with 16 in a row kept together it was even, measured on a busy machine.
+  - `[todo]` Reading the proof without lists. No threads: decided against.
   - Clauses and hints are flat arrays of numbers, as the proof file has them, not linked lists (`Codes.lean`). Each alone on the
     machine, with cleaned-up files:
 

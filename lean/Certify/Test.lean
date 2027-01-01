@@ -66,6 +66,22 @@ def numbers (k : Nat) : Table Nat := (List.range k).foldl (fun t i => t.add (3 *
 #guard (List.range 1000).all fun i => (numbers 1000).find (3 * i) == some i && (numbers 1000).find (3 * i + 1) == none
 #guard ((numbers 100).erase 3).find 3 = none && ((numbers 100).erase 3).find 6 = some 2 && ((numbers 100).erase 4).used = 100
 #guard ((List.range 5000).foldl (fun t i => (t.add i i).erase (i - 5)) (.empty : Table Nat)).slots.size = 64 -- only what is in it counts
+/-- Random adding and erasing with at most `most` in it, compared with a list after each. -/
+def likeList (most range steps : Nat) : Bool := Id.run do
+  let mut t : Table Nat := .empty
+  let mut l : List (Nat × Nat) := []
+  let mut r := 1
+  for s in [0:steps] do
+    r := (r * 1103515245 + 12345) % 2147483648
+    let i := r / 65536 % range
+    if l.any (·.1 == i) then
+      t := t.erase i; l := l.filter (·.1 != i)
+    else if l.length < most then
+      t := t.add i s; l := (i, s) :: l
+    if t.used != l.length || !(List.range range).all fun j => t.find j == (l.find? (·.1 == j)).map (·.2) then return false
+  return true
+#guard likeList 31 70 3000
+#guard likeList 150 400 1500
 def far : Marks := ((Marks.empty 4 2).set 9).set 11
 #guard far.has 9 && far.has 11 && !far.has 7 && !far.has 8 && !far.clear.has 9 && !(far.clear.set 11).has 9 && (far.clear.set 11).has 11
 

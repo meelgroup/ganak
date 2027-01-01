@@ -2,7 +2,7 @@ c c Hidden 5 = 1 xor 2, hidden 6 = 3 or not 4, hidden 7 holds if neither does
 c c and needs 1 or 3. So exactly the shown assignments with -1 -2 -3 4 have no
 c c extension, and all of these literals are common to them. Shown 8 is in no
 c c clause: 2 * (16 - 1) = 30.
-c c RUN: %solver --mode 0 --prob 0 --finitework 0 --circuitwork 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --labelwork 0 --controlwork 0 --elimwork 0 --hammingwork 0 --thresholdwork 0 --projectwork 0 %s | %OutputCheck %s
+c c RUN: %solver --mode 0 --prob 0 --complementsamples 4 --finitework 0 --circuitwork 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --labelwork 0 --controlwork 0 --elimwork 0 --hammingwork 0 --thresholdwork 0 --projectwork 0 %s | %OutputCheck %s
 c c CHECK: ^c o \[complement\] counted .* common literals 4 cubes 1 literals 0
 c c CHECK: ^c s exact arb int 30$
 p cnf 8 9

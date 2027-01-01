@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -88,9 +90,27 @@ public:
   // The end. counted: a Counted of the problem of start(), or of the input if there was no start()
   void end(Address counted);
   // A place in the certificate, and back to it: the lines since then are gone
-  struct Mark { long at = 0; Address next = 0; };
+  struct Mark { long at = 0; Address next = 0; std::string library; };
   Mark mark();
   void rewind(const Mark& m);
+  // The library that the certificate is for, in its first line. "arjun" until a route needs functions of another one, which
+  // has to import arjun. At most max_library characters
+  void library(const std::string& lib);
+  static constexpr size_t max_library = 24;
+  // A set of variables, as the functions of the library take it: as an entry, and as data for one call
+  Address set(const std::set<int>& vars);
+  [[nodiscard]] static std::string set_data(const std::set<int>& vars);
+  // After start(): the clauses of the problem that the search counts (an Implied), and that its shown variables determine
+  // those that it may decide (a Determined)
+  [[nodiscard]] bool started() const { return has_start; }
+  [[nodiscard]] const Start& started_from() const { return from; }
+  // The clauses of the problem of start(), literal by literal as the certificate has them, if Arjun wrote it: what Arjun
+  // returns has the same clauses, but it may have taken one that was there before, with its literals in another order.
+  // So this reads Arjun's part of the certificate again. input: the clauses of the input. Nothing if the problem is made
+  // in a way that this does not know
+  [[nodiscard]] std::optional<std::vector<std::vector<int>>> search_clauses(const std::vector<std::vector<int>>& input);
+  [[nodiscard]] Address implied() const { return learnt; }
+  [[nodiscard]] Address determined() const { return det; }
 
 private:
   [[noreturn]] void fail(const std::string& m) const;
@@ -101,6 +121,7 @@ private:
   void add(const std::string& data) { lines += data; }
   template <class... T> Address call(const char* fn, const T&... args);
   void flush();
+  void header();
 
   int log(const std::vector<int>& assumed, int decision, const Side& yes, const Side* no);
   void log(const Side& s);
@@ -129,6 +150,8 @@ private:
   std::vector<size_t> unused;    // places in data
   Address next = 1;
   Start from;
+  bool has_start = false;
+  std::string lib = "arjun";
   Address det = 0, index = 0, empty = 0;
   Address learnt = 0;            // all clauses so far
   bool complete = false;
@@ -151,12 +174,29 @@ private:
 //
 // A route that cannot does nothing. Then the caller reports its count as uncertified, or, if `strict`, the route has to
 // decline before it counts, so that the search counts and writes the certificate.
+// The problem that the route counts, as the certificate has it: clause i is clause i there. Before Arjun the input, after
+// Arjun what the search would count, which is over the variables of the input and is not the CNF that Ganak holds.
+// decided: the variables that the search may decide, which the shown ones determine
+struct RouteFormula {
+  uint32_t nvars = 0;
+  std::shared_ptr<const std::vector<std::vector<int>>> clauses;  // null: not known
+  std::set<int> shown, decided;
+};
+
 class RouteCert {
 public:
   using Address = UniCert::Address;
+  using Formula = RouteFormula;
   // problem: the address of the problem that the route counts
-  RouteCert(UniCert& _out, const bool _strict, std::function<Address()> _problem)
-    : out(_out), strict(_strict), problem(std::move(_problem)) {}
+  // formula: is only called if a route asks for it, and then once
+  RouteCert(UniCert& _out, const bool _strict, std::function<Address()> _problem, std::function<Formula()> _formula = {})
+    : out(_out), strict(_strict), problem(std::move(_problem)), make_formula(std::move(_formula)) {}
+
+  const Formula& formula() {
+    if (!made && make_formula) known = make_formula();
+    made = true;
+    return known;
+  }
 
   Address begin() {
     from = out.mark();
@@ -175,6 +215,9 @@ public:
 
 private:
   const std::function<Address()> problem;
+  const std::function<Formula()> make_formula;
+  Formula known;
+  bool made = false;
   UniCert::Mark from;
   bool proven = false;
 };

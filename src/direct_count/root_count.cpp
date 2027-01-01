@@ -615,13 +615,57 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
                                          const CounterConfiguration &conf, uint64_t &csp_left,
                                          WitnessLimits &limits_left, uint64_t *pool = nullptr);
 
+// --unicert: the count of a route, with its proof by tables if there is one. With `strict` the proof comes first, and
+// without it the route does not run: then the search counts, which writes its own proof.
+template<class Route>
+static std::optional<Answer> with_proof(const Options &options, const CounterConfiguration &conf, Route route) {
+    RouteCert *cert = options.unicert;
+    if (!cert) return route();
+    auto prove = [&] {
+        table_cert::Stats stats;
+        const auto counted = options.tables.width ? table_cert::prove(*cert, options.tables, stats) : std::nullopt;
+        if (counted)
+            verb_print(1, "[unicert] proof by tables: " << stats.tables << " tables, width " << stats.width << ", "
+                          << stats.cells << " numbers | work " << stats.work);
+        else
+            verb_print(1, "[unicert] no proof by tables: " << (options.tables.width ? stats.why : "switched off")
+                          << " | work " << stats.work);
+        return counted;
+    };
+    if (cert->strict) {
+        const auto counted = prove();
+        if (!counted) return std::nullopt;
+        std::optional<Answer> z;
+        try {
+            z = route();
+        } catch (...) {
+            cert->cancel();
+            throw;
+        }
+        if (z) cert->done(*counted);
+        else cert->cancel();
+        return z;
+    }
+    auto z = route();
+    if (z)
+        if (const auto counted = prove()) cert->done(*counted);
+    return z;
+}
+
 // The cheap exact recognisers first (try_direct, on the normalized view and
 // then on the input, with a short trial of the projected CSP counter on the
 // input), then the polarity counter, then the rest of the projected CSP
 // allowance; the general search after all of them declined.
+static std::optional<Answer> count_input(SimplifiedCNF &f, int mode, const Options &options,
+                                          const CounterConfiguration &conf, std::unique_ptr<Later> *later);
+
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                             const CounterConfiguration &conf, std::unique_ptr<Later> *later) {
-    if (options.needs_proof()) return std::nullopt;
+    return with_proof(options, conf, [&] { return count_input(f, mode, options, conf, later); });
+}
+
+static std::optional<Answer> count_input(SimplifiedCNF &f, int mode, const Options &options,
+                                          const CounterConfiguration &conf, std::unique_ptr<Later> *later) {
     if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};
@@ -670,9 +714,10 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
 }
 
 std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf) {
-    if (options.needs_proof()) return std::nullopt;
-    bool shape;
-    return polarity_count(later, options.polarity_later_work, conf, shape);
+    return with_proof(options, conf, [&] {
+        bool shape;
+        return polarity_count(later, options.polarity_later_work, conf, shape);
+    });
 }
 
 // `pool` is null for the input itself. For the temporary normalized view it
@@ -1324,17 +1369,25 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
 
 std::optional<Answer> count_postponed(const SimplifiedCNF &f, int mode, const Options &options,
                                       const CounterConfiguration &conf, SimplifiedPlan &plan) {
-    if (options.needs_proof()) return std::nullopt;
-    try {
-        return eliminate(f, mode, options, conf, plan, false, UINT64_MAX);
-    } catch (const std::bad_alloc &) {
-        return {};
-    }
+    return with_proof(options, conf, [&]() -> std::optional<Answer> {
+        try {
+            return eliminate(f, mode, options, conf, plan, false, UINT64_MAX);
+        } catch (const std::bad_alloc &) {
+            return {};
+        }
+    });
 }
+
+static std::optional<Answer> eliminate_simplified(const SimplifiedCNF &f, int mode, const Options &options,
+                                                  const CounterConfiguration &conf, SimplifiedPlan *later);
 
 std::optional<Answer> count_simplified(const SimplifiedCNF &f, int mode, const Options &options,
                                        const CounterConfiguration &conf, SimplifiedPlan *later) {
-    if (options.needs_proof()) return std::nullopt;
+    return with_proof(options, conf, [&] { return eliminate_simplified(f, mode, options, conf, later); });
+}
+
+static std::optional<Answer> eliminate_simplified(const SimplifiedCNF &f, int mode, const Options &options,
+                                                  const CounterConfiguration &conf, SimplifiedPlan *later) {
     const unsigned n = f.nVars();
     // The switch of the direct route of the same mode also applies here.
     if (mode < 0 || mode > 2 || !options.simplified_work || (mode == 0 && f.get_weighted()) ||

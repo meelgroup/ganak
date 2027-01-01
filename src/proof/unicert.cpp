@@ -7,7 +7,10 @@
 #include <charconv>
 #include <cstdlib>
 #include <gmpxx.h>
+#include <fstream>
 #include <iostream>
+#include <map>
+#include <memory>
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -55,8 +58,28 @@ UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), 
   }
   f = std::fopen(temp.c_str(), "wb");
   if (!f) fail("cannot write " + temp);
-  std::fputs("library arjun input\n", f);
+  header();
 }
+
+// The first line has the same length for all libraries, so that it can be written again
+void UniCert::header() {
+  std::string line = "library " + lib + " input";
+  line.resize(8 + max_library + 6, ' ');
+  line += '\n';
+  std::fwrite(line.data(), 1, line.size(), f);
+}
+
+void UniCert::library(const std::string& l) {
+  if (l == lib) return;
+  if (l.empty() || l.size() > max_library) fail("no name of a library: " + l);
+  lib = l;
+  flush();
+  const bool ok = std::fseek(f, 0, SEEK_SET) == 0 && (header(), std::fseek(f, 0, SEEK_END) == 0);
+  if (!ok || std::ferror(f)) fail("cannot write " + temp);
+}
+
+UniCert::Address UniCert::set(const std::set<int>& vars) { return entry("int", bits(vars).substr(1)); }
+std::string UniCert::set_data(const std::set<int>& vars) { return bits(vars); }
 
 UniCert::~UniCert() {
   if (f) std::fclose(f);
@@ -137,7 +160,7 @@ UniCert::Mark UniCert::mark() {
   flush();
   const long at = std::ftell(f);
   if (at < 0) fail("cannot use " + temp);
-  return {at, next};
+  return {at, next, lib};
 }
 
 void UniCert::rewind(const Mark& m) {
@@ -150,10 +173,12 @@ void UniCert::rewind(const Mark& m) {
   if (!cut || std::fseek(f, m.at, SEEK_SET) != 0) fail("cannot use " + temp);
   next = m.next;
   complete = false;
+  library(m.library);
 }
 
 void UniCert::start(const Start& s) {
   from = s;
+  has_start = true;
   next = s.next;
   const Address formula = call("formula", s.problem);
   learnt = call("start", formula);
@@ -388,4 +413,173 @@ void UniCert::finish() {
   } else ok = ok && std::rename(temp.c_str(), name.c_str()) == 0;
   if (!ok) fail("cannot write " + name);
   complete = true;
+}
+
+// --- Arjun's part, read again
+
+namespace {
+// What a list of steps adds to the clauses that it starts from
+struct Learnt {
+  std::shared_ptr<const Learnt> before;
+  std::vector<std::vector<int>> clauses;
+};
+
+// The numbers of a text, in its order
+bool numbers(const std::string& text, std::vector<int64_t>& to) {
+  for (size_t i = 0; i < text.size(); i++) {
+    const char c = text[i];
+    if (c != '-' && (c < '0' || c > '9')) continue;
+    int64_t x = 0;
+    const auto r = std::from_chars(text.data() + i, text.data() + text.size(), x);
+    if (r.ec != std::errc()) return false;
+    to.push_back(x);
+    i = (size_t)(r.ptr - text.data()) - 1;
+  }
+  return true;
+}
+
+// A line of a certificate: `ADDRESS := ` is optional, then a word, then arguments. An argument is an entry (a number, or
+// -n for the n-th last one), or data: a list in brackets, =number, true or false
+struct Line {
+  std::string fn;
+  std::vector<std::string> args;
+  bool parse(const std::string& line, const int64_t k) {
+    size_t i = line.find_first_not_of(' ');
+    if (i == std::string::npos || line[i] == '#') return true;
+    if (line[i] >= '0' && line[i] <= '9') {
+      int64_t a = 0;
+      const auto r = std::from_chars(line.data() + i, line.data() + line.size(), a);
+      i = (size_t)(r.ptr - line.data());
+      if (r.ec != std::errc() || a != k || line.compare(i, 4, " := ") != 0) return false;
+      i += 4;
+    }
+    const size_t end = std::min(line.find(' ', i), line.size());
+    fn = line.substr(i, end - i);
+    int depth = 0;
+    std::string arg;
+    for (i = end; i <= line.size(); i++) {
+      const char c = i < line.size() ? line[i] : ' ';
+      if (c == ' ' && depth == 0) {
+        if (!arg.empty()) args.push_back(std::move(arg));
+        arg.clear();
+        continue;
+      }
+      if (c == '[') depth++;
+      if (c == ']') depth--;
+      arg += c;
+    }
+    return depth == 0 && !fn.empty();
+  }
+  [[nodiscard]] static bool is_data(const std::string& arg) { return arg[0] == '[' || arg[0] == '=' || arg[0] == 't' || arg[0] == 'f'; }
+  // The entry that argument i names, -1: it is none
+  [[nodiscard]] int64_t entry(const size_t i, const int64_t k) const {
+    if (i >= args.size() || is_data(args[i])) return -1;
+    int64_t a = 0;
+    const auto r = std::from_chars(args[i].data(), args[i].data() + args[i].size(), a);
+    if (r.ec != std::errc() || r.ptr != args[i].data() + args[i].size()) return -1;
+    return a < 0 ? k + a : a;
+  }
+};
+}
+
+std::optional<std::vector<std::vector<int>>> UniCert::search_clauses(const std::vector<std::vector<int>>& input) {
+  if (!has_start) return std::nullopt;
+  flush();
+  if (std::fflush(f) != 0) fail("cannot write " + temp);
+  std::ifstream in(temp, std::ios::binary);
+  if (!in) return std::nullopt;
+
+  std::set<Address> problems = {0};              // those with the formula of the input, which is entry 0
+  std::set<Address> reductions;                  // to such a problem
+  std::set<Address> formulas;                    // that of the input
+  std::map<Address, std::shared_ptr<const Learnt>> implied;  // from a start of the formula of the input
+  std::map<Address, std::string> lists;          // data that is an entry, as it is written
+  std::string line;
+  std::getline(in, line);
+  Address k = 1;                                 // of what the next line makes
+  while (std::getline(in, line)) {
+    Line l;
+    if (!l.parse(line, k)) return std::nullopt;
+    if (l.fn.empty()) continue;
+    // Data: the text of an entry, or what the call has
+    auto data = [&](const size_t i) -> const std::string* {
+      if (i >= l.args.size()) return nullptr;
+      if (Line::is_data(l.args[i])) return &l.args[i];
+      const auto it = lists.find(l.entry(i, k));
+      return it == lists.end() ? nullptr : &it->second;
+    };
+    auto gone = [&](const Address a) { implied.erase(a); lists.erase(a); };
+    if (l.fn == "delete") {
+      for (size_t i = 0; i < l.args.size(); i++) gone(l.entry(i, k));
+      continue;
+    }
+    const Address a = k++;
+    const Address first = l.entry(0, a), second = l.entry(1, a);
+    if (l.fn == "literal" || l.fn == "list(int)" || l.fn == "list(Rup)") {
+      // `literal TYPE VALUE`, or without the word
+      const size_t value = l.fn == "literal" ? 1 : 0;
+      if (value < l.args.size()) lists[a] = l.args[value];
+    } else if (l.fn == "formula") {
+      if (l.args.size() == 1 && problems.count(first)) formulas.insert(a);
+    } else if (l.fn == "reproject" || l.fn == "flips") {
+      if (l.args.size() >= 2 && problems.count(second)) reductions.insert(a);
+    } else if (l.fn == "left") {
+      if (l.args.size() == 1 && reductions.count(first)) problems.insert(a);
+    } else if (l.fn == "start") {
+      if (l.args.size() == 1 && formulas.count(first)) implied[a] = std::make_shared<Learnt>();
+    } else if (l.fn == "learn") {
+      if (l.args.size() != 2) return std::nullopt;
+      const auto from_it = implied.find(first);
+      if (from_it != implied.end()) {
+        const std::string* steps = data(1);
+        if (!steps) return std::nullopt;
+        auto more = std::make_shared<Learnt>();
+        more->before = from_it->second;
+        // [[clause, hints], ..]: the clauses are at depth 3, and the first list of their step
+        int depth = 0;
+        bool in_clause = false, clause_done = false;
+        for (size_t i = 0; i < steps->size(); i++) {
+          const char c = (*steps)[i];
+          if (c == '[') {
+            depth++;
+            if (depth == 2) clause_done = false;
+            if (depth == 3 && !clause_done) { in_clause = true; more->clauses.emplace_back(); }
+          } else if (c == ']') {
+            if (depth == 3 && in_clause) { in_clause = false; clause_done = true; }
+            depth--;
+          } else if (in_clause && (c == '-' || (c >= '0' && c <= '9'))) {
+            int lit = 0;
+            const auto r = std::from_chars(steps->data() + i, steps->data() + steps->size(), lit);
+            if (r.ec != std::errc()) return std::nullopt;
+            more->clauses.back().push_back(lit);
+            i = (size_t)(r.ptr - steps->data()) - 1;
+          }
+        }
+        implied[a] = std::move(more);
+      }
+    } else if (l.fn == "pick" && a == from.problem) {
+      if (l.args.size() != 3) return std::nullopt;
+      const auto of = implied.find(first);
+      const std::string* ids = data(1);
+      if (of == implied.end() || !ids) return std::nullopt;
+      // The clauses of the input, then what was learnt, in that order
+      std::vector<const Learnt*> parts;
+      for (const Learnt* p = of->second.get(); p; p = p->before.get()) parts.push_back(p);
+      std::vector<const std::vector<int>*> all;
+      for (const auto& c : input) all.push_back(&c);
+      for (auto it = parts.rbegin(); it != parts.rend(); ++it) for (const auto& c : (*it)->clauses) all.push_back(&c);
+      std::vector<int64_t> places;
+      if (!numbers(*ids, places)) return std::nullopt;
+      std::vector<std::vector<int>> cls;
+      for (const auto id : places) {
+        if (id < 0 || (size_t)id >= all.size()) return std::nullopt;
+        cls.push_back(*all[id]);
+      }
+      if ((int64_t)cls.size() != from.num_clauses) return std::nullopt;
+      return cls;
+    }
+    // An entry that was named from its end is not there after the line
+    for (size_t i = 0; i < l.args.size(); i++) if (!Line::is_data(l.args[i]) && l.args[i][0] == '-') gone(l.entry(i, a));
+  }
+  return std::nullopt;
 }

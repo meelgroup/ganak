@@ -167,17 +167,23 @@ def check_scpog(name, n, cls, want, projected=False):
 
 def check_unicert(name, n, cls, want, projected=False):
     """--unicert, with and without Arjun, for a checker that knows only our library. Damaged, it never proves another count.
-    Where a direct route counts without a proof, there is no certificate, and --unicertstrict 1 gets one from the search."""
+    Where a direct route counts without a proof, there is no certificate, and --unicertstrict 1 gets one from the search.
+    A direct route has a proof by tables if --unicertwidth allows it: first without, for the certificates of the search."""
     def proven(cert):
-        rc, out, err = run(GENERIC, cert, "f.cnf")
+        with open(cert, "rb") as f:
+            packed = f.read(2) == b"\x1f\x8b"
+        with (gzip.open if packed else open)(cert, "rt") as f:
+            library = f.readline().split()
+        checker = os.path.join(os.path.dirname(GENERIC), "check-" + library[1]) if len(library) >= 2 else GENERIC
+        rc, out, err = run(checker, cert, "f.cnf")
         if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
-            die(f"{name}: check-arjun, exit {rc}:\n{out}{err}")
+            die(f"{name}: {checker}, exit {rc}:\n{out}{err}")
         return int(out.split()[1]) if rc == 0 else None
     total = {"zero": want == 0}
-    for arjun in ("0", "1"):
+    for arjun, width in (("0", "0"), ("1", "0"), ("0", "20"), ("1", "20")):
         write("cert", "of an earlier run\n")
-        more = []
-        rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", "f.cnf")
+        more = ["--unicertwidth", width]
+        rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", *more, "f.cnf")
         if rc != 0 or count(out) != want:
             die(f"{name}: --unicert, exit {rc}:\n{out}{err}")
         if "c s certificate none" in out:
@@ -185,7 +191,7 @@ def check_unicert(name, n, cls, want, projected=False):
             if os.path.exists("cert") or "UNCERTIFIED" not in out:
                 die(f"{name}: an uncertified count with a certificate, or without a warning:\n{out}")
             total["uncertified"] = 1
-            more = ["--unicertstrict", "1"]
+            more += ["--unicertstrict", "1"]
             rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", *more, "f.cnf")
             if rc != 0 or count(out) != want or "certificate none" in out or "UNCERTIFIED" in out:
                 die(f"{name}: --unicertstrict 1, exit {rc}:\n{out}{err}")
@@ -193,24 +199,29 @@ def check_unicert(name, n, cls, want, projected=False):
         if left:
             die(f"{name}: --unicert leaves {left}")
         if proven("cert") != want:
-            die(f"{name}: check-arjun does not prove {want}")
+            die(f"{name}: the checker does not prove {want}")
         rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert.gz", *more, "f.cnf")
         if rc != 0 or proven("cert.gz") != want or os.path.exists("cert.gz.tmp"):
             die(f"{name}: --unicert with .gz, exit {rc}:\n{out}{err}")
         os.remove("cert.gz")
         with open("cert") as f:
             lines = f.read().splitlines()
+        tables = lines[0].split()[:2] == ["library", "tables"]
+        if tables and width == "0":
+            die(f"{name}: a proof by tables with --unicertwidth 0")
         for i in range(1, len(lines), 1 + len(lines) // 5):  # its last number is another one, or it is not there
             last = re.search(r"\d+(?=\D*$)", lines[i])
             for bad in ([lines[i][:last.start()] + str(int(last[0]) + 1) + lines[i][last.end():]], []):
                 write("bad", "\n".join(lines[:i] + bad + lines[i + 1:]) + "\n")
                 got = proven("bad")
                 if got not in (None, want):
-                    die(f"{name}: check-arjun proves {got}, there are {want}")
+                    die(f"{name}: the checker proves {got}, there are {want}")
                 total["rejected"] = total.get("rejected", 0) + (got is None)
-        total["with Arjun" if any(x.startswith("back ") for x in lines) else "without"] = 1
+        total["with Arjun" if any(re.search(r"(^|:= )back ", x) for x in lines) else "without"] = 1
         total["learnt"] = total.get("learnt", 0) + any(re.search(r"(^|:= )learn ", x) for x in lines)
-        total["split"] = total.get("split", 0) + any(x.startswith("split ") for x in lines)
+        total["split"] = total.get("split", 0) + any(re.search(r"(^|:= )split ", x) for x in lines)
+        total["tables"] = total.get("tables", 0) + tables
+        total["hidden"] = total.get("hidden", 0) + any(re.search(r"(^|:= )anyOut ", x) for x in lines)
         os.remove("cert")
     return total
 
@@ -591,8 +602,8 @@ def main():
     if MODE == "scpog" and not os.path.exists(SCPOG):
         print("SKIPPED: no scpog-check, configure with -DSCPOG_DIR=<checkout of github.com/rebryant/scpog>")
         sys.exit(SKIP)
-    if MODE == "unicert" and not os.path.exists(GENERIC):
-        print("SKIPPED: no check-arjun, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
+    if MODE == "unicert" and not (os.path.exists(GENERIC) and os.path.exists(os.path.join(os.path.dirname(GENERIC), "check-tables"))):
+        print("SKIPPED: no check-arjun and check-tables, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
         sys.exit(SKIP)
     if MODE == "arjun":
         with tempfile.TemporaryDirectory() as d:
@@ -635,7 +646,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "uncertified"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "uncertified", "tables", "hidden"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

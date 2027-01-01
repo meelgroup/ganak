@@ -31,11 +31,8 @@ public:
   [[nodiscard]] const std::string& temp_name() const { return temp; }
   FILE* file() { return f; }
 
-  // The input. Not with Arjun, it writes that itself
-  Address problem(uint32_t nvars, const std::vector<std::vector<int>>& cls, const std::set<int>& shown);
-
   struct Start {
-    Address next = 0;         // the first free address
+    Address next = 1;         // the first free address (0 is the input)
     Address problem = 0;      // what the search counts
     Address reduced = -1;     // compares its count with that of the input, -1: it is the input
     Address determined = -1;  // says that `shown` determines `decided`, -1: they are the same
@@ -75,7 +72,6 @@ private:
   void add(Address a) { add(Entry{a}); }
   void add(const std::string& data) { lines += data; }
   template <class... T> Address call(const char* fn, const T&... args);
-  Address literal(const char* type, const std::string& value);
   void forget(const std::vector<Address>& xs);
   void flush();
   void end(Address counted);
@@ -102,7 +98,7 @@ private:
   const std::string temp;
   FILE* f = nullptr;
   std::string lines;             // not written yet
-  Address next = 0;
+  Address next = 1;
   Start from;
   Address det = 0, index = 0, empty = 0;
   Address learnt = 0;            // all clauses so far

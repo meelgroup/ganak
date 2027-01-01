@@ -34,7 +34,7 @@ template <class T> void add_list(std::string& to, const T& xs) {
 std::string bits(const std::set<int>& vars) {
   mpz_class s;
   for (const int v : vars) mpz_setbit(s.get_mpz_t(), (mp_bitcnt_t)v);
-  return s.get_str();
+  return "=" + s.get_str();
 }
 }
 
@@ -42,7 +42,7 @@ UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), 
   std::remove(name.c_str());
   f = ArjunNS::Arjun::UniCert::open(name, temp);
   if (!f) fail("cannot write " + temp);
-  std::fputs("library arjun\n", f);
+  std::fputs("library arjun input\n", f);
 }
 
 UniCert::~UniCert() {
@@ -65,34 +65,11 @@ template <class... T> UniCert::Address UniCert::call(const char* fn, const T&...
   return next++;
 }
 
-UniCert::Address UniCert::literal(const char* type, const std::string& value) {
-  lines += "literal ";
-  lines += type;
-  lines += ' ';
-  lines += value;
-  lines += '\n';
-  return next++;
-}
-
 void UniCert::forget(const std::vector<Address>& xs) {
   if (xs.empty()) return;
   lines += "delete";
   for (const auto x : xs) { lines += ' '; add_num(lines, x); }
   lines += '\n';
-}
-
-UniCert::Address UniCert::problem(const uint32_t nvars, const std::vector<std::vector<int>>& cls, const std::set<int>& shown) {
-  std::string p = "[[";
-  add_num(p, nvars);
-  p += ",[";
-  for (size_t i = 0; i < cls.size(); i++) {
-    if (i > 0) p += ',';
-    add_list(p, cls[i]);
-  }
-  p += "]],";
-  add_list(p, shown);
-  p += ']';
-  return literal("Problem", p);
 }
 
 void UniCert::flush() {
@@ -107,10 +84,10 @@ void UniCert::start(const Start& s) {
   const Address formula = call("formula", s.problem);
   learnt = call("start", formula);
   index = call("index", learnt);
-  const Address shown = literal("int", bits(s.shown)), decided = literal("int", bits(s.decided));
-  empty = call("empty", learnt, shown, decided);
+  const std::string shown = bits(s.shown);
+  empty = call("empty", learnt, shown, bits(s.decided));
   det = s.determined == -1 ? call("same", formula, shown) : s.determined;
-  forget({formula, shown, decided});
+  forget({formula});
 }
 
 // --- the log
@@ -308,8 +285,7 @@ void UniCert::no_model() {
   s.hints.push_back(empty_clause);
   need_clauses(s);
   write_clauses();
-  const Address i = literal("int", std::to_string(place[empty_clause - from.num_clauses - 1]));
-  end(call("unsat", learnt, i, from.problem));
+  end(call("unsat", learnt, "=" + std::to_string(place[empty_clause - from.num_clauses - 1]), from.problem));
 }
 
 void UniCert::finish() {

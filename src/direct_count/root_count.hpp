@@ -7,6 +7,7 @@
 #include "counter_config.hpp"
 #include "coverage/count.hpp"
 #include "priced/count.hpp"
+#include "star/count.hpp"
 #include <arjun/arjun.h>
 
 namespace GanakInt::root {
@@ -30,6 +31,11 @@ struct Options {
     uint64_t threshold_work = 100'000'000;
     uint64_t priced_work = priced::default_work;
     uint64_t comparison_work = 600'000'000'000;
+    // A decline of the star counter costs at most star_work, usually the
+    // separator search alone (linear in the formula). The product is only
+    // started after every leaf compiled.
+    uint64_t star_work = star::default_work;
+    uint64_t star_product_work = star::default_product_work;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;
     uint64_t placement_max_domain = 200'000;

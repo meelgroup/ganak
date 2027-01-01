@@ -160,7 +160,8 @@ add_library(ganak-direct STATIC
     direct_count/circuit/simplify.cpp
     direct_count/finite_domain/count.cpp
     direct_count/finite_domain/lift.cpp
-    direct_count/finite_domain/small_domains.cpp)
+    direct_count/finite_domain/small_domains.cpp
+    direct_count/star/count.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
 add_executable(ganak-bin main.cpp direct_count/root_count.cpp)
 if(TARGET cadical)

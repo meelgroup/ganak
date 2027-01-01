@@ -73,10 +73,18 @@ UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), 
   if (!f) fail("cannot write " + temp);
 }
 
-void UniCert::begin(std::unique_ptr<Weights> w) {
+void UniCert::begin(std::unique_ptr<Weights> w, std::unique_ptr<Num> fac) {
   weights = std::move(w);
-  std::fputs(weights ? "library warjun input\n" : "library arjun input\n", f);
+  factor = std::move(fac);
+  if (factor && !weights) fail("a factor needs weights");
+  std::fputs(factor ? "library scaled input\n" : weights ? "library warjun input\n" : "library arjun input\n", f);
+  if (factor) {
+    input = call("unscaled", Address{0});
+    flush();
+  }
 }
+
+UniCert::Num UniCert::count() const { return factor ? times(*factor, last_value) : last_value; }
 
 UniCert::~UniCert() {
   if (f) (void)close_file(name, f);
@@ -123,7 +131,7 @@ void UniCert::start(const Start& s) {
       const Address g = call("formula", s.problem);
       std::string dec;
       add_list(dec, s.decided);
-      search = call("wover", Entry{g, true}, dec, Address{0});
+      search = call("wover", Entry{g, true}, dec, input);
       forget({s.problem});
     } else if (s.determined != -1 || s.shown != s.decided) fail("with weights, the search can decide only shown variables");
     const Address formula = call("wformula", search);
@@ -337,7 +345,9 @@ void UniCert::end(Address counted) {
       add_list(shown, from.shown);
       counted = call("wreproject", Entry{from.determined, true}, Entry{counted, true}, shown);
     }
-    if (from.reduced != -1) (void)call("wmove", Entry{from.reduced, true}, Entry{from.kept, true}, Entry{counted, true}, Address{0});
+    if (from.reduced != -1) counted = call("wmove", Entry{from.reduced, true}, Entry{from.kept, true}, Entry{counted, true}, input);
+    // The factor is that of the input, at address 0
+    if (factor) (void)call("scaled", Entry{counted, true}, Address{0});
   } else if (from.reduced != -1) (void)call("back", from.reduced, counted);
   flush();
   complete = true;

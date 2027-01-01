@@ -325,9 +325,24 @@ output with the weights of the input, and the library step `wmove` takes that co
 with weighted certificates (meelgroup/arjun#70); with an older one, the run with Arjun is not certified, as below, and
 `--arjun 0` certifies the search alone.
 
+A weight on a variable that is not shown does not count, in Ganak and in the checker. With a line `c MUST MULTIPLY BY FACTOR 0`
+(the last one, if there are more), the count is the factor times the weighted count. The checker reads the factor from the CNF, and
+the certificate is then one of the library `scaled`, with its checker `check-scaled`:
+
+```bash
+./ganak --mode 1 --unicert out.cert in.cnf
+check-scaled out.cert in.cnf       # PROVEN and the factor times the weighted count
+```
+
 Some inputs have no certificate, and the run is then an ordinary one: `out.cert` is not written (a file of that name from an
 earlier run is removed), and the output has the lines `c o [unicert] UNCERTIFIED: ...` and `c s certificate none`. This is so
-for a weight on a variable that is not shown, which the checker does not accept. `c MUST MULTIPLY BY` is refused with an error.
+for:
+- a weight on a variable that Arjun's output shows only as `c p optshow`, which the checker does not know about;
+- a factor with `--mode 0`;
+- a factor line that Ganak's parser does not read to its end, such as a real factor in `--mode 2`, where Ganak reads `2` as 0;
+- a factor with Arjun, if that Arjun has no `UniCert::input`;
+- an input read from standard input with a factor. There, Ganak cannot read the input again to see the factor lines as the checker
+  does: a line `c MUST MULTIPLY BY 1 0`, or one that Ganak does not read to its end, gives a certificate that the checker refuses.
 
 ## Probabilistic models: `ganak-model`
 

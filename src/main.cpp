@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include <memory>
 #include <vector>
 #include <map>
+#include <sstream>
 #include <set>
 #include <string>
 #include <iomanip>
@@ -678,26 +679,28 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   verb_print(1, "Arjun T: " << (cpu_time()-my_time));
 }
 
+// A weight or a factor as the certificate writes it, with --mode 1 or 2
+UniCert::Num unicert_num(const CMSat::Field& w) {
+  mpq_class re, im;
+  if (mode == 1) re = static_cast<const ArjunNS::FMpq&>(w).val;
+  else {
+    const auto& c = static_cast<const ArjunNS::FComplex&>(w);
+    re = c.real;
+    im = c.imag;
+  }
+  re.canonicalize();
+  im.canonicalize();
+  UniCert::Num x;
+  mpz_lcm(x.den.get_mpz_t(), re.get_den_mpz_t(), im.get_den_mpz_t());
+  x.re = re.get_num() * (x.den / re.get_den());
+  x.im = im.get_num() * (x.den / im.get_den());
+  return x;
+}
+
 // The weights of the input for the certificate: as the checker reads them, before anything changes them
 std::unique_ptr<UniCert::Weights> unicert_weights(const ArjunNS::SimplifiedCNF& cnf) {
-  auto num = [](const CMSat::Field& w) {
-    mpq_class re, im;
-    if (mode == 1) re = static_cast<const ArjunNS::FMpq&>(w).val;
-    else {
-      const auto& c = static_cast<const ArjunNS::FComplex&>(w);
-      re = c.real;
-      im = c.imag;
-    }
-    re.canonicalize();
-    im.canonicalize();
-    UniCert::Num x;
-    mpz_lcm(x.den.get_mpz_t(), re.get_den_mpz_t(), im.get_den_mpz_t());
-    x.re = re.get_num() * (x.den / re.get_den());
-    x.im = im.get_num() * (x.den / im.get_den());
-    return x;
-  };
   auto ws = std::make_unique<UniCert::Weights>(cnf.nVars());
-  for (const auto& [v, w] : cnf.get_weights()) (*ws)[v] = {num(*w.pos), num(*w.neg)};
+  for (const auto& [v, w] : cnf.get_weights()) (*ws)[v] = {unicert_num(*w.pos), unicert_num(*w.neg)};
   return ws;
 }
 
@@ -775,6 +778,10 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
     part.for_search = true;
 #ifdef GANAK_UNICERT_WEIGHTED
     part.weighted = unicert->weighted();
+#endif
+#ifdef GANAK_UNICERT_SCALED
+    part.next = unicert->first_free();
+    part.input = unicert->problem();
 #endif
   }
   const bool ok = arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr);
@@ -921,6 +928,75 @@ void set_compile_map(const ArjunNS::SimplifiedCNF& cnf, const bool with_arjun) {
     }
     conf.compile_defs.emplace_back(o + 1, ref_of(d));
   }
+}
+
+// The lines 'c MUST MULTIPLY BY' of the input: how many there are, and whether Ganak's parser reads each one to its end.
+// CryptoMiniSat's parser does not look at that, and then uses what it read so far, or 0: the checker, which is strict, would
+// then read another factor, or none. -1 lines: the input cannot be read again (standard input)
+struct FactorLines { int lines = 0; bool ok = true; };
+FactorLines factor_lines(const string& fname) {
+  FactorLines r;
+  if (fname == "-") return {-1, false};
+#ifdef USE_ZLIB
+  gzFile in = gzopen(fname.c_str(), "rb");
+#else
+  FILE* in = fopen(fname.c_str(), "rb");
+#endif
+  if (!in) return {-1, false};
+  std::string line;
+  bool comment = false, start = true;
+  uint32_t num = 1;
+  auto check = [&] {
+    std::istringstream ws(line);
+    string c, must, mul, by;
+    ws >> c >> must;
+    if (c != "c" || must != "MUST") return;
+    r.lines++;
+    ws >> mul >> by;
+    string rest;
+    std::getline(ws, rest);
+    if (mul != "MULTIPLY" || by != "BY" || !fg->zero()->parse(rest, num)) r.ok = false;
+  };
+  char buf[1 << 16];
+  while (true) {
+#ifdef USE_ZLIB
+    const int got = gzread(in, buf, sizeof(buf));
+#else
+    const int got = (int)fread(buf, 1, sizeof(buf), in);
+#endif
+    if (got <= 0) break;
+    for (int i = 0; i < got; i++) {
+      const char ch = buf[i];
+      if (ch == '\n') {
+        if (comment) check();
+        line.clear();
+        comment = false;
+        start = true;
+        num++;
+        continue;
+      }
+      if (start && (ch == ' ' || ch == '\t' || ch == '\r')) continue;
+      if (start) comment = ch == 'c';
+      start = false;
+      if (comment && line.size() < (1U << 20)) line += ch;
+    }
+  }
+  if (comment) check();
+#ifdef USE_ZLIB
+  gzclose(in);
+#else
+  fclose(in);
+#endif
+  return r;
+}
+
+// The count is not certified: an ordinary run, and the output says why. A file of that name would look like its certificate
+void give_up_unicert(const string& why) {
+  unicert.reset();
+  std::remove(conf.unicert_fname.c_str());
+  if (conf.verb) cout << "c o [unicert] UNCERTIFIED: " << why << ". " << conf.unicert_fname << " is not written" << endl;
+  conf.unicert_fname.clear();
+  uncertified = true;
 }
 
 // Proof checkers number the clauses by their place in the file, but add_clause() drops tautologies
@@ -1514,17 +1590,24 @@ int main(int argc, char *argv[]) try {
     verb_print(1, "[buddy] not thread-safe, turned off with --threads");
     conf.do_buddy = 0;
   }
-  const size_t num_weights = cnf.get_weights().size();
+  // Weights on hidden variables do not count: Ganak drops them, and the checker's reader takes them as 1 and 1
   cnf.clean_idiotic_mccomp_weights();
-  if (unicert && cnf.get_weights().size() != num_weights) {
-    // Weights on hidden variables do not count, and Ganak drops them. The checker's reader refuses such a file, so
-    // the count is not certified: an ordinary run, and the output says so
-    unicert.reset();
-    std::remove(conf.unicert_fname.c_str());
-    if (conf.verb) cout << "c o [unicert] UNCERTIFIED: the input has weights on variables that are not shown, which the"
-      << " checker does not accept. " << conf.unicert_fname << " is not written" << endl;
-    conf.unicert_fname.clear();
-    uncertified = true;
+  // The factor of 'c MUST MULTIPLY BY', as the checker reads it: the last such line
+  std::unique_ptr<UniCert::Num> unicert_factor;
+  if (unicert) {
+    std::set<uint32_t> shown(cnf.get_sampl_vars().begin(), cnf.get_sampl_vars().end());
+    bool opt_weight = false;
+    for (const auto& w : cnf.get_weights()) opt_weight |= !shown.count(w.first);
+    FactorLines fl = factor_lines(in_fname);
+    // Standard input cannot be read again: only a factor that Ganak read is seen (not one of 1, nor a line it did not read to its end)
+    if (fl.lines < 0 && cnf.get_multiplier_weight()->is_one()) fl = {0, true};
+    if (opt_weight) give_up_unicert("the input has weights on variables of 'c p optshow' that are not shown");
+    else if (!fl.ok) give_up_unicert(fl.lines < 0 ? "the input has to be a file for 'c MUST MULTIPLY BY'" : "a line 'c MUST MULTIPLY BY' is not 'c MUST MULTIPLY BY FACTOR 0'");
+    else if (fl.lines > 0 && mode == 0) give_up_unicert("'c MUST MULTIPLY BY' is certified with --mode 1 or 2 only");
+#ifndef GANAK_UNICERT_SCALED
+    else if (fl.lines > 0 && do_arjun) give_up_unicert("this Arjun cannot write its steps for an input with 'c MUST MULTIPLY BY'; --arjun 0 can");
+#endif
+    else if (fl.lines > 0) unicert_factor = std::make_unique<UniCert::Num>(unicert_num(*cnf.get_multiplier_weight()));
   }
   cnf.check_cnf_sampl_sanity();
   cnf.check_cnf_vars();
@@ -1541,18 +1624,15 @@ int main(int argc, char *argv[]) try {
     exit(EXIT_FAILURE);
   }
   if (unicert) {
-    if (!cnf.get_multiplier_weight()->is_one()) {
-      cerr << "ERROR: --unicert: 'c MUST MULTIPLY BY' is not supported" << endl;
-      exit(EXIT_FAILURE);
-    }
     // The checker reads the weights from the CNF itself, and takes it as weighted if it has a line 'c t wmc', 'c t pwmc',
-    // 'c t wpmc' or 'c p weight'. Otherwise the count is the number of models, also with --mode 1 and 2
+    // 'c t wpmc', 'c p weight' or 'c MUST MULTIPLY BY'. Otherwise the count is the number of models, also with --mode 1 and 2
 #ifdef GANAK_UNICERT_WEIGHTED
     release_assert(!cnf.get_weighted() || mode == 1 || mode == 2);
 #else
     release_assert(!cnf.get_weighted() || ((mode == 1 || mode == 2) && !compile_arjun));
 #endif
-    unicert->begin(cnf.get_weighted() ? unicert_weights(cnf) : nullptr);
+    const bool w = cnf.get_weighted() || unicert_factor;
+    unicert->begin(w ? unicert_weights(cnf) : nullptr, std::move(unicert_factor));
   }
   if (!certify_fname.empty() && mode > 2) {
     cerr << "ERROR: --certify is only for --mode 0, 1 and 2" << endl;
@@ -1612,7 +1692,7 @@ int main(int argc, char *argv[]) try {
       std::set<int> shown;
       if (conf.compile_projected) shown.insert(conf.compile_proj.begin(), conf.compile_proj.end());
       else for (uint32_t v = 1; v <= cnf.nVars(); v++) shown.insert((int)v);
-      unicert->start({1, 0, -1, -1, shown, shown, num});
+      unicert->start({unicert->first_free(), unicert->problem(), -1, -1, shown, shown, num});
     }
     if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
     else set_compile_map(cnf, compile_arjun);

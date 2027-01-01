@@ -426,6 +426,7 @@ void add_ganak_options()
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--complementwork", complement_options.work, "Work limit (SAT propagations) for counting a projected input through the visible assignments that have no extension (mode 0), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--complementrepairs", complement_options.repairs, "With --complementwork: at most this many repairs of Arjun's function synthesis for the hidden variables that interpolation does not define, 0 = off");
+    add_arg("--complementsamples", complement_options.samples, "With --complementwork: random visible assignments that the gate tries; with at most log2 of this many visible variables, all of them are tried and counted");
     add_arg("--complementcert", complement_options.cert, "Write the cubes of visible assignments with no extension that --complementwork found to this file");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");

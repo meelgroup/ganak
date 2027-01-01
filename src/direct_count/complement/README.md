@@ -16,7 +16,9 @@ settles the projection in a second, the route would only repeat it, slower.
 ## Steps
 
 1. **Gate.** Unweighted, mode 0, a strict non-empty show set, at least one
-   hidden variable. 64 random assignments of the support are tried with a SAT
+   hidden variable. With at most log2(64) = 6 visible variables, all their
+   assignments are tried, one SAT call each, and counted; that is the end.
+   Otherwise 64 random assignments of the support are tried with a SAT
    call each. If some have no extension, each visible variable that the other
    visible ones define is hidden (Padoa: two copies of the clauses that agree
    on the others cannot differ on it; each call capped at

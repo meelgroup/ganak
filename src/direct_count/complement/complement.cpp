@@ -187,13 +187,34 @@ struct Route {
         if (!hidden) return decline("no hidden variable");
         extend.s.new_vars(n);
         for (const auto &cl : f.get_clauses()) extend.s.add_clause(cl);
+        if (try_all()) return true;
         // Count the smaller side: most visible assignments must extend.
         uint32_t extended = sample_gate();
-        if (extended < options.samples && drop_defined()) extended = sample_gate();
+        if (extended < options.samples && drop_defined()) {
+            if (try_all()) return true;
+            extended = sample_gate();
+        }
         if (2 * (options.samples - extended) > options.samples)
             return decline("most sampled visible assignments have no extension");
         detail = std::to_string(extended) + " of " + std::to_string(options.samples) + " samples extend";
         if (dropped) detail += " | " + std::to_string(dropped) + " defined visible variables hidden";
+        return true;
+    }
+
+    // No more visible assignments than samples: decide them all.
+    bool enumerated = false;
+    vector<vector<Lit>> all_rejected;
+    bool try_all() {
+        if (show.size() >= 32 || (1ULL << show.size()) > options.samples) return false;
+        vector<Lit> x;
+        for (uint64_t a = 0; a < (1ULL << show.size()); a++) {
+            x.clear();
+            for (uint32_t k = 0; k < show.size(); k++) x.emplace_back(show[k], !((a >> k) & 1));
+            if (extend.solve(x) != l_True) all_rejected.push_back(x);
+        }
+        detail = "all " + std::to_string(1ULL << show.size()) + " visible assignments tried";
+        if (dropped) detail += " | " + std::to_string(dropped) + " defined visible variables hidden";
+        enumerated = true;
         return true;
     }
 
@@ -395,6 +416,14 @@ struct Route {
 
     Result run(SimplifiedCNF &cnf) {
         if (!gate()) return {};
+        if (enumerated) {
+            // Each visible assignment was decided by a SAT call.
+            mpz_class all = 1;
+            all <<= show.size();
+            write_cert({}, all_rejected);
+            detail += " | " + std::to_string(all_rejected.size()) + " without an extension";
+            return {Result::Kind::counted, all - (unsigned long)all_rejected.size()};
+        }
         verb_print(2, "[complement] " << detail << " | work " << used);
         SimplifiedCNF s(f.fg);
         if (!functions(s)) return {};

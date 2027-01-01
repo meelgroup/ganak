@@ -199,6 +199,7 @@ def main():
                               "--thresholdwork", "--projectwork") for a in (o, "0")]
         cmd = [args.ganak, "--mode", "0", "--prob", "0", "--verb", "2", "--seed", str(rng.randrange(100)),
                *others, "--complementwork", str(work), "--complementcert", str(cert), str(path)]
+        cmd[1:1] = ["--complementsamples", str(rng.choice([1, 4, 16, 64, 64]))]  # 64: most small inputs are enumerated
         if rng.random() < 0.3:  # keep the show set: the route has to hide defined shown variables itself
             cmd[1:1] = ["--skipdupminvars", "1"]
         if rng.random() < 0.4:  # the route after puura, with or without Arjun's cover-drop before it

@@ -213,6 +213,44 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
     return priced::count(f.nVars(), rows, visible, prices, budget, detail);
 }
 
+// Weighted private gate outputs become factors over their inputs, which Arjun
+// cannot do: it has to keep every weighted variable. Reads the clauses in place.
+std::optional<Answer> factors(const SimplifiedCNF &f, bool projected, const Options &options,
+                              const CounterConfiguration &conf) {
+    const auto &clauses = f.get_clauses();
+    std::vector<const mpq_class *> weights(2 * size_t(f.nVars()) + 2);
+    for (const auto &[v, w] : f.get_weights()) {
+        auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+        auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+        if (!pos || !neg || v >= f.nVars()) return {};
+        weights[2 * size_t(v) + 2] = &pos->val;
+        weights[2 * size_t(v) + 3] = &neg->val;
+    }
+    circuit::Projection visible;
+    if (projected) {
+        visible.assign(f.nVars() + 1, 0);
+        for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
+    }
+    factor::Source source;
+    source.variables = f.nVars();
+    source.clauses = clauses.size();
+    source.size = [&](size_t i) { return clauses[i].size(); };
+    source.row = [&](size_t i, circuit::Clause &row) {
+        row.clear();
+        for (auto l : clauses[i]) row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+    };
+    source.weight = [&](int l) { return weights[2 * size_t(circuit::var_of(l)) + (l < 0)]; };
+    source.visible = projected ? &visible : nullptr;
+    circuit::Budget budget(options.factor_work);
+    std::string detail;
+    const auto z = factor::count(source, factor::Limits{}, budget, detail);
+    verb_print((z ? 1 : 2), "[factor] " << (z ? "counted " : "declined ") << detail << " | work " << budget.used());
+    if (!z) return {};
+    auto total = f.get_multiplier_weight()->dup();
+    *total *= ArjunNS::FMpq(z->total);
+    return Answer{std::move(total), z->feasible};
+}
+
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
     auto p = placement::decode(f.nVars(), f.get_clauses());
     if (!p) {
@@ -324,6 +362,13 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         if (options.project_work) {
             if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
                 return z;
+        }
+    }
+    if (mode == 1 && options.factor_work && f.get_weighted()) {
+        try {
+            if (auto z = factors(f, projected, options, conf)) return z;
+        } catch (const std::bad_alloc &) {
+            verb_print(2, "[factor] declined out of memory");
         }
     }
     circuit::Budget extra(options.compose_work);

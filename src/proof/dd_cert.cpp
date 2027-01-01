@@ -998,6 +998,7 @@ private:
         return nodes.at[body_of[a]].level < nodes.at[body_of[b]].level;
       });
     }
+    if (!emit) stats.hidden = stats.steps;  // until here, all is for the gates
     u32 rest = 0;
     if (!main_tests.empty()) rest = tree(main_tests, 0, main_tests.size(), 2, emit);
     if (!main_tests.empty()) {

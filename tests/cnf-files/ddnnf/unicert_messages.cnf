@@ -1,0 +1,18 @@
+c c What ganak says about --unicert, and what it writes.
+c c REQUIRES: unicert
+c c RUN: rm -f %t.log
+c c RUN: cp %s %t.cnf
+c c RUN: not %solver --unicert %t.u --compile %t.c %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --unicert cannot be used with --compile$
+c c RUN: not %solver --unicert %t.u --mode 3 %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --unicert is only for --mode 0, 1 and 2$
+c c RUN: not %solver --unicert %t.cnf %t.cnf >> %t.log 2>&1
+c c CHECK: ^ERROR: --unicert would overwrite the input CNF$
+c c RUN: %solver --unicert %t.u %s >> %t.log 2>&1
+c c CHECK: ^c o \[unicert\] wrote .*\.u, [0-9]+ bytes$
+c c RUN: not ls %t.u.tmp
+c c RUN: %OutputCheck %s < %t.log
+p cnf 5 3
+1 2 0
+-1 3 0
+4 -5 2 0

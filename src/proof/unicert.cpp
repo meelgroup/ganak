@@ -58,9 +58,18 @@ bool reduce(Num& x) {
 std::string text(const Num& x) { return "[" + x.re.get_str() + "," + x.im.get_str() + "," + x.den.get_str() + "]"; }
 }
 
+// Arjun writes the file, through gzip for .gz. Without its UniCert main() refuses --unicert, so these are never called
+#ifdef GANAK_UNICERT
+static std::FILE* open_file(const std::string& name, const std::string& temp) { return ArjunNS::Arjun::UniCert::open(name, temp); }
+static bool close_file(const std::string& name, std::FILE* f) { return ArjunNS::Arjun::UniCert::close(name, f); }
+#else
+static std::FILE* open_file(const std::string&, const std::string&) { return nullptr; }
+static bool close_file(const std::string&, std::FILE* f) { return std::fclose(f) == 0; }
+#endif
+
 UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), clauses(temp + ".clauses"), components(temp + ".components") {
   std::remove(name.c_str());
-  f = ArjunNS::Arjun::UniCert::open(name, temp);
+  f = open_file(name, temp);
   if (!f) fail("cannot write " + temp);
 }
 
@@ -70,7 +79,7 @@ void UniCert::begin(std::unique_ptr<Weights> w) {
 }
 
 UniCert::~UniCert() {
-  if (f) (void)ArjunNS::Arjun::UniCert::close(name, f);
+  if (f) (void)close_file(name, f);
   if (!complete) std::remove(temp.c_str());
 }
 
@@ -360,7 +369,7 @@ void UniCert::no_model() {
 void UniCert::finish() {
   if (!complete) fail("the search did not finish");
   complete = false;
-  const bool ok = ArjunNS::Arjun::UniCert::close(name, f);
+  const bool ok = close_file(name, f);
   f = nullptr;
   if (!ok || std::rename(temp.c_str(), name.c_str()) != 0) fail("cannot write " + name);
   complete = true;

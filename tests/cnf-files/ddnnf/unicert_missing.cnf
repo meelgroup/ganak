@@ -1,0 +1,10 @@
+c c Built with an Arjun without UniCert, there is no --unicert.
+c c UNSUPPORTED: unicert
+c c RUN: not %solver --unicert %t.u %s > %t.log 2>&1
+c c CHECK: ^ERROR: this build has no --unicert: Arjun without UniCert
+c c RUN: not ls %t.u %t.u.tmp
+c c RUN: %OutputCheck %s < %t.log
+p cnf 5 3
+1 2 0
+-1 3 0
+4 -5 2 0

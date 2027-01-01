@@ -457,6 +457,14 @@ def check_wunicert():
     rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "f.cnf")
     if rc != 0 or value(out) != want or "certificate none" in out or proven("cert") != want:
         die(f"--unicert with weights, exit {rc}, expected {want}:\n{out}{err}")
+    # A CNF without weights has the certificate of an unweighted count, also with --mode 1
+    write("u.cnf", "p cnf 3 2\n1 2 0\n-2 3 0\n")
+    rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "u.cnf")
+    with open("cert") as f:
+        first = f.readline()
+    rc2, out2, _ = run(GENERIC, "cert", "u.cnf")
+    if rc != 0 or value(out) != (4, 0) or first != "library arjun input\n" or rc2 != 0 or out2 != "PROVEN 4\n":
+        die(f"--unicert with --mode 1 and no weights, exit {rc}:\n{out}{err}{out2}")
     # Weights need a mode with exact numbers, and the checker takes no factor for the count
     os.remove("cert")
     with open("f.cnf") as f:

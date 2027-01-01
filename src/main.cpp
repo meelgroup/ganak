@@ -1488,12 +1488,14 @@ int main(int argc, char *argv[]) try {
     exit(EXIT_FAILURE);
   }
   if (unicert) {
-    // The numbers of the certificate are exact, and the checker reads the weights from the CNF itself
-    if (weighted && (mode == 0 || compile_arjun || !cnf.get_multiplier_weight()->is_one())) {
-      cerr << "ERROR: --unicert: a weighted count needs --mode 1 or 2, and no 'c MUST MULTIPLY BY'" << endl;
+    if (!cnf.get_multiplier_weight()->is_one()) {
+      cerr << "ERROR: --unicert: 'c MUST MULTIPLY BY' is not supported" << endl;
       exit(EXIT_FAILURE);
     }
-    unicert->begin(weighted ? unicert_weights(cnf) : nullptr);
+    // The checker reads the weights from the CNF itself, and takes it as weighted if it has a line 'c t wmc', 'c t pwmc',
+    // 'c t wpmc' or 'c p weight'. Otherwise the count is the number of models, also with --mode 1 and 2
+    release_assert(!cnf.get_weighted() || ((mode == 1 || mode == 2) && !compile_arjun));
+    unicert->begin(cnf.get_weighted() ? unicert_weights(cnf) : nullptr);
   }
   if (!certify_fname.empty() && mode > 2) {
     cerr << "ERROR: --certify is only for --mode 0, 1 and 2" << endl;

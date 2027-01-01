@@ -55,6 +55,7 @@ THE SOFTWARE.
 #include "utils/file_read_helper.hpp"
 #include "proof/proof_write.hpp"
 #include "direct_count/root_count.hpp"
+#include "direct_count/complement/complement.hpp"
 
 using namespace GanakInt;
 using std::setprecision;
@@ -153,6 +154,7 @@ int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
 root::Options direct;
+complement::Options complement_options;
 uint32_t shuffle_vars_seed = 0;
 FG fg = nullptr;
 
@@ -421,6 +423,9 @@ void add_ganak_options()
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--complementwork", complement_options.work, "Work limit (SAT propagations) for counting a projected input through the visible assignments that have no extension (mode 0), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--complementrepairs", complement_options.repairs, "With --complementwork: at most this many repairs of Arjun's function synthesis for the hidden variables that interpolation does not define, 0 = off");
+    add_arg("--complementcert", complement_options.cert, "Write the cubes of visible assignments with no extension that --complementwork found to this file");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
     add_arg("--placementcnt", direct.placement, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
@@ -1456,6 +1461,21 @@ int main(int argc, char *argv[]) try {
     }
   }
 
+  // A projection that nearly every visible assignment extends: count the rest.
+  std::optional<mpz_class> complement_add;
+  const bool input_projected = cnf.get_projected();
+  if (mode == 0 && conf.compile_fname.empty() && debug_arjun_cnf.empty() && certify_fname.empty()) {
+    auto r = complement::rewrite(cnf, complement_options, conf);
+    if (r.kind == complement::Result::Kind::counted) {
+      FF total = cnf.get_multiplier_weight()->dup();
+      *total *= ArjunNS::FMpz(r.value);
+      print_count(total, total->is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", input_projected, start_time);
+      mpfr_free_cache();
+      return 0;
+    }
+    if (r.kind == complement::Result::Kind::replaced) complement_add = r.value;
+  }
+
   if (!conf.certify_fname.empty()) {
     // ORs on optional vars are exclusive only given the CNF. Arjun's proof shows it
     if (!compile_arjun) strip_opt_indep = 1;
@@ -1467,7 +1487,8 @@ int main(int argc, char *argv[]) try {
   // Run Arjun
   ArjunNS::Arjun arjun;
   if (compile_arjun) run_arjun_compile(arjun, cnf);
-  else if (!do_arjun) {
+  else if (!do_arjun || complement_add) {
+    // The cover's clauses are prime and all its variables visible: nothing to eliminate
     cnf.renumber_sampling_vars_for_ganak();
     disconnected_allowed = true;
   } else run_arjun(cnf);
@@ -1517,10 +1538,13 @@ int main(int argc, char *argv[]) try {
   setup_ganak(cnf, counter);
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
-  if (!total->is_zero() || !conf.compile_fname.empty())
-    *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (!total->is_zero() || !conf.compile_fname.empty()) {
+    auto cnt = counter.count(bits_jobs, num_threads, debug_threads);
+    if (complement_add) *cnt += ArjunNS::FMpz(*complement_add);
+    *total *= *cnt;
+  }
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
-              cnf.get_projected(), start_time, &counter);
+              input_projected, start_time, &counter);
   mpfr_free_cache();
   return 0;
 } catch (const std::bad_alloc&) {

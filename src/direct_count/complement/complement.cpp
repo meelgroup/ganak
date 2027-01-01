@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: MIT
+#include "complement.hpp"
+
+#include <cryptominisat5/cryptominisat.h>
+
+#include <algorithm>
+#include <fstream>
+#include <random>
+#include <unordered_map>
+
+namespace GanakInt::complement {
+namespace {
+using ArjunNS::AIG;
+using ArjunNS::AIGT;
+using ArjunNS::aig_lit;
+using ArjunNS::SimplifiedCNF;
+using CMSat::l_False;
+using CMSat::l_True;
+using CMSat::l_Undef;
+using CMSat::lbool;
+using CMSat::Lit;
+using std::vector;
+
+struct OutOfWork {};
+
+// A SAT solver whose calls are charged to one shared allowance.
+struct Solver {
+    CMSat::SATSolver s;
+    uint64_t *used;
+    uint64_t limit;
+    uint64_t calls = 0;
+
+    Solver(uint64_t *_used, uint64_t _limit) : used(_used), limit(_limit) {
+        s.set_verbosity(0);
+        s.set_find_xors(false);
+    }
+    lbool solve(const vector<Lit> &assumps) {
+        if (*used >= limit) throw OutOfWork();
+        calls++;
+        // A call that cannot end within the allowance is a decline.
+        s.set_max_confl(1 + (limit - *used) / 64);
+        auto a = assumps;
+        const lbool r = s.solve(&a);
+        *used += s.get_last_propagations() + assumps.size() + 1;
+        if (r == l_Undef) throw OutOfWork();
+        return r;
+    }
+};
+
+// Tseitin encoding of Arjun's definitions. A visible variable and a hidden
+// one with no definition keep their own variable.
+struct Encoder {
+    const SimplifiedCNF &defs;
+    const vector<char> &visible;
+    CMSat::SATSolver &out;
+    std::unordered_map<const AIG *, Lit> node; // of the positive node
+    vector<Lit> of_var;
+    vector<char> state; // 0 new, 1 open, 2 done
+    Lit truth = CMSat::lit_Undef;
+    bool cyclic = false;
+
+    Encoder(const SimplifiedCNF &_defs, const vector<char> &_visible, CMSat::SATSolver &_out)
+        : defs(_defs), visible(_visible), out(_out), of_var(_visible.size(), CMSat::lit_Undef),
+          state(_visible.size(), 0) {}
+
+    Lit fresh() {
+        out.new_var();
+        return Lit(out.nVars() - 1, false);
+    }
+    bool input(uint32_t v) const { return visible[v] || v >= defs.num_defs() || !defs.defined(v); }
+
+    // Every variable under `v`, definitions first.
+    void variable(uint32_t root) {
+        if (state[root] == 2) return;
+        vector<uint32_t> stack{root};
+        while (!stack.empty()) {
+            const uint32_t v = stack.back();
+            if (state[v] == 2) {
+                stack.pop_back();
+                continue;
+            }
+            if (input(v)) {
+                of_var[v] = Lit(v, false);
+                state[v] = 2;
+                stack.pop_back();
+                continue;
+            }
+            if (state[v] == 0) {
+                state[v] = 1;
+                bool waits = false;
+                for (uint32_t u : leaves(defs.get_def(v))) {
+                    if (u >= state.size() || state[u] == 1) {
+                        cyclic = true;
+                        return;
+                    }
+                    if (state[u] == 0) {
+                        stack.push_back(u);
+                        waits = true;
+                    }
+                }
+                if (waits) continue;
+            }
+            of_var[v] = edge(defs.get_def(v));
+            state[v] = 2;
+            stack.pop_back();
+        }
+    }
+
+    vector<uint32_t> leaves(const aig_lit &root) const {
+        vector<uint32_t> ret;
+        std::unordered_map<const AIG *, char> seen;
+        vector<const AIG *> stack{root.get()};
+        while (!stack.empty()) {
+            const AIG *n = stack.back();
+            stack.pop_back();
+            if (!seen.emplace(n, 1).second) continue;
+            if (n->type == AIGT::t_lit) ret.push_back(n->var);
+            else if (n->type == AIGT::t_and) {
+                stack.push_back(n->l.get());
+                stack.push_back(n->r.get());
+            }
+        }
+        return ret;
+    }
+
+    // All leaves of `root` are encoded.
+    Lit edge(const aig_lit &root) {
+        vector<const AIG *> stack{root.get()};
+        while (!stack.empty()) {
+            const AIG *n = stack.back();
+            if (node.count(n)) {
+                stack.pop_back();
+                continue;
+            }
+            if (n->type == AIGT::t_const) {
+                if (truth == CMSat::lit_Undef) {
+                    truth = fresh();
+                    out.add_clause({truth});
+                }
+                node[n] = truth;
+            } else if (n->type == AIGT::t_lit) {
+                node[n] = of_var[n->var];
+            } else {
+                const auto l = node.find(n->l.get()), r = node.find(n->r.get());
+                if (l == node.end() || r == node.end()) {
+                    if (l == node.end()) stack.push_back(n->l.get());
+                    if (r == node.end()) stack.push_back(n->r.get());
+                    continue;
+                }
+                const Lit a = l->second ^ n->l.neg, b = r->second ^ n->r.neg, o = fresh();
+                out.add_clause({~o, a});
+                out.add_clause({~o, b});
+                out.add_clause({o, ~a, ~b});
+                node[n] = o;
+            }
+            stack.pop_back();
+        }
+        return node.at(root.get()) ^ root.neg;
+    }
+};
+
+struct Route {
+    const SimplifiedCNF &f;
+    const Options &options;
+    const CounterConfiguration &conf;
+    uint64_t used = 0;
+    vector<char> visible;
+    vector<uint32_t> show;
+    Solver extend; // the clauses: does a visible assignment have an extension?
+    Solver miss;   // hidden variables follow their functions, and a clause is false
+    std::string detail;
+
+    Route(const SimplifiedCNF &_f, const Options &_options, const CounterConfiguration &_conf)
+        : f(_f), options(_options), conf(_conf), extend(&used, _options.work), miss(&used, _options.work) {}
+
+    bool gate() {
+        const uint32_t n = f.nVars();
+        visible.assign(n, 0);
+        for (uint32_t v : f.get_sampl_vars()) visible[v] = 1;
+        for (uint32_t v = 0; v < n; v++)
+            if (visible[v]) show.push_back(v);
+        bool hidden = false;
+        for (const auto &cl : f.get_clauses())
+            for (Lit l : cl) hidden |= !visible[l.var()];
+        if (!hidden) return decline("no hidden variable");
+        extend.s.new_vars(n);
+        for (const auto &cl : f.get_clauses()) extend.s.add_clause(cl);
+        // Count the smaller side: most visible assignments must extend.
+        std::mt19937_64 rng(conf.seed * 0x9E3779B97F4A7C15ULL + 12345);
+        uint32_t extended = 0;
+        vector<Lit> x;
+        for (uint32_t i = 0; i < options.samples; i++) {
+            x.clear();
+            for (uint32_t v : show) x.emplace_back(v, rng() & 1);
+            extended += extend.solve(x) == l_True;
+            if (2 * (i + 1 - extended) > options.samples)
+                return decline("most sampled visible assignments have no extension");
+        }
+        detail = std::to_string(extended) + " of " + std::to_string(options.samples) + " samples extend";
+        return true;
+    }
+
+    bool decline(const std::string &why) {
+        detail = why;
+        return false;
+    }
+
+    // Arjun's Skolem functions: a function per hidden variable that gives an
+    // extension whenever there is one. They are only a guide here: every cube
+    // is checked against the clauses, and the end of the loop is a proof that
+    // the functions extend everything else.
+    bool functions(SimplifiedCNF &s) {
+        s.set_need_aig();
+        s.new_vars(f.nVars());
+        for (const auto &cl : f.get_clauses()) s.add_clause(cl);
+        s.set_sampl_vars(show);
+        s.set_orig_clauses(s.get_clauses());
+        s.set_orig_sampl_vars(s.get_sampl_vars());
+        ArjunNS::Arjun arjun;
+        arjun.set_verb(conf.verb >= 3 ? 1 : 0);
+        ArjunNS::Arjun::InterpConf iconf;
+        if (options.puura) {
+            ArjunNS::SimpConf simp;
+            s = arjun.standalone_get_simplified_cnf(s, simp);
+        }
+        if (!s.all_ys_defined()) arjun.standalone_autarky(s);
+        if (!s.all_ys_defined()) arjun.standalone_extend_synth(s, iconf);
+        if (!s.all_ys_defined()) arjun.standalone_backward_round_synth(s, iconf);
+        if (!s.all_ys_defined()) {
+            // A few models of the clauses may extend every visible assignment
+            // that the functions so far leave open.
+            ArjunNS::Arjun::CoverConf cover;
+            cover.max_ticks = options.cover_ticks;
+            vector<lbool> unused;
+            arjun.standalone_cover(s, cover, unused);
+        }
+        if (!s.all_ys_defined() && options.repairs) {
+            ArjunNS::Arjun::CegrConf cegr;
+            cegr.max_repairs = options.repairs;
+            cegr.seed = conf.seed;
+            s = arjun.standalone_cegr(std::move(s), cegr);
+        }
+        if (!s.all_ys_defined()) return decline("hidden variables without a function");
+        return true;
+    }
+
+    bool encode(const SimplifiedCNF &s) {
+        miss.s.new_vars(f.nVars());
+        Encoder enc(s, visible, miss.s);
+        vector<Lit> some_false;
+        for (const auto &cl : f.get_clauses()) {
+            vector<Lit> mapped;
+            for (Lit l : cl) {
+                enc.variable(l.var());
+                if (enc.cyclic) return decline("functions are not over the input variables");
+                mapped.push_back(enc.of_var[l.var()] ^ l.sign());
+            }
+            const Lit t = enc.fresh();
+            for (Lit l : mapped) miss.s.add_clause({~t, ~l});
+            some_false.push_back(t);
+        }
+        miss.s.add_clause(some_false);
+        return true;
+    }
+
+    // A minimal subset of the literals of x with no extension; nullopt: x extends.
+    std::optional<vector<Lit>> reject(const vector<Lit> &x) {
+        if (extend.solve(x) != l_False) return std::nullopt;
+        auto core = [&] {
+            vector<Lit> ret;
+            for (Lit l : extend.s.get_conflict()) ret.push_back(~l);
+            std::sort(ret.begin(), ret.end());
+            return ret;
+        };
+        vector<Lit> cube = core(), trial;
+        for (size_t i = 0; i < cube.size();) {
+            trial.clear();
+            for (size_t j = 0; j < cube.size(); j++)
+                if (j != i) trial.push_back(cube[j]);
+            if (extend.solve(trial) == l_False) {
+                // Literals before i were each needed with a superset of this core.
+                const vector<Lit> smaller = core();
+                size_t kept = 0;
+                for (size_t j = 0; j < i; j++) kept += std::binary_search(smaller.begin(), smaller.end(), cube[j]);
+                cube = smaller;
+                i = kept;
+            } else i++;
+        }
+        return cube;
+    }
+
+    Result run(SimplifiedCNF &cnf) {
+        if (!gate()) return {};
+        verb_print(2, "[complement] " << detail << " | work " << used);
+        SimplifiedCNF s(f.fg);
+        if (!functions(s)) return {};
+        verb_print(2, "[complement] every hidden variable has a function");
+        if (!encode(s)) return {};
+        verb_print(2, "[complement] functions encoded in " << miss.s.nVars() << " variables");
+        s = SimplifiedCNF(f.fg);
+
+        // The literals that every visible assignment with no extension has.
+        vector<Lit> common;
+        vector<char> fixed(f.nVars(), 0);
+        vector<vector<Lit>> cubes;
+        vector<Lit> x, clause;
+        bool empty = false;
+        uint64_t lits = 0;
+        while (!empty && miss.solve({}) == l_True) {
+            x.clear();
+            for (uint32_t v : show)
+                if (!fixed[v]) x.emplace_back(v, miss.s.get_model()[v] == l_False);
+            auto cube = reject(x);
+            if (!cube) return decline("a function misses an extension"), Result{};
+            if (cubes.empty()) {
+                vector<Lit> rest;
+                for (Lit l : *cube) {
+                    if (miss.solve({~l}) == l_False) {
+                        common.push_back(l);
+                        fixed[l.var()] = 1;
+                    } else rest.push_back(l);
+                }
+                for (Lit l : common) {
+                    miss.s.add_clause({l});
+                    extend.s.add_clause({l});
+                }
+                *cube = rest;
+            }
+            clause.clear();
+            for (Lit l : *cube) clause.push_back(~l);
+            empty = cube->empty();
+            if (!empty) miss.s.add_clause(clause);
+            lits += cube->size();
+            cubes.push_back(std::move(*cube));
+            // The counter has to read the cover.
+            used += lits / 64;
+            if ((cubes.size() & (cubes.size() - 1)) == 0)
+                verb_print(2, "[complement] cubes " << cubes.size() << " common literals " << common.size()
+                                                    << " | work " << used);
+        }
+
+        // Visible assignments: 2^n. Without an extension: those with `common`
+        // and one of the cubes.
+        const uint32_t n = show.size();
+        mpz_class all = 1, in_common = 1;
+        all <<= n;
+        in_common <<= n - common.size();
+        write_cert(common, cubes);
+        detail += " | common literals " + std::to_string(common.size()) + " cubes " + std::to_string(cubes.size()) +
+                  " literals " + std::to_string(lits) + " | calls " + std::to_string(extend.calls + miss.calls) +
+                  " conflicts " + std::to_string(extend.s.get_sum_conflicts() + miss.s.get_sum_conflicts());
+        if (cubes.empty()) return {Result::Kind::counted, all};
+        if (empty) return {Result::Kind::counted, all - in_common};
+
+        vector<uint32_t> renumber(f.nVars(), 0);
+        uint32_t next = 0;
+        for (uint32_t v : show)
+            if (!fixed[v]) renumber[v] = next++;
+        SimplifiedCNF out(f.fg);
+        out.new_vars(next);
+        for (const auto &cube : cubes) {
+            clause.clear();
+            for (Lit l : cube) clause.emplace_back(renumber[l.var()], !l.sign());
+            out.add_clause(clause);
+        }
+        vector<uint32_t> every(next);
+        for (uint32_t v = 0; v < next; v++) every[v] = v;
+        out.set_sampl_vars(every);
+        out.set_multiplier_weight(f.get_multiplier_weight());
+        cnf = out;
+        return {Result::Kind::replaced, all - in_common};
+    }
+
+    void write_cert(const vector<Lit> &common, const vector<vector<Lit>> &cubes) const {
+        if (options.cert.empty()) return;
+        std::ofstream o(options.cert);
+        auto put = [&](const vector<Lit> &c) {
+            for (Lit l : c) o << (l.sign() ? "-" : "") << l.var() + 1 << " ";
+            o << "0\n";
+        };
+        o << "c visible assignments with no extension: all of the 'common' literals and one of the cubes\n";
+        o << "common ";
+        put(common);
+        for (const auto &c : cubes) put(c);
+    }
+};
+
+} // namespace
+
+Result rewrite(SimplifiedCNF &cnf, const Options &options, const CounterConfiguration &conf) {
+    if (!options.work || cnf.get_weighted() || cnf.get_num_no_touch() || cnf.get_num_quant_blocks() ||
+        !cnf.get_red_clauses().empty() || cnf.get_sampl_vars().empty() || cnf.get_sampl_vars().size() >= cnf.nVars())
+        return {};
+    Route route(cnf, options, conf);
+    Result result;
+    try {
+        result = route.run(cnf);
+    } catch (const OutOfWork &) {
+        route.detail += (route.detail.empty() ? "" : " | ") + std::string("work limit");
+    }
+    const bool done = result.kind != Result::Kind::declined;
+    verb_print((done ? 1 : 2), "[complement] " << (result.kind == Result::Kind::counted    ? "counted "
+                                                    : result.kind == Result::Kind::replaced ? "cover "
+                                                                                            : "declined ")
+                                                << route.detail << " | work " << route.used);
+    return result;
+}
+
+} // namespace GanakInt::complement

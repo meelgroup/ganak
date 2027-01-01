@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <functional>
 #include <numeric>
+#include <utility>
 #include "utils/time_mem.hpp"
 #include <treedecomp/IFlowCutter.hpp>
 #include <treedecomp/graph.hpp>
@@ -531,6 +532,7 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
                                        uint64_t ceiling) {
     auto limits = priced::simplified_limits;
     limits.start = ceiling;
+    const uint64_t plain = plan.estimate; // of the plan that waited, with the order without cuts
     plan.estimate = 0;
     std::string detail;
     circuit::Budget budget(options.simplified_work);
@@ -542,7 +544,19 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
                             plan.order ? &*plan.order : nullptr, &plan.estimate);
     };
     if (!quick) {
-        attempt(ceiling);
+        if (plan.cuts) {
+            // The cuts left out before the head start of the counter. Their
+            // order replaces the one without cuts if its plan is cheaper.
+            plan.cuts = false;
+            int width = 0;
+            if (auto better = decomposition_order(f.nVars(), plan.rows, conf, true, width)) {
+                auto kept = std::exchange(plan.order, std::move(better));
+                attempt(0);
+                verb_print(2, "[priced] plan with cuts " << plan.estimate << " units, without " << plain);
+                if (!mass && (!plan.estimate || plan.estimate > plain)) plan.order = std::move(kept);
+            }
+        }
+        if (!mass) attempt(ceiling);
     } else {
         // The greedy order alone if that costs next to nothing.
         limits.start = ceiling;
@@ -553,7 +567,10 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
             // Otherwise also the order of a tree decomposition, and the
             // cheaper of both: first of a decomposition that costs next to
             // nothing. FlowCutter's cuts are worth their time only if that
-            // plan is expensive or declined, and its width near the cap.
+            // plan is declined, or expensive and evaluated now, and its
+            // width near the cap. If the counter goes first, it may be done
+            // before the plan is needed: the cuts take seconds and wait
+            // for count_postponed.
             // Not if a lower bound of the treewidth already rules out every
             // order: the decompositions of a wide graph can take a minute.
             int width = 0;
@@ -566,13 +583,18 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
             if (!wide) plan.order = decomposition_order(f.nVars(), plan.rows, conf, false, width);
             attempt(std::min(ceiling, options.simplified_first));
             if (!mass) {
-                bool again = plan.estimate && ceiling > options.simplified_first;
-                if (plan.order && width <= int(priced::cut_width))
-                    if (auto better = decomposition_order(f.nVars(), plan.rows, conf, true, width)) {
-                        plan.order = std::move(better);
-                        again = true;
-                    }
-                if (again) attempt(ceiling);
+                const bool cuts = plan.order && width <= int(priced::cut_width);
+                if (cuts && plan.estimate && ceiling != UINT64_MAX) {
+                    plan.cuts = true;
+                } else {
+                    bool again = plan.estimate && ceiling > options.simplified_first;
+                    if (cuts)
+                        if (auto better = decomposition_order(f.nVars(), plan.rows, conf, true, width)) {
+                            plan.order = std::move(better);
+                            again = true;
+                        }
+                    if (again) attempt(ceiling);
+                }
             }
         }
     }

@@ -61,6 +61,7 @@ struct SimplifiedPlan {
     circuit::Projection visible;
     std::optional<std::vector<unsigned>> order;
     uint64_t estimate = 0; // of a postponed plan, otherwise 0
+    bool cuts = false; // the order with FlowCutter's cuts is still to be tried
 };
 std::optional<Answer> count_simplified(const ArjunNS::SimplifiedCNF &cnf, int mode, const Options &options,
                                        const CounterConfiguration &conf, SimplifiedPlan *later = nullptr);

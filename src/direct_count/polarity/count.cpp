@@ -216,6 +216,7 @@ struct Problem {
     std::vector<Function> functions;
     bool unsat = false; // an empty clause, or one after unit propagation
     std::vector<int> units; // the literals that unit propagation made true, in its order
+    std::vector<char> flipped; // empty, or for each hidden variable: orient_hidden has negated it in the clauses
 };
 
 u32 find(std::vector<u32> &parent, u32 x) {
@@ -625,11 +626,12 @@ bool orient_hidden(Problem &p, const std::vector<std::vector<int>> &input) {
     }
     // Complementing a hidden variable is a bijection on its witnesses
     // for every fixed assignment to the visible variables.
+    p.flipped.assign(p.n + 1, 0);
     for (auto &row : p.clauses) {
         for (int &x : row) {
             if (p.visible[std::abs(x)]) continue;
             const int component = label[std::abs(x)];
-            if ((component < 0) != (fixed[std::abs(component)] < 0)) x = -x;
+            if ((component < 0) != (fixed[std::abs(component)] < 0)) p.flipped[std::abs(x)] = 1, x = -x;
         }
     }
     return true;
@@ -1404,6 +1406,14 @@ std::optional<Order> order(const u32 n, const std::vector<std::vector<int>> &inp
     o.cone.assign(n + 1, UINT32_MAX);
     o.fixed.assign(n + 1, 0);
     for (int l : p.units) o.fixed[std::abs(l)] = l;
+    o.forced.assign(n + 1, 0);
+    for (u32 v = 1; v <= n; v++) {
+        if (visible[v]) continue;
+        if (o.fixed[v]) o.forced[v] = o.fixed[v];
+        else if (v < p.group.size() && p.group[v] < p.sign.size())
+            o.forced[v] = ((p.sign[p.group[v]] > 0) != (!p.flipped.empty() && p.flipped[v])) ? (int)v : -(int)v;
+        else o.forced[v] = (int)v;
+    }
     u32 next = 0;
     if (!p.unsat) {
         u32 placed = 0;

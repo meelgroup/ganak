@@ -636,8 +636,11 @@ static std::optional<Answer> with_proof(const Options &options, const CounterCon
         if (by_diagrams)
             verb_print(1, "[unicert] proof by diagrams: " << dd.relations << " diagrams, " << dd.taken_out
                           << " hidden variables taken out, largest " << dd.largest << " nodes, counted " << dd.last
-                          << " nodes, " << dd.steps << " steps, " << dd.hidden << " for the hidden variables | work "
-                          << dd.work);
+                          << " nodes, " << dd.steps << " steps, " << dd.hidden << " for the hidden variables"
+                          << (options.diagrams.horn ? ", library horn (no proof yet), " + std::to_string(dd.exact)
+                              + " exact gates, " + std::to_string(dd.exact_tests) + " tests with forced literals, "
+                              + std::to_string(dd.relative) + " clauses true where the tests are" : std::string())
+                          << " | work " << dd.work);
         else
             verb_print(1, "[unicert] no proof by diagrams: " << (options.diagrams.steps ? dd.why : "switched off")
                           << " | " << dd.relations << " diagrams, " << dd.taken_out << " hidden variables taken out, largest "

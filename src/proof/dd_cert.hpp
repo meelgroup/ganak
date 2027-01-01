@@ -25,6 +25,9 @@ struct Limits {
   // Nodes and steps that the certificate may have, which is also the work of the checker. 0: no such proofs
   uint64_t steps = 1ULL << 27;
   uint64_t work = 2'000'000'000;  // to find the orders
+  // The lines of horn.lib, which replaces each hidden variable by its function. That library has no proof yet, so
+  // such a certificate proves nothing: for measurements only
+  int horn = 0;
 };
 
 struct Stats {
@@ -35,6 +38,9 @@ struct Stats {
   uint64_t largest = 0;    // nodes of the largest diagram
   uint64_t last = 0;       // nodes of the last diagram, which is counted
   uint64_t work = 0;
+  uint64_t relative = 0;   // horn: clauses that are only true where all tests are
+  uint64_t exact = 0;      // horn: gates that were shown to be exact
+  uint64_t exact_tests = 0;  // horn: tests with forced literals
   std::string why;         // not proven
 };
 

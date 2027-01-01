@@ -10,8 +10,11 @@
 # encodings, and plain random clauses. Variables are renamed and complemented,
 # clauses and literals shuffled. The count is compared with an enumeration of
 # all assignments; the work limit is random, so that some runs stop midway.
-# The cover that the route writes (--complementcert) is checked the same way:
-# its cubes must be exactly the assignments of the support with no extension.
+# The cover that the route writes (--complementcert) is checked the same way,
+# on the CNF after Arjun that the route writes next to it: its cubes must be
+# exactly the assignments of the support with no extension. Some runs keep the
+# show set (no support search), some run Arjun's puura with and without its
+# cover-drop before the route.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -57,10 +60,17 @@ def brute(nv, clauses, show):
     return bin(projection(nv, clauses, show)).count("1")
 
 
-def check_cover(path, nv, clauses, show, want):
-    """The file of --complementcert against brute force: exactly the
-    assignments of the support with all common literals and one whole cube
-    have no extension, and the count follows from that."""
+def check_cover(path, want):
+    """The file of --complementcert against brute force, on the CNF after
+    Arjun that the route wrote next to it: exactly the assignments of the
+    support with all common literals and one whole cube have no extension, and
+    Arjun's multiplier times their number is the count of the input."""
+    nv, clauses = 0, []
+    for line in open(str(path) + ".cnf"):
+        if line.startswith("p cnf"):
+            nv = int(line.split()[2])
+        elif line[0] != "c":
+            clauses.append([int(x) for x in line.split()[:-1]])
     support, common, cubes, multiplier = None, None, [], None
     for line in open(path):
         t = line.split()
@@ -191,6 +201,8 @@ def main():
                *others, "--complementwork", str(work), "--complementcert", str(cert), str(path)]
         if rng.random() < 0.3:  # keep the show set: the route has to hide defined shown variables itself
             cmd[1:1] = ["--skipdupminvars", "1"]
+        if rng.random() < 0.4:  # the route after puura, with or without Arjun's cover-drop before it
+            cmd[1:1] = ["--arjunsamplcutoff", "0"] + (["--coverdrop", "0"] if rng.random() < 0.5 else [])
         want = brute(nv, cls, show)
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=args.t)
@@ -205,11 +217,12 @@ def main():
                   f"  {' '.join(cmd)}", flush=True)
             return "failed", ""
         if route and route[1] != "declined":
-            wrong = check_cover(cert, nv, cls, show, want)
+            wrong = check_cover(cert, want)
             if wrong:
                 print(f"seed {seed}: {wrong}\n  {' '.join(cmd)}", flush=True)
                 return "failed", ""
             cert.unlink()
+            Path(str(cert) + ".cnf").unlink()
         path.unlink()
         return "matched", (route[1] if route else "not tried") + (" hid" if hid else "")
 

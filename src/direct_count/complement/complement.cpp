@@ -486,6 +486,17 @@ struct Route {
 
     void write_cert(const vector<Lit> &common, const vector<vector<Lit>> &cubes) const {
         if (options.cert.empty()) return;
+        {
+            // The CNF after Arjun, which the cover is about.
+            std::ofstream c(options.cert + ".cnf");
+            c << "p cnf " << f.nVars() << " " << f.get_clauses().size() << "\nc p show ";
+            for (uint32_t v : f.get_sampl_vars()) c << v + 1 << " ";
+            c << "0\n";
+            for (const auto &cl : f.get_clauses()) {
+                for (Lit l : cl) c << (l.sign() ? "-" : "") << l.var() + 1 << " ";
+                c << "0\n";
+            }
+        }
         std::ofstream o(options.cert);
         auto put = [&](const vector<Lit> &c) {
             for (Lit l : c) o << (l.sign() ? "-" : "") << l.var() + 1 << " ";
@@ -505,8 +516,9 @@ struct Route {
 } // namespace
 
 Result rewrite(SimplifiedCNF &cnf, const Options &options, const CounterConfiguration &conf) {
+    // Redundant clauses follow from the others: the route reads only these.
     if (!options.work || cnf.get_weighted() || cnf.get_num_no_touch() || cnf.get_num_quant_blocks() ||
-        !cnf.get_red_clauses().empty() || cnf.get_sampl_vars().empty() || cnf.get_sampl_vars().size() >= cnf.nVars())
+        cnf.get_sampl_vars().empty() || cnf.get_sampl_vars().size() >= cnf.nVars())
         return {};
     Route route(cnf, options, conf);
     Result result;

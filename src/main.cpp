@@ -636,20 +636,6 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   } else {
     arjun.standalone_minimize_indep(cnf, iconf, elim.all_indep);
   }
-  // A projection that nearly every assignment of the independent support
-  // extends: count the rest. The cover's clauses are prime and all its
-  // variables visible, so nothing is left to eliminate.
-  if (mode == 0 && debug_arjun_cnf.empty() && certify_fname.empty()) {
-    complement_result = complement::rewrite(cnf, complement_options, conf);
-    if (complement_result.kind != complement::Result::Kind::declined) {
-      if (complement_result.kind == complement::Result::Kind::replaced) {
-        disconnected_allowed = true;
-        cnf.renumber_sampling_vars_for_ganak();
-      }
-      verb_print(1, "Arjun T: " << (cpu_time()-my_time));
-      return;
-    }
-  }
   arjun.set_extend_ccnr(arjun_extend_ccnr);
   if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {
     simp_conf.backbone_lucky = conf.backbone_lucky;
@@ -662,6 +648,17 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
         << " and  --puura is: " << do_puura
         << " components may be disconnected, which will interfere with proper TD weight calculation");
     cnf.renumber_sampling_vars_for_ganak();
+  }
+  // A projection that Arjun's cover-drop could not settle and that nearly
+  // every assignment of the independent support extends: count the rest. The
+  // cover's clauses are prime and all its variables visible, so nothing is
+  // left to eliminate.
+  if (mode == 0 && debug_arjun_cnf.empty() && certify_fname.empty()) {
+    complement_result = complement::rewrite(cnf, complement_options, conf);
+    if (complement_result.kind == complement::Result::Kind::replaced) {
+      disconnected_allowed = true;
+      cnf.renumber_sampling_vars_for_ganak();
+    }
   }
   // Preprocessing that hands the counter a much bigger formula is a bug
   uint64_t lits_after = 0;

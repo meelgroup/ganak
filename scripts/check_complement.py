@@ -3,13 +3,16 @@
 """Re-check a count of the complement route (src/direct_count/complement/)
 without any of its code.
 
-  check_complement.py in.cnf cover.cert --count N --arjun ARJUN --sat KISSAT
-                      [--counter "CMD"] [--tmp DIR] [--timeout S]
+  check_complement.py cover.cert.cnf cover.cert --count N --arjun ARJUN
+                      --sat KISSAT [--counter "CMD"] [--tmp DIR] [--timeout S]
 
-cover.cert is what `ganak --complementcert` wrote: a support, the `common`
-literals and the cubes. The claim: an assignment of the support has no
-extension to a model exactly if it has all common literals and all literals of
-one of the cubes. Four checks, each one SAT call or plain arithmetic:
+cover.cert is what `ganak --complementcert cover.cert` wrote: Arjun's
+multiplier, a support, the `common` literals and the cubes, about the CNF
+after Arjun that it wrote to cover.cert.cnf. The claim: an assignment of the
+support has no extension to a model of that CNF exactly if it has all common
+literals and all literals of one of the cubes. That the count of the input is
+the multiplier times the projected count of cover.cert.cnf is Arjun's part,
+not checked here. Four checks, each one SAT call or plain arithmetic:
 
   support  the support fixes the other show variables, and the show set fixes
            the support (two copies of the CNF that agree on the one set and
@@ -23,7 +26,8 @@ one of the cubes. Four checks, each one SAT call or plain arithmetic:
            witnesses, the SAT call decides.
   count    2^|support| - 2^(|support| - |common|) + #models(one clause per
            cube, over the support without the common variables), times 2 per
-           show variable that the support does not fix, is N. The last
+           show variable that the support does not fix, times the
+           multiplier, is N. The last
            term comes from --counter (any exact model counter reading a CNF);
            without it the check stops at `count skipped`.
 
@@ -50,14 +54,14 @@ def read_cnf(fn):
 
 
 def read_cert(fn):
-    support, common, cubes = None, None, []
+    support, common, cubes, multiplier = None, None, [], 1
     for line in open(fn):
         t = line.split()
         if not t or t[0] == 'c':
             continue
         if t[0] == 'multiplier':
-            continue  # what Arjun says; the `support` check finds the factor itself
-        if t[0] == 'support':
+            multiplier = int(t[1])
+        elif t[0] == 'support':
             support = [int(x) for x in t[1:-1]]
         elif t[0] == 'common':
             common = [int(x) for x in t[1:-1]]
@@ -65,7 +69,7 @@ def read_cert(fn):
             assert t[-1] == '0', line
             cubes.append([int(x) for x in t[:-1]])
     assert support is not None and common is not None, 'cert without support or common line'
-    return support, common, cubes
+    return multiplier, support, common, cubes
 
 
 def write_cnf(fn, nv, cls, show=None):
@@ -330,7 +334,7 @@ def check_count(args, free, support, common, cubes, tmp):
         if not m:
             return 'FAIL: no count in the counter output'
         total = (1 << n) - (1 << (n - len(common))) + int(m.group(1))
-    total <<= len(free)
+    total = (total << len(free)) * args.multiplier
     if args.count is None:
         return 'ok, count %d' % total
     return 'ok (%d)' % total if total == args.count else 'FAIL: the cover gives %d, claimed %d' % (total, args.count)
@@ -347,9 +351,11 @@ def main():
     ap.add_argument('--tmp', help='directory for the temporary CNFs')
     ap.add_argument('--timeout', type=int, default=3600)
     args = ap.parse_args()
+    args.multiplier = 1
     nv, cls, show = read_cnf(args.cnf)
     assert show is not None, 'no show set'
-    support, common, cubes = read_cert(args.cert)
+    multiplier, support, common, cubes = read_cert(args.cert)
+    args.multiplier = multiplier
     assert len(set(support)) == len(support)
     assert all(abs(l) in set(support) for c in cubes + [common] for l in c), 'cube literal outside the support'
     assert not set(abs(l) for l in common) & set(abs(l) for c in cubes for l in c), 'cube over a common variable'

@@ -7,9 +7,11 @@ counts those instead:
 
     count = 2^n - #(assignments of the support with no extension)
 
-`n` is the size of the independent support that Arjun's
-`standalone_minimize_indep` leaves (`main.cpp` calls the route right after
-it, so a show set with defined variables is reduced first).
+`n` is the size of the show set that Arjun's preprocessing leaves: its
+independent support. `main.cpp` calls the route after all of Arjun's steps
+(`standalone_elim_to_file`), so it only sees what Arjun's own fullness test,
+cover-drop, could not settle within its budget; on inputs where cover-drop
+settles the projection in a second, the route would only repeat it, slower.
 
 ## Steps
 
@@ -68,7 +70,8 @@ the route. `--verb 2` prints the reason.
 ## Checking
 
 `--complementcert FILE` writes Arjun's multiplier, the support, the common
-literals and the cubes.
+literals and the cubes, and the CNF after Arjun that they are about to
+`FILE.cnf`.
 `scripts/check_complement.py` re-checks a count from that file with separate
 tools: the support and the show set define each other (one SAT call on two
 copies), no model lies in a cube (one SAT call), every other assignment

@@ -430,6 +430,11 @@ option(ENABLE_TESTING "Enables testing" ON)
 set(ENABLE_TESTING OFF)
 set(BUILD_PYTHON_EXTENSION OFF)
 
+# Which Arjun is fetched, if it is fetched: CI sets them to build --unicert, which needs the Arjun of
+# https://github.com/meelgroup/arjun/pull/70
+set(ARJUN_GIT_REPOSITORY https://github.com/meelgroup/arjun.git CACHE STRING "Git repository Arjun is fetched from")
+set(ARJUN_GIT_TAG release/v2.13.0 CACHE STRING "Git tag or branch of Arjun that is fetched")
+
 # Fixed versions, so building a release from source gets the code it was tested with: bump them
 # when releasing. FetchContent keeps the first declaration of a name, so these also override the
 # master branches that our dependencies fetch their own dependencies from.
@@ -439,8 +444,8 @@ macro(declare_pinned_deps)
         GIT_TAG        release/v5.20.0
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(arjun
-        GIT_REPOSITORY https://github.com/meelgroup/arjun.git
-        GIT_TAG        release/v2.13.0
+        GIT_REPOSITORY ${ARJUN_GIT_REPOSITORY}
+        GIT_TAG        ${ARJUN_GIT_TAG}
         GIT_SHALLOW    TRUE)
     FetchContent_Declare(approxmc
         GIT_REPOSITORY https://github.com/meelgroup/ApproxMC.git
@@ -520,6 +525,26 @@ if(NOT TARGET arjun)
         message(STATUS "Arjun: fetched from GitHub")
     endif()
 endif()
+# --unicert needs Arjun's UniCert, not in any release yet (https://github.com/meelgroup/arjun/pull/70).
+# Without it Ganak is built without --unicert. arjun.h is where the build tree puts it only once it is built
+set(_arjun_headers "")
+if(arjun_SOURCE_DIR)
+    list(APPEND _arjun_headers "${arjun_SOURCE_DIR}/src/arjun.h")
+endif()
+get_target_property(_arjun_inc arjun INTERFACE_INCLUDE_DIRECTORIES)
+foreach(_dir IN LISTS _arjun_inc ARJUN_INCLUDE_DIRS)
+    list(APPEND _arjun_headers "${_dir}/arjun/arjun.h")
+endforeach()
+set(GANAK_UNICERT OFF)
+foreach(_h IN LISTS _arjun_headers)
+    if(NOT GANAK_UNICERT AND EXISTS "${_h}")
+        file(STRINGS "${_h}" _unicert REGEX "struct UniCert ")
+        if(_unicert)
+            set(GANAK_UNICERT ON)
+        endif()
+    endif()
+endforeach()
+message(STATUS "--unicert: ${GANAK_UNICERT} (needs an Arjun with UniCert)")
 
 # ---- ApproxMC ----
 set(approxmc_DIR "" CACHE PATH "approxmc install/build prefix (contains lib/cmake/approxmc/). Auto-resolved if empty.")
@@ -764,6 +789,9 @@ if(ENABLE_TESTING)
         ${PROJECT_BINARY_DIR}/scpog-check ${PROOF_LANGUAGE_DIR}/.lake/build/bin/check-arjun)
       set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     endforeach()
+    if(NOT GANAK_UNICERT)
+      set_tests_properties(certify_unicert PROPERTIES DISABLED TRUE)  # no --unicert: Arjun without UniCert
+    endif()
   endif()
 
   if(BUILD_PYTHON_EXTENSION)

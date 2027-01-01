@@ -104,6 +104,9 @@ target_link_libraries(ganak
     Threads::Threads
     cryptominisat5
 )
+if(GANAK_UNICERT)
+  target_compile_definitions(ganak PRIVATE GANAK_UNICERT)
+endif()
 if(KAHYPAR_FOUND)
   target_compile_definitions(ganak PRIVATE KAHYPAR_ENABLED)
   target_link_libraries(ganak PRIVATE kahypar)
@@ -165,6 +168,9 @@ add_library(ganak-direct STATIC
     direct_count/finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
 add_executable(ganak-bin main.cpp direct_count/root_count.cpp)
+if(GANAK_UNICERT)
+    target_compile_definitions(ganak-bin PRIVATE GANAK_UNICERT)
+endif()
 if(TARGET cadical)
     target_link_libraries(ganak-bin PRIVATE cadical)
     target_compile_definitions(ganak-bin PRIVATE GANAK_CONTROL_CADICAL)

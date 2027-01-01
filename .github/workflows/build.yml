@@ -125,12 +125,15 @@ jobs:
       if: matrix.shared_libs == 'ON'
       run: g++ -x c++ count_fuzzer/generators/cnf-fuzz-biere.c -o count_fuzzer/generators/biere-fuzz
 
+    # ubuntu-latest builds against the Arjun of https://github.com/meelgroup/arjun/pull/70, for --unicert and certify_unicert.
+    # Once it is merged and released, drop ARJUN_GIT_REPOSITORY and ARJUN_GIT_TAG here: the default is then that release
     - name: Build project (non-Windows)
       if: "!contains(matrix.os, 'windows')"
       run: |
         cd project
         mkdir -p build && cd build
         cmake \
+        ${{ matrix.os == 'ubuntu-latest' && '-DARJUN_GIT_REPOSITORY=https://github.com/chris-ai1/arjun.git -DARJUN_GIT_TAG=certify-to-generic' || '' }} \
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
         -DBUILD_SHARED_LIBS=${{ matrix.shared_libs }} \
         -DENABLE_TESTING=ON \
@@ -179,13 +182,13 @@ jobs:
         cd scpog/cpog/checker
         gcc -O2 -w -o ../../../project/build/scpog-check cpog-check.c q25.c
 
-    # certify_unicert is skipped without it
+    # certify_unicert is skipped without it, and without an Arjun with UniCert
     - name: Build the generic proof checker
-      if: contains(matrix.os, 'ubuntu')
+      if: matrix.os == 'ubuntu-latest'
       run: |
         git clone -q https://github.com/chris-ai1/model-counting-proof-language
         cd model-counting-proof-language
-        git checkout -q 37f2d852999ece80a6d6981038182b11ddd366aa
+        git checkout -q 636a70ceb616f7276b4329c54eaf80c29f598e51
         ~/.elan/bin/lake build check-arjun
 
     - name: Test (non-Windows)

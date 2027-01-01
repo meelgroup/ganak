@@ -487,6 +487,10 @@ void parse_supported_options(int argc, char** argv) {
         exit(EXIT_FAILURE);
     }
     if (!conf.unicert_fname.empty()) {
+#ifndef GANAK_UNICERT
+      cerr << "ERROR: this build has no --unicert: Arjun without UniCert (https://github.com/meelgroup/arjun/pull/70)" << endl;
+      exit(EXIT_FAILURE);
+#endif
       const char* why = !conf.compile_fname.empty() ? "cannot be used with --compile" : !certify_fname.empty() ? "cannot be used with --certify"
         : mode != 0 ? "is only for unweighted counting, --mode 0" : conf.compile_states > 0 ? "cannot be used with --compilestates" : nullptr;
       if (why) {
@@ -716,18 +720,26 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
   ArjunNS::Arjun::Certified r;
   std::string err;
   const string fname = arjun_proof_fname();
+#ifdef GANAK_UNICERT
   ArjunNS::Arjun::UniCert part;
   if (unicert) {
     part.out = unicert->file();
     part.for_search = true;
   }
-  if (!arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr)) {
+  const bool ok = arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr);
+#else
+  const bool ok = arjun.standalone_certify(cnf, input, false, fname, err, &r);
+#endif
+  if (!ok) {
     cerr << "ERROR: --" << (unicert ? "unicert" : "certify") << ": Arjun's output cannot be proved: " << err << endl;
     exit(EXIT_FAILURE);
   }
   conf.lrat_num_input = (int64_t)r.cls.size();
+#ifdef GANAK_UNICERT
   if (unicert) unicert->start({part.next, part.problem, part.reduced, part.determined, part.shown, part.determines, conf.lrat_num_input});
-  else verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
+  else
+#endif
+  verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
   SLOW_DEBUG_DO(conf.lrat_inputs = r.cls);
   conf.lrat_input_ids.clear();
   vector<vector<CMSat::Lit>> kept;

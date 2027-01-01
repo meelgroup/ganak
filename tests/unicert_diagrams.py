@@ -73,13 +73,13 @@ def damage(lines, want, name):
         stats["damaged, the same count"] += not res.startswith("REJECTED")
 
 
-def check(name, want, arjun, extra=(), need=None):
+def check(name, want, arjun, extra=(), need=None, stricts=("0", "1")):
     """need: "ganak": the proof is by diagrams; "arjun": with --unicertstrict 1 the search counts"""
     rc, out = run(GANAK, "--arjun", arjun, "f.cnf")
     if rc != 0 or count(out) is None or (want is not None and count(out) != want):
         die(f"{name}: count {count(out)}, expected {want}, exit {rc}", out)
     want = count(out)
-    for strict in ("0", "1"):
+    for strict in stricts:
         if os.path.exists("cert"):
             os.remove("cert")
         rc, out = run(GANAK, "--arjun", arjun, "--verb", "1", "--unicertwidth", "0", *extra, "--unicert", "cert",
@@ -222,7 +222,9 @@ def main():
             n, show, cls = larger()
             write_cnf(n, cls, show)
             # Not more than a few MB of certificate: with more nodes and steps there is no proof by diagrams
-            check(f"larger CNF {i}", None, "0", extra=("--unicertsteps", "200000"))
+            # Not with --unicertstrict 1: without a proof the search would count, which can take hours and a certificate
+            # of many GB
+            check(f"larger CNF {i}", None, "0", extra=("--unicertsteps", "200000"), stricts=("0",))
         os.chdir("/")
     print(f"{len(KNOWN) + 3 + CASES + CASES // 4} CNFs OK, {dict(sorted(stats.items()))}")
     for k in ("diagrams", "diagrams, hidden variables taken out", "diagrams, count 0", "diagrams, long attempt after Arjun",

@@ -137,6 +137,7 @@ bool certify_count = false; // --certify without a circuit
 bool certify_197 = false; // count 2 (independent direct-route checker)
 std::unique_ptr<UniCert> unicert;
 std::unique_ptr<RouteCert> route_cert;  // of unicert, for the direct routes
+std::unique_ptr<RouteCert> route_cert_input;  // after Arjun, for a route that counts the input
 int unicert_strict = 0;
 uint32_t unicert_nvars = 0;  // the variables of the problem that the certificate starts from
 bool uncertified = false;  // --unicert, but a direct route counted without a proof
@@ -250,6 +251,7 @@ void add_ganak_options()
     add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile");
     add_arg("--unicertwidth", direct.tables.width, "With --unicert: a direct route proves its count by tables if no table needs more than this many variables. The checker computes 2^width numbers for such a table. 0 = no such proofs");
     add_arg("--unicertcells", direct.tables.cells, "With --unicert: and if all tables of such a proof together have at most this many numbers");
+    add_arg("--unicertsteps", direct.diagrams.steps, "With --unicert: without a proof by tables, a direct route proves its count by decision diagrams, if the problem is one for the polarity counter and the certificate needs at most this many nodes and steps. 0 = no such proofs");
     add_arg("--unicertstrict", unicert_strict, "With --unicert: 1 = a direct route that cannot prove its count does not run, the search counts and writes the certificate. 0 = it runs, and if it counts, no certificate is written and the output says UNCERTIFIED");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
@@ -1399,14 +1401,16 @@ static void gmp_free(void* p, size_t) { std::free(p); }
 // is no certificate: the file does not exist, and the output says so.
 static void route_counted() {
   if (!unicert) return;
-  if (route_cert->certified()) {
+  if (route_cert->certified() || (route_cert_input && route_cert_input->certified())) {
     unicert->finish();
     verb_print(1, "[unicert] wrote " << conf.unicert_fname << size_of_file(conf.unicert_fname));
     return;
   }
   direct.unicert = nullptr;
+  direct.unicert_input = nullptr;
   conf.unicert = nullptr;
   route_cert.reset();
+  route_cert_input.reset();
   unicert.reset();
   uncertified = true;
   // Also "c s certificate none", at any verbosity
@@ -1721,6 +1725,23 @@ int main(int argc, char *argv[]) try {
         return f;
       });
     direct.unicert = route_cert.get();
+    // Arjun's part has deleted the input by then, so it is written again
+    if (compile_arjun) {
+      auto shown_of_input = [&] {
+        std::set<int> shown;
+        if (conf.compile_projected) shown.insert(conf.compile_proj.begin(), conf.compile_proj.end());
+        else for (uint32_t v = 1; v <= unicert_nvars; v++) shown.insert((int)v);
+        return shown;
+      };
+      route_cert_input = std::make_unique<RouteCert>(*unicert, unicert_strict != 0,
+        [&, shown_of_input] { return unicert->problem(unicert_nvars, in_file, shown_of_input()); },
+        [&, shown_of_input] {
+          const auto shown = shown_of_input();
+          return RouteCert::Formula{unicert_nvars, std::shared_ptr<const vector<vector<int>>>(std::shared_ptr<void>(), &in_file), shown, shown};
+        },
+        true);
+      direct.unicert_input = route_cert_input.get();
+    }
   }
   // The search cannot be left from several threads, or towards ApproxMC.
   if (num_threads != 1 || debug_threads || conf.appmc_timeout >= 0 || !conf.compile_fname.empty())

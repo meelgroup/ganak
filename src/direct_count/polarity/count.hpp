@@ -69,4 +69,17 @@ std::optional<mpz_class> count(uint32_t n, const std::vector<std::vector<int>> &
                                std::string &detail, const Prices *prices = nullptr,
                                PlanObserver on_plan = nullptr, uint64_t join_limit = UINT64_MAX);
 
+// For a proof of the count that does not follow the counter (proof/dd_cert.hpp): how the counter reads the formula.
+// Nothing: the formula does not have the shape, or this takes more than the work limit.
+struct Order {
+    std::vector<uint32_t> position; // of a visible variable in the diagrams; UINT32_MAX: in no function
+    // Of a hidden variable: larger than that of the hidden variables that the clauses forcing it read. Those that unit
+    // propagation fixes have the largest ones, the first one fixed the largest of all.
+    std::vector<uint32_t> rank;
+    std::vector<uint32_t> cone;     // of a hidden variable: the last position of a visible variable that it depends on; UINT32_MAX: none
+    std::vector<int> fixed;         // the literal of a variable that unit propagation makes true, or 0
+};
+std::optional<Order> order(uint32_t n, const std::vector<std::vector<int>> &clauses, const std::vector<char> &visible,
+                           uint64_t work_limit, uint64_t &work);
+
 } // namespace GanakInt::polarity

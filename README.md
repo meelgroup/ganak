@@ -314,8 +314,8 @@ preprocessing: a certificate calls functions of a library that is proven in Lean
 but no circuit is written. If the name ends in `.gz`, the certificate is compressed with `gzip`; the checker reads that, too. It is
 compressed when it is complete, so while Ganak runs, the temporary file `out.cert.gz.tmp` has the plain text.
 
-The direct counters, which count some inputs without the search, still run. Their counts have one kind of proof so far, by
-tables: the checker takes the variables out of the clauses one by one, as dynamic programming over a tree decomposition does.
+The direct counters, which count some inputs without the search, still run. Their counts have two kinds of proof so far. The
+first is by tables: the checker takes the variables out of the clauses one by one, as dynamic programming over a tree decomposition does.
 This does not follow what the counter did, so it is there for all of them, but only if the tables stay small: no table with
 more than `--unicertwidth` variables (default 22), and at most `--unicertcells` numbers in all tables together (default 2^30,
 a few minutes for the checker). Then the certificate starts with `library tables`, and the checker is `check-tables`, which
@@ -326,9 +326,16 @@ head -c 14 out.cert                # library arjun, or library tables
 check-tables out.cert in.cnf       # PROVEN and the count
 ```
 
+The second is by decision diagrams, for projected inputs whose hidden variables are forced one way only, which the polarity
+counter counts (PBLib-style encodings of pseudo-Boolean constraints). It is tried if there is no proof by tables. The
+certificate has a diagram for each clause, joins them, takes each hidden variable out, and counts the last diagram. It has
+every diagram and one step for each pair of nodes, at most `--unicertsteps` nodes and steps (default 2^27, a few GB and about
+a minute for the checker, which holds the last diagram in memory). This certificate starts with `library ganak`, and the
+checker is `check-ganak`.
+
 If a direct counter counts and there is no such proof, `out.cert` is not written (a file of that name from an earlier run is
 removed), and the output has the lines `c o [unicert] UNCERTIFIED: ...` and `c s certificate none`. With `--unicertstrict 1`,
-a direct counter only runs if the proof by tables is there: otherwise the search counts, and the certificate is written.
+a direct counter only runs if one of these proofs is there: otherwise the search counts, and the certificate is written.
 
 ## Probabilistic models: `ganak-model`
 

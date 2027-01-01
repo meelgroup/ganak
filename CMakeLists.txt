@@ -867,7 +867,7 @@ if(ENABLE_TESTING)
       target_compile_options(scpog-check PRIVATE -w)
       set_target_properties(scpog-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
     endif()
-    # certify_unicert is skipped, without a checkout of https://github.com/chris-ai1/model-counting-proof-language, built with: lake build check-arjun check-tables
+    # certify_unicert is skipped, without a checkout of https://github.com/chris-ai1/model-counting-proof-language, built with: lake build check-arjun check-tables check-ganak
     set(PROOF_LANGUAGE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../model-counting-proof-language CACHE PATH "Checkout of the proof language, for its checker")
     foreach(mode tools lean arjun weights count scpog unicert)
       add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
@@ -882,6 +882,10 @@ if(ENABLE_TESTING)
     add_test(NAME unicert_tables COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unicert_tables.py
       $<TARGET_FILE:ganak-bin> ${PROOF_LANGUAGE_DIR}/.lake/build/bin 120 1)
     set_tests_properties(unicert_tables PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    # CNFs for the polarity counter, also random ones: the checker on each certificate by decision diagrams
+    add_test(NAME unicert_diagrams COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unicert_diagrams.py
+      $<TARGET_FILE:ganak-bin> ${PROOF_LANGUAGE_DIR}/.lake/build/bin 60 1)
+    set_tests_properties(unicert_diagrams PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
   endif()
 
   if(BUILD_PYTHON_EXTENSION)

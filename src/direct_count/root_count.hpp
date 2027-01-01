@@ -7,6 +7,7 @@
 #include "counter_config.hpp"
 #include "coverage/count.hpp"
 #include "priced/count.hpp"
+#include "proof/dd_cert.hpp"
 #include "proof/table_cert.hpp"
 #include "proof/unicert.hpp"
 #include <arjun/arjun.h>
@@ -73,7 +74,11 @@ struct Options {
     // the problem that the route counts is narrow enough (table_cert.hpp). Without it, a route counts without a proof,
     // or with `strict` does not run
     RouteCert *unicert = nullptr;
+    // After Arjun, for a route that counts the input and not what Arjun made of it: the long attempt of the polarity counter
+    RouteCert *unicert_input = nullptr;
     table_cert::Limits tables;
+    // And by decision diagrams, if the problem is one for the polarity counter and the diagrams stay small (dd_cert.hpp)
+    dd_cert::Limits diagrams;
 };
 
 // The total includes the input multiplier. Zero mass can still be feasible.

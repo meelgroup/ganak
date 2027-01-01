@@ -53,7 +53,8 @@ class Writer {
 public:
   Writer(RouteCert& _cert, const cover_cert::Limits& _limits, cover_cert::Stats& _stats, const std::string& _temp,
          const WitnessRecord* _record)
-    : cert(_cert), out(_cert.out), f(_cert.formula()), limits(_limits), stats(_stats), temp(_temp), record(_record) {}
+    : cert(_cert), out(_cert.out), f(_cert.formula()), limits(_limits), stats(_stats), temp(_temp), record(_record),
+      allowed(_record && !_record->guarded.empty() ? _limits.cube_work : _limits.work) {}
 
   Address run() {
     n = (int)f.nvars;
@@ -71,6 +72,7 @@ public:
     if (record) {
       // The order of the shown variables in the problem is only known for the input
       if (out.started()) throw Stop{"the witnesses of a route are only for the input"};
+      if (!record->guarded.empty()) return write_cubes(*record);
       plan();
       load(*record);
       return write_strategies();
@@ -98,14 +100,14 @@ public:
 private:
   void charge(const uint64_t units) {
     stats.work += units;
-    if (stats.work > limits.work) throw Stop{"it takes too long"};
+    if (stats.work > allowed) throw Stop{"it takes too long"};
   }
 
   // --- Clauses that are blocked on a hidden variable go, in `drops`. If the time for this runs out, the rest stays
   void block() {
     const auto& cls = *f.clauses;
     const size_t m = cls.size();
-    const uint64_t allowed = stats.work + (limits.work - stats.work) / 4;
+    const uint64_t until = stats.work + (limits.work - stats.work) / 4;
     std::vector<std::vector<uint32_t>> occ(2 * (size_t)n + 1);  // of the literals of hidden variables
     for (size_t i = 0; i < m; i++)
       for (const int l : cls[i]) if (!shown[std::abs(l)]) occ[n + l].push_back((uint32_t)i);
@@ -115,7 +117,7 @@ private:
     for (size_t i = 0; i < m; i++) todo[i] = (uint32_t)(m - 1 - i);
     std::vector<int> mark(2 * (size_t)n + 1, -1);  // mark[n+l] is i: l is in clause i
     std::string others;
-    while (!todo.empty() && stats.work < allowed) {
+    while (!todo.empty() && stats.work < until) {
       const uint32_t i = todo.back();
       todo.pop_back();
       queued[i] = 0;
@@ -171,7 +173,7 @@ private:
   // --- The witnesses, and the cube if there is one
 
   lbool solve(CMSat::SATSolver& s, const std::vector<CMSat::Lit>* assumptions = nullptr) {
-    const uint64_t left = (limits.work - stats.work) / 1000;
+    const uint64_t left = (allowed - stats.work) / 1000;
     if (left == 0) throw Stop{"it takes too long"};
     s.set_max_confl(left);
     const uint64_t before = s.get_sum_conflicts();
@@ -460,6 +462,174 @@ private:
     return counted;
   }
 
+
+  // --- Witnesses of a route that are guarded by cubes: the function cubes of cubes.lib. Where all literals of its cube are
+  // true, a witness makes all clauses true, and the cubes leave no way to set the shown variables out: the clauses 'not in
+  // this cube' have no model, which a SAT solver proves. So the problem has at least the count of the one without clauses,
+  // and not more: with reduce, both are the same. The witnesses of a family share a base, so that the checker looks at each
+  // clause once for the family, and for a witness only at the clauses that the base leaves open.
+  Address write_cubes(const WitnessRecord& rec) {
+    const size_t m = rest.size();
+    std::vector<std::vector<uint32_t>> of(rec.bases.size());
+    for (size_t j = 0; j < rec.guarded.size(); j++) {
+      if (rec.guarded[j].family >= of.size()) throw Stop{"a witness of the route has no family"};
+      of[rec.guarded[j].family].push_back((uint32_t)j);
+    }
+    auto hidden = [&](const int l) { return l != 0 && std::abs(l) <= n && !shown[std::abs(l)]; };
+    std::vector<int> mark(2 * (size_t)n + 1, 0);  // mark[n+l] is s: l is true in the base or the witness with the number s
+    int number = 0;
+    std::vector<uint32_t> open;
+    std::string families = "[";
+    Clauses question;
+    int64_t empty = -1;
+    for (size_t g = 0; g < of.size(); g++) {
+      if (of[g].empty()) continue;
+      const int base = ++number;
+      charge(rec.bases[g].size() + 1);
+      for (const int l : rec.bases[g]) {
+        if (!hidden(l) || mark[n - l] == base) throw Stop{"a witness of the route sets what it may not"};
+        mark[n + l] = base;
+      }
+      families += families.size() > 1 ? ",[" : "[";
+      add_list(families, rec.bases[g]);
+      families += ",[";
+      open.clear();
+      for (size_t c = 0; c < m; c++) {
+        const auto& cl = rest[c];
+        charge(cl.size() + 1);
+        size_t p = 0;
+        while (p < cl.size() && mark[n + cl[p]] != base) p++;
+        if (c > 0) families += ',';
+        if (p == cl.size()) {
+          open.push_back((uint32_t)c);
+          families += "-1";
+        } else add_num(families, (int64_t)p);
+      }
+      families += "],[";
+      for (size_t i = 0; i < of[g].size(); i++) {
+        const auto& w = rec.guarded[of[g][i]];
+        const int s = ++number;
+        charge(w.cube.size() + w.lits.size() + 1);
+        Clause no;
+        for (const int l : w.cube) {
+          if (l == 0 || std::abs(l) > n || !shown[std::abs(l)]) throw Stop{"a cube of the route has a hidden variable"};
+          mark[n + l] = s;
+          no.push_back(-l);
+        }
+        for (const int l : w.lits) {
+          if (!hidden(l) || mark[n - l] == s || mark[n - l] == base || mark[n + l] == base)
+            throw Stop{"a witness of the route sets what it may not"};
+          mark[n + l] = s;
+        }
+        for (const uint32_t c : open) {
+          const auto& cl = rest[c];
+          charge(cl.size() + 1);
+          size_t p = 0;
+          while (p < cl.size() && mark[n + cl[p]] != s && mark[n + cl[p]] != base) p++;
+          if (p == cl.size()) throw Stop{"a witness of the route leaves a clause false"};
+        }
+        if (i > 0) families += ',';
+        families += '[';
+        add_list(families, w.cube);
+        families += ',';
+        add_list(families, w.lits);
+        families += ']';
+        if (families.size() > limits.bytes) throw Stop{"the proof is too large"};
+        if (no.empty() && empty == -1) empty = (int64_t)question.size();
+        question.push_back(std::move(no));
+      }
+      families += "]]";
+      stats.families++;
+    }
+    families += ']';
+    if (question.empty()) throw Stop{"no witness"};
+    stats.guarded = question.size();
+    std::vector<Rup> no_answer;
+    if (empty == -1) {
+      no_answer = refute(question, {});
+      empty = (int64_t)(question.size() + no_answer.size()) - 1;
+    }
+
+    const Address problem = cert.begin();
+    begun = true;
+    out.library("ganak");
+    Address formula = out.apply("formula", {problem});
+    Address implied = out.apply("start", {formula});
+    Address blocked = -1, counted_of = problem;
+    std::vector<Address> done;
+    if (stats.dropped > 0) {
+      const Address index = out.apply("index", {implied});
+      const Address list = out.literal("list(Drop)", "[" + drops + "]");
+      blocked = out.apply("hideBlocked", {index, problem, list});
+      counted_of = out.apply("left", {blocked});
+      out.forget({index, list, implied, formula});
+      formula = out.apply("formula", {counted_of});
+      implied = out.apply("start", {formula});
+      done.push_back(counted_of);
+      done.push_back(blocked);
+    }
+    out.forget({formula});
+    // Q: the problem without clauses. The problem has at most its count (a), Q has its own (b), and at most that of the
+    // problem (c)
+    std::string s;
+    add_list(s, Clause(f.shown.begin(), f.shown.end()));
+    const Address show_list = out.literal("list(int)", s);
+    const Address ids = out.literal("list(int)", "[]");
+    const Address q = out.apply("pick", {implied, ids, show_list});
+    const Address a = out.apply("follows", {counted_of, implied, q, ids});
+    out.forget({implied, ids, show_list});
+    const Address nvars = out.literal("int", std::to_string(n));
+    const Address none = out.literal("list(Def)", "[]");
+    const Address b = out.apply("define", {q, nvars, none});
+    out.forget({nvars, none});
+    const Address list = out.literal("list(Family)", families);
+    std::string().swap(families);
+    s = "[";
+    add_num(s, n);
+    s += ",[";
+    for (size_t i = 0; i < question.size(); i++) {
+      if (i > 0) s += ',';
+      add_list(s, question[i]);
+    }
+    s += "]]";
+    const Address asked = out.literal("Formula", s);
+    const Address refuted = learn(out.apply("start", {asked}), no_answer);
+    const Address e = out.literal("int", std::to_string(empty));
+    const Address c = out.apply("cubes", {q, counted_of, list, refuted, e});
+    out.forget({list, asked, refuted, e});
+    const Address reduced = out.apply("reduce", {a, b, c});
+    out.forget({a, b, c});
+    // The count of Q: one witness that sets nothing, and a question with the empty clause
+    formula = out.apply("formula", {q});
+    implied = out.apply("start", {formula});
+    const Address show = out.set(f.shown);
+    s = "[";
+    add_num(s, n);
+    s += ",[[]]]";
+    const Address trivial = out.literal("Formula", s);
+    const Address unsat = out.apply("start", {trivial});
+    const Address some = out.literal("bool", "false");
+    const Address reject = out.literal("list(int)", "[]");
+    const Address zero = out.literal("int", "0");
+    const Address ws = out.literal("list(list(int))", "[[]]");
+    const Address reasons = out.literal("list(Why)", "[[1,0,0,0]]");
+    const Address component = out.apply("covered", {implied, show, show, some, reject, zero, ws, unsat, reasons, zero});
+    const Address determined = out.apply("same", {formula, show});
+    Address counted = out.apply("whole", {component, determined, q});
+    for (const Address x : {formula, implied, show, trivial, unsat, some, reject, zero, ws, reasons, component, determined, q})
+      done.push_back(x);
+    Address inner = counted;
+    counted = out.apply("back", {reduced, inner});
+    done.push_back(inner);
+    done.push_back(reduced);
+    if (blocked != -1) {
+      inner = counted;
+      counted = out.apply("back", {blocked, inner});
+      done.push_back(inner);
+    }
+    out.forget(done);
+    return counted;
+  }
 
   // --- Strategies. A strategy sets the hidden variables one after the other, in a fixed order. A clause belongs to the last
   // of its hidden variables: if all its other literals are false, it needs that variable to make it true. The variable gets
@@ -995,6 +1165,7 @@ private:
   cover_cert::Stats& stats;
   const std::string temp;
   const WitnessRecord* const record;  // the witnesses of the route, or null
+  const uint64_t allowed;        // work
 
   int n = 0;
   std::vector<char> shown, alive;

@@ -7,7 +7,8 @@ Usage: unicert_cover.py GANAK CHECKERS_DIR CASES SEED
 CHECKERS_DIR has check-arjun, check-tables and check-ganak of github.com/chris-ai1/model-counting-proof-language (lake build
 check-arjun check-tables check-ganak). Small projected CNFs in which almost every way to set the shown variables is part of a
 model: circuits, clauses with a hidden variable that makes them true, one clause of shown variables only. And CNFs that are
-not of this kind. Each is counted by brute force here. Ganak has to give that count without --unicert, with it, and with
+not of this kind. And ORs of CNFs with many hidden variables, which the route projection-cover counts: its witnesses are each for
+a cube of the shown variables. Each is counted by brute force here. Ganak has to give that count without --unicert, with it, and with
 --unicertstrict 1, and the checker of the library that the certificate names has to say PROVEN with that count. A certificate
 with one number changed is rejected, or still gives that count."""
 import collections
@@ -112,6 +113,7 @@ def check(name, want, arjun, extra=(), need=None):
         kind = lib
         if calls(lines, "covered"):
             kind = ("witnesses" if not calls(lines, "reduce") else
+                    "cubes of the route" if calls(lines, "cubes") else
                     "witnesses of the route" if "witnesses of the route with" in out else "strategies")
             stats["blocked clauses"] += calls(lines, "hideBlocked")
             stats["a rejected cube"] += "a rejected cube" in out
@@ -163,6 +165,59 @@ def chosen():
     return n, cls, list(range(1, shown + 1))
 
 
+def satisfiable(cls):
+    """By unit propagation and search"""
+    while True:
+        if not cls:
+            return True
+        if [] in cls:
+            return False
+        unit = next((c[0] for c in cls if len(c) == 1), None)
+        if unit is None:
+            break
+        cls = [[l for l in c if l != -unit] for c in cls if unit not in c]
+    l = cls[0][0]
+    return any(satisfiable([[k for k in c if k != -x] for c in cls if x not in c]) for x in (l, -l))
+
+
+def union():
+    """An OR of CNFs, written with gates. Each CNF has its own hidden variables, and clauses of three of them, some with a shown
+    literal too. With more than 16 hidden variables that are tied up in each, the routes before projection-cover give up. Also
+    gives the count: the ways to set the shown variables for which one of the CNFs has a model."""
+    shown = rnd.randint(1, 4)
+    n = shown
+    cls = []
+    terms = []
+    parts = []
+
+    def gate(ins):  # a new variable that is the OR of these literals
+        nonlocal n
+        n += 1
+        cls.append([-n] + ins)
+        cls.extend([n, -l] for l in ins)
+        return n
+
+    for _ in range(rnd.randint(2, 3)):
+        mine = list(range(n + 1, n + 1 + rnd.randint(18, 22)))
+        n = mine[-1]
+        rows = []
+        for _ in range(int(len(mine) * rnd.uniform(2.0, 3.6))):
+            row = [v * rnd.choice([1, -1]) for v in rnd.sample(mine, 3)]
+            if rnd.random() < 0.6:
+                row.append(rnd.randint(1, shown) * rnd.choice([1, -1]))
+            rows.append(row)
+        parts.append(rows)
+        terms.append(-gate([-gate(row) for row in rows]))
+    cls.append([gate(terms)])
+    rnd.shuffle(cls)
+    want = 0
+    for bits in itertools.product((False, True), repeat=shown):
+        true = lambda l: abs(l) <= shown and bits[abs(l) - 1] == (l > 0)
+        want += any(satisfiable([[l for l in row if abs(l) > shown] for row in rows if not any(map(true, row))])
+                    for rows in parts)
+    return (n, cls, list(range(1, shown + 1))), want
+
+
 def any_cnf():
     n = rnd.randint(2, 12)
     cls = [[rnd.randint(1, n) * rnd.choice([1, -1]) for _ in range(rnd.choice([1, 2, 2, 3, 3, 4]))]
@@ -209,9 +264,15 @@ def main():
                                 ("--unicertwidth", "0", "--unicertcover", "2"),
                                 ("--unicertwidth", "0", "--unicertcover", "1", "--unicertstrategies", "0")])
             check(f"random CNF {i}", brute(*cnf), rnd.choice(["0", "1"]), extra)
+        for i in range(CASES // 4):
+            cnf, want = union()
+            write_cnf(*cnf)
+            # One witness of its own is rarely enough: then the proof is from the cubes of the route, if that route counted
+            extra = rnd.choice([(), ("--unicertwidth", "0", "--unicertcover", "1", "--unicertstrategies", "0")])
+            check(f"random OR of CNFs {i}", want, rnd.choice(["0", "0", "1"]), extra)
         os.chdir("/")
-    print(f"{len(KNOWN) + CASES} CNFs OK, {dict(sorted(stats.items()))}")
-    for k in ("witnesses", "strategies", "blocked clauses", "a rejected cube", "arjun", "damaged and rejected"):
+    print(f"{len(KNOWN) + CASES + CASES // 4} CNFs OK, {dict(sorted(stats.items()))}")
+    for k in ("witnesses", "strategies", "cubes of the route", "blocked clauses", "a rejected cube", "arjun", "damaged and rejected"):
         if not stats[k]:
             sys.exit(f"FAILED: no case of '{k}', so this no longer tests what it is for")
 

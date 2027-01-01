@@ -253,6 +253,7 @@ void add_ganak_options()
     add_arg("--unicertcover", direct.cover.witnesses, "With --unicert: a direct route proves a projected count by a witness cover, if at most this many ways to set the hidden variables give a model for each way to set the shown ones, or for each outside of one cube. 0 = no such proofs");
     add_arg("--unicertstrategies", direct.cover.strategies, "With --unicert: and if the witnesses are not enough, at most this many strategies, which set the hidden variables depending on the shown ones. 0 = none");
     add_arg("--unicertcoverwork", direct.cover.work, "With --unicert: the work that finding such a proof may take, 1000 for each conflict of the SAT solver");
+    add_arg("--unicertcubework", direct.cover.cube_work, "With --unicert: the same, for a proof from the witnesses of a route that are guarded by cubes");
     add_arg("--unicertstrict", unicert_strict, "With --unicert: 1 = a direct route that cannot prove its count does not run, the search counts and writes the certificate. 0 = it runs, and if it counts, no certificate is written and the output says UNCERTIFIED");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 

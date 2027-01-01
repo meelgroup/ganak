@@ -4,6 +4,7 @@
 #include <bit>
 #include "../circuit/binary_clauses.hpp"
 #include "sat_limit.hpp"
+#include "proof/witness_record.hpp"
 #include <utility>
 #include <set>
 #include <random>
@@ -19,10 +20,22 @@ struct Row {
 using Branch = std::vector<Row>;
 using Union = std::vector<Branch>;
 
+// The gates that decode found, for --unicert: each output literal is the OR of its inputs. In `order`, a gate comes after
+// the gates that its inputs are. `wanted[v]` says how the clauses use the gate of variable v: only to get an input from
+// the output (true), or only to get the output from an input (false). `branch[v]` is the branch that the gate is part of,
+// or -1 if it is above the branches.
+struct Gates {
+    std::vector<int> output;
+    Clauses inputs;
+    Clause order;
+    std::vector<char> wanted;
+    Clause branch;
+};
+
 // Decode an OR of CNFs. A signed OR tree, irrespective of fan-in, is
 // certified by a reverse clause (¬output | inputs) and the corresponding
 // binary implications. Only harmless unused primary inputs may remain.
-inline Union decode(const Formula &f, const Projection &visible, Budget &b) {
+inline Union decode(const Formula &f, const Projection &visible, Budget &b, Gates *gates = nullptr) {
     BinaryClauses binary;
     std::vector<bool> used(f.clauses.size());
     std::vector<int> output(f.n + 1);
@@ -74,7 +87,8 @@ inline Union decode(const Formula &f, const Projection &visible, Budget &b) {
         return leaves;
     };
     Union result;
-    for (int term : flatten(root)) {
+    const Clause terms = flatten(root);
+    for (int term : terms) {
         Branch branch;
         for (int neg : flatten({-term})) {
             Row row{0, {}};
@@ -91,7 +105,101 @@ inline Union decode(const Formula &f, const Projection &visible, Budget &b) {
     for (unsigned v = 1; v <= f.n; ++v)
         if (output[v] && !seen[v]) throw Decline{};
     if (result.empty()) throw Decline{};
+    if (gates) {
+        // The root is wanted true, so a gate is wanted the way its output is used
+        gates->wanted.assign(f.n + 1, 0);
+        std::vector<std::pair<int, bool>> stack;
+        for (int l : root) stack.emplace_back(l, true);
+        while (!stack.empty()) {
+            auto [l, want] = stack.back();
+            stack.pop_back();
+            int v = var_of(l);
+            if (!output[v]) continue;
+            if (output[v] != l) want = !want;
+            gates->wanted[v] = want;
+            gates->order.push_back(v);
+            for (int x : inputs[v]) stack.emplace_back(x, want);
+        }
+        std::reverse(gates->order.begin(), gates->order.end());
+        gates->branch.assign(f.n + 1, -1);
+        for (size_t k = 0; k < terms.size(); ++k) {
+            Clause below{var_of(terms[k])};
+            for (size_t i = 0; i < below.size(); ++i) {
+                int v = below[i];
+                if (!output[v]) continue;
+                gates->branch[v] = int(k);
+                for (int x : inputs[v]) below.push_back(var_of(x));
+            }
+        }
+        gates->output = std::move(output);
+        gates->inputs = std::move(inputs);
+    }
     return result;
+}
+
+// --unicert: each witness as literals of the hidden variables that make all clauses true where its cube is, once the
+// clauses that are blocked on a hidden variable are gone. A gate has the value that the cube and the witness give it; if
+// they give none, or if it is part of another branch, the one that its remaining clauses allow whatever its inputs are. Nothing here is trusted: the
+// certificate is checked again when it is written, and by its checker.
+struct Found {
+    unsigned branch;
+    Clause cube;
+    uint64_t pos;
+};
+inline void record_witnesses(const Formula &f, const Projection &visible, const Gates &gates,
+                             const std::vector<Clause> &variables, const std::vector<Found> &found,
+                             WitnessRecord &record) {
+    record.clear();
+    std::vector<signed char> known(f.n + 1), value(f.n + 1);
+    std::vector<std::vector<signed char>> base(variables.size());
+    std::vector<char> any(variables.size());
+    auto evaluate = [&](const Found &w) {
+        std::fill(known.begin(), known.end(), 0);
+        for (int l : w.cube) known[var_of(l)] = l > 0 ? 1 : -1;
+        const auto &vars = variables[w.branch];
+        for (size_t i = 0; i < vars.size(); ++i) known[vars[i]] = (w.pos >> i) & 1 ? 1 : -1;
+        value = known;
+        for (int v : gates.order) {
+            // A gate of another branch has the same value in all witnesses of this one
+            int out = gates.branch[v] >= 0 && unsigned(gates.branch[v]) != w.branch ? 0 : -1;
+            if (out) for (int l : gates.inputs[v]) {
+                int x = l > 0 ? known[var_of(l)] : -known[var_of(l)];
+                if (x > 0) { out = 1; break; }
+                if (!x) out = 0;
+            }
+            int sign = gates.output[v] > 0 ? 1 : -1;
+            known[v] = (signed char)(sign * out);
+            value[v] = (signed char)(out ? sign * out : gates.wanted[v] ? -sign : sign);
+        }
+    };
+    // What all witnesses of a branch share
+    for (const auto &w : found) {
+        evaluate(w);
+        auto &common = base[w.branch];
+        if (!any[w.branch]) {
+            any[w.branch] = 1;
+            common = value;
+            for (unsigned v = 1; v <= f.n; ++v) if (visible[v]) common[v] = 0;
+        } else
+            for (unsigned v = 1; v <= f.n; ++v) if (common[v] != value[v]) common[v] = 0;
+    }
+    std::vector<int> family(variables.size(), -1);
+    for (size_t k = 0; k < variables.size(); ++k) {
+        if (!any[k]) continue;
+        family[k] = int(record.bases.size());
+        record.bases.emplace_back();
+        for (unsigned v = 1; v <= f.n; ++v)
+            if (base[k][v]) record.bases.back().push_back(base[k][v] > 0 ? int(v) : -int(v));
+    }
+    record.guarded.reserve(found.size());
+    for (const auto &w : found) {
+        evaluate(w);
+        WitnessRecord::Guarded g{unsigned(family[w.branch]), w.cube, {}};
+        const auto &common = base[w.branch];
+        for (unsigned v = 1; v <= f.n; ++v)
+            if (!visible[v] && value[v] && !common[v]) g.lits.push_back(value[v] > 0 ? int(v) : -int(v));
+        record.guarded.push_back(std::move(g));
+    }
 }
 
 using Mask = uint64_t;
@@ -295,8 +403,11 @@ struct Stats {
 };
 
 inline mpz_class solve(const Formula &f, const Projection &visible, Budget &budget,
-                       Stats &stats, Proof *proof = nullptr) {
-    auto branches = decode(f,visible,budget);
+                       Stats &stats, Proof *proof = nullptr, WitnessRecord *record = nullptr) {
+    Gates gates;
+    auto branches = decode(f,visible,budget,record ? &gates : nullptr);
+    std::vector<Found> found;
+    unsigned current = 0;
     CaDiCaL::Solver master;
     master.set("quiet",1);
     Clause show;
@@ -320,6 +431,7 @@ inline mpz_class solve(const Formula &f, const Projection &visible, Budget &budg
         if ((lits += cube.size()) > (1U << 22)) throw Decline{};
         if (++stats.witnesses > project_sat::max_witnesses) throw Decline{};
         if (proof) proof->witness(cube,vars,pos);
+        if (record) found.push_back({current,cube,pos});
         for (int l : cube) master.add(-l);
         master.add(0);
     };
@@ -329,6 +441,7 @@ inline mpz_class solve(const Formula &f, const Projection &visible, Budget &budg
     std::mt19937_64 rng(0);
     uint64_t seed = std::min<uint64_t>(1U << 25, budget.remaining() / 4) / searches.size();
     for (Search &search : searches) {
+        current = unsigned(&search - searches.data());
         search.seed(rng, emit, seed);
         stats.nodes += search.nodes;
     }
@@ -344,11 +457,19 @@ inline mpz_class solve(const Formula &f, const Projection &visible, Budget &budg
         auto ticks = master.get_statistic_value("ticks") - before;
         if (before<0 || ticks<0) throw Decline{};
         budget.charge(1+ticks+show.size());
-        if (status==20) return mpz_class(1) << show.size();
+        if (status==20) {
+            if (record) {
+                std::vector<Clause> variables;
+                for (const Search &s : searches) variables.push_back(s.variables);
+                record_witnesses(f,visible,gates,variables,found,*record);
+            }
+            return mpz_class(1) << show.size();
+        }
         if (status!=10) throw Decline{};
         for (int v:show) model[v] = master.val(v);
         auto old = stats.witnesses;
         for (Search &s:searches) {
+            current = unsigned(&s - searches.data());
             s.model=&model;
             s.limit=int(s.rows.size());
             s.stop=UINT64_MAX;
@@ -362,7 +483,7 @@ inline mpz_class solve(const Formula &f, const Projection &visible, Budget &budg
 
 inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
                                      const Projection &visible, Budget &b,
-                                     Stats &stats, Proof *proof = nullptr) try {
+                                     Stats &stats, Proof *proof = nullptr, WitnessRecord *record = nullptr) try {
     // Look for a single asserted root and one binary implication
     // per input of each definition, before making a copy.
     if (!within_limits(n, rows) || visible.size() != n + 1) return {};
@@ -383,7 +504,7 @@ inline std::optional<mpz_class> count(unsigned n, const Clauses &rows,
         auto size = row.size();
         if (!normalize_clause(row, marks, false) || row.size() != size) return {};
     }
-    return solve(f, visible, b, stats, proof);
+    return solve(f, visible, b, stats, proof, record);
 } catch (const Decline &) {
     return {};
 } catch (const OutOfBudget &) {

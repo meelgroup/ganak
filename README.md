@@ -316,13 +316,18 @@ Weighted counts have a certificate, too, with exact rational (`--mode 1`) or com
 is `check-warjun`, which reads the weights from the CNF, and prints the count as `[re, im, den]`, for `(re + im i) / den`:
 
 ```bash
-./ganak --mode 1 --arjun 0 --unicert out.cert in.cnf
+./ganak --mode 1 --unicert out.cert in.cnf
 check-warjun out.cert in.cnf       # PROVEN [21, 0, 10]
 ```
 
-Only the search is certified then, so this needs `--arjun 0`: Arjun cannot prove what it does to a weighted problem yet. With
-Arjun, the run is an ordinary one, `out.cert` is not written (a file of that name from an earlier run is removed), and the output
-has the lines `c o [unicert] UNCERTIFIED: ...` and `c s certificate none`.
+The certificate has Arjun's steps, too: they keep the variables and the projection of the input, so the search counts Arjun's
+output with the weights of the input, and the library step `wmove` takes that count back to the input. This needs an Arjun
+with weighted certificates (meelgroup/arjun#70); with an older one, the run with Arjun is not certified, as below, and
+`--arjun 0` certifies the search alone.
+
+Some inputs have no certificate, and the run is then an ordinary one: `out.cert` is not written (a file of that name from an
+earlier run is removed), and the output has the lines `c o [unicert] UNCERTIFIED: ...` and `c s certificate none`. This is so
+for a weight on a variable that is not shown, which the checker does not accept. `c MUST MULTIPLY BY` is refused with an error.
 
 ## Probabilistic models: `ganak-model`
 

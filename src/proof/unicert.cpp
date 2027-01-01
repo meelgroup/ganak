@@ -115,13 +115,22 @@ void UniCert::start(const Start& s) {
   from = s;
   next = s.next;
   if (weights) {
-    // The search of the library "weights" decides only shown variables, and starts from the input
-    if (s.reduced != -1 || s.determined != -1 || s.shown != s.decided) fail("with weights, only the search can be certified");
-    const Address formula = call("wformula", s.problem);
+    // The search of the library "weights" decides only shown variables. Without Arjun it counts the input. After Arjun, it counts
+    // Arjun's output, where the variables that it may decide are shown, with the weights of the input
+    search = s.problem;
+    if (s.reduced != -1) {
+      if (s.kept == -1) fail("Arjun did not write the clauses of its output");
+      const Address g = call("formula", s.problem);
+      std::string dec;
+      add_list(dec, s.decided);
+      search = call("wover", Entry{g, true}, dec, Address{0});
+      forget({s.problem});
+    } else if (s.determined != -1 || s.shown != s.decided) fail("with weights, the search can decide only shown variables");
+    const Address formula = call("wformula", search);
     learnt = call("start", formula);
     index = call("index", learnt);
-    const Address w = call("weights", s.problem);
-    empty = call("wempty", learnt, bits(s.shown), w);
+    const Address w = call("weights", search);
+    empty = call("wempty", learnt, bits(s.decided), w);
     forget({formula, w});
     return;
   }
@@ -255,14 +264,14 @@ void UniCert::products(const Component& c, Entry (&to)[2], Num (&x)[2]) {
 const Num& UniCert::weight(const int lit) const {
   static const Num one;
   const int v = std::abs(lit);
-  return from.shown.count(v) ? (*weights)[v - 1][lit < 0] : one;
+  return from.decided.count(v) ? (*weights)[v - 1][lit < 0] : one;
 }
 
 // As "factor" of the library: the weights of the literals, and for a free variable the sum of its two
 void UniCert::times_side(Num& x, const Side& s) const {
   Num f;
   for (const int l : s.lits) f = times(f, weight(l));
-  for (const int v : s.free) if (from.shown.count(v)) f = times(f, plus(weight(v), weight(-v)));
+  for (const int v : s.free) if (from.decided.count(v)) f = times(f, plus(weight(v), weight(-v)));
   x = times(x, f);
 }
 
@@ -320,8 +329,16 @@ UniCert::Address UniCert::write_component(const Component& c) {
 }
 
 // The answer is about the input
-void UniCert::end(const Address counted) {
-  if (from.reduced != -1) (void)call("back", from.reduced, counted);
+void UniCert::end(Address counted) {
+  if (weights) {
+    // The search may have decided variables that the shown ones determine, with the weights 1 and 1. Then Arjun's steps
+    if (from.determined != -1) {
+      std::string shown;
+      add_list(shown, from.shown);
+      counted = call("wreproject", Entry{from.determined, true}, Entry{counted, true}, shown);
+    }
+    if (from.reduced != -1) (void)call("wmove", Entry{from.reduced, true}, Entry{from.kept, true}, Entry{counted, true}, Address{0});
+  } else if (from.reduced != -1) (void)call("back", from.reduced, counted);
   flush();
   complete = true;
 }
@@ -353,7 +370,7 @@ void UniCert::root(const Side& s) {
   c.decision = 0;
   c.sides[0] = s;
   const Address all = write_component(c);
-  end(weights ? call("wwhole", Entry{all, true}, from.problem) : call("whole", all, det, from.problem));
+  end(weights ? call("wwhole", Entry{all, true}, search) : call("whole", all, det, from.problem));
 }
 
 void UniCert::no_model() {
@@ -363,7 +380,8 @@ void UniCert::no_model() {
   s.hints.push_back(empty_clause);
   need_clauses(s);
   write_clauses();
-  end(call(weights ? "wunsat" : "unsat", learnt, "=" + std::to_string(place[empty_clause - from.num_clauses - 1]), from.problem));
+  if (weights) last_value = Num{0, 0, 1};
+  end(call(weights ? "wunsat" : "unsat", learnt, "=" + std::to_string(place[empty_clause - from.num_clauses - 1]), weights ? search : from.problem));
 }
 
 void UniCert::finish() {

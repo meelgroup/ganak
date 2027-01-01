@@ -182,14 +182,15 @@ jobs:
         cd scpog/cpog/checker
         gcc -O2 -w -o ../../../project/build/scpog-check cpog-check.c q25.c
 
-    # certify_unicert is skipped without it, and without an Arjun with UniCert
+    # certify_unicert and certify_wunicert are skipped without it, and without an Arjun with UniCert. The commit is on
+    # chris-ai1/model-counting-proof-language#10, which has warjun.lib
     - name: Build the generic proof checker
       if: matrix.os == 'ubuntu-latest'
       run: |
         git clone -q https://github.com/chris-ai1/model-counting-proof-language
         cd model-counting-proof-language
-        git checkout -q 636a70ceb616f7276b4329c54eaf80c29f598e51
-        ~/.elan/bin/lake build check-arjun
+        git checkout -q 9f5862be47ee302f1443b2e5c7bc7150fd9ac83d
+        ~/.elan/bin/lake build check-arjun check-warjun
 
     - name: Test (non-Windows)
       if: "!contains(matrix.os, 'windows')"

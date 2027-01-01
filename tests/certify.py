@@ -385,7 +385,7 @@ def check_weights():
 
 
 def check_wunicert():
-    """--unicert with weights: the generic checker proves the weighted count, which is that of brute force. With Arjun, the count is not certified."""
+    """--unicert with weights: the generic checker proves the weighted count, which is that of brute force, with and without Arjun."""
     checker = os.path.join(os.path.dirname(GENERIC), "check-warjun")
 
     def proven(cert):
@@ -396,16 +396,19 @@ def check_wunicert():
             return None
         a, b, den = map(int, re.findall(r"-?\d+", out))
         return Fraction(a, den), Fraction(b, den)
-    rng = random.Random(2)
+    # More random CNFs, not in CTest: WUNICERT_RANDOM=400 WUNICERT_MAXN=14 WUNICERT_SEED=3
+    rng = random.Random(int(os.environ.get("WUNICERT_SEED", "2")))
     cases = [(*c[:4], None) for c in CASES] + PROJECTED + [c[:5] for c in ARJUN]
     cases = [c for c in cases if c[1] <= 12]
-    for i in range(40):  # random ones: many weights are 0, so many counts are, too
-        n = rng.randint(1, 8)
+    if "WUNICERT_RANDOM" in os.environ:
+        cases = []
+    for i in range(int(os.environ.get("WUNICERT_RANDOM", "40"))):  # random ones: many weights are 0, so many counts are, too
+        n = rng.randint(1, int(os.environ.get("WUNICERT_MAXN", "8")))
         cls = [[rng.choice([-1, 1]) * v for v in rng.sample(range(1, n + 1), rng.randint(1, min(3, n)))] for _ in range(rng.randint(0, 2 * n))]
         cases.append((f"random {i}", n, cls, None, rng.choice([None, sorted(rng.sample(range(1, n + 1), rng.randint(0, n)))])))
     total = {}
-    for (name, n, cls, _, proj), mode in itertools.product(cases, (1, 2)):
-        name = f"{name}, --mode {mode}"
+    for (name, n, cls, _, proj), mode, arjun in itertools.product(cases, (1, 2), ("0", "1")):
+        name = f"{name}, --mode {mode} --arjun {arjun}"
         shown = set(range(1, n + 1) if proj is None else proj)
         lines, weights, _ = random_weights(rng, n, mode == 2)
         # The checker takes no weight of a hidden variable, and no factor for the count
@@ -417,7 +420,7 @@ def check_wunicert():
         write("f.cnf", ("c t pwmc\n" if proj is not None else "c t wmc\n") + text + "".join(lines))
         want = brute(n, cls, proj, weights, ONE)
         write("cert", "old\n")
-        rc, out, err = run(GANAK, "--mode", str(mode), "--arjun", "0", "--unicert", "cert", "f.cnf")
+        rc, out, err = run(GANAK, "--mode", str(mode), "--arjun", arjun, "--unicert", "cert", "f.cnf")
         if rc != 0 or value(out) != want or "certificate none" in out:
             die(f"{name}: --unicert, exit {rc}, expected {want}:\n{out}{err}")
         left = [f for f in os.listdir() if f.startswith("cert.")]
@@ -437,9 +440,27 @@ def check_wunicert():
                 if got not in (None, want):
                     die(f"{name}: check-warjun proves {got}, the count is {want}")
                 total["rejected"] = total.get("rejected", 0) + (got is None)
+        # Another weight in the input: the certificate is refused, or it proves the count of that input
+        if weights:
+            lit = rng.choice(sorted(weights))
+            w2 = dict(weights)
+            w2[lit] = plus(weights[lit], (Fraction(1, 3), Fraction(0)))
+            with open("f.cnf") as f:
+                cnf = [x for x in f.read().splitlines() if not (x.startswith("c p weight ") and int(x.split()[3]) == lit)]
+            re_, im_ = w2[lit]
+            cnf.append(f"c p weight {lit} {re_}" + (f" + {im_}i" if mode == 2 else "") + " 0")
+            os.rename("f.cnf", "f.orig")
+            write("f.cnf", "\n".join(cnf) + "\n")
+            got = proven("cert")
+            other = brute(n, cls, proj, w2, ONE)
+            if got not in (None, other):
+                die(f"{name}: with weight {w2[lit]} for {lit}, check-warjun proves {got}, the count is {other}")
+            total["weight changed, rejected"] = total.get("weight changed, rejected", 0) + (got is None)
+            os.rename("f.orig", "f.cnf")
         for key, found in (("zero", want == (0, 0)), ("not zero", want != (0, 0)), ("complex", want[1] != 0), ("projected", proj is not None),
                            ("weight 0", (0, 0) in weights.values()), ("learnt", any(x.startswith("learn ") for x in lines)),
-                           *((f, any(x.startswith(f + " ") for x in lines)) for f in ("wsplit", "wimply", "wproduct", "wsame", "wunsat"))):
+                           *((f, any(x.startswith(f + " ") for x in lines)) for f in ("wsplit", "wimply", "wproduct", "wsame", "wunsat", "wmove", "wreproject")),
+                           ("keep", any(" := keep " in x for x in lines)), ("define", any(" := define " in x for x in lines))):
             total[key] = total.get(key, 0) + found
         os.remove("cert")
     # Compressed
@@ -447,16 +468,14 @@ def check_wunicert():
     if rc != 0 or proven("cert.gz") != want:
         die(f"--unicert with .gz and weights, exit {rc}:\n{out}{err}")
     os.remove("cert.gz")
-    # What Arjun does to a weighted problem has no certificate yet: the count is there, and the output says that it has no proof
+    # Arjun on a weighted problem: its steps are in the certificate (wmove takes the count back to the input)
     write("f.cnf", "c t pwmc\np cnf 4 3\nc p show 1 2 3 0\nc p weight 1 0.25 0\nc p weight 2 1/3 0\nc p weight -2 2 0\n1 2 0\n-2 3 4 0\n-1 -4 0\n")
     want = brute(4, clauses("1 2,-2 3 4,-1 -4"), [1, 2, 3], {1: (Fraction(1, 4), 0), 2: (Fraction(1, 3), 0), -2: (Fraction(2), 0)}, ONE)
-    write("cert", "old\n")
-    rc, out, err = run(GANAK, "--mode", "1", "--unicert", "cert", "f.cnf")
-    if rc != 0 or value(out) != want or "\nc s certificate none\n" not in out or "UNCERTIFIED" not in out or os.path.exists("cert"):
-        die(f"--unicert with weights and Arjun, exit {rc}, expected {want} without a certificate:\n{out}{err}")
-    rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "f.cnf")
-    if rc != 0 or value(out) != want or "certificate none" in out or proven("cert") != want:
-        die(f"--unicert with weights, exit {rc}, expected {want}:\n{out}{err}")
+    for arjun in ("1", "0"):
+        write("cert", "old\n")
+        rc, out, err = run(GANAK, "--mode", "1", "--arjun", arjun, "--unicert", "cert", "f.cnf")
+        if rc != 0 or value(out) != want or "certificate none" in out or proven("cert") != want:
+            die(f"--unicert with weights and --arjun {arjun}, exit {rc}, expected {want}:\n{out}{err}")
     # A weight on a hidden variable does not count, and the checker refuses the file: the count is there, without a certificate
     write("h.cnf", "c t pwmc\np cnf 4 3\nc p show 1 2 3 0\nc p weight 1 0.25 0\nc p weight 2 1/3 0\nc p weight -2 2 0\nc p weight 4 0.5 0\n"
           "1 2 0\n-2 3 4 0\n-1 -4 0\n")
@@ -482,7 +501,8 @@ def check_wunicert():
         if rc == 0 or "ERROR: --unicert" not in err or os.path.exists("cert"):
             die(f"--unicert with weights, --mode {mode} and {cnf} is not refused, exit {rc}:\n{out}{err}")
     print(f"{len(cases)} CNFs OK, {total}")
-    if not all(total.get(k) for k in ("zero", "not zero", "complex", "projected", "weight 0", "learnt", "wsplit", "wimply", "wproduct", "wsame", "wunsat", "rejected")):
+    if not all(total.get(k) for k in ("zero", "not zero", "complex", "projected", "weight 0", "learnt", "wsplit", "wimply", "wproduct", "wsame", "wunsat",
+                                      "wmove", "keep", "define", "rejected", "weight changed, rejected")):
         die("something is not tested")
 
 

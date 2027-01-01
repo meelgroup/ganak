@@ -637,6 +637,11 @@ Off by default; normal counting must not get slower.
   - The variables of an arc start as those of its first child, not as none (`arc0Fast`, as cake does): `2023_082` 1086 to 1054 G
     instructions and about 4% fewer cycles, `2024_174` +0.3% and about 3% fewer cycles, `2023_133` and `2023_066` +1% and no
     clear change in cycles. Measured side by side on a busy machine.
+  - Can the literals' share in the clause sets be cut? Not in a way that pays everywhere. Measured on the first 300k nodes
+    (`2023_133`: 60k). `2024_174` has 9632 clauses over 64 variables, so 93 of 153 words per literal. Of its 520 words from
+    literals per OR, 3% change nothing and 10% are of a list among the last 1024. 58% are in words that end up 0, but that is
+    only known after the AND. Sorting the clauses by literal: `2024_174` 408 words, but `2023_133` 753 to 821 and `2023_066`
+    141 to 160.
   - `[todo]` Reading the proof without lists. No threads: decided against.
   - Clauses and hints are flat arrays of numbers, as the proof file has them, not linked lists (`Codes.lean`). Each alone on the
     machine, with cleaned-up files:

@@ -103,6 +103,70 @@ def join (P : Nat → Bool) (B : Words) : (q : Nat) → Words → Option Words
       else if (a ^^^ b) < 2 ^ 63 && outside P (a ^^^ b) q 63 then join P B q (A.set ⟨q, h⟩ (a ||| b)) else none
     else none
 
+/-! The same without checks of the bounds, for the compiler -/
+
+theorem getD_pos {A : Words} {q : Nat} (h : q < A.size) : A.getD q 0 = A[q] := by unfold Array.getD; rw [dif_pos h]; rfl
+
+def unionIn (B : Words) : (q : Nat) → (A : Words) → q ≤ B.size → q ≤ A.size → Option Words
+  | 0, A, _, _ => some A
+  | q + 1, A, h, g =>
+    let b := B[q]'h
+    if b = 0 then unionIn B q A (Nat.le_of_succ_le h) (Nat.le_of_succ_le g)
+    else
+      let a := A[q]'g
+      if a &&& b = 0 then unionIn B q (A.set ⟨q, g⟩ (a ||| b)) (Nat.le_of_succ_le h) (by rw [Array.size_set]; exact Nat.le_of_succ_le g) else none
+
+theorem unionIn_eq {B : Words} : ∀ {q : Nat} {A : Words} (h : q ≤ B.size) (g : q ≤ A.size), unionIn B q A h g = union B q A
+  | 0, _, _, _ => rfl
+  | q + 1, A, h, g => by
+    unfold unionIn union
+    dsimp only
+    rw [getD_pos h, dif_pos (show q < A.size from g)]
+    split
+    · exact unionIn_eq _ _
+    · split
+      · exact unionIn_eq _ _
+      · rfl
+
+def unionFast (B : Words) (q : Nat) (A : Words) : Option Words :=
+  if h : q ≤ B.size ∧ q ≤ A.size then unionIn B q A h.1 h.2 else union B q A
+
+@[csimp] theorem union_fast : @union = @unionFast := by
+  funext B q A; unfold unionFast; split
+  · exact (unionIn_eq _ _).symm
+  · rfl
+
+def joinIn (P : Nat → Bool) (B : Words) : (q : Nat) → (A : Words) → q ≤ B.size → q ≤ A.size → Option Words
+  | 0, A, _, _ => some A
+  | q + 1, A, h, g =>
+    let a := A[q]'g
+    let b := B[q]'h
+    if a = b then joinIn P B q A (Nat.le_of_succ_le h) (Nat.le_of_succ_le g)
+    else if (a ^^^ b) < 2 ^ 63 && outside P (a ^^^ b) q 63 then
+      joinIn P B q (A.set ⟨q, g⟩ (a ||| b)) (Nat.le_of_succ_le h) (by rw [Array.size_set]; exact Nat.le_of_succ_le g)
+    else none
+
+theorem joinIn_eq {P : Nat → Bool} {B : Words} : ∀ {q : Nat} {A : Words} (h : q ≤ B.size) (g : q ≤ A.size),
+    joinIn P B q A h g = join P B q A
+  | 0, _, _, _ => rfl
+  | q + 1, A, h, g => by
+    unfold joinIn join
+    dsimp only
+    rw [getD_pos h, dif_pos (show q < A.size from g)]
+    split
+    · exact joinIn_eq _ _
+    · split
+      · exact joinIn_eq _ _
+      · rfl
+
+def joinFast (P : Nat → Bool) (B : Words) (q : Nat) (A : Words) : Option Words :=
+  if h : q ≤ B.size ∧ q ≤ A.size then joinIn P B q A h.1 h.2 else join P B q A
+
+@[csimp] theorem join_fast : @join = @joinFast := by
+  funext P B q A; unfold joinFast; split
+  · exact (joinIn_eq _ _).symm
+  · rfl
+
 /-- `exclusive` for arcs whose literals are sorted by variable. -/
 def excl (P : Nat → Bool) : (fuel : Nat) → Arc → Arc → Bool
   | 0, _, _ => false

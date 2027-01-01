@@ -626,6 +626,12 @@ Off by default; normal counting must not get slower.
     without the empty words as well was slower (`2024_174`: 491): of the 550 words that go into an OR there, 502 are from
     literals, whose sets are 60% full, and such a word costs about 7 times as much.
   - `[todo]` The same for the variable sets: likely also memory only.
+  - No checks of the bounds in the loops over sets and clauses (`csimp`: fast versions, proven equal). Alone on the machine:
+    `2023_082` 94.5 to 84.8 s (1142 to 1090 G instructions), `2024_174` 23.0 s, `2023_133` 8.3 s. cake: 76, 17.3 and 7.8 s.
+  - Where the time goes in `2023_082` before that: proof steps 23%, reading the proof 18%, variable sets 16%, hash table 12%,
+    clause sets 10%, reading the circuit 8%. In all of it, freeing is 23% and allocating 7%. Of its variable sets 13 of 61 words
+    are not empty.
+  - `[todo]` The hash table without linked lists, and reading the proof without lists. No threads: decided against.
   - Clauses and hints are flat arrays of numbers, as the proof file has them, not linked lists (`Codes.lean`). Each alone on the
     machine, with cleaned-up files:
 

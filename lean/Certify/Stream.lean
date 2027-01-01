@@ -28,6 +28,27 @@ def addWords (ws : Array Nat) : Nat → Words → Words
     let q := ws.getD (2 * t) 0
     addWords ws t (if h : q < A.size then A.set ⟨q, h⟩ (A[q] ||| ws.getD (2 * t + 1) 0) else A)
 
+def addWordsIn (ws : Array Nat) : (t : Nat) → Words → 2 * t ≤ ws.size → Words
+  | 0, A, _ => A
+  | t + 1, A, g =>
+    let q := ws[2 * t]'(by omega)
+    addWordsIn ws t (if h : q < A.size then A.set ⟨q, h⟩ (A[q] ||| ws[2 * t + 1]'(by omega)) else A) (by omega)
+
+theorem addWordsIn_eq {ws : Array Nat} : ∀ {t : Nat} {A : Words} (g : 2 * t ≤ ws.size), addWordsIn ws t A g = addWords ws t A
+  | 0, _, _ => rfl
+  | t + 1, A, g => by
+    unfold addWordsIn addWords
+    dsimp only
+    rw [getD_eq (show 2 * t < ws.size by omega), getD_eq (show 2 * t + 1 < ws.size by omega)]
+    exact addWordsIn_eq _
+
+def addWordsFast (ws : Array Nat) (t : Nat) (A : Words) : Words := if h : 2 * t ≤ ws.size then addWordsIn ws t A h else addWords ws t A
+
+@[csimp] theorem addWords_fast : @addWords = @addWordsFast := by
+  funext ws t A; unfold addWordsFast; split
+  · exact (addWordsIn_eq _).symm
+  · rfl
+
 def orWords (B : Words) : Nat → Words → Words
   | 0, A => A
   | q + 1, A =>

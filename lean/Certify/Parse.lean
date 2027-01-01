@@ -210,8 +210,8 @@ def tooEarly : String := "the file ends too early"
 def varint (b : ByteArray) : (fuel i unit acc : Nat) → Parse (Nat × Nat)
   | 0, _, _, _ => .error "number too large"
   | f + 1, i, unit, acc =>
-    if i < b.size then
-      let x := (b.get! i).toNat
+    if h : i < b.size then
+      let x := (b.get ⟨i, h⟩).toNat
       let acc := acc + (x % 128) * unit
       if x < 128 then .ok (acc, i + 1) else varint b f (i + 1) (unit * 128) acc
     else .error tooEarly
@@ -223,16 +223,16 @@ def number (b : ByteArray) (i : Nat) : Parse (Nat × Nat) := varint b 10 i 1 0
 def fastRest (b : ByteArray) : (fuel i : Nat) → (shift acc : UInt64) → UInt64
   | 0, _, _, _ => 0
   | f + 1, i, shift, acc =>
-    if i < b.size then
-      let x := (b.get! i).toUInt64
+    if h : i < b.size then
+      let x := (b.get ⟨i, h⟩).toUInt64
       let acc := acc ||| ((x &&& 127) <<< shift)
       if x < 128 then (acc <<< 4) ||| (shift / 7 + 1) else fastRest b f (i + 1) (shift + 7) acc
     else 0
 
 /-- The number at `i`, times 16, plus how many bytes it has. 0: too long or cut. -/
 @[inline] def fast (b : ByteArray) (i : Nat) : UInt64 :=
-  if i < b.size then
-    let x := (b.get! i).toUInt64
+  if h : i < b.size then
+    let x := (b.get ⟨i, h⟩).toUInt64
     if x < 128 then (x <<< 4) ||| 1 else fastRest b 7 (i + 1) 7 (x &&& 127)
   else 0
 

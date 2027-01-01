@@ -43,6 +43,55 @@ def assume (A : Codes) : (k : Nat) → Marks → Marks
   | 0, m => m
   | k + 1, m => assume A k (m.set (A.getD k 0))
 
+/-! The same without checks of the bounds, for the compiler -/
+
+theorem getD_eq {A : Codes} {i : Nat} (h : i < A.size) : A.getD i 0 = A[i] := by unfold Array.getD; rw [dif_pos h]; rfl
+
+def lastOpenIn (m : Marks) (A : Codes) : (k : Nat) → k ≤ A.size → Nat
+  | 0, _ => 0
+  | k + 1, h => if m.has (A[k]'h) then lastOpenIn m A k (Nat.le_of_succ_le h) else k + 1
+
+theorem lastOpenIn_eq {m : Marks} {A : Codes} : ∀ {k : Nat} (h : k ≤ A.size), lastOpenIn m A k h = lastOpen m A k
+  | 0, _ => rfl
+  | k + 1, h => by unfold lastOpenIn lastOpen; rw [getD_eq h, lastOpenIn_eq]
+
+def lastOpenFast (m : Marks) (A : Codes) (k : Nat) : Nat := if h : k ≤ A.size then lastOpenIn m A k h else lastOpen m A k
+
+@[csimp] theorem lastOpen_fast : @lastOpen = @lastOpenFast := by
+  funext m A k; unfold lastOpenFast; split
+  · exact (lastOpenIn_eq _).symm
+  · rfl
+
+def onlyOpenIn (m : Marks) (A : Codes) (u : Nat) : (k : Nat) → k ≤ A.size → Bool
+  | 0, _ => true
+  | k + 1, h => let x := A[k]'h; (m.has x || x == u) && onlyOpenIn m A u k (Nat.le_of_succ_le h)
+
+theorem onlyOpenIn_eq {m : Marks} {A : Codes} {u : Nat} : ∀ {k : Nat} (h : k ≤ A.size), onlyOpenIn m A u k h = onlyOpen m A u k
+  | 0, _ => rfl
+  | k + 1, h => by unfold onlyOpenIn onlyOpen; dsimp only; rw [getD_eq h, onlyOpenIn_eq]
+
+def onlyOpenFast (m : Marks) (A : Codes) (u k : Nat) : Bool := if h : k ≤ A.size then onlyOpenIn m A u k h else onlyOpen m A u k
+
+@[csimp] theorem onlyOpen_fast : @onlyOpen = @onlyOpenFast := by
+  funext m A u k; unfold onlyOpenFast; split
+  · exact (onlyOpenIn_eq _).symm
+  · rfl
+
+def assumeIn (A : Codes) : (k : Nat) → Marks → k ≤ A.size → Marks
+  | 0, m, _ => m
+  | k + 1, m, h => assumeIn A k (m.set (A[k]'h)) (Nat.le_of_succ_le h)
+
+theorem assumeIn_eq {A : Codes} : ∀ {k : Nat} {m : Marks} (h : k ≤ A.size), assumeIn A k m h = assume A k m
+  | 0, _, _ => rfl
+  | k + 1, m, h => by unfold assumeIn assume; rw [getD_eq h, assumeIn_eq]
+
+def assumeFast (A : Codes) (k : Nat) (m : Marks) : Marks := if h : k ≤ A.size then assumeIn A k m h else assume A k m
+
+@[csimp] theorem assume_fast : @assume = @assumeFast := by
+  funext A k m; unfold assumeFast; split
+  · exact (assumeIn_eq _).symm
+  · rfl
+
 /-! ### Correctness -/
 
 theorem codeLit_neg (l : Lit) : codeLit l.neg.code = l := by
@@ -84,8 +133,6 @@ theorem eval_pushLits (σ : Assign) : ∀ (c : Clause) (A : Codes), eval (pushLi
 
 theorem eval_ofClause (c : Clause) (σ : Assign) : eval (ofClause c) σ = Clause.eval c σ := by
   unfold ofClause; rw [eval_pushLits]; rfl
-
-theorem getD_eq {A : Codes} {i : Nat} (h : i < A.size) : A.getD i 0 = A[i] := by unfold Array.getD; rw [dif_pos h]; rfl
 
 theorem eval_iff {A : Codes} {σ : Assign} : eval A σ = true ↔ ∃ i, i < A.size ∧ (codeLit (A.getD i 0)).eval σ = true := by
   constructor

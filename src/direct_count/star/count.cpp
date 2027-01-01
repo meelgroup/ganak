@@ -17,6 +17,12 @@ constexpr unsigned none = UINT32_MAX;
 // The weights of the separator graph are a dense matrix.
 constexpr unsigned max_separator = 1024;
 
+// A dense structure would exceed max_cells.
+struct TooLarge {};
+void room(uint64_t cells) {
+    if (cells > max_cells) throw TooLarge{};
+}
+
 // ---------------------------------------------------------------- input
 
 // The clauses after unit propagation. Variables are one-based.
@@ -1056,7 +1062,8 @@ Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint
         std::vector<uint64_t> out;
         for (unsigned t = from; t < to; ++t) {
             const unsigned w = a.width[t], w2 = a.width[t + 1];
-            budget.charge(size_t(rows) * w * 2 + 1);
+            room(uint64_t(rows) * w2);
+            budget.charge(size_t(rows) * (w * 2 + w2) + 1);
             out.assign(size_t(rows) * w2, 0);
             const bool hidden = a.kind[t] == Hidden;
             for (unsigned r = 0; r < rows; ++r)
@@ -1075,6 +1082,7 @@ Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint
         }
     };
     Compiled c;
+    uint64_t held = 0; // cells of the matrices made so far
     std::vector<unsigned> cuts;
     for (unsigned t = 0; t < n; ++t)
         if (a.kind[t] == Sep) cuts.push_back(t);
@@ -1092,6 +1100,9 @@ Compiled represent(const Automaton &a, const std::vector<unsigned> &levels, uint
         const unsigned rows = a.width[t], w1 = a.width[t + 1];
         c.chain.mats.emplace_back();
         for (unsigned b = 0; b < 2; ++b) {
+            held += 2 * uint64_t(rows) * w1;
+            room(held);
+            budget.charge(size_t(rows) * w1 + 1);
             std::vector<uint64_t> m(size_t(rows) * w1);
             for (unsigned i = 0; i < rows; ++i)
                 if (const int32_t j = a.next[t][2 * i + b]; j >= 0) m[size_t(i) * w1 + unsigned(j)] = 1;
@@ -1162,12 +1173,14 @@ Chain forward(const Chain &a, const Chain *leaf, uint64_t p, Budget &budget) {
     out.dims.push_back(1);
     std::vector<std::vector<uint64_t>> basis{{1}}, products;
     std::vector<uint64_t> t;
+    uint64_t held = 0; // cells of the matrices of `out`
     unsigned d = 1;
     size_t at = 0; // next level of the leaf
     for (size_t k = 0; k < levels; ++k) {
         const unsigned r = a.dims[k], r2 = a.dims[k + 1];
         const bool here = leaf && at < leaf->level.size() && leaf->level[at] == a.level[k];
         const unsigned d2 = here ? leaf->dims[at + 1] : d;
+        room(held + uint64_t(basis.size()) * 2 * r2 * d2 + uint64_t(r) * d2);
         products.clear();
         for (const auto &v : basis)
             for (unsigned b = 0; b < 2; ++b) {
@@ -1208,6 +1221,7 @@ Chain forward(const Chain &a, const Chain *leaf, uint64_t p, Budget &budget) {
                 for (unsigned j = 0; j < rank; ++j) m[i * rank + j] = products[2 * i + b][next.pivot[j]];
         }
         budget.charge(basis.size() * rank * 2 + 1);
+        held += 2 * uint64_t(basis.size()) * rank;
         out.dims.push_back(rank);
         basis = std::move(next.rows);
         d = d2;
@@ -1328,6 +1342,12 @@ std::optional<mpz_class> solve(const Input &in, const Split &split, uint64_t wor
             }
             const Chain leaf = reduce(c.chain, nullptr, p, product);
             all = reduce(all, &leaf, p, product);
+            // The first prime is a lower bound for each of the others.
+            if (i == 0 && product.used() > product_work / primes) {
+                detail = "the product would need more than " + std::to_string(product.used() * primes) +
+                         " units, over " + std::to_string(product_work);
+                return {};
+            }
             if (i == 0) {
                 for (unsigned d : leaf.dims) stats.leaf_rank = std::max(stats.leaf_rank, d);
                 for (unsigned d : all.dims) stats.product_rank = std::max(stats.product_rank, d);
@@ -1374,6 +1394,8 @@ std::optional<mpz_class> run(unsigned n, const Clauses &clauses, const Projectio
         }
     } catch (const circuit::OutOfBudget &) {
         detail = "work limit in " + stage;
+    } catch (const TooLarge &) {
+        detail = "memory limit in " + stage;
     } catch (const std::bad_alloc &) {
         detail = "memory";
     }

@@ -19,7 +19,10 @@ namespace GanakInt::star {
 // Finding the separator and compiling the leaves: this bounds the cost of a decline.
 inline constexpr uint64_t default_work = 300'000'000;
 // Multiplying the compiled leaves, spent only after every leaf compiled.
-inline constexpr uint64_t default_product_work = 60'000'000'000;
+// About 0.4 to 0.6 ns a unit, so a decline here costs a few seconds.
+inline constexpr uint64_t default_product_work = 10'000'000'000;
+// The largest dense matrix, or set of vectors, the product may hold: 1 GiB of numbers.
+inline constexpr uint64_t max_cells = uint64_t(1) << 27;
 
 struct Stats {
     unsigned separator = 0, leaves = 0;

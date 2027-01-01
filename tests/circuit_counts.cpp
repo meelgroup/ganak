@@ -5,6 +5,7 @@
 // signed renaming and clause and literal shuffles. Small BDD limits force
 // the cut method. Every count must be exact, and enough inputs must be
 // counted by each method.
+#include <iostream>
 #include "src/direct_count/circuit/count.hpp"
 #include "src/direct_count/circuit/and_tables.hpp"
 #include "src/direct_count/circuit/forward.hpp"
@@ -932,6 +933,16 @@ void input_guards() {
 } // namespace
 
 int main() {
+    {
+        gc::LiteralWeights weights(3, {1, 1});
+        weights[1][0] = mpq_class(1, mpz_class(1) << 4096);
+        bool unsat = false;
+        std::string reason;
+        if (gc::count_weighted(2, {{1, 2}}, weights, 8, reason, unsat) || reason != "work limit") {
+            std::cerr << "expected a decline before scaling large rationals: " << reason << std::endl;
+            return 1;
+        }
+    }
     input_guards();
     const unsigned simplified = simplification();
     const unsigned parity = parity_systems();

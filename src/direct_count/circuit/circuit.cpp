@@ -97,7 +97,7 @@ struct LevelMasses {
     uint64_t bits() const {
         uint64_t total = plain_below[0];
         for (uint32_t l = next_heavy[0]; l < neg.size(); l = next_heavy[l + 1])
-            total += mpz_sizeinbase(sum[l].get_mpz_t(), 2);
+            total += 1 + std::max(mpz_sizeinbase(pos[l].get_mpz_t(), 2), mpz_sizeinbase(neg[l].get_mpz_t(), 2));
         return total;
     }
     // Multiplies by the mass of the open levels in [from, to).
@@ -1148,6 +1148,7 @@ private:
         const uint64_t max_groups = limits.group_bytes / (key.size() + 64 + mass_bits / 8);
         mpz_class model_mass;
         auto flush = [&]() {
+            if (weights) budget.charge(uint64_t(batch) * ((mass_bits + 63) / 64) * (1 + x_heavy.size()));
             budget.charge(cone.size() + batch * (frontier.size() + x_heavy.size()));
             for (int g : cone)
                 values[c.gates[g].output] = c.gates[g].evaluate(values);

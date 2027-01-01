@@ -328,6 +328,13 @@ public:
         Weights merged;
         std::vector<bool> removed_variables;
         if (weights) {
+            uint64_t limbs = 1;
+            for (unsigned v = 1; v <= n; ++v) {
+                if (!weights->weighted[v]) continue;
+                const uint64_t size = 1 + mpz_size(weights->pos[v].get_mpz_t()) + mpz_size(weights->neg[v].get_mpz_t());
+                limbs += size;
+                budget.charge(limbs * size);
+            }
             merged = *weights;
             budget.charge(n);
             for (unsigned v = 1; v <= n; ++v) {

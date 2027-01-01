@@ -183,18 +183,27 @@ std::optional<mpq_class> count_weighted(unsigned variables, const Clauses &claus
     if (!within_limits(variables, clauses) || weights.size() != variables + 1) return {};
     // Integer weights over one denominator per variable. The product of
     // the denominators divides the integer count at the end.
-    Weights integers(variables);
     mpz_class denominator = 1;
-    for (unsigned v = 1; v <= variables; ++v) {
-        const auto &[neg, pos] = weights[v];
-        if (neg == 1 && pos == 1) continue;
-        mpz_class common;
-        mpz_lcm(common.get_mpz_t(), neg.get_den_mpz_t(), pos.get_den_mpz_t());
-        integers.set(v, pos.get_num() * (common / pos.get_den()), neg.get_num() * (common / neg.get_den()));
-        integers.weighted[v] = 1;
-        denominator *= common;
-    }
     const auto count = with_budget(work_limit, detail, work_used, [&](Budget &budget) -> std::optional<mpz_class> {
+        budget.charge(variables);
+        Weights integers(variables);
+        uint64_t limbs = 1;
+        for (unsigned v = 1; v <= variables; ++v) {
+            const auto &[neg, pos] = weights[v];
+            if (neg == 1 && pos == 1) continue;
+            const uint64_t size = mpz_size(neg.get_num_mpz_t()) + mpz_size(pos.get_num_mpz_t())
+                                + mpz_size(neg.get_den_mpz_t()) + mpz_size(pos.get_den_mpz_t());
+            // Bound scaling, the growing denominator and subsequent products.
+            if (size > 65536 || limbs + size > 65536) return {};
+            limbs += size;
+            budget.charge(limbs * size);
+            mpz_class common;
+            mpz_lcm(common.get_mpz_t(), neg.get_den_mpz_t(), pos.get_den_mpz_t());
+            integers.set(v, pos.get_num() * (common / pos.get_den()), neg.get_num() * (common / neg.get_den()));
+            integers.weighted[v] = 1;
+            denominator *= common;
+        }
+
         for (const auto &row : clauses) {
             budget.charge(1 + row.size());
             for (int l : row)

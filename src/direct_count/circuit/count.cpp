@@ -14,6 +14,22 @@
 
 namespace GanakInt::circuit {
 
+// One connected, simplified formula without weights.
+static std::optional<mpz_class> count_part(const Formula &part, Budget &budget, std::string &method) {
+    auto count = count_affine(part, budget, method);
+    if (!count) {
+        std::string circuit;
+        count = count_circuit(part, budget, circuit);
+        method += "; " + circuit;
+    }
+    if (!count) {
+        std::string forward;
+        count = count_forward(part, budget, forward);
+        if (!forward.empty()) method += ", " + forward;
+    }
+    return count;
+}
+
 static std::optional<mpz_class> unprojected(unsigned variables, const Clauses &clauses, Budget &budget,
                                             std::string &detail) {
     try {
@@ -28,23 +44,62 @@ static std::optional<mpz_class> unprojected(unsigned variables, const Clauses &c
         detail.clear();
         for (const auto &part : parts) {
             std::string method;
-            auto count = count_affine(part, budget, method);
-            if (!count) {
-                std::string circuit;
-                count = count_circuit(part, budget, circuit);
-                method += "; " + circuit;
-            }
-            if (!count) {
-                std::string forward;
-                count = count_forward(part, budget, forward);
-                if (!forward.empty()) method += ", " + forward;
-            }
+            auto count = count_part(part, budget, method);
             detail += (detail.empty() ? "" : " | ") + method;
             if (!count) return {};
             total *= *count;
             if (total == 0) break;
         }
         detail += " | components " + std::to_string(parts.size());
+        return total;
+    } catch (const std::bad_alloc &) {
+        detail += " | out of memory";
+    }
+    return {};
+}
+
+// The weighted count over integer weights. A component without a weighted
+// variable is counted as usual. In the others only the circuit method
+// knows how to carry the weights.
+std::optional<mpz_class> count_weighted_formula(const Formula &formula, const Weights &weights, Budget &budget,
+                                                std::string &detail, bool &unsatisfiable,
+                                                const CircuitLimits &limits) {
+    try {
+        auto simplified = simplify(formula, budget, nullptr, &weights);
+        if (simplified.unsatisfiable) {
+            detail = "unsatisfiable by propagation";
+            unsatisfiable = true;
+            return mpz_class(0);
+        }
+        unsigned unused = 0;
+        ComponentSources sources;
+        const auto parts = partition(simplified.formula.n, simplified.formula.clauses, unused, budget, {}, &sources);
+        std::vector<size_t> order(parts.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return parts[a].n > parts[b].n; });
+        mpz_class total = simplified.factor << (simplified.free + unused);
+        detail.clear();
+        size_t heavy_parts = 0;
+        for (const size_t i : order) {
+            const Formula &part = parts[i];
+            budget.charge(part.n);
+            Weights local(part.n);
+            bool heavy = false;
+            for (unsigned v = 1; v <= part.n; ++v) {
+                const unsigned source = sources[i][v];
+                if (!simplified.weights.weighted[source]) continue;
+                local.set(v, simplified.weights.pos[source], simplified.weights.neg[source]);
+                local.weighted[v] = 1;
+                heavy = true;
+            }
+            std::string method;
+            const auto count = heavy ? count_circuit(part, budget, method, limits, &local) : count_part(part, budget, method);
+            heavy_parts += heavy;
+            detail += (detail.empty() ? "" : " | ") + method;
+            if (!count) return {};
+            total *= *count;
+        }
+        detail += " | components " + std::to_string(parts.size()) + ", with weights " + std::to_string(heavy_parts);
         return total;
     } catch (const std::bad_alloc &) {
         detail += " | out of memory";
@@ -118,6 +173,62 @@ std::optional<mpz_class> count_cnf(unsigned variables, const Clauses &clauses, B
         return result;
     }
     return {};
+}
+
+std::optional<mpq_class> count_weighted(unsigned variables, const Clauses &clauses, const LiteralWeights &weights,
+                                        uint64_t work_limit, std::string &detail, bool &unsatisfiable,
+                                        uint64_t *work_used) {
+    unsatisfiable = false;
+    detail.clear();
+    if (!within_limits(variables, clauses) || weights.size() != variables + 1) return {};
+    // Integer weights over one denominator per variable. The product of
+    // the denominators divides the integer count at the end.
+    Weights integers(variables);
+    mpz_class denominator = 1;
+    for (unsigned v = 1; v <= variables; ++v) {
+        const auto &[neg, pos] = weights[v];
+        if (neg == 1 && pos == 1) continue;
+        mpz_class common;
+        mpz_lcm(common.get_mpz_t(), neg.get_den_mpz_t(), pos.get_den_mpz_t());
+        integers.set(v, pos.get_num() * (common / pos.get_den()), neg.get_num() * (common / neg.get_den()));
+        integers.weighted[v] = 1;
+        denominator *= common;
+    }
+    const auto count = with_budget(work_limit, detail, work_used, [&](Budget &budget) -> std::optional<mpz_class> {
+        for (const auto &row : clauses) {
+            budget.charge(1 + row.size());
+            for (int l : row)
+                if (!l || l < -int(variables) || l > int(variables)) return {};
+        }
+        const Formula formula{variables, clauses};
+        // As for count_cnf: the rewrite keeps every model and every variable.
+        if (auto compact = compress_and_tables(clauses, budget)) {
+            budget.charge();
+            std::string first;
+            if (auto result = count_weighted_formula({variables, *compact}, integers, budget, first, unsatisfiable)) {
+                detail = "compressed truth tables, " + first;
+                return result;
+            }
+        }
+        budget.charge();
+        if (auto result = count_weighted_formula(formula, integers, budget, detail, unsatisfiable)) return result;
+        // As for count_cnf: a unit on a gate output can obscure the definition.
+        if (variables <= 20000 && clauses.size() <= 100000 &&
+            std::any_of(clauses.begin(), clauses.end(), [](const Clause &c) { return c.size() == 1; })) {
+            budget.charge();
+            std::string conditioned;
+            if (auto result = count_conditioned(formula, budget, conditioned, {}, &integers)) {
+                detail = conditioned;
+                return result;
+            }
+            detail += " || " + conditioned;
+        }
+        return {};
+    });
+    if (!count) return {};
+    mpq_class result(*count, denominator);
+    result.canonicalize();
+    return result;
 }
 
 std::optional<mpz_class> count_cnf(unsigned variables, const Clauses &clauses, uint64_t work_limit,

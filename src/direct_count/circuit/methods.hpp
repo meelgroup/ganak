@@ -25,11 +25,20 @@ struct CircuitLimits {
     int cut_sizes = 3; // support sizes tried as cut thresholds
     size_t max_leaves = 1024;
 };
+// With weights, the weighted count: the sum over the models of the product
+// of the weights of their literals, those of the gate outputs included.
 std::optional<mpz_class> count_circuit(const Formula &formula, Budget &budget, std::string &detail,
-                                       const CircuitLimits &limits = {});
+                                       const CircuitLimits &limits = {}, const Weights *weights = nullptr);
+
+// The weighted count of a whole formula: simplification, components, and
+// the circuit counter on every component that has a weighted variable.
+std::optional<mpz_class> count_weighted_formula(const Formula &formula, const Weights &weights, Budget &budget,
+                                                std::string &detail, bool &unsatisfiable,
+                                                const CircuitLimits &limits = {});
 
 // Whole, unprojected formula before simplification, including any units.
 std::optional<mpz_class> count_conditioned(const Formula &formula, Budget &budget,
-                                           std::string &detail, CircuitLimits limits = {});
+                                           std::string &detail, CircuitLimits limits = {},
+                                           const Weights *weights = nullptr);
 
 } // namespace GanakInt::circuit

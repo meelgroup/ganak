@@ -43,6 +43,24 @@ struct Formula {
     Clauses clauses;
 };
 
+// Integer weights of the two literals of each variable, one-based. The
+// weighted count of a formula is the sum over its models of the product
+// of the weights of their literals. A plain variable has the weights 1
+// and 1. Any weight may be zero or negative.
+struct Weights {
+    std::vector<mpz_class> pos, neg;
+    std::vector<uint8_t> weighted; // not plain
+
+    Weights() = default;
+    explicit Weights(unsigned n) : pos(n + 1, 1), neg(n + 1, 1), weighted(n + 1, 0) {}
+    void set(unsigned v, mpz_class positive, mpz_class negative) {
+        pos[v] = std::move(positive);
+        neg[v] = std::move(negative);
+        weighted[v] = pos[v] != 1 || neg[v] != 1;
+    }
+    bool any() const { return std::find(weighted.begin(), weighted.end(), 1) != weighted.end(); }
+};
+
 inline mpz_class integer(uint64_t value) {
     mpz_class out;
     mpz_import(out.get_mpz_t(), 1, 1, sizeof(value), 0, 0, &value);

@@ -12,7 +12,9 @@ nonnegative integer or declines without modifying the caller's formula.
   one-based DIMACS indices. The other variables are existential.
 - `main.cpp` excludes compilation and debug exports. `root_count.cpp`
   checks the mode, quantifier blocks and projection before dispatch.
-  Weighted inputs have a [separate counter](../priced/README.md).
+  Weighted inputs have a [separate counter](../priced/README.md). When
+  it declines an unprojected `--mode 1` input, `count_weighted` carries
+  the weights through the circuit path (see "Weights" below).
 - The default `--circuitwork 3000000000` grants the root counter a shared
   allowance of logical operations. Zero disables it. No clock is consulted for choosing
   a route or returning to ordinary search.
@@ -91,6 +93,46 @@ be counted, its partial result is discarded.
   parallel, specializes disjoint input prefixes when useful and restores
   the multiplicity of free inputs. The active support limit is 35.
 
+## Weights
+
+`count_weighted` returns the sum over the models of the product of their
+literal weights, for unprojected rational weights on any variables. Each
+weight pair is scaled to integers, and the product of the scales divides
+the integer result at the end.
+
+- `simplify.cpp` keeps weighted variables out of definition removal,
+  since a removed definition would lose its weight. A merged literal
+  gives its weights to its representative, a fixed literal multiplies a
+  constant factor, and so does a free weighted variable (by the sum of its
+  two weights). A component without a weighted variable takes the
+  unprojected paths above. The others go to the circuit path only.
+- A weighted leaf is a BDD level with those two weights. A weighted gate
+  output is an observer: a level of its own directly below the last
+  level of its support, with `level <-> gate` conjoined. The weighted
+  count is then the mass of the BDD: the sum over the assignments of its
+  levels, a level that a path skips contributing the sum of its weights.
+- Which order keeps the observers small is not known beforehand. With
+  observers every candidate order and its reverse is tried, first under
+  1/64 and 1/8 of the node limit and then under the limit. The first
+  probe of a component stops before the last step. The total node
+  allowance is that of the unweighted path, so a decline costs the same.
+- In a cut, observers over X alone are evaluated with each enumerated X
+  model, and a frontier group holds the mass of its models instead of
+  their number. Observers over Y alone or over both sides are levels of
+  the coupling BDD, and those over both sides add their X-side inputs to
+  the frontier. Leaves that only observers read join Y. The bulk part is
+  a product of the two sides' masses if no observer reads both sides, and
+  otherwise the mass of one BDD over all leaves.
+- The second path (definitions recovered before the pins) multiplies in
+  the weights of the pinned variables. The quadratic and forward methods
+  do not carry weights, and the parity reorientation stops after its base
+  amount of work.
+- `root_count.cpp` treats a result of zero as a decline unless
+  propagation proved the formula unsatisfiable, because a zero weight
+  leaves the satisfiability open.
+- Mass arithmetic is charged by the size of the numbers. The memory of
+  the masses of one BDD is bounded before they are computed.
+
 ## Counting distinct projections
 
 Two complementary methods share one work allowance. They never multiply a
@@ -162,6 +204,11 @@ forward evaluation, guarded cuts and small projected CNFs against
 exhaustive enumeration. The AND test enumerates every full-scope relation
 on three and four variables. The repository's `scripts/fuzz_circuit.py`
 compares different root budgets with ordinary Ganak on generated CNFs.
+The weighted path is checked against enumeration with weights on leaves
+and gate outputs (zero and negative ones included), small limits that
+force cuts with observers on either side and across, and the pinned
+path. `scripts/fuzz_circuit_weighted.py` compares `--mode 1` with and
+without the circuit path, and with enumeration up to 18 variables.
 
 Encoding changes may still alter gate orientation, BDD order, graph width
 or admission under a limit. Partial definitions, deeply nested split

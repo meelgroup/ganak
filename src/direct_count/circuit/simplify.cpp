@@ -236,7 +236,8 @@ class Simplifier {
     // other clauses extends to exactly one model. Removing them can leave
     // more such variables, such as the inputs of an unused gate. Returns
     // the number of variables removed.
-    unsigned remove_definitions(Clauses &clauses, const Projection &protected_roots) {
+    unsigned remove_definitions(Clauses &clauses, const Projection &protected_roots,
+                                std::vector<bool> *removed_variables = nullptr) {
         constexpr size_t max_clauses = 64;
         std::vector<std::vector<uint32_t>> occurrences(n + 1);
         for (uint32_t i = 0; i < clauses.size(); ++i)
@@ -273,6 +274,8 @@ class Simplifier {
             if (!table_definition(clauses, int(v), d, budget))
                 continue;
             ++count;
+            if (removed_variables)
+                (*removed_variables)[v] = true;
             for (uint32_t i : d) {
                 removed[i] = true;
                 for (int literal : clauses[i])
@@ -291,7 +294,7 @@ class Simplifier {
 public:
     Simplifier(unsigned variables, Budget &b) : n(variables), literals(variables), budget(b) {}
 
-    Simplified run(Clauses clauses, Projection *visible) {
+    Simplified run(Clauses clauses, Projection *visible, const Weights *weights) {
         Simplified result;
         // Each round can expose new binary clauses, but long chains of
         // rounds are rare. After the last one only propagation continues.
@@ -321,7 +324,34 @@ public:
                 if ((*visible)[v])
                     roots[var_of(literals.find(int(v)))] = 1;
         }
-        const unsigned removed = remove_definitions(clauses, roots);
+        // The weights of a class of equal literals, at its root.
+        Weights merged;
+        std::vector<bool> removed_variables;
+        if (weights) {
+            merged = *weights;
+            budget.charge(n);
+            for (unsigned v = 1; v <= n; ++v) {
+                if (!weights->weighted[v] || literals.is_root(v))
+                    continue;
+                const int root = literals.find(int(v));
+                const unsigned r = unsigned(var_of(root));
+                merged.set(r, merged.pos[r] * (root > 0 ? weights->pos[v] : weights->neg[v]),
+                           merged.neg[r] * (root > 0 ? weights->neg[v] : weights->pos[v]));
+                // A class of plain weight products still has to keep its variable.
+                merged.weighted[r] = 1;
+            }
+            roots.assign(n + 1, 0);
+            for (unsigned v = 1; v <= n; ++v) {
+                if (!literals.is_root(v) || !merged.weighted[v])
+                    continue;
+                if (const int value = literals.value(int(v)))
+                    result.factor *= value > 0 ? merged.pos[v] : merged.neg[v];
+                else
+                    roots[v] = 1;
+            }
+            removed_variables.assign(n + 1, false);
+        }
+        const unsigned removed = remove_definitions(clauses, roots, weights ? &removed_variables : nullptr);
         std::sort(clauses.begin(), clauses.end());
         clauses.erase(std::unique(clauses.begin(), clauses.end()), clauses.end());
         // Renumber the occurring variables densely.
@@ -352,14 +382,28 @@ public:
             open_roots += literals.is_root(v) && !literals.is_fixed_root(v);
         result.formula = {occurring, std::move(clauses)};
         result.free = open_roots - occurring - removed;
+        if (weights) {
+            result.weights = Weights(occurring);
+            for (unsigned v = 1; v <= n; ++v) {
+                if (!roots[v])
+                    continue;
+                if (index[v])
+                    result.weights.set(unsigned(index[v]), merged.pos[v], merged.neg[v]);
+                else {
+                    // Protected, so it is free and not a removed definition.
+                    result.factor *= merged.pos[v] + merged.neg[v];
+                    --result.free;
+                }
+            }
+        }
         return result;
     }
 };
 
 } // namespace
 
-Simplified simplify(const Formula &input, Budget &budget, Projection *visible) {
-    return Simplifier(input.n, budget).run(input.clauses, visible);
+Simplified simplify(const Formula &input, Budget &budget, Projection *visible, const Weights *weights) {
+    return Simplifier(input.n, budget).run(input.clauses, visible, visible ? nullptr : weights);
 }
 
 std::optional<Formula> coalesce_aliases(unsigned n, const Clauses &rows, Budget &budget) {

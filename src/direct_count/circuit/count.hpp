@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <gmpxx.h>
 #include <optional>
@@ -41,5 +42,16 @@ std::optional<mpz_class> count_cnf(unsigned variables, const Clauses &clauses, B
 std::optional<mpz_class> count_cnf(unsigned variables, const Clauses &clauses, uint64_t work_limit,
                                    std::string &detail, const Projection *visible = nullptr,
                                    uint64_t *work_used = nullptr);
+
+// The weighted model count of an unprojected CNF: the sum over its models
+// of the product of the weights of their literals. weights[v] holds the
+// weight of the literal -v and then of v; entry 0 is unused. The circuit
+// methods carry the weights of the gate outputs, so a weight may sit on any
+// variable. A count of zero leaves open whether there is a model, unless
+// `unsatisfiable` is set.
+using LiteralWeights = std::vector<std::array<mpq_class, 2>>;
+std::optional<mpq_class> count_weighted(unsigned variables, const Clauses &clauses, const LiteralWeights &weights,
+                                        uint64_t work_limit, std::string &detail, bool &unsatisfiable,
+                                        uint64_t *work_used = nullptr);
 
 } // namespace GanakInt::circuit

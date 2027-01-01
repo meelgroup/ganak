@@ -668,7 +668,7 @@ Circuit recover_gates(const Formula &formula, Budget &budget) {
     return std::move(*best);
 }
 
-void reorient_parities(Circuit &c, Budget &budget) {
+void reorient_parities(Circuit &c, Budget &budget, bool brief) {
     std::vector<size_t> parities;
     for (size_t i = 0; i < c.gates.size(); ++i)
         if (c.gates[i].is_parity())
@@ -684,7 +684,7 @@ void reorient_parities(Circuit &c, Budget &budget) {
     constexpr uint64_t base_steps = 20000000;
     ConeSize cones(c, budget);
     uint64_t best = cones.total(), last_improvement = cones.steps;
-    auto patient = [&] { return cones.steps < base_steps + 4 * last_improvement; };
+    auto patient = [&] { return cones.steps < base_steps + (brief ? 0 : 4 * last_improvement); };
     bool improved = true;
     for (int round = 0; improved && round < 4; ++round) {
         improved = false;
@@ -729,7 +729,8 @@ void reorient_parities(Circuit &c, Budget &budget) {
 // erase the clauses that distinguish a gate output from an input. Find
 // definitions on the original clauses, but test the restrictions left by
 // the pins using the smaller original clauses, keeping their shared guards.
-std::optional<Circuit> recover_conditioned(const Formula &f, Formula &residual, Budget &budget) {
+std::optional<Circuit> recover_conditioned(const Formula &f, Formula &residual, Budget &budget,
+                                           std::vector<int> *pins) {
     if (!f.n || f.n > 20000 || f.clauses.size() > 100000)
         return {};
     std::vector<uint32_t> seen(f.n + 1);
@@ -878,6 +879,8 @@ std::optional<Circuit> recover_conditioned(const Formula &f, Formula &residual, 
         if (cl.empty())
             return {};
     }
+    if (pins)
+        *pins = std::move(fixed);
     return c;
 }
 

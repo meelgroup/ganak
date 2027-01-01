@@ -46,10 +46,14 @@ Circuit recover_gates(const Formula &formula, Budget &budget);
 // counting methods. Exchanging the output with a leaf input keeps the gate
 // exact and the leaves and constraints as many. An exchange is kept when
 // it shrinks the cones of the constraint variables and stays acyclic.
-void reorient_parities(Circuit &circuit, Budget &budget);
+// A brief search stops after its base amount of work, for callers that
+// have another exact method behind them.
+void reorient_parities(Circuit &circuit, Budget &budget, bool brief = false);
 
 // Orient complete definitions before propagating units. The returned
 // circuit borrows residual, which holds the constraints after propagation.
-std::optional<Circuit> recover_conditioned(const Formula &f, Formula &residual, Budget &budget);
+// `pins` receives, per variable, the literal that propagation fixed, or 0.
+std::optional<Circuit> recover_conditioned(const Formula &f, Formula &residual, Budget &budget,
+                                           std::vector<int> *pins = nullptr);
 
 } // namespace GanakInt::circuit

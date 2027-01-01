@@ -311,7 +311,13 @@ check-arjun out.cert in.cnf        # PROVEN and the count
 
 It is for [a generic checker](https://github.com/chris-ai1/model-counting-proof-language), that knows nothing about circuits or
 preprocessing: a certificate calls functions of a library that is proven in Lean. The search is the same as with `--compile`,
-but no circuit is written. If the name ends in `.gz`, the certificate is compressed with `gzip`; the checker reads that, too.
+but no circuit is written. If the name ends in `.gz`, the certificate is compressed with `gzip`; the checker reads that, too. It is
+compressed when it is complete, so while Ganak runs, the temporary file `out.cert.gz.tmp` has the plain text.
+
+The direct counters, which count some inputs without the search, still run, but none of them can prove its count yet. If one
+counts, `out.cert` is not written (a file of that name from an earlier run is removed), and the output has the lines
+`c o [unicert] UNCERTIFIED: ...` and `c s certificate none`. With `--unicertstrict 1`, a direct counter that cannot prove its
+count does not run: the search counts, and the certificate is written.
 
 ## Probabilistic models: `ganak-model`
 

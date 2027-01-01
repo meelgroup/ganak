@@ -8,6 +8,11 @@
 #include <cstdlib>
 #include <gmpxx.h>
 #include <iostream>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace GanakInt;
 
@@ -38,15 +43,23 @@ std::string bits(const std::set<int>& vars) {
 }
 }
 
-UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), clauses(temp + ".clauses"), components(temp + ".components") {
+static bool is_gz(const std::string& name) { return name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0; }
+
+// The temporary file is plain text also for a .gz: a direct route may take its lines back, which a pipe to gzip cannot do
+UniCert::UniCert(const std::string& fname) : name(fname), temp(fname + ".tmp"), gz(is_gz(fname)), clauses(temp + ".clauses"), components(temp + ".components") {
   std::remove(name.c_str());
-  f = ArjunNS::Arjun::UniCert::open(name, temp);
+  if (gz) {
+    // Fails now if it cannot be compressed at the end
+    FILE* z = ArjunNS::Arjun::UniCert::open(name, temp);
+    if (!z || !ArjunNS::Arjun::UniCert::close(name, z)) fail("cannot write " + temp + " with gzip");
+  }
+  f = std::fopen(temp.c_str(), "wb");
   if (!f) fail("cannot write " + temp);
   std::fputs("library arjun input\n", f);
 }
 
 UniCert::~UniCert() {
-  if (f) (void)ArjunNS::Arjun::UniCert::close(name, f);
+  if (f) std::fclose(f);
   if (!complete) std::remove(temp.c_str());
 }
 
@@ -65,17 +78,78 @@ template <class... T> UniCert::Address UniCert::call(const char* fn, const T&...
   return next++;
 }
 
-void UniCert::forget(const std::vector<Address>& xs) {
-  if (xs.empty()) return;
-  lines += "delete";
-  for (const auto x : xs) { lines += ' '; add_num(lines, x); }
+UniCert::Address UniCert::apply(const char* fn, const std::vector<Arg>& args) {
+  lines += fn;
+  for (const auto& a : args) {
+    lines += ' ';
+    if (a.entry >= 0) add_num(lines, a.entry);
+    else if (a.entry == -1) lines += a.data;
+    else lines += data.at((size_t)(-2 - a.entry));
+  }
   lines += '\n';
+  if (lines.size() > max_line) flush();
+  return next++;
+}
+
+UniCert::Address UniCert::literal(const char* type, const std::string& value) {
+  // A number needs a mark, so that it is not read as an entry
+  std::string text = std::string(type) == "int" ? "=" + value : value;
+  size_t at = data.size();
+  if (unused.empty()) data.emplace_back();
+  else { at = unused.back(); unused.pop_back(); }
+  data[at] = std::move(text);
+  return -2 - (Address)at;
+}
+
+UniCert::Address UniCert::entry(const char* type, const std::string& value) {
+  lines += "literal ";
+  lines += type;
+  lines += ' ';
+  lines += value;
+  lines += '\n';
+  return next++;
+}
+
+void UniCert::forget(const std::vector<Address>& xs) {
+  bool any = false;
+  for (const auto x : xs) {
+    if (x >= 0) {
+      if (!any) lines += "delete";
+      any = true;
+      lines += ' ';
+      add_num(lines, x);
+    } else if (x <= -2) {
+      const auto at = (size_t)(-2 - x);
+      std::string().swap(data.at(at));
+      unused.push_back(at);
+    }
+  }
+  if (any) lines += '\n';
 }
 
 void UniCert::flush() {
   std::fwrite(lines.data(), 1, lines.size(), f);
   if (std::ferror(f)) fail("cannot write " + temp);
   lines.clear();
+}
+
+UniCert::Mark UniCert::mark() {
+  flush();
+  const long at = std::ftell(f);
+  if (at < 0) fail("cannot use " + temp);
+  return {at, next};
+}
+
+void UniCert::rewind(const Mark& m) {
+  lines.clear();
+#ifdef _WIN32
+  const bool cut = std::fflush(f) == 0 && _chsize_s(_fileno(f), m.at) == 0;
+#else
+  const bool cut = std::fflush(f) == 0 && ftruncate(fileno(f), m.at) == 0;
+#endif
+  if (!cut || std::fseek(f, m.at, SEEK_SET) != 0) fail("cannot use " + temp);
+  next = m.next;
+  complete = false;
 }
 
 void UniCert::start(const Start& s) {
@@ -291,8 +365,27 @@ void UniCert::no_model() {
 void UniCert::finish() {
   if (!complete) fail("the search did not finish");
   complete = false;
-  const bool ok = ArjunNS::Arjun::UniCert::close(name, f);
+  bool ok = std::fflush(f) == 0 && std::ferror(f) == 0;
+  ok = std::fclose(f) == 0 && ok;
   f = nullptr;
-  if (!ok || std::rename(temp.c_str(), name.c_str()) != 0) fail("cannot write " + name);
+  if (ok && gz) {
+    // Through gzip now, to another temporary file
+    const std::string packed = temp + ".gz";
+    FILE* in = std::fopen(temp.c_str(), "rb");
+    FILE* out = in ? ArjunNS::Arjun::UniCert::open(name, packed) : nullptr;
+    ok = in && out;
+    std::vector<char> buf(1 << 16);
+    while (ok) {
+      const size_t n = std::fread(buf.data(), 1, buf.size(), in);
+      if (n == 0) break;
+      ok = std::fwrite(buf.data(), 1, n, out) == n;
+    }
+    if (in) { ok = std::ferror(in) == 0 && ok; std::fclose(in); }
+    if (out) ok = ArjunNS::Arjun::UniCert::close(name, out) && ok;
+    ok = ok && std::rename(packed.c_str(), name.c_str()) == 0;
+    if (!ok) std::remove(packed.c_str());
+    std::remove(temp.c_str());
+  } else ok = ok && std::rename(temp.c_str(), name.c_str()) == 0;
+  if (!ok) fail("cannot write " + name);
   complete = true;
 }

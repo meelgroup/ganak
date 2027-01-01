@@ -621,6 +621,7 @@ static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Option
 // allowance; the general search after all of them declined.
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                             const CounterConfiguration &conf, std::unique_ptr<Later> *later) {
+    if (options.needs_proof()) return std::nullopt;
     if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};
@@ -669,6 +670,7 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
 }
 
 std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf) {
+    if (options.needs_proof()) return std::nullopt;
     bool shape;
     return polarity_count(later, options.polarity_later_work, conf, shape);
 }
@@ -1322,6 +1324,7 @@ static std::optional<Answer> eliminate(const SimplifiedCNF &f, int mode, const O
 
 std::optional<Answer> count_postponed(const SimplifiedCNF &f, int mode, const Options &options,
                                       const CounterConfiguration &conf, SimplifiedPlan &plan) {
+    if (options.needs_proof()) return std::nullopt;
     try {
         return eliminate(f, mode, options, conf, plan, false, UINT64_MAX);
     } catch (const std::bad_alloc &) {
@@ -1331,6 +1334,7 @@ std::optional<Answer> count_postponed(const SimplifiedCNF &f, int mode, const Op
 
 std::optional<Answer> count_simplified(const SimplifiedCNF &f, int mode, const Options &options,
                                        const CounterConfiguration &conf, SimplifiedPlan *later) {
+    if (options.needs_proof()) return std::nullopt;
     const unsigned n = f.nVars();
     // The switch of the direct route of the same mode also applies here.
     if (mode < 0 || mode > 2 || !options.simplified_work || (mode == 0 && f.get_weighted()) ||

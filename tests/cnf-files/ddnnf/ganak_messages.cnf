@@ -46,8 +46,20 @@ c c RUN: not %solver --unicert %t.u --mode 1 %s >> %t.log 2>&1
 c c CHECK: ^ERROR: --unicert is only for unweighted counting, --mode 0$
 c c RUN: not %solver --unicert %t.cnf %t.cnf >> %t.log 2>&1
 c c CHECK: ^ERROR: --unicert would overwrite the input CNF$
+c c RUN: not %solver --unicertstrict 1 %s >> %t.log 2>&1
+c c CHECK: ^ERROR: --unicertstrict needs --unicert$
+c c A direct route counts this CNF, without a proof:
+c c RUN: echo old > %t.u
 c c RUN: %solver --unicert %t.u %s >> %t.log 2>&1
+c c CHECK: ^c o \[unicert\] UNCERTIFIED: a direct route counted without a proof, .*\.u is not written
+c c CHECK: ^c s certificate none$
+c c CHECK: ^c s exact arb int 15$
+c c RUN: not test -e %t.u
+c c RUN: not test -e %t.u.tmp
+c c RUN: %solver --unicert %t.u --unicertstrict 1 %s >> %t.log 2>&1
 c c CHECK: ^c o \[unicert\] wrote .*\.u, [0-9]+ bytes$
+c c CHECK-NOT: certificate none
+c c CHECK: ^c s exact arb int 15$
 c c RUN: not ls %t.u.tmp
 c c RUN: %OutputCheck %s < %t.log
 c c RUN: %solver --verb 0 --arjun 0 --compile %t.c --certify %t.p %s > %t.quiet 2>&1

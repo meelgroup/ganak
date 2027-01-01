@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "weighted.hpp"
 #include "count.hpp"
+#if defined(__SIZEOF_INT128__)
+#include "weighted.hpp"
 #include "domains.hpp"
+#endif
 
 #include <sstream>
 
@@ -32,6 +34,12 @@ std::map<Mask, Z> masses(const Part &p, const Integers &w, bool wide, unsigned r
     const unsigned n = p.variables;
     need(n <= max_private_variables, "weighted private width");
     const unsigned count = 1u << n, low = std::min(n, 12u);
+    uint64_t bits = n;
+    for (auto v : p.members)
+        bits += std::max(mpz_sizeinbase(w[v][0].get_mpz_t(), 2), mpz_sizeinbase(w[v][1].get_mpz_t(), 2));
+    // Include the histogram and its copy in the block map.
+    need(bits * std::min(count, 250064u) <= (1ULL << 29), "histogram storage");
+    budget.charge(uint64_t(count) * ((bits + 63) / 64));
     uint64_t work = uint64_t(count) * (2 + p.rows.size());
     for (const auto &g : p.guards)
         work += uint64_t(1 + g.terms.size()) * ((count + 63) / 64);
@@ -112,6 +120,14 @@ std::optional<Answer> count(unsigned n, const circuit::Clauses &rows, const Weig
         if (row.size() > 128 || (volume += row.size()) > 2'000'000)
             return {};
     // Scale the two weights of each variable to integers.
+    uint64_t bits = n;
+    for (const auto &pair : weights) {
+        for (const auto &q : {&pair[0], &pair[1]}) {
+            bits += mpz_sizeinbase(q->get_num_mpz_t(), 2) + mpz_sizeinbase(q->get_den_mpz_t(), 2);
+            if (bits > 32768) return {};
+        }
+    }
+    budget.charge(bits * ((bits + 63) / 64));
     Integers scaled(n + 1, {Z(1), Z(1)});
     Z denominator = 1;
     bool positive = true, nonnegative = true;

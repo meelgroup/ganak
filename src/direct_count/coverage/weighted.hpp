@@ -323,7 +323,8 @@ class Residue {
         return out;
     }
     Word signed_binomial(unsigned n, unsigned m) const {
-        Z c = as_mpz(choose(n, m));
+        Z c;
+        mpz_bin_uiui(c.get_mpz_t(), n, m);
         if ((n - m) & 1)
             c = -c;
         return enter(c);
@@ -528,6 +529,7 @@ inline Z solve(const System &sys, Budget &budget, Report &report, bool portable 
     if (!sys.nonnegative)
         bound <<= sys.rows;
     bound = 2 * bound + 1; // room for the sign
+    need(mpz_sizeinbase(bound.get_mpz_t(), 2) <= 32768, "prime budget");
     // Eight primes per pass; the last pass is filled with further primes.
     std::vector<uint32_t> primes;
     Z modulus = 1;

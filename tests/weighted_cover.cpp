@@ -217,8 +217,8 @@ int main() {
     // A larger system with a closed form: each block has one bit that
     // enables all of its selectors, so a set A of enabled blocks leaves
     // 2^|A| - 1 ways to cover each row.
-    {
-        const unsigned blocks = 5, rows = 12;
+    for (unsigned rows : {12u, 62u, 63u, 126u}) {
+        const unsigned blocks = 5;
         Case c;
         std::vector<std::vector<int>> row(rows);
         for (unsigned b = 0; b < blocks; b++) {

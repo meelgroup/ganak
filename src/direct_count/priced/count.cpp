@@ -1471,6 +1471,83 @@ struct Conditioning {
 };
 } // namespace
 
+bool too_wide(unsigned n, const Clauses &input, unsigned width, Budget &budget) {
+    if (n > max_variables || input.size() > max_clauses)
+        return false;
+    try {
+        budget.charge(1 + n + input.size());
+        auto f = normalize(n, input, budget);
+        if (std::any_of(f.clauses.begin(), f.clauses.end(), [](const Clause &c) { return c.empty(); }) ||
+            !propagate(n, f.clauses, budget))
+            return false;
+        // A minor of the graph of Elimination under any projection: its
+        // chain of gates for a long clause contracts to one hub next to
+        // all the variables of the clause.
+        std::vector<std::set<unsigned>> neighbors(n + 1);
+        for (const auto &row : f.clauses) {
+            budget.charge(3 + row.size() * (row.size() <= 5 ? row.size() : 2));
+            if (row.size() <= 5) {
+                for (int x : row)
+                    for (int y : row)
+                        if (var_of(x) != var_of(y))
+                            neighbors[var_of(x)].insert(var_of(y));
+                continue;
+            }
+            const unsigned hub = unsigned(neighbors.size());
+            neighbors.emplace_back();
+            for (int x : row) {
+                neighbors[hub].insert(var_of(x));
+                neighbors[var_of(x)].insert(hub);
+            }
+        }
+        // Contraction degeneracy: the least degree of a minor is at most
+        // its treewidth. Contract a vertex of least degree into the neighbor
+        // that shares the fewest neighbors with it, which loses the fewest
+        // edges. Every degree handled here is at most `width`.
+        using Key = std::pair<size_t, unsigned>;
+        std::priority_queue<Key, std::vector<Key>, std::greater<Key>> heap;
+        std::vector<uint8_t> gone(neighbors.size());
+        for (unsigned v = 1; v < neighbors.size(); ++v)
+            heap.emplace(neighbors[v].size(), v);
+        while (!heap.empty()) {
+            budget.charge();
+            const auto [degree, v] = heap.top();
+            heap.pop();
+            if (gone[v] || degree != neighbors[v].size())
+                continue;
+            if (degree > width)
+                return true;
+            gone[v] = 1;
+            if (!degree)
+                continue;
+            budget.charge(8 * degree * (degree + 1));
+            unsigned into = 0;
+            std::pair<size_t, size_t> least{SIZE_MAX, SIZE_MAX};
+            for (unsigned u : neighbors[v]) {
+                size_t common = 0;
+                for (unsigned x : neighbors[v])
+                    common += neighbors[u].count(x);
+                const std::pair score{common, neighbors[u].size()};
+                if (score < least) {
+                    least = score;
+                    into = u;
+                }
+            }
+            for (unsigned x : neighbors[v]) {
+                neighbors[x].erase(v);
+                if (x != into && neighbors[x].insert(into).second)
+                    neighbors[into].insert(x);
+                heap.emplace(neighbors[x].size(), x);
+            }
+            neighbors[v].clear();
+        }
+    } catch (const Unsupported &) {
+    } catch (const circuit::OutOfBudget &) {
+    } catch (const std::bad_alloc &) {
+    }
+    return false;
+}
+
 std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &visible, const Prices &prices,
                             Budget &budget, std::string &detail, const Limits &limits,
                             const std::vector<unsigned> *hint, uint64_t *postponed, Budget *slices) {

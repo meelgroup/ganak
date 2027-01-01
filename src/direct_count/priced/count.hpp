@@ -41,6 +41,10 @@ inline constexpr Limits simplified_limits{27, 1ull << 31, 1536ull << 20, true};
 // FlowCutter's cuts are tried if the min-degree decomposition has at most
 // this width. They brought 31 down to 25 and never 37 or more under 31.
 inline constexpr unsigned cut_width = 36;
+// Work of the lower bound of the width that decides whether the orders of a
+// tree decomposition are computed at all. A wide formula of 729 variables
+// and 10543 clauses took a million units, where the orders took 37 s.
+inline constexpr uint64_t bound_work = 200'000'000;
 // A plan after Arjun above this is evaluated only after the general counter
 // had a head start: as many of its work units as the plan has, at most
 // simplified_head. Its unit is about a CPU cycle, so that is a quarter to
@@ -72,5 +76,10 @@ std::optional<Answer> count_affine(unsigned n, const circuit::Clauses &rows,
                                    const circuit::Projection &visible, const Prices &prices,
                                    circuit::Budget &structure, circuit::Budget &arithmetic,
                                    std::string &detail);
+
+// True if every elimination order of these clauses has a vertex with more
+// than `width` live neighbors, by a lower bound of the treewidth: then no
+// order is worth computing. False also at the end of the budget.
+bool too_wide(unsigned n, const circuit::Clauses &rows, unsigned width, circuit::Budget &budget);
 
 } // namespace GanakInt::priced

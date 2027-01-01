@@ -582,21 +582,34 @@ private:
     // last level, and the reverse of such an order closes them early. So
     // with observers all orders and their reverses are tried, each first
     // with a small node limit: which one stays small is not known before.
-    // A probe stops before the full limit, which costs one BDD per order.
+    // A probe stops before the full limit, and a final attempt after a
+    // probe has only the full limit. All attempts at the full limit
+    // together get one full limit of nodes, as the single BDD without
+    // observers: a decline then costs about the same.
+    enum class Stages { all, probe, final };
     template <typename Build>
     auto first_fit(const std::vector<std::vector<int>> &orders, size_t node_limit, bool escalate,
-                   Build &&build, bool probe = false) -> decltype(build(orders[0], node_limit)) {
+                   Build &&build, Stages stages = Stages::all) -> decltype(build(orders[0], node_limit)) {
         if (!escalate) {
             for (const auto &order : orders)
                 if (auto r = build(order, node_limit))
                     return r;
             return {};
         }
-        for (const size_t limit : {node_limit / 64, node_limit / 8, node_limit}) {
-            if (probe && limit == node_limit)
+        for (const size_t stage : {node_limit / 64, node_limit / 8, node_limit}) {
+            const bool last = stage == node_limit;
+            if (stages == Stages::probe && last)
                 break;
+            if (stages == Stages::final && !last)
+                continue;
+            const uint64_t start = nodes_used;
             for (const auto &order : orders)
                 for (const bool reversed : {false, true}) {
+                    const uint64_t spent = nodes_used - start;
+                    // Less than the stage before would only repeat it.
+                    if (last && spent + node_limit / 8 >= node_limit)
+                        return {};
+                    const size_t limit = last ? size_t(node_limit - spent) : stage;
                     if (reversed) {
                         const std::vector<int> back(order.rbegin(), order.rend());
                         if (auto r = build(back, limit))
@@ -610,7 +623,7 @@ private:
     std::optional<Block> block_bdd(const std::vector<uint32_t> &leaves,
                                    const std::vector<uint32_t> &ks, const Clauses &extra = {},
                                    size_t node_limit = 0, const std::vector<int> &obs = {},
-                                   bool probe = false) {
+                                   Stages stages = Stages::all) {
         if (!node_limit)
             node_limit = limits.bdd_nodes;
         auto is_leaf = [&](int v) { return c.gate_of[v] < 0; };
@@ -689,7 +702,7 @@ private:
                 block.mass = block.models;
             return block;
         };
-        return first_fit(orders, node_limit, !obs.empty(), build, probe);
+        return first_fit(orders, node_limit, !obs.empty(), build, stages);
     }
 
     std::optional<mpz_class> count_component(const std::vector<uint32_t> &leaves,
@@ -698,7 +711,7 @@ private:
         // A small BDD first, then cuts, then the full BDD budget. With
         // observers the small BDD is a probe of every order, at about the
         // cost of the one small BDD without them.
-        if (auto b = block_bdd(leaves, ks, {}, limits.bdd_nodes / 16, obs, true)) {
+        if (auto b = block_bdd(leaves, ks, {}, limits.bdd_nodes / 16, obs, Stages::probe)) {
             ++by_bdd;
             return b->mass;
         }
@@ -729,7 +742,7 @@ private:
             }
         }
         reserved = 0;
-        if (auto b = block_bdd(leaves, ks, {}, 0, obs)) {
+        if (auto b = block_bdd(leaves, ks, {}, 0, obs, Stages::final)) {
             ++by_bdd;
             return b->mass;
         }

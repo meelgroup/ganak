@@ -114,8 +114,10 @@ the integer result at the end.
 - Which order keeps the observers small is not known beforehand. With
   observers every candidate order and its reverse is tried, first under
   1/64 and 1/8 of the node limit and then under the limit. The first
-  probe of a component stops before the last step. The total node
-  allowance is that of the unweighted path, so a decline costs the same.
+  probe of a component stops before the last step, and the final BDD of
+  a component after its cuts has only the last step. All attempts of a
+  last step share one full node limit, and the total node allowance is
+  that of the unweighted path, so a decline costs about the same.
 - In a cut, observers over X alone are evaluated with each enumerated X
   model, and a frontier group holds the mass of its models instead of
   their number. Observers over Y alone or over both sides are levels of

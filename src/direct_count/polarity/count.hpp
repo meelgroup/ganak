@@ -78,6 +78,7 @@ struct Order {
     std::vector<uint32_t> rank;
     std::vector<uint32_t> cone;     // of a hidden variable: the last position of a visible variable that it depends on; UINT32_MAX: none
     std::vector<int> fixed;         // the literal of a variable that unit propagation makes true, or 0
+    std::vector<int> forced;        // of a hidden variable: the literal that clauses force, in the input
 };
 std::optional<Order> order(uint32_t n, const std::vector<std::vector<int>> &clauses, const std::vector<char> &visible,
                            uint64_t work_limit, uint64_t &work);

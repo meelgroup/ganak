@@ -405,7 +405,8 @@ void read(const Source &src, const Limits &limits, Budget &budget, Stats &stats,
     // The other clauses. Those of two literals tell which literals exclude each other.
     std::vector<u32> rest;
     std::vector<u64> pairs;
-    std::vector<uint8_t> used(n + 1);
+    std::vector<uint8_t> used(n + 1); // in a clause that is left, or an input of a gate
+    for (unsigned v = 1; v <= n; ++v) used[v] = state[v] == 2;
     auto pair_key = [&](int a, int b) {
         const u64 x = code(a), y = code(b);
         return std::min(x, y) << 32 | std::max(x, y);

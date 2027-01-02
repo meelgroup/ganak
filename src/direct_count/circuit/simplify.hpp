@@ -14,10 +14,18 @@ struct Simplified {
     Formula formula;
     unsigned free = 0;
     bool unsatisfiable = false;
+    // With weights: those of the variables of `formula`, and the factor of the
+    // fixed and the free weighted variables. `free` then counts the plain ones.
+    Weights weights;
+    mpz_class factor = 1;
 };
 // With a projection, keep visible definitions, remap visible roots in place and
 // count only unused visible roots in free. Indices in the mask are one-based.
-Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr);
+// With weights, the weighted count of the input is that of `formula` times
+// 2^free times `factor`. A merged literal gives its weights to the literal
+// that stays, and a weighted variable is never removed as a definition.
+Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr,
+                    const Weights *weights = nullptr);
 
 // Collapse signed copies certified by complementary binary clauses.
 // Retain all other constraints, including units, and one counted bit

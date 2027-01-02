@@ -213,6 +213,31 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
     return priced::count(f.nVars(), rows, visible, prices, budget, detail);
 }
 
+// The weighted count by the circuit counter, and whether there is a model.
+template <class Report>
+std::optional<std::pair<mpq_class, bool>> count_weights(const SimplifiedCNF &f, const circuit::Clauses &rows,
+                                                        uint64_t work, Report &&report) {
+    circuit::LiteralWeights weights(f.nVars() + 1, {mpq_class(1), mpq_class(1)});
+    for (const auto &[v, w] : f.get_weights()) {
+        auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+        auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+        if (v >= f.nVars() || !pos || !neg) return {};
+        weights[v + 1] = {neg->val, pos->val};
+    }
+    std::string detail;
+    uint64_t used = 0;
+    bool unsatisfiable = false;
+    auto mass = circuit::count_weighted(f.nVars(), rows, weights, work, detail, unsatisfiable, &used);
+    // A mass of zero does not tell whether there is a model.
+    if (mass && *mass == 0 && !unsatisfiable) {
+        mass.reset();
+        detail += " | zero mass";
+    }
+    report("circuit", bool(mass), "weighted " + detail, used);
+    if (!mass) return {};
+    return std::make_pair(*mass, !unsatisfiable);
+}
+
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
     auto p = placement::decode(f.nVars(), f.get_clauses());
     if (!p) {
@@ -355,9 +380,11 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     if (ordinary) limits.enumerate = control::detail::enumerate;
 #endif
     if (!conf.grouped_sweep) limits.coverage = 0;
-    const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0)
-                                   : options.priced_work && f.get_weighted() && n <= priced::max_variables &&
-                                         f.get_clauses().size() <= priced::max_clauses;
+    const bool priced = mode != 0 && options.priced_work && f.get_weighted() && n <= priced::max_variables &&
+                        f.get_clauses().size() <= priced::max_clauses;
+    // The circuit counter carries rational weights on any variable of an unprojected formula.
+    const bool weighted_circuit = mode == 1 && !projected && limits.circuit && f.get_weighted();
+    const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0) : priced || weighted_circuit;
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
@@ -428,16 +455,25 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
             } else {
-                circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
-                report("priced", bool(mass), detail, budget.used());
-                if (mass) {
-                    auto total = f.get_multiplier_weight()->dup();
-                    if (mode == 1)
-                        *total *= ArjunNS::FMpq(mass->total.real);
-                    else
-                        *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
-                    return Answer{std::move(total), mass->feasible};
+                if (priced) {
+                    circuit::Budget budget(options.priced_work);
+                    auto mass = count_prices(f, mode, rows, visible, budget, detail);
+                    report("priced", bool(mass), detail, budget.used());
+                    if (mass) {
+                        auto total = f.get_multiplier_weight()->dup();
+                        if (mode == 1)
+                            *total *= ArjunNS::FMpq(mass->total.real);
+                        else
+                            *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
+                        return Answer{std::move(total), mass->feasible};
+                    }
+                }
+                if (weighted_circuit) {
+                    if (auto mass = count_weights(f, rows, limits.circuit, report)) {
+                        auto total = f.get_multiplier_weight()->dup();
+                        *total *= ArjunNS::FMpq(mass->first);
+                        return Answer{std::move(total), mass->second};
+                    }
                 }
             }
         }

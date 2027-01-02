@@ -49,6 +49,18 @@ struct SweptComp {
   std::vector<Cl> cls;
 };
 
+// --unicert: a component counted by the sweeps, for its proof
+struct SweptCert {
+  uint64_t comp;                      // on the comp stack
+  const uint32_t* vars;               // local var -> var, ascending
+  unsigned nvars;
+  const std::vector<frontier::Clause>* clauses;  // over the local vars
+  const std::vector<std::vector<Lit>>* lits;     // of each clause, all of them: those outside the component are false
+  const std::vector<int64_t>* ids;    // of each clause, in the proof
+  uint64_t count;                     // what the sweep counted
+  uint64_t budget;                    // work of the proof
+};
+
 // Observer the counting engine notifies at every search event relevant to
 // d-DNNF compilation. Default NullCompiler is a no-op; the public hooks are
 // non-virtual inline wrappers that short-circuit on `active_`, so with
@@ -72,6 +84,8 @@ struct Compiler {
   void free_var(uint32_t v)    { if (active_) do_free_var(v); }
   void free_proj_var(uint32_t v) { if (active_) do_free_proj_var(v); }
   void swept(const SweptComp& c) { if (active_) do_swept(c); }
+  // false: no proof within the budget
+  bool swept_cert(const SweptCert& c) { return active_ && do_swept_cert(c); }
   void cache_hit(int node)     { if (active_) do_cache_hit(node); }
   // --certify: is the proof of this node valid under the current assignment?
   virtual bool node_usable(int /*node*/) { return true; }
@@ -102,6 +116,7 @@ protected:
   virtual void do_free_proj_var(uint32_t /*v*/) {}
   virtual void do_cache_hit(int /*node*/) {}
   virtual void do_swept(const SweptComp& /*c*/) {}
+  virtual bool do_swept_cert(const SweptCert& /*c*/) { return false; }
   virtual void do_sat_witness_capture(int /*sat_start_dec_level*/) {}
   virtual void do_sat_witness_apply() {}
   virtual void do_finalize_root() {}

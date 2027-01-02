@@ -62,6 +62,9 @@ struct CounterConfiguration {
   // Instead of these two: write a certificate of the count during the search. Set once the clauses are known
   std::string unicert_fname;
   UniCert* unicert = nullptr;
+  // With unicert: a residual component that the sweeps count gets a proof by a search of its own, of at most this many
+  // work units. If it needs more, the search counts it instead. 0 = the sweeps do not run, as with --compile
+  uint64_t unicert_sweep_states = 1ULL << 24;
   [[nodiscard]] bool compiling() const { return !compile_fname.empty() || !unicert_fname.empty(); }
   [[nodiscard]] bool certifying() const { return !certify_fname.empty() || !unicert_fname.empty(); }
   std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file

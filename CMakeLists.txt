@@ -882,6 +882,10 @@ if(ENABLE_TESTING)
     add_test(NAME unicert_tables COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unicert_tables.py
       $<TARGET_FILE:ganak-bin> ${PROOF_LANGUAGE_DIR}/.lake/build/bin 120 1)
     set_tests_properties(unicert_tables PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    # Random CNFs where the table sweeps count residual components: their proofs under --unicert
+    add_test(NAME unicert_sweeps COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/unicert_sweeps.py
+      $<TARGET_FILE:ganak-bin> ${PROOF_LANGUAGE_DIR}/.lake/build/bin 40 1)
+    set_tests_properties(unicert_sweeps PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
   endif()
 
   if(BUILD_PYTHON_EXTENSION)

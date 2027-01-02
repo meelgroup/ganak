@@ -134,7 +134,7 @@ void CompManager::record_remaining_comps_for(StackLevel &top) {
         cout << endl;
 #endif
         if (ana.get_bce()) counter->get_compiler().bce_comp(*p_new_comp, true);
-        counter->get_compiler().cache_hit(hit_node);
+        counter->get_compiler().cache_hit(hit_node, *p_new_comp);
         free_comp(p_new_comp);
       }
     }

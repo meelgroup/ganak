@@ -205,7 +205,7 @@ public:
     }
   }
 
-  void do_cache_hit(int node) override {
+  void do_cache_hit(int node, const Comp& /*c*/) override {
     // A cached component must have its sub-DAG recorded (set_comp_node in
     // backtrack); a missing node would silently undercount, so fail loudly.
     release_assert(node >= 0); // d-DNNF cache hit with no recorded compile node

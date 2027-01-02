@@ -73,7 +73,8 @@ struct Compiler {
   void free_var(uint32_t v)    { if (active_) do_free_var(v); }
   void free_proj_var(uint32_t v) { if (active_) do_free_proj_var(v); }
   void swept(const SweptComp& c) { if (active_) do_swept(c); }
-  void cache_hit(int node)     { if (active_) do_cache_hit(node); }
+  // c: the component that is in the cache, as the search found it now
+  void cache_hit(int node, const Comp& c) { if (active_) do_cache_hit(node, c); }
   // A component that was just found while BCE is on, before cache_hit() if it is in the cache
   void bce_comp(const Comp& c, bool hit) { if (active_) do_bce_comp(c, hit); }
   // --certify: is the proof of this node valid under the current assignment?
@@ -103,7 +104,7 @@ protected:
   virtual void do_comps_split() {}
   virtual void do_free_var(uint32_t /*v*/) {}
   virtual void do_free_proj_var(uint32_t /*v*/) {}
-  virtual void do_cache_hit(int /*node*/) {}
+  virtual void do_cache_hit(int /*node*/, const Comp& /*c*/) {}
   virtual void do_bce_comp(const Comp& /*c*/, bool /*hit*/) {}
   virtual void do_swept(const SweptComp& /*c*/) {}
   virtual void do_sat_witness_capture(int /*sat_start_dec_level*/) {}

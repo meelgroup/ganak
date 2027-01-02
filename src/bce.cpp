@@ -273,3 +273,30 @@ void BCE::backtrack(uint32_t keep_from) {
   grp_start.resize(min_grp);
   min_grp = NONE;
 }
+
+void BCE::track(const Clauses& cls) {
+  by_pivot.assign(proc_grp.size(), {});
+  blk_seq.assign(st.size(), 0);
+  blk_lit.assign(st.size(), Lit());
+  lit_off.assign(cls.size() + 1, 0);
+  lits.clear();
+  for (uint32_t id = 0; id < cls.size(); id++) {
+    lit_off[id] = lits.size();
+    lits.insert(lits.end(), cls[id].begin(), cls[id].end());
+  }
+  lit_off[cls.size()] = lits.size();
+  uint32_t nl = 0;
+  for (const Lit l : lits) nl = std::max(nl, (uint32_t)l.raw() + 1);
+  all_off.assign(nl + 1, 0);
+  for (const Lit l : lits) all_off[l.raw() + 1]++;
+  for (uint32_t i = 0; i < nl; i++) all_off[i + 1] += all_off[i];
+  all_occ.assign(lits.size(), 0);
+  std::vector<uint32_t> at(all_off.begin(), all_off.end() - 1);
+  for (uint32_t id = 1; id < cls.size(); id++) for (const Lit l : cls[id]) all_occ[at[l.raw()]++] = id;
+}
+
+bool BCE::satisfied(const uint32_t cl) const {
+  if (cl + 1 >= lit_off.size()) return false;
+  for (uint32_t k = lit_off[cl]; k < lit_off[cl + 1]; k++) if ((*vals)[lits[k]] == T_TRI) return true;
+  return false;
+}

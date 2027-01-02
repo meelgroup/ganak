@@ -30,6 +30,7 @@ THE SOFTWARE.
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -210,7 +211,7 @@ public:
     if (!done) cert.no_model();
     verb_print(1, "[unicert] cache hits: " << hits << " entries refused: " << refused);
     if (tracking_bce() || cert.unblock_lines) verb_print(1, "[unicert] bce: unblock lines " << cert.unblock_lines
-        << " clauses back " << cert.backs_written << " already in " << cert.backs_present << " failed " << cert.backs_failed << " (at free variables " << cert.pre_failed << ")"
+        << " clauses back " << cert.backs_written << " (partners left out " << cert.backs_dropped << ") already in " << cert.backs_present << " failed " << cert.backs_failed << " (at free variables " << cert.pre_failed << ")"
         << " not back " << cert.missing + cert.unknown);
   }
 
@@ -260,7 +261,8 @@ private:
       return;
     }
     b.pre_free = b.free;
-    b.pre_free.insert(b.pre_free.end(), b.free_hidden.begin(), b.free_hidden.end());
+    // free_hidden has literals: a hidden variable can be the negation of its variable in the input
+    for (const int l : b.free_hidden) b.pre_free.push_back(std::abs(l));
     for (const int l : b.chosen) b.pre_free.push_back(std::abs(l));
     b.free.clear();
     b.chosen.clear();
@@ -274,11 +276,50 @@ private:
     const BCE* b = counter.comp_manager->get_ana().get_bce();
     return b && b->tracking() ? b : nullptr;
   }
+  mutable std::vector<int> ganak_of;  // of each variable of the certificate's problem: the literal of the search that it is, 0: none
+  // The literal of the search that a literal of the certificate's problem is, none if it has none
+  [[nodiscard]] std::optional<Lit> search_lit(const int q) const {
+    if (ganak_of.empty()) {
+      ganak_of.assign((size_t)conf.compile_nvars + 1, 0);
+      for (uint32_t v = 1; v <= conf.compile_lit_map.size(); v++)
+        for (const int pl : same_as(v)) if ((size_t)std::abs(pl) < ganak_of.size()) ganak_of[std::abs(pl)] = pl > 0 ? (int)v : -(int)v;
+    }
+    const int g = (size_t)std::abs(q) < ganak_of.size() ? ganak_of[std::abs(q)] : 0;
+    if (g == 0) return std::nullopt;
+    const int gl = q > 0 ? g : -g;
+    return Lit((uint32_t)std::abs(gl), gl > 0);
+  }
+  // A blocked clause, with what the trail says now about it and the clauses with its negated pivot (see UniCert::Back)
   [[nodiscard]] UniCert::Back back_of(const BCE& b, const uint32_t cl) const {
     UniCert::Back r;
     r.clause = counter.comp_manager->get_ana().bce_fid_of(cl) - 1;
     r.lit = hidden(b.pivot_of(cl).to_visual_int());
     r.seq = b.seq_of(cl);
+    r.sat = b.satisfied(cl);
+    // The clauses with the negated pivot that are true now: they come back from above
+    for (const uint32_t d : b.with_lit(b.pivot_of(cl).neg())) {
+      if (d == cl || !b.satisfied(d)) continue;
+      const int64_t f = counter.comp_manager->get_ana().bce_fid_of(d) - 1;
+      const auto* pd = f >= 0 ? cert.clause_of(f) : nullptr;
+      if (!pd) continue;
+      // The literal that is true since the lowest level: its variable is outside the most components above
+      int best = -1;
+      std::pair<int32_t, uint32_t> at_best{INT32_MAX, 0};
+      for (size_t k = 0; k < pd->size(); k++) {
+        const auto l = search_lit((*pd)[k]);
+        if (!l || !counter.is_true(*l)) continue;
+        const auto& vd = counter.var(*l);
+        const std::pair<int32_t, uint32_t> at{vd.decision_level, vd.sublevel};
+        if (best < 0 || at < at_best) { best = (int)k; at_best = at; }
+      }
+      if (best >= 0) r.sat_partners.push_back({f, best});
+    }
+    std::sort(r.sat_partners.begin(), r.sat_partners.end());
+    // Which of its literals are false now, as the certificate numbers them
+    if (const auto* pc = cert.clause_of(r.clause)) {
+      for (size_t k = 0; k < pc->size() && k < 64; k++)
+        if (const auto l = search_lit((*pc)[k]); l && counter.is_false(*l)) r.falses |= 1ULL << k;
+    }
     return r;
   }
   // Clauses go back in the reverse order of their removal

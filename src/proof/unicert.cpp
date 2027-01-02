@@ -255,7 +255,10 @@ void UniCert::log(const Side& s) {
   for (const auto& b : s.pre_backs) {
     components.num((uint64_t)(b.clause + 1));
     components.literal(b.lit);
-    components.num(b.seq);
+    components.num(b.seq * 2 + b.sat);
+    components.num(b.falses);
+    components.num(b.sat_partners.size());
+    for (const auto& [x, k] : b.sat_partners) { components.num((uint64_t)x); components.num((uint64_t)k); }
   }
 }
 
@@ -284,7 +287,10 @@ int UniCert::unblock(const int component, const std::vector<Back>& backs) {
   for (const auto& b : backs) {
     components.num((uint64_t)(b.clause + 1));
     components.literal(b.lit);
-    components.num(b.seq);
+    components.num(b.seq * 2 + b.sat);
+    components.num(b.falses);
+    components.num(b.sat_partners.size());
+    for (const auto& [x, k] : b.sat_partners) { components.num((uint64_t)x); components.num((uint64_t)k); }
   }
   components.end_record();
   return (int)i;
@@ -299,6 +305,10 @@ void UniCert::read(Spool::Record r, const int i, Component& to) const {
       b.clause = (int64_t)r.num() - 1;
       b.lit = r.literal();
       b.seq = r.num();
+      b.sat = b.seq & 1;
+      b.seq >>= 1;
+      b.falses = r.num();
+      for (uint64_t k = r.num(); k > 0; k--) { const auto x = (int64_t)r.num(); b.sat_partners.push_back({x, (int)r.num()}); }
       to.backs.push_back(b);
     }
     return;
@@ -320,6 +330,10 @@ void UniCert::read(Spool::Record r, const int i, Component& to) const {
       x.clause = (int64_t)r.num() - 1;
       x.lit = r.literal();
       x.seq = r.num();
+      x.sat = x.seq & 1;
+      x.seq >>= 1;
+      x.falses = r.num();
+      for (uint64_t k = r.num(); k > 0; k--) { const auto y = (int64_t)r.num(); x.sat_partners.push_back({y, (int)r.num()}); }
       s.pre_backs.push_back(x);
     }
   }
@@ -386,6 +400,15 @@ void UniCert::products(const Component& c, Entry (&to)[2], Sets (&got)[2]) {
     to[b] = use(kids[0]);
     for (size_t i = 1; i < kids.size(); i++) to[b] = {call("product", to[b], use(kids[i])), true};
     if (pre) pre_stage(c.sides[b], to[b], got[b]);
+    else if (with_sets && !got[b].pending.empty()) {
+      // What could not go back in one child may need a variable of another one. Here, before the literals of the side come in,
+      // the clauses that they make true are not in the way yet
+      const std::string arg = backs_of({}, got[b]);
+      if (!arg.empty()) {
+        to[b] = {call("unblock", index, to[b], arg), true};
+        unblock_lines++;
+      }
+    }
   }
   // These are used in the next line, so after the ones above
   for (int b = 0; b < sides; b++) if (c.sides[b].kids.size() == 1 && c.sides[b].pre_backs.empty()) to[b] = use(c.sides[b].kids[0]);
@@ -433,6 +456,7 @@ void UniCert::pre_stage(const Side& side, Entry& kid, Sets& got) {
     p = call("product", Entry{p, true}, kid);
     alone.cls.insert(alone.cls.end(), got.cls.begin(), got.cls.end());
     alone.vars.insert(alone.vars.end(), got.vars.begin(), got.vars.end());
+    for (const auto& [k, v] : got.went) alone.went[k] = v;
     normalize(alone.cls);
     normalize(alone.vars);
     joined = true;
@@ -441,12 +465,24 @@ void UniCert::pre_stage(const Side& side, Entry& kid, Sets& got) {
   std::vector<Back> later;
   for (int phase = 0; phase < 2; phase++) {
     if (phase == 1) {
+      // with those that the children could not take back
+      later.insert(later.end(), got.pending.begin(), got.pending.end());
+      got.pending.clear();
       if (later.empty()) break;
       join();
     }
-    const std::vector<Back> these = phase == 0 ? side.pre_backs : later;
-    for (const auto& x : these) {
-      const int r = try_back(x, alone, item);
+    std::vector<Back> these = phase == 0 ? side.pre_backs : later;
+    std::stable_sort(these.begin(), these.end(), [](const Back& x, const Back& y) { return x.seq > y.seq; });
+    requeued.clear();
+    std::vector<Back> again;
+    for (size_t i = 0; i < these.size(); i++) {
+      const Back x = these[i];
+      again.clear();
+      const int r = try_back(x, alone, item, &again);
+      if (r == 0 && !again.empty()) {
+        these.insert(these.end(), again.begin(), again.end());
+        std::stable_sort(these.begin() + (ptrdiff_t)i + 1, these.end(), [](const Back& a, const Back& b) { return a.seq > b.seq; });
+      }
       if (r == 1) { backs_present++; continue; }
       if (r == 2) {
         if (phase == 0) { later.push_back(x); continue; }
@@ -465,12 +501,47 @@ void UniCert::pre_stage(const Side& side, Entry& kid, Sets& got) {
   kid = {p, true};
 }
 
-UniCert::Address UniCert::write_component(const Component& c, Sets* out) {
+// Clauses that the children could not take back may need the free or chosen variables of the side. These come in first, in
+// their own imply, where the literals of the side do not make other clauses true yet. They leave the side
+void UniCert::stage(Side& side, Entry& kid, Sets& got) {
+  auto step = [&](std::vector<int>& chosen, std::vector<int>& free) {
+    std::string assumed, arg = "[[],";
+    add_list(assumed, got.assumed);
+    add_list(arg, chosen);
+    arg += ',';
+    add_list(arg, free);
+    arg += ",[]]";
+    kid = {call("imply", learnt, index, kid, assumed, arg), true};
+    Side t;
+    t.chosen = chosen;
+    t.free = free;
+    add_side(t, got);
+    chosen.clear();
+    free.clear();
+    const std::string a = backs_of({}, got);
+    if (!a.empty()) {
+      kid = {call("unblock", index, kid, a), true};
+      unblock_lines++;
+    }
+  };
+  std::vector<int> none;
+  if (!got.pending.empty() && !side.free.empty()) step(none, side.free);
+  if (!got.pending.empty() && !side.chosen.empty()) step(side.chosen, none);
+}
+
+UniCert::Address UniCert::write_component(const Component& orig, Sets* out) {
   Entry kids[2];
-  const int sides = c.decision == 0 ? 1 : 2;
+  const int sides = orig.decision == 0 ? 1 : 2;
   Sets got[2];
-  if (out) for (int b = 0; b < sides; b++) for (const int k : c.sides[b].kids) take(k, got[b]);
-  products(c, kids, got);
+  if (out) for (int b = 0; b < sides; b++) for (const int k : orig.sides[b].kids) take(k, got[b]);
+  products(orig, kids, got);
+  Component staged;
+  const bool any = out && (!got[0].pending.empty() || (sides == 2 && !got[1].pending.empty()));
+  if (any) {
+    staged = orig;
+    for (int b = 0; b < sides; b++) stage(staged.sides[b], kids[b], got[b]);
+  }
+  const Component& c = any ? staged : orig;
   std::string s;
   Address r;
   if (c.decision == 0) {
@@ -492,7 +563,7 @@ UniCert::Address UniCert::write_component(const Component& c, Sets* out) {
   }
   if (lines.size() > max_line) flush();
   if (out) {
-    for (int b = 0; b < sides; b++) add_side(c.sides[b], got[b]);
+    for (int b = 0; b < sides; b++) add_side(orig.sides[b], got[b]);
     *out = std::move(got[0]);
     if (sides == 2) {
       std::vector<uint32_t> both;
@@ -501,6 +572,9 @@ UniCert::Address UniCert::write_component(const Component& c, Sets* out) {
     }
     out->assumed = c.assumed;
     if (sides == 2) out->pending.insert(out->pending.end(), got[1].pending.begin(), got[1].pending.end());
+    if (sides == 2) for (const auto& [k, v] : got[1].went) out->went[k] = v;
+    // Above the literals of the sides, the trail is shorter than when they were recorded
+    for (auto& b : out->pending) b.fresh = false;
     // What could not go back below
     if (!out->pending.empty()) {
       const std::string arg = backs_of({}, *out);
@@ -632,6 +706,7 @@ void UniCert::take(int component, Sets& to) {
   to.vars.insert(to.vars.end(), from_sets.vars.begin(), from_sets.vars.end());
   to.assumed.insert(to.assumed.end(), from_sets.assumed.begin(), from_sets.assumed.end());
   to.pending.insert(to.pending.end(), from_sets.pending.begin(), from_sets.pending.end());
+  for (const auto& [k, v] : from_sets.went) to.went[k] = v;
   if (--left[component] == 0) sets[component] = Sets();
   normalize(to.cls);
   normalize(to.vars);
@@ -652,8 +727,7 @@ void UniCert::add_side(const Side& s, Sets& to) {
   normalize(to.vars);
 }
 
-// 0: it can go back, with this argument, and is then in st; 1: it is there already; 2: it cannot
-int UniCert::try_back(const Back& b, Sets& st, std::string& item) {
+int UniCert::try_back(const Back& b, Sets& st, std::string& item, std::vector<Back>* requeue) {
   const int n = problem_vars;
   if (mark.size() != 2 * (size_t)n + 1) mark.assign(2 * (size_t)n + 1, 0);
   if (b.clause < 0 || b.clause >= (int64_t)problem.size() || b.lit == 0 || std::abs(b.lit) > n) {
@@ -666,32 +740,69 @@ int UniCert::try_back(const Back& b, Sets& st, std::string& item) {
   const auto at = std::find(cl.begin(), cl.end(), b.lit);
   const int pv = std::abs(b.lit);
   if (at == cl.end() || !in_sorted(st.vars, dense_var[pv]) || opt.count(pv)) return 2;
+  auto inside = [&](const int l) { return in_sorted(st.vars, dense_var[std::abs(l)]); };
   ++stamp;
   for (const int l : cl) mark[n + l] = stamp;
+  // Under the trail where it was recorded, the clause is blocked: each clause of the set with the negated pivot and no hit was true
+  // by the trail then (so the literals of a component above make it true again), or it is blocked itself. Such a clause leaves the
+  // set; one that went back here as a blocked clause goes back again after this one. Only while the trail is that one (fresh), and
+  // if the clause was not true itself (then it comes back from above, and waits)
+  const bool fresh = b.fresh && !b.sat;
   std::string hits;
+  std::vector<uint32_t> drops;
   for (const uint32_t d : occ[n - b.lit]) {
     if (!std::binary_search(st.cls.begin(), st.cls.end(), d)) continue;
     const auto& dl = problem[original_of(d)];
     int k = 0;
     for (; k < (int)dl.size(); k++) {
       const int x = dl[k];
-      if (x != -b.lit && mark[n - x] == stamp && in_sorted(st.vars, dense_var[std::abs(x)])) break;
+      if (x != -b.lit && mark[n - x] == stamp && inside(x)) break;
     }
-    if (k == (int)dl.size()) {
-      return 2;
+    if (k < (int)dl.size()) {
+      if (!hits.empty()) hits += ',';
+      hits += '[';
+      add_num(hits, (int64_t)original_of(d));
+      hits += ',';
+      add_num(hits, k);
+      hits += ']';
+      continue;
     }
+    // True by the trail, by a literal of a variable outside: through a false literal of the clause, or as recorded
+    bool true_now = false;
+    for (const int y : dl) {
+      if (y == -b.lit || mark[n - y] != stamp) continue;
+      const size_t f = std::find(cl.begin(), cl.end(), -y) - cl.begin();
+      if (f < 64 && (b.falses >> f & 1)) true_now = true;
+    }
+    const auto sp = std::lower_bound(b.sat_partners.begin(), b.sat_partners.end(), std::pair<int64_t, int>{(int64_t)original_of(d), -1});
+    if (sp != b.sat_partners.end() && sp->first == (int64_t)original_of(d) && sp->second < (int)dl.size() && !inside(dl[sp->second]))
+      true_now = true;
+    const auto wi = st.went.find(original_of(d));
+    const bool went = wi != st.went.end();
+    // Only one that was blocked before it, a few times at most: so this ends
+    const bool again = fresh && !true_now && requeue && went && wi->second.seq < b.seq && ++requeued[wi->first] <= 4;
+    if (!true_now && !(fresh && (!went || again))) return 2;
+    if (again) {
+      requeue->push_back(wi->second);
+      requeue->back().fresh = true;
+    }
+    drops.push_back(d);
     if (!hits.empty()) hits += ',';
     hits += '[';
     add_num(hits, (int64_t)original_of(d));
-    hits += ',';
-    add_num(hits, k);
-    hits += ']';
+    hits += ",-1]";
   }
   item = "[";
   add_num(item, b.clause);
   item += ',';
   add_num(item, at - cl.begin());
   item += ",[" + hits + "]]";
+  for (const uint32_t d : drops) {
+    st.cls.erase(std::lower_bound(st.cls.begin(), st.cls.end(), d));
+    st.went.erase(original_of(d));
+  }
+  backs_dropped += drops.size();
+  st.went[b.clause] = b;
   st.cls.insert(std::lower_bound(st.cls.begin(), st.cls.end(), (uint32_t)dc), (uint32_t)dc);
   return 0;
 }
@@ -705,10 +816,18 @@ std::string UniCert::backs_of(const std::vector<Back>& backs, Sets& st) {
   st.pending.clear();
   std::stable_sort(all.begin(), all.end(), [](const Back& x, const Back& y) { return x.seq > y.seq; });
   int64_t last = -2;
-  for (const auto& b : all) {
+  std::vector<Back> again;
+  requeued.clear();
+  for (size_t i = 0; i < all.size(); i++) {
+    const Back b = all[i];
     if (b.clause == last && b.clause >= 0) continue;
     last = b.clause;
-    const int r = try_back(b, st, item);
+    again.clear();
+    const int r = try_back(b, st, item, &again);
+    if (r == 0 && !again.empty()) {
+      all.insert(all.end(), again.begin(), again.end());
+      std::stable_sort(all.begin() + (ptrdiff_t)i + 1, all.end(), [](const Back& x, const Back& y) { return x.seq > y.seq; });
+    }
     if (r == 1) { backs_present++; continue; }
     if (r == 2) { backs_failed++; st.pending.push_back(b); failed_cls.insert(b.clause); continue; }
     arg += arg.empty() ? "[" : ",";

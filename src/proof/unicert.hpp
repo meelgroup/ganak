@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "proof/spool.hpp"
@@ -52,6 +53,10 @@ public:
     int64_t clause = -1;  // its place in the problem, -1: none
     int lit = 0;          // the pivot, a literal of it
     uint64_t seq = 0;     // when it was blocked
+    bool sat = false;     // it was true under the trail when it was recorded: it comes back from above
+    uint64_t falses = 0;  // bit k: its literal k was false then
+    bool fresh = true;    // the trail is still the one where it was recorded (not passed above the literals of a side)
+    std::vector<std::pair<int64_t, int>> sat_partners;  // clauses with the negated pivot that were true then, with a true literal
   };
   // One side of a decision, see "Branch" in the library
   struct Side {
@@ -124,6 +129,7 @@ private:
     std::vector<uint32_t> cls, vars;  // sorted
     std::vector<int> assumed;         // all of it
     std::vector<Back> pending;        // that could not go back yet
+    std::unordered_map<int64_t, Back> went;  // blocked clauses that went back in this part, by clause
   };
   bool with_sets = false;
   std::vector<std::vector<int>> problem;
@@ -145,14 +151,19 @@ private:
   // The components of each side as one, with their sets in got. The next line has to use them
   void products(const Component& c, Entry (&to)[2], Sets (&got)[2]);
   void pre_stage(const Side& side, Entry& kid, Sets& got);
+  void stage(Side& side, Entry& kid, Sets& got);
   void take(int component, Sets& to);
   // The argument of unblock for these backs, "" if none is needed; adds their clauses to st
   std::string backs_of(const std::vector<Back>& backs, Sets& st);
-  int try_back(const Back& b, Sets& st, std::string& item);
+  // 0: it can go back, with this argument, and is then in st; 1: it is there already; 2: it cannot. A clause of the set that
+  // went back earlier as a blocked clause, blocked before b, may leave the set again: it is then in requeue, and has to go back
+  // after b. Without requeue, such clauses stay
+  int try_back(const Back& b, Sets& st, std::string& item, std::vector<Back>* requeue = nullptr);
+  std::unordered_map<int64_t, int> requeued;  // in this list of backs: how often each went back again (a few times at most)
 
  public:
   // How unblock() went
-  uint64_t backs_written = 0, backs_present = 0, backs_failed = 0, pre_failed = 0, unblock_lines = 0;
+  uint64_t backs_written = 0, backs_present = 0, backs_failed = 0, pre_failed = 0, unblock_lines = 0, backs_dropped = 0;
   uint64_t missing = 0;  // clauses that did not go back: the certificate is not complete
   std::vector<int64_t> missing_cls;
   std::set<int64_t> failed_cls;  // that could not go back somewhere

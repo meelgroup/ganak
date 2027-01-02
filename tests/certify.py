@@ -92,8 +92,9 @@ UNICERT = [
 ]
 
 
-# Projected CNFs where Ganak's dynamic BCE blocks clauses on hidden variables, for --unicert (library bce). "blocked 119" has clauses
-# that cannot go back: --unicert counts again, where BCE does not block them
+# Projected CNFs where Ganak's dynamic BCE blocks clauses on hidden variables, for --unicert (library bce). "blocked 119" once had clauses
+# that could not go back (--unicert then counts again, where BCE does not block them); with partners left out of the set
+# (unblock entries [j,-1]) they all go back on the first run, so "again" is counted but no longer required
 BLOCKED = [
     ("blocked 2", 9, clauses("-4 -5,-9 6 7,-8 -6,9 3,-3 -5,-8 -9 -7,-8 3 -5,-8 -6,-8 9 6,8 -3 -5,8 6 -7"), None, [1, 6]),
     ("blocked 10", 8, clauses("-8 4 -5,8 2 5,2 -3 6,1 -2 5,8 4 -6,1 -2 -4,-2 3 -6 -7,3 -4,1 3 -7,8 6,-2 3 -4 -5,8 5,-3 6 7,8 -2,1 -5,8 5 -6,"
@@ -237,9 +238,13 @@ def check_unicert(name, n, cls, want, projected=False):
         total["learnt"] = total.get("learnt", 0) + any(re.search(r"(^|:= )learn ", x) for x in lines)
         total["split"] = total.get("split", 0) + any(x.startswith("split ") for x in lines)
         total["unblock"] = total.get("unblock", 0) + any(x.startswith("unblock ") for x in lines)
-        # Damaged unblock lines: another clause, or another literal of a clause that has the negated pivot
-        for i in [i for i, x in enumerate(lines) if x.startswith("unblock ")][:3]:
-            for pat, rep in ((r"\[\[(\d+),", lambda m: f"[[{int(m[1]) + 1},"), (r",\[\[(\d+),(\d+)\]", lambda m: f",[[{m[1]},{int(m[2]) + 1}]")):
+        total["drop"] = total.get("drop", 0) + any(x.startswith("unblock ") and ",-1]" in x for x in lines)
+        # Damaged unblock lines: another clause, or another literal of a clause that has the negated pivot; a clause that leaves the
+        # set is another one, or has a hit instead
+        ub = [i for i, x in enumerate(lines) if x.startswith("unblock ")]
+        for i in ub[:3] + [i for i in ub if ",-1]" in lines[i]][:3]:
+            for pat, rep in ((r"\[\[(\d+),", lambda m: f"[[{int(m[1]) + 1},"), (r",\[\[(\d+),(\d+)\]", lambda m: f",[[{m[1]},{int(m[2]) + 1}]"),
+                             (r"\[(\d+),-1\]", lambda m: f"[{int(m[1]) + 1},-1]"), (r",-1\]", lambda m: ",0]")):
                 bad = re.sub(pat, rep, lines[i], count=1)
                 if bad == lines[i]:
                     continue
@@ -672,7 +677,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "unblock", "again"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "unblock", "drop"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

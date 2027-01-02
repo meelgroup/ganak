@@ -310,7 +310,7 @@ BCEStats CompAnalyzer::init_bce(const LiteralIndexedVector<LitWatchList>& watche
   } else {
     bce_st = bce->state();
     bce_pair_blocked = bce->pair_blocked_data();
-    if (conf.unicert) bce->track();
+    if (conf.unicert) bce->track(bce_cls);
   }
   return summary;
 }

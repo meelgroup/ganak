@@ -152,3 +152,22 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   work (`rot-work`) is not charged to the oracle budget; on big CNFs where sparsify is
   budget-bound it grew ~10x (mc2024_track1_176, 387K cls: 3.9G -> 40.7G, 42 s -> 180 s,
   same oracle work, same result). To fix: charge rot-work to the budget.
+* **Extend ladder** (`--arjunextendladder`, default 1, 2026-12-26): with at most 800 vars
+  outside the support, Arjun's extend runs as rounds with 1/100, 1/10 and all of
+  `--arjunextendmaxconfl`, and stops after a round that adds no var. Why: one SAT call per
+  var outside the support, and a call that stays undefined costs the whole limit. On the
+  168-instance set (older develop logs) 22 unsolved and 7 solved inputs of this size have
+  extend > 100 s (18.3K s and 1.6K s), nearly all of it in undefined tests.
+  Server, 1 h, first version (ladder for any size), 68 inputs with long extend: solved
+  inputs b34a1a7a 282 -> 145 s, 0fce3500 1507 -> 923 s, 84f4d3b2 529 -> 280 s, 642e94b5
+  509 -> 320 s; no new solve outside nn-verification (those are the projected counters');
+  all counts equal. **Above 800 vars the ladder is wrong** and is off: extend lowers its own
+  limit there (down to 1/1152), so the first rounds test with about 0 conflicts, a round
+  that adds nothing is followed by one that adds vars (auction: 0 instead of +82 on
+  966286c5), and each round costs a pass over thousands of vars: 66816bd2 extend
+  204 -> 929 s (+39, +18, +2 vars against +50 in one round), run 1319 -> 2506 s. It did
+  cut Arjun from 1400-3200 s to 440-1200 s on 11 bayesian-network inputs (same vars in
+  the first round), but none of them was solved with the 15-45 min more search.
+  Local, same build, ladder vs `--arjunextendladder 0`: same counts on 27 solved inputs;
+  0fce3500 Arjun 459 vs 1406 s; 66816bd2 (12170 vars) same extend result as without.
+  Fuzzer: `scripts/fuzz_extend_ladder.py`.

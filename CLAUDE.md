@@ -57,6 +57,7 @@ If `build/ganak --version` says `BuDDy: enabled`, half the runs get `--buddy 1`.
 | `src/direct_count/circuit/` | `scripts/fuzz_circuit.py --num 500` | `fuzz-circuit-out/` |
 | `src/direct_count/placement/` | `scripts/fuzz_placement.py --num 300` | `fuzz-placement-out/` |
 | `src/direct_count/{frontier,selector}/`, `Counter::try_sweep` | `scripts/fuzz_sweep.py --num 1000` | `fuzz-sweep-out/` |
+| `extend_ladder()` in `src/main.cpp`, Arjun's extend | `scripts/fuzz_extend_ladder.py --num 600` | `fuzz-extend-ladder-out/` |
 | `src/direct_count/{labels,control,elimination}/` | `scripts/fuzz_structure.py --num 500` (`--family F` for one shape) | `fuzz-structure-out/` |
 | `src/bdnnf/bdnnf_to_scpog.cpp`, `src/proof/`, conflict analysis | `cd ../count_fuzzer && ./fuzz.py --proof --only 200` | prints the commands |
 | `src/direct_count/**/*proof.*`, `src/direct_count/count_proof/`, `lean/Certify/Tree.lean` and what it uses | `scripts/fuzz_count_proof.py --num 700` | `fuzz-count-proof-out/` |

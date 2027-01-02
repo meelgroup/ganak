@@ -1676,6 +1676,9 @@ void Counter::print_sweep_stats() const {
   if (conf.grouped_sweep)
     verb_print(1, "[sweep] grouped residual attempts " << s.grouped_attempts
       << " finished " << s.grouped_finished);
+  if (conf.unicert)
+    verb_print(1, "[sweep] unicert proven " << s.cert_proven << ", counted by the search instead " << s.cert_fallback
+      << " (a proof needs more than " << conf.unicert_sweep_states << " units)");
 }
 
 // The cost model for weighted comps: per size bucket, the table counter's
@@ -1731,8 +1734,11 @@ bool Counter::try_sweep() {
   const auto& comp = *comp_manager->at(index);
   const unsigned n = comp.nVars();
   // run 2963257: the field recounts lost 4-14 solves on track2/4, off by default
-  const bool compiling = compiler->active();
-  if ((compiling && conf.compile_states <= 0) || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
+  // --unicert counts as without it, and then proves the count by a search of its own (UniCertCompiler::do_swept_cert).
+  // --compile makes its circuit from the states of the clause-frontier sweep, so only that one counts there
+  const bool unicert = conf.unicert != nullptr;
+  const bool compiling = compiler->active() && !unicert;
+  if ((compiling && conf.compile_states <= 0) || (unicert && conf.unicert_sweep_states == 0) || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
   const unsigned num_clauses = comp.num_long_cls() + comp.num_bin_cls()/2;
   const bool sweep_enabled = (compiling || conf.frontier_states > 0) && int(n) >= conf.frontier_min_vars;
   bool wide_candidate = sweep_enabled && num_clauses > 64 && num_clauses <= 256;
@@ -1786,6 +1792,8 @@ bool Counter::try_sweep() {
   const auto& analyzer = comp_manager->get_ana();
   SweptComp swept;
   const bool certify = compiling && lrat;
+  std::vector<std::vector<Lit>> cert_lits;  // --unicert: each clause, with its ID
+  std::vector<int64_t> cert_ids;
   for (auto it = comp.cls_begin(); *it != sentinel; ++it) {
     frontier::Clause clause;
     if (certify) {
@@ -1795,6 +1803,11 @@ bool Counter::try_sweep() {
         else c.lits.push_back(l);
       }
       c.hints.push_back(sweep_cl_ids.at(*it - 1));
+    }
+    if (unicert) {
+      auto& c = cert_lits.emplace_back();
+      for (Lit l : analyzer.long_cl_lits(*it)) c.push_back(l);
+      cert_ids.push_back(sweep_cl_ids.at(*it - 1));
     }
     for (Lit l : analyzer.long_cl_lits(*it)) {
       if (val(l) == T_TRI) return false;
@@ -1814,6 +1827,10 @@ bool Counter::try_sweep() {
         if (!add_lit(clause,l) || !add_lit(clause,w.lit())) return false;
         clauses.push_back(clause);
         if (certify) swept.cls.push_back({{l, w.lit()}, {lrat->long_or_bin(Antecedent(w.lit()), l)}});
+        if (unicert) {
+          cert_lits.push_back({l, w.lit()});
+          cert_ids.push_back(lrat->long_or_bin(Antecedent(w.lit()), l));
+        }
       }
     }
   }
@@ -1845,7 +1862,19 @@ bool Counter::try_sweep() {
       for (const bool value : {false, true}) ring->w[2*i + value] = &get_weight(Lit(vars[i], value));
   }
   frontier::IntRing iring;
+  // --unicert: the proof of the count. If it cannot be had within the budget, the search counts the component
+  auto prove = [&](const mpz_class& value) {
+    if (!unicert) return true;
+    const bool proven = compiler->swept_cert({index, vars, n, &clauses, &cert_lits, &cert_ids, value.get_ui(), conf.unicert_sweep_states});
+    if (!proven) {
+      ++sweep_stats.cert_fallback;
+      return false;
+    }
+    ++sweep_stats.cert_proven;
+    return true;
+  };
   auto done = [&](const mpz_class& value, auto&& recount) {
+    if (!prove(value)) return false;
     if (weighted()) sweep_stats.int_units += iring.units;
     if (value == 0) finish(fg->zero(), true);
     else if (!weighted()) finish(to_field(value), false);
@@ -1856,6 +1885,7 @@ bool Counter::try_sweep() {
       sweep_stats.field_ops += ring->ops;
       finish(std::move(*c), false);
     }
+    return true;
   };
   if (grouped_candidate) {
     ++sweep_stats.grouped_attempts;
@@ -1878,9 +1908,8 @@ bool Counter::try_sweep() {
       if (auto order = grouped::plan(groups.factors, n, max_work)) {
         ++sweep_stats.grouped_finished;
         iring.work(order->work);
-        done(grouped::execute<uint64_t>(groups.factors, *order, n), [&] {
+        return done(grouped::execute<uint64_t>(groups.factors, *order, n), [&] {
           return std::optional<FF>(grouped::execute_ring(groups.factors, *order, n, *ring)); });
-        return true;
       }
     }
   }
@@ -1891,8 +1920,7 @@ bool Counter::try_sweep() {
     if (wide_candidate) wide_misses = wide_skip = 0;
     mpz_class exact;
     mpz_import(exact.get_mpz_t(), 1, 1, sizeof(value), 0, 0, &value);
-    done(exact, recount);
-    return true;
+    return done(exact, recount);
   };
   // only the sweep's states make a circuit
   if (!compiling) if (auto r = frontier::word_count(n, clauses, limit, iring)) {

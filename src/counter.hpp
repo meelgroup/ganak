@@ -420,6 +420,8 @@ public:
     uint64_t word = 0, bucket = 0, sparse = 0, field = 0;
     uint64_t int_units = 0, field_ops = 0, cost_to_branch = 0; // weighted comps only
     uint32_t grouped_attempts = 0, grouped_finished = 0;
+    // --unicert: components proven, and those that the search counts instead
+    uint64_t cert_proven = 0, cert_fallback = 0;
     double cpu = 0;
   } sweep_stats;
   int sweep_int_field = -1; // the field is FMpz

@@ -25,7 +25,6 @@ class ClauseAllocator;
 class LratLog {
 public:
   LratLog(const CounterConfiguration& conf, const ClauseAllocator& alloc, uint32_t nvars);
-  ~LratLog();
   LratLog(const LratLog&) = delete;
   LratLog& operator=(const LratLog&) = delete;
 
@@ -78,6 +77,8 @@ public:
   void root(const Lemma& l);
   // UNSAT: on the clauses in the order of the inputs
   void refutation(SatProof& proof);
+  // The proof is complete. For bdnnf_trim.hpp
+  std::vector<ProofWriter::Block> close();
   // "node (if not 0), or one of cl", with given hints
   int64_t derive(int node, const std::vector<Lit>& cl, const std::vector<int64_t>& why) {
     hints = why;
@@ -87,7 +88,6 @@ public:
 
 private:
   const CounterConfiguration& conf;
-  const std::string written;  // for the destructor, conf is gone by then. Empty: say nothing
   const ClauseAllocator& alloc;
   ProofWriter out;
   StepCheck check;  // for SLOW_DEBUG

@@ -50,7 +50,7 @@ constexpr size_t FRAME_HEAD = 20;
 constexpr size_t FRAME_TAIL = 4;
 constexpr size_t TRAILER = 16;
 
-enum : uint8_t { FRAME_NODES = 1, FRAME_FOOTER = 2, FRAME_DEFS = 3 };
+enum : uint8_t { FRAME_NODES = 1, FRAME_FOOTER = 2, FRAME_DEFS = 3, FRAME_DELETE = 4 };
 enum : uint8_t { CODEC_RAW = 0, CODEC_ZSTD = 1 };
 enum : uint8_t { K_AND = 0, K_OR = 1 };
 enum : uint8_t { TAG_KIND = 3, TAG_UNITS = 4, TAG_FREE = 8 };
@@ -62,6 +62,9 @@ constexpr const char* PROP_NAMES[] = {"DECOMPOSABLE", "DETERMINISTIC", "SMOOTH",
 
 struct Error : std::runtime_error {
   using std::runtime_error::runtime_error;
+};
+struct Truncated : Error {
+  using Error::Error;
 };
 
 // Opening the output truncates it, so it must not be the input under another
@@ -145,12 +148,16 @@ inline uint32_t crc32c(const uint8_t* p, size_t n) {
   return ~crc;
 }
 
-inline void put_varint(std::vector<uint8_t>& b, uint64_t v) {
-  while (v >= 0x80) {
-    b.push_back((uint8_t)(v | 0x80));
-    v >>= 7;
-  }
-  b.push_back((uint8_t)v);
+[[gnu::noinline]] inline void put_long_varint(std::vector<uint8_t>& b, uint64_t v) {
+  uint8_t t[10];
+  int n = 0;
+  for (; v >= 0x80; v >>= 7) t[n++] = (uint8_t)(v | 0x80);
+  t[n++] = (uint8_t)v;
+  b.insert(b.end(), t, t + n);
+}
+inline void put_varint(std::vector<uint8_t>& b, const uint64_t v) {
+  if (v < 0x80) b.push_back((uint8_t)v);
+  else put_long_varint(b, v);
 }
 inline void put_le(std::vector<uint8_t>& b, uint64_t v, int bytes) {
   for (int i = 0; i < bytes; i++) b.push_back((uint8_t)(v >> (8 * i)));
@@ -178,13 +185,23 @@ struct Cursor {
   Cursor(const uint8_t* b, size_t n) : p(b), end(b + n) {}
   [[nodiscard]] bool done() const { return p == end; }
   uint8_t byte() {
-    if (p == end) throw Error("truncated record");
+    if (p == end) throw Truncated("truncated record");
     return *p++;
   }
-  uint64_t varint() {
+  [[gnu::always_inline]] uint64_t varint() {
+    if (p != end && *p < 0x80) return *p++;
+    return long_varint();
+  }
+  void skip_varints(uint64_t k) {
+    while (k > 0) {
+      if (p == end) throw Truncated("truncated varint");
+      k -= *p++ < 0x80;
+    }
+  }
+  [[gnu::noinline]] uint64_t long_varint() {
     uint64_t v = 0;
     for (int sh = 0;; sh += 7) {
-      if (p == end) throw Error("truncated varint");
+      if (p == end) throw Truncated("truncated varint");
       const uint8_t c = *p++;
       if (sh == 63 && c > 1) throw Error("varint overflows 64 bits");
       v |= (uint64_t)(c & 0x7f) << sh;
@@ -339,10 +356,27 @@ struct Node {
   std::vector<Arc> arcs;
 };
 
+inline std::vector<uint8_t> frame_bytes(uint8_t kind, uint8_t codec, uint32_t nn, const uint8_t* data,
+                                        size_t stored, size_t raw, uint32_t crc) {
+  std::vector<uint8_t> h;
+  h.reserve(stored + FRAME_HEAD + FRAME_TAIL);
+  h.push_back(kind);
+  h.push_back(codec);
+  put_le(h, 0, 2);
+  put_le(h, nn, 4);
+  put_le(h, stored, 4);
+  put_le(h, raw, 4);
+  put_le(h, crc, 4);
+  h.insert(h.end(), data, data + stored);
+  put_le(h, stored, 4);
+  return h;
+}
+
 class Writer {
 public:
   int zstd_level = 1;  // 0 = always raw
   size_t frame_target = 128 * 1024;
+  bool delete_frames = false;  // between any two node frames, even if empty
 
   Writer() = default;
   Writer(const Writer&) = delete;
@@ -389,6 +423,15 @@ public:
     return finish_node();
   }
 
+  [[nodiscard]] uint64_t next_id() const { return next; }
+  // A node in its binary form
+  void add_record(const std::vector<uint8_t>& rec, const uint64_t edges, const uint64_t lits) {
+    buf.insert(buf.end(), rec.begin(), rec.end());
+    nedges += edges;
+    nlits += lits;
+    finish_node();
+  }
+
   void begin_or() {
     or_arcs = 0;
     or_buf.clear();
@@ -410,6 +453,12 @@ public:
     return finish_node();
   }
 
+  // Nothing after the last node uses these any more
+  void unused(const std::vector<uint64_t>& ids) {
+    dead.insert(dead.end(), ids.begin(), ids.end());
+    if (frame_nodes == 0) write_deletes();
+  }
+
   // extra_props: names this library does not know (only to test readers on them)
   void finish(uint64_t root, uint64_t props, const KV& kv = {}, const Defs* defs = nullptr,
               const std::vector<std::string>& extra_props = {}) {
@@ -426,6 +475,7 @@ public:
     const std::string ps = props_str(props, extra_props);
     if (!ps.empty()) fkv.emplace_back("props", ps);
     fkv.insert(fkv.end(), kv.begin(), kv.end());
+    dead.clear();
     if (frame_nodes) flush_frame();
     uint64_t defs_size = 0;
     if (defs && !defs->empty()) {
@@ -471,6 +521,7 @@ private:
   std::vector<uint8_t> buf;
   std::vector<uint8_t> or_buf;
   uint64_t or_arcs = 0;
+  std::vector<uint64_t> dead;  // for the next delete frame
   std::vector<uint64_t> codes;
   std::vector<std::pair<uint64_t, uint64_t>> index;  // (frame size, nnodes)
   std::vector<uint8_t> zbuf;
@@ -524,6 +575,12 @@ private:
   }
 
   void flush_frame() {
+    if (delete_frames && !index.empty() && index.back().second != 0) {
+      std::vector<uint64_t> later;
+      std::swap(dead, later);
+      write_deletes();
+      std::swap(dead, later);
+    }
     const uint32_t crc = crc32c(buf.data(), buf.size());
     if (buf.size() > UINT32_MAX) throw Error("frame too large");
 #ifdef USE_ZSTD
@@ -545,24 +602,30 @@ private:
   void reset_frame() {
     buf.clear();
     frame_nodes = 0;
+    if (!dead.empty()) write_deletes();
+  }
+  void write_deletes() {
+    std::sort(dead.begin(), dead.end());
+    std::vector<uint8_t> runs, p;
+    uint64_t nruns = 0;
+    uint64_t after = 0;
+    for (size_t i = 0; i < dead.size(); nruns++) {
+      const uint64_t from = dead[i];
+      put_varint(runs, from - after);
+      for (after = from; i < dead.size() && dead[i] == after; i++) after++;
+      put_varint(runs, after - from - 1);
+    }
+    put_varint(p, nruns);
+    p.insert(p.end(), runs.begin(), runs.end());
+    write_frame(FRAME_DELETE, CODEC_RAW, 0, p.data(), p.size(), p.size(), crc32c(p.data(), p.size()));
+    dead.clear();
   }
 
   void write_frame(uint8_t kind, uint8_t codec, uint32_t nn, const uint8_t* data,
                    size_t stored, size_t raw, uint32_t crc) {
-    std::vector<uint8_t> h;
-    h.push_back(kind);
-    h.push_back(codec);
-    put_le(h, 0, 2);
-    put_le(h, nn, 4);
-    put_le(h, stored, 4);
-    put_le(h, raw, 4);
-    put_le(h, crc, 4);
+    const auto h = frame_bytes(kind, codec, nn, data, stored, raw, crc);
     write_bytes(h.data(), h.size());
-    write_bytes(data, stored);
-    h.clear();
-    put_le(h, stored, 4);
-    write_bytes(h.data(), h.size());
-    if (kind == FRAME_NODES) index.emplace_back(stored + FRAME_HEAD + FRAME_TAIL, nn);
+    if (kind == FRAME_NODES || kind == FRAME_DELETE) index.emplace_back(stored + FRAME_HEAD + FRAME_TAIL, nn);
   }
 };
 
@@ -570,7 +633,7 @@ struct FrameInfo {
   uint64_t offset;
   uint64_t size;
   uint64_t first_id;
-  uint32_t nnodes;
+  uint32_t nnodes;  // 0 for a delete frame
 };
 
 // Decodes one node record at `c`, for node id `self`.
@@ -639,6 +702,7 @@ public:
   KV footer_kv;  // without the "props" key
   std::vector<FrameInfo> frames;
   Defs defs;
+  bool compressed = false;  // a frame read so far was
 
   Reader() = default;
   Reader(const Reader&) = delete;
@@ -680,6 +744,12 @@ public:
   // Calls fn(id, node) for every node in id order, then reads the footer.
   template <class Fn>
   void scan(Fn&& fn) {
+    scan(fn, [](uint64_t, uint64_t) {});
+  }
+
+  // del(from, to): the nodes from..to-1 are not used any more. Not called after cache_all().
+  template <class Fn, class Del>
+  void scan(Fn&& fn, Del&& del) {
     if (cached) {
       for (size_t i = 0; i < cache.size(); i++) fn((uint64_t)i + 2, (const Node&)cache[i]);
       return;
@@ -708,6 +778,15 @@ public:
         throw Error("frame does not match footer index");
       fi++;
       Cursor c(raw.data(), raw.size());
+      if (kind == FRAME_DELETE) {
+        uint64_t at = 0;
+        for (uint64_t runs = c.varint(); runs > 0; runs--) {
+          const uint64_t gap = c.varint(), more = c.varint();
+          if (gap >= id - at || more >= id - at - gap || at + gap < 2) throw Error("bad delete frame");
+          del(at + gap, at + gap + more + 1);
+          at += gap + more + 1;
+        }
+      }
       for (uint32_t i = 0; i < nn; i++, id++) {
         decode_node(c, id, nvars, node);
         fn(id, (const Node&)node);
@@ -727,6 +806,7 @@ public:
     }
     std::vector<size_t> starts;
     for (size_t fi = frames.size(); fi-- > 0;) {
+      if (frames[fi].nnodes == 0) continue;
       load_frame(fi, raw);
       starts.clear();
       Cursor c(raw.data(), raw.size());
@@ -810,9 +890,10 @@ private:
     read_exact(h, FRAME_HEAD);
     kind = h[0];
     const uint8_t codec = h[1];
-    if (kind != FRAME_NODES && kind != FRAME_FOOTER && kind != FRAME_DEFS) throw Error("bad frame kind");
+    if (kind != FRAME_NODES && kind != FRAME_FOOTER && kind != FRAME_DEFS && kind != FRAME_DELETE) throw Error("bad frame kind");
     if (get_le(h + 2, 2) != 0) throw Error("reserved frame bits set");
     nn = (uint32_t)get_le(h + 4, 4);
+    if ((kind == FRAME_NODES) != (nn != 0)) throw Error("wrong number of nodes in a frame");
     const uint32_t slen = (uint32_t)get_le(h + 8, 4);
     const uint32_t rlen = (uint32_t)get_le(h + 12, 4);
     const uint32_t crc = (uint32_t)get_le(h + 16, 4);
@@ -822,6 +903,7 @@ private:
       read_exact(out.data(), rlen);
     } else if (codec == CODEC_ZSTD) {
 #ifdef USE_ZSTD
+      compressed = true;
       stored.resize(slen);
       read_exact(stored.data(), slen);
       out.resize(rlen);
@@ -852,7 +934,7 @@ private:
     for (uint64_t i = 0; i < nf; i++) {
       const uint64_t sz = c.varint();
       const uint64_t nn = c.varint();
-      if (nn == 0 || nn > UINT32_MAX || sz < FRAME_HEAD + FRAME_TAIL) throw Error("bad frame index");
+      if (nn > UINT32_MAX || sz < FRAME_HEAD + FRAME_TAIL) throw Error("bad frame index");
       frames.push_back({o, sz, id, (uint32_t)nn});
       o += sz;
       id += nn;

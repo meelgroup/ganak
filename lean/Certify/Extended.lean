@@ -2,7 +2,7 @@
 
 /-
 Circuits whose ORs may also differ on variables `O` that the projection `P` determines. The structure is checked for
-`O`, that no model is missing for `P`. The main theorem is `checkExt_ok`.
+`O`, that no model is missing for `P`. The main theorem is `Checked.ok`.
 -/
 import Certify.Check
 import Certify.Indep
@@ -125,7 +125,7 @@ theorem checkArc_exact (h : InfosExact Q S T infos) {a : Arc} {p : Info} (e : ch
     split at e
     · rename_i hasc
       cases e
-      have hp := (runs_perm [] vs).trans (mergeAll_perm 64 _)
+      have hp := (runs_perm [] vs).trans (mergeAll_perm (runs [] vs).length _)
       have := gather_exact h (Exact.of_projects Projects.true_ fun _ e => e) hg ((ascending_distinct hasc).perm hp)
       simp only [Bool.true_and] at this
       exact this.perm hp
@@ -177,33 +177,24 @@ theorem checkNodes_exact {O Q} : ∀ {ns : List Node} {S T : Sem} {infos r : Arr
           exact h i q hq
     · cases e
 
-theorem checkReverse_exact {n O F ns root c} (h : checkReverse n O F ns root = some c) (Q : Nat → Bool) :
+theorem Reverse.exact {n O F ns root c} (h : Reverse n O F ns root c) (Q : Nat → Bool) :
     ∃ V, Exact Q (sem ns root) (projSem Q ns root) V := by
-  unfold checkReverse at h
-  split at h
-  · cases h
-  · rename_i infos hi
-    split at h
-    · cases h
-    · rename_i v d hr
-      obtain ⟨s, hs, _⟩ := Option.map_eq_some'.mp hr
-      exact ⟨_, checkNodes_exact (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[])
-        (fun i p e => absurd (lt_of_get e) (Nat.not_lt_zero i)) hi root s hs⟩
+  obtain ⟨_, s, hi, hs, _⟩ := h.checked
+  exact ⟨_, checkNodes_exact (S := fun _ _ => false) (T := fun _ _ => false) (infos := #[])
+    (fun i p e => absurd (lt_of_get e) (Nat.not_lt_zero i)) hi root s hs⟩
 
-theorem checkExt_ok {n P O F nodes root proof c} (h : checkExt n P O F nodes root proof = some c)
-    (d : Det n F P O) :
-    projCount n O F = c ∧ ∀ σ, projSem O nodes.data root σ = existsOver ((vars n).filter (!O ·)) F.eval σ := by
-  have fwd := checkExt_forward h
-  obtain ⟨hrev, _⟩ := checkExt_parts h
-  have fwdO : ∀ σ, F.eval σ = true → projSem O nodes.data root σ = true := by
+theorem Checked.ok {n P O F ns root c} (h : Checked n P O F ns root c) (d : Det n F P O) :
+    projCount n O F = c ∧ ∀ σ, projSem O ns root σ = existsOver ((vars n).filter (!O ·)) F.eval σ := by
+  have hrev := h.reverse
+  have fwdO : ∀ σ, F.eval σ = true → projSem O ns root σ = true := by
     intro σ e
-    obtain ⟨_, eP⟩ := checkReverse_exact hrev P
-    obtain ⟨_, eO⟩ := checkReverse_exact hrev O
-    obtain ⟨τ, a, ht⟩ := eP.wit σ (fwd σ e)
-    have agree := d σ τ e (checkReverse_implies hrev τ ht) fun v _ p => (a v (.inr p)).symm
-    obtain ⟨V, hp, _, hr⟩ := checkReverse_projects hrev
+    obtain ⟨_, eP⟩ := hrev.exact P
+    obtain ⟨_, eO⟩ := hrev.exact O
+    obtain ⟨τ, a, ht⟩ := eP.wit σ (h.models σ e)
+    have agree := d σ τ e (hrev.implies τ ht) fun v _ p => (a v (.inr p)).symm
+    obtain ⟨V, hp, _, hr⟩ := hrev.projects
     rw [hp.cnt.dep σ τ fun v m => agree v (hr v (List.mem_filter.mp m).1) (List.mem_filter.mp m).2]
     exact eO.mono τ ht
-  exact ⟨checkReverse_eq hrev fwdO, fun σ => (checkReverse_exists hrev fwdO σ).symm⟩
+  exact ⟨hrev.count_eq fwdO, fun σ => (hrev.exists_eq fwdO σ).symm⟩
 
 end Certify

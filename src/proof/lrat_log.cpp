@@ -23,20 +23,20 @@ namespace {
 }
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
-    : conf(_conf), written(_conf.verb ? _conf.certify_fname : ""), alloc(_alloc), check(_conf.lrat_inputs), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
+    : conf(_conf), alloc(_alloc), check(_conf.lrat_inputs), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
   if (!out.open(conf.certify_fname, conf.compile_nvars, conf.lrat_num_input)) {
     std::cerr << "ERROR: cannot write the proof to " << conf.certify_fname << std::endl;
     std::exit(EXIT_FAILURE);
   }
 }
 
-LratLog::~LratLog() {
+std::vector<ProofWriter::Block> LratLog::close() {
   out.close();
   if (out.failed) {
     std::cerr << "ERROR: writing the proof failed" << std::endl;
     std::_Exit(EXIT_FAILURE);
   }
-  if (!written.empty()) std::cout << "c o [certify] wrote " << written << size_of_file(written) << std::endl;
+  return std::move(out.blocks);
 }
 
 // as in lean/Certify/Forward.lean: node 2, the first one, is the var after the CNF's

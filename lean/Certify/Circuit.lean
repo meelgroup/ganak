@@ -39,24 +39,28 @@ def dropItem (P : Nat → Bool) : Item → Item
 def dropArc (P : Nat → Bool) (a : Arc) : Arc := a.map (dropItem P)
 def dropNode (P : Nat → Bool) (n : Node) : Node := n.map (dropArc P)
 
-/-- All of them; the nodes themselves, not a copy, if nothing is projected out. -/
-def dropNodes (P : Nat → Bool) (ns : List Node) : List Node :=
-  if ns.all (·.all (·.all fun | .lit l => P l.var | _ => true)) then ns else ns.map (dropNode P)
+def keeps (P : Nat → Bool) : Item → Bool
+  | .lit l => P l.var
+  | _ => true
+
+/-- `dropNode`, which does not copy a node that stays the same. -/
+def dropNodeFast (P : Nat → Bool) (n : Node) : Node := if n.all (·.all (keeps P)) then n else n.map (dropArc P)
 
 theorem map_same {α} {f : α → α} : ∀ {l : List α}, (∀ x ∈ l, f x = x) → l.map f = l
   | [], _ => rfl
-  | x :: l, h => by
-    rw [List.map_cons, h x (List.mem_cons_self _ _), map_same fun y hy => h y (List.mem_cons_of_mem _ hy)]
+  | x :: l, h => by rw [List.map_cons, h x (List.mem_cons_self _ _), map_same fun y hy => h y (List.mem_cons_of_mem _ hy)]
 
-theorem dropNodes_eq (P : Nat → Bool) (ns : List Node) : dropNodes P ns = ns.map (dropNode P) := by
-  unfold dropNodes
+@[csimp] theorem dropNode_fast : @dropNode = @dropNodeFast := by
+  funext P n
+  unfold dropNodeFast
   split
   · rename_i h
-    refine (map_same fun n hn => map_same fun a ha => map_same fun x hx => ?_).symm
-    have := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp h n hn) a ha) x hx
+    refine map_same fun a ha => map_same fun x hx => ?_
+    have := List.all_eq_true.mp (List.all_eq_true.mp h a ha) x hx
     cases x with
     | lit l => exact if_pos this
-    | _ => rfl
+    | free _ => rfl
+    | node _ => rfl
   · rfl
 
 /-- The variables below a node, ascending, and its count over those in `P`. -/
@@ -154,8 +158,8 @@ def checkArc (P : Nat → Bool) (infos : Array Stored) (a : Arc) : Option Info :
   match gather P infos a [] 1 with
   | none => none
   | some (vs, c) =>
-    -- 64 rounds: more lists than fit in memory
-    let v := mergeAll 64 (runs [] vs)
+    let ws := runs [] vs
+    let v := mergeAll ws.length ws
     if ascending v then some (v, c) else none
 
 /-- Two arcs that cannot both be true: a projection literal of one is negated in the other. -/
@@ -445,7 +449,7 @@ theorem checkArc_ok {P S T infos} (h : InfosOk P S T infos) {a : Arc} {p : Info}
     split at e
     · rename_i hasc
       cases e
-      have hp := (runs_perm [] vs).trans (mergeAll_perm 64 _)
+      have hp := (runs_perm [] vs).trans (mergeAll_perm (runs [] vs).length _)
       have := gather_ok h Projects.true_ hg ((ascending_distinct hasc).perm hp)
       simp only [Bool.true_and] at this
       exact this.perm hp
@@ -551,20 +555,5 @@ theorem checkNodes_append (P : Nat → Bool) (ms : List Node) : ∀ (ns : List N
     cases checkNode P infos n with
     | none => rfl
     | some p => exact checkNodes_append P ms ns _
-
-/-- `tell`: what is being done, how many are done, how many there are. `k`: at most that many pieces, then the rest. -/
-def checkNodesIO (tell : String → Nat → Nat → IO Unit) (total : Nat) (P : Nat → Bool) :
-    (k : Nat) → (ns : List Node) → (infos : Array Stored) → IO { r : Option (Array Stored) // r = checkNodes P ns infos }
-  | 0, ns, infos => return ⟨checkNodes P ns infos, rfl⟩
-  | k + 1, ns, infos => do
-    tell "structure of the circuit, nodes" infos.size total
-    match h : checkNodes P (ns.take 4096) infos with
-    | none => return ⟨none, by rw [← List.take_append_drop 4096 ns, checkNodes_append, h]; rfl⟩
-    | some infos' =>
-      let ⟨r, e⟩ ← checkNodesIO tell total P k (ns.drop 4096) infos'
-      return ⟨r, by
-        have := checkNodes_append P (ns.drop 4096) (ns.take 4096) infos
-        rw [List.take_append_drop, h] at this
-        rw [e]; exact this.symm⟩
 
 end Certify

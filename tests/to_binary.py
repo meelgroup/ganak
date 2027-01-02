@@ -28,12 +28,16 @@ def circuit(lines):
         return varints([len(xs)] + [x - y - 1 if i else x for i, (x, y) in enumerate(zip(xs, [0] + xs))])
 
     def lits(ls):
-        return gaps(2 * abs(x) + (x < 0) for x in map(int, ls))
+        nonlocal nvars
+        ls = list(map(int, ls))
+        nvars = max([nvars, *map(abs, ls)])
+        return gaps(2 * abs(x) + (x < 0) for x in ls)
 
     def child(me, c):
         return varint({"F": 0, "T": 1}[c] if c in "FT" else me - int(c) + 1)
     nodes = []
     root = None
+    nvars = 0
     for t in map(str.split, lines):
         if t[0] == "root":
             root = {"F": 0, "T": 1}.get(t[1]) if t[1] in "FT" else int(t[1])
@@ -52,7 +56,9 @@ def circuit(lines):
                          + b"".join(child(int(t[0]), c) for c in part["kids"])
                          + (lits(part["units"]) if part["units"] else b"")
                          + (gaps(map(int, part["free"])) if part["free"] else b""))
-    return (b"\x89BDNNF\r\n" + bytes([2, 0, 0, 0, 0, 0, 0, 0]) + frame(1, len(nodes), b"".join(nodes))
+            nvars = max([nvars, *map(int, part["free"])])
+    head = varints([nvars, 0])
+    return (b"\x89BDNNF\r\n" + bytes([2, 0, 0, 0, len(head), 0, 0, 0]) + head + frame(1, len(nodes), b"".join(nodes))
             + frame(2, 0, varints([len(nodes), 0, 0, root])))
 
 

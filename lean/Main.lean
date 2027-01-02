@@ -75,17 +75,17 @@ abbrev More := Nat → IO ByteArray
 
 def progress (what : String) (k total : Nat) : String := s!"{what} {k}/{total} ({100 * k / max 1 total}%)"
 
-/-- The size of a file, and how to read it from its start, as often as needed. A pipe is kept in memory for that. -/
-def reopenable (file : String) : IO (Nat × IO More) := do
-  let info ← named file (System.FilePath.metadata file)
-  if info.type == .file then
-    return (info.byteSize.toNat, do
-      let h ← named file (IO.FS.Handle.mk file .read)
-      return fun k => named file (h.read k.toUSize))
-  let b ← named file (IO.FS.readBinFile file)
-  return (b.size, do
-    let rest ← IO.mkRef b
-    return fun _ => rest.swap .empty)
+/-- Can be a pipe. -/
+def reader (file : String) : IO More := do
+  let h ← named file (IO.FS.Handle.mk file .read)
+  return fun k => named file (h.read k.toUSize)
+
+/-- `k` bytes, or fewer at the end of the file. -/
+partial def exactly (more : More) (k : Nat) (b : ByteArray := .empty) : IO ByteArray := do
+  if k ≤ b.size then return b
+  let new ← more (k - b.size)
+  if new.isEmpty then return b
+  exactly more k (b ++ new)
 
 /-- Where a proof is read: the bytes that are in memory, and the place in them. -/
 abbrev Pos := ByteArray × At
@@ -101,38 +101,97 @@ partial def nextSteps (file : String) (p : Proof) (more : More) (b : ByteArray) 
   else if b.isEmpty then return (#[], b, a)
   else failFile file tooEarly
 
-/-- Reads the proof for the first time. The second result reads it again, a few steps at a time. -/
-def readProof (file : String) (tell : String → IO Unit) : IO (Proof × IO (Source Pos)) := do
-  let (size, reopen) ← reopenable file
-  let file1 ← reopen
-  let seen ← IO.mkRef 0
-  let more : More := fun k => do
-    let b ← file1 k
-    seen.modify (· + b.size)
-    tell (progress "reading the proof, bytes" (← seen.get) size)
-    return b
-  let b0 ← more 65536
-  checkKind file "a proof for a circuit" b0
-  let p ← orDie file (openProof b0 size)
-  let p ← count p more b0 p.start
-  return (p, do
-    let more ← reopen
-    return { start := (← more 65536, p.start), next := fun (b, a) => do
-      tell (progress "steps" (a.last - p.start.last) p.steps)
-      let (ss, r) ← nextSteps file p more b a
-      return (p.withDeletes ss, r) })
-where
-  count (p : Proof) (more : More) (b : ByteArray) (a : At) : IO Proof := do
-    let mut p := p
-    let mut b := b
-    let mut a := a
-    repeat
-      let (ss, b', a') ← nextSteps file p more b a
-      if ss.isEmpty then break
-      p := p.count ss
-      b := b'
-      a := a'
-    return p
+structure Counts where
+  steps : Nat := 0
+  adds : Nat := 0
+  hints : Nat := 0
+  defs : Nat := 0
+  dels : Nat := 0
+
+def Counts.add (c : Counts) : Step → Counts
+  | .add _ _ hs => { c with steps := c.steps + 1, adds := c.adds + 1, hints := c.hints + hs.size }
+  | .define .. => { c with steps := c.steps + 1, defs := c.defs + 1 }
+  | .notRoot _ => { c with steps := c.steps + 1 }
+  | .delete is => { c with steps := c.steps + 1, dels := c.dels + is.size }
+
+/-- The steps of a proof for a CNF with `n` variables, a few at a time. -/
+def openSteps (file : String) (n : Nat) (seen : IO.Ref Counts) : IO (Source Pos) := do
+  let more ← reader file
+  let b ← exactly more 64
+  checkKind file "a proof for a circuit" b
+  let p ← orDie file (openProof b n)
+  return { start := (b, p.start), next := fun (b, a) => do
+    let (ss, r) ← nextSteps file p more b a
+    seen.modify fun c => ss.foldl Counts.add c
+    return (ss.toList, r) }
+
+/-! The circuit: one block after the other, none is kept. -/
+
+structure Frame where
+  kind : UInt8
+  nodes : Nat
+  /-- With the 4 bytes after it. -/
+  bytes : ByteArray
+
+def nextFrame (file : String) (more : More) : IO Frame := do
+  let b ← exactly more 20
+  if b.size < 20 then failFile file tooEarly
+  if b.get! 1 ≠ 0 then failFile file "the circuit is compressed, run ganak with --uncompressed"
+  let nodes ← orDie file (u32 b 4)
+  let size ← orDie file (u32 b 8)
+  if 2 ^ 28 < size then failFile file "a block of the circuit has more than 256 MB"
+  let bytes ← exactly more (size + 4)
+  if bytes.size < size + 4 then failFile file tooEarly
+  return ⟨b.get! 0, nodes, bytes⟩
+
+structure Circuit where
+  /-- None at the end. -/
+  next : IO (List Stream.Piece)
+  nodes : IO.Ref Nat
+  /-- 0: false, 1: true, else the number of a node, from 2. Known at the end. -/
+  root : IO.Ref (Option Nat)
+  defs : IO.Ref (Option (List Arjun.Def))
+
+partial def openCircuit (file : String) (n : Nat) : IO Circuit := do
+  let more ← reader file
+  let b ← exactly more 16
+  checkKind file "a circuit" b
+  if !isCircuit b then failFile file "not a circuit"
+  if (← orDie file (u32 b 8)) ≠ 2 then failFile file "unknown version of the circuit format"
+  let head ← exactly more (← orDie file (u32 b 12))
+  let (k, _) ← orDie file (number head 0)
+  let nodes ← IO.mkRef 0
+  let root ← IO.mkRef none
+  let defs ← IO.mkRef none
+  let deletes ← IO.mkRef false
+  let rec next : IO (List Stream.Piece) := do
+    if (← root.get).isSome then return []
+    let f ← nextFrame file more
+    match f.kind with
+    | 1 =>
+      let i ← nodes.get
+      if 0 < i && !(← deletes.get) then
+        failFile file "the circuit does not say which nodes are not used any more: run 'bdnnf trim' on it and its proof"
+      nodes.set (i + f.nodes)
+      let ps ← orDie file (nodePieces f.bytes (i + 2) f.nodes)
+      if ps.isEmpty then next else return ps
+    | 4 =>
+      deletes.set true
+      let ps ← orDie file (deletePieces f.bytes)
+      if ps.isEmpty then next else return ps
+    | 3 =>
+      defs.set (some (← orDie file (Arjun.readCircuitDefs f.bytes k 0)))
+      next
+    | 2 =>
+      let r ← orDie file do
+        let mut j := 0
+        for _ in [0:3] do j := (← number f.bytes j).2
+        return (← number f.bytes j).1
+      root.set (some r)
+      let i ← nodes.get
+      if r = 0 then return [] else if r = 1 then return [.node #[#[]], .root i] else return [.root (r - 2)]
+    | _ => failFile file "unknown kind of block"
+  return { next, nodes, root, defs }
 
 def text {α} (file : String) (b : ByteArray) (parse : String → Parse α) : IO α :=
   match String.fromUTF8? b with
@@ -187,8 +246,8 @@ def timed {α} (x : IO α) : IO (α × Nat) := do
 def rate (k : Nat) (what : String) (ms : Nat) : String :=
   s!"{k} {what}" ++ if ms < 100 then "" else s!" ({k * 1000 / ms}/s)"
 
-def stepStats (p : Proof) (ms : Nat) : IO Unit :=
-  say s!"checked {rate p.steps "steps" ms}: {rate p.adds "derived clauses" ms}, {rate p.hints "hints" ms}, {p.defs} definition clauses, {p.dels} deletions"
+def stepStats (c : Counts) (ms : Nat) : IO Unit :=
+  say s!"checked {rate c.steps "steps" ms}: {rate c.adds "derived clauses" ms}, {rate c.hints "hints" ms}, {c.defs} definition clauses, {c.dels} deletions"
 
 def usage : String := "Usage: certify [--verb 0] <cnf> <circuit> <proof>    proves the exact count
        certify [--verb 0] <cnf> <circuit> <proof> <proof of arjun>    also the definitions
@@ -246,16 +305,9 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
   let n := inp.vars
   let P := inProj inp.shown
   if inp.weights.isSome && proof.isNone then failFile cnf "the CNF has weights: the proof of the circuit is needed too"
-  state.set "reading the circuit"
-  let circBytes ← readBytes circ "a circuit"
-  let (nodes, root, defsAt) ← orDie circ (parseCircuit circBytes)
-  if defsAt ≠ 0 && arjun.isNone then failFile circ "the circuit has definitions: the proof of arjun is needed too"
-  let cdefs ← if defsAt = 0 then pure [] else orDie circ (Arjun.readCircuitDefs circBytes n defsAt)
-  let proof ← match proof with
-    | none => pure none
-    | some p => some <$> readProof p state.set
-  let readMs := (← IO.monoMsNow) - start
-  let tell := fun what k total => state.set (progress what k total)
+  let c ← openCircuit circ n
+  let seen ← IO.mkRef {}
+  let src ← proof.mapM fun p => openSteps p n seen
   match hF : inRange n inp.cnf with
   | false => failFile cnf "a variable is out of range"
   | true =>
@@ -269,16 +321,22 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
         reportArjun inp r
         reportChanges log
         pure pre
-  let F := pre.out
+  let readMs := (← IO.monoMsNow) - start
+  let tell := fun k => do state.set s!"nodes {k}, steps {(← seen.get).steps}"
   let report := fun (ms : Nat) => do
-    say s!"checked {F.length} clauses, {nodes.size} nodes, {nodes.foldl (fun k nd => k + nd.length) 0} arcs"
-    if let some (p, _) := proof then stepStats p ms
+    say s!"checked {pre.out.length} clauses, {← c.nodes.get} nodes"
+    if proof.isSome then stepStats (← seen.get) ms
     say s!"time: reading {secs readMs}, checking {secs ms}"
-  if root = 0 then
-    match proof with
+  let defs := do
+    let ds ← c.defs.get
+    if ds.isSome && arjun.isNone then failFile circ "the circuit has definitions: the proof of arjun is needed too"
+    return ds.getD []
+  let first ← c.next
+  if first.isEmpty then
+    match src with
     | none => lower 0
-    | some (_, again) =>
-      match ← timed (do Arjun.compiledUnsatIO pre (← again)) with
+    | some src =>
+      match ← timed (Arjun.compiledUnsatIO pre src) with
       | (⟨none, h⟩, ms) =>
         report ms
         match inp.weights with
@@ -288,32 +346,31 @@ def run (cnf circ : String) (proof arjun : Option String) : IO UInt32 := do
           acceptWeighted w n P z.val
       | (⟨some e, _⟩, _) => reject e
   else
-    -- a circuit that is just "true" has no node, and its proof no steps
-    let m := F.length
-    let always : Source Pos :=
-      ⟨(.empty, ⟨0, m, 0⟩), fun a => return ([.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) [] [m + 1, m + 2]], a)⟩
-    let (nodes, root, proof) := if root = 1 then (#[[[]]], 0, proof.map fun (p, _) => (p, pure always)) else (nodes, root - 2, proof)
-    match proof with
+    let first ← IO.mkRef first
+    let next := do
+      let ps ← first.swap []
+      if ps.isEmpty then c.next else return ps
+    match src with
     | none =>
-      match ← timed (checkReverseIO tell n pre.proj F nodes.toList root) with
-      | (⟨some c, _⟩, ms) =>
+      match ← timed (Stream.reverseIO tell n pre.proj pre.out next) with
+      | (⟨.ok x, _⟩, ms) =>
+        let _ ← defs
         report ms
-        lower c
-      | (⟨none, _⟩, _) => reject (whyNotReverse n pre.proj F nodes root)
-    | some (_, again) =>
-      match ← timed (do Arjun.compiledIO tell pre cdefs nodes root (← again)) with
-      | (⟨.ok c, h⟩, ms) =>
+        lower x.count
+      | (⟨.error e, _⟩, _) => reject e
+    | some src =>
+      -- the proof of a circuit that is just "true" has no steps
+      let m := pre.out.length
+      let src := if (← c.root.get) == some 1 then { src with next := fun a =>
+        return ([.define (m + 1) 0 0, .notRoot (m + 2), .add (m + 3) #[] #[m + 1, m + 2]], a) } else src
+      match ← timed (Arjun.compiledIO tell pre (inp.weights.map (·.weights)) next defs src) with
+      | (⟨.ok (x, _), _⟩, ms) =>
         report ms
         match inp.weights with
-        | none => accept c
+        | none => accept x.count
         | some w =>
-          state.set "weighted count"
-          say s!"models: {c}"
-          let t ← IO.monoMsNow
-          let z : { z // projWeight n P w.weights inp.cnf = z } := ⟨_, (h c rfl).weight w.weights⟩
-          let r ← acceptWeighted w n P z.val
-          say s!"weighted count: T: {secs ((← IO.monoMsNow) - t)}"
-          return r
+          say s!"models: {x.count}"
+          acceptWeighted w n P x.weight
       | (⟨.error e, _⟩, _) => reject e
 
 def runCount (cnf proof : String) : IO UInt32 := do

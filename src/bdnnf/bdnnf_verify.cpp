@@ -92,7 +92,13 @@ Streamed streamed_check(const std::string& path, bool det, bool decomp, bool smo
       for (uint32_t v : bdnnf::parse_var_list(r.get(r.header_kv, key)))
         if (v >= 1 && v <= r.nvars) sep[v] = 1;
   }
+  std::vector<char> deleted(n, 0);
+  auto use = [&](uint64_t id, uint64_t by) {
+    if (deleted[id]) fail_once("node " + std::to_string(id) + " is deleted, but " + std::to_string(by) + " uses it");
+  };
   r.scan([&](uint64_t id, const bdnnf::Node& nd) {
+    for (const uint64_t k : nd.kids) use(k, id);
+    for (const auto& a : nd.arcs) use(a.child, id);
     mpz_class x;
     if (nd.kind == bdnnf::K_AND) {
       x = 1;
@@ -159,6 +165,12 @@ Streamed streamed_check(const std::string& path, bool det, bool decomp, bool smo
       }
     }
     val[id] = std::move(x);
+  }, [&](uint64_t from, uint64_t to) {
+    for (; from < to; from++) {
+      if (from == r.root) fail_once("the root is deleted");
+      if (deleted[from]) fail_once("node " + std::to_string(from) + " is deleted twice");
+      deleted[from] = 1;
+    }
   });
   // A defined var is given by its definition: the circuit must not mention it.
   if (!r.defs.empty()) {

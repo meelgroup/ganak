@@ -42,7 +42,7 @@ def readHeader (b : ByteArray) : Parse Nat := do
 def whyNotStep (db : Db) (size id : Nat) (c : Clause) (hints : List Nat) : String :=
   if id < db.size then badId id
   else match lookup db hints with
-  | none => s!"step {id}: {noHint db hints}"
+  | none => s!"step {id}: {noHint (Db.there db) hints}"
   | some cs => s!"step {id}: {showLits c} does not follow from its hints: {whyNot (assume (Marks.empty size) c) (hints.zip cs)}"
 
 def isDigit (b : ByteArray) (i : Nat) : Bool := i < b.size && 48 ≤ b.get! i && b.get! i ≤ 57
@@ -128,7 +128,7 @@ def mainIO (tell : String → Nat → IO Unit) (n : Nat) (P : Nat → Bool) (F :
     | .error e => return fail fwd e
     | .ok r => pure r
   match hG : gather db.1 ids #[] with
-  | none => return fail fwd s!"line {lineOf b i}: the output: {(noHint db.1 ids).replace "hint" "clause"}"
+  | none => return fail fwd s!"line {lineOf b i}: the output: {(noHint (Db.there db.1) ids).replace "hint" "clause"}"
   | some G =>
   let t1 ← IO.monoMsNow
   tell "definitions" j

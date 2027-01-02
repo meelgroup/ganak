@@ -41,6 +41,7 @@ int bdnnf_to_scpog(int argc, char** argv);
 int bdnnf_dot(int argc, char** argv);
 int bdnnf_compact(int argc, char** argv);
 int bdnnf_stats(int argc, char** argv);
+int bdnnf_trim(int argc, char** argv);
 
 namespace {
 struct Cmd {
@@ -78,6 +79,8 @@ const Cmd cmds[] = {
   {"stats", bdnnf_stats, "<in.bdnnf>", "the circuit's shape (node kinds, arcs, depth, sharing, ...) as key value lines"},
   {"dump", bdnnf_dump, "<in.bdnnf> [out.txt]", "print as text"},
   {"dump-proof", bdnnf_dump_proof, "<proof> [out.txt]", "print a proof as text"},
+  {"trim", bdnnf_trim, "<in.bdnnf> <proof> <out.bdnnf> <out proof> [--frame BYTES]",
+   "make the files of 'ganak --certify --certifytrim 0' ready for the checker: drop what is not needed, mark last uses"},
   {"to-d4", bdnnf_to_d4, "<in.bdnnf> [out.nnf]", "convert to d4 .nnf"},
   {"to-scpog", bdnnf_to_scpog, "<in.bdnnf> --cnf <file.cnf> --proof <proof> [out.scpog]",
    "convert a certified circuit and its proof to SCPOG"},

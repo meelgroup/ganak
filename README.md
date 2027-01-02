@@ -268,6 +268,7 @@ condition on literals.
 | `twise-check FILE` | check that samples cover every satisfiable t-tuple |
 | `stream` | the queries above, one per stdin line, circuit held in memory |
 | `verify` | check the format and every property the file claims |
+| `trim PROOF OUT OUTPROOF` | make the files of `ganak --certify --certifytrim 0` ready for `certify` |
 | `compact OUT` | drop the nodes the root does not reach, merge identical ones |
 | `dump`, `dot`, `to-d4` | text form, Graphviz rendering, d4 `.nnf` for legacy tools |
 
@@ -298,6 +299,15 @@ CNF, and the same proof still checks.
 There are two proofs: `out.proof` shows that the circuit misses no model of the preprocessed
 CNF ([format](spec-proof.md)), and `out.proof.arjun` that preprocessing kept the models of the
 input ([format](https://github.com/meelgroup/arjun/blob/master/spec-certify.md)).
+
+When the count is done, Ganak drops the parts of the circuit and proof that nothing needs, and marks where
+each of the others is used last, which `certify` relies on to need little memory. This needs disk space for both the old and
+the new files. To do it later, or elsewhere:
+
+```bash
+./ganak --compile raw.bdnnf --uncompressed --certify raw.proof --certifytrim 0 in.cnf
+./bdnnf trim raw.bdnnf raw.proof out.bdnnf out.proof
+```
 
 ## Probabilistic models: `ganak-model`
 

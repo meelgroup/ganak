@@ -295,7 +295,7 @@ def Good.ofCnf (F : Cnf) : Good (fun σ => F.eval σ = true) := ⟨inputs F, fun
 def Good.add {I : Assign → Prop} (db : Good I) (m : Marks) (id : Nat) (c : Clause) (hints : List Nat) :
     Except String (Good I × Marks) :=
   match h : lookup db.1 hints with
-  | none => .error s!"step {id}: {noHint db.1 hints}"
+  | none => .error s!"step {id}: {noHint (Db.there db.1) hints}"
   | some cs =>
     match hr : rup (assume m.clear c) cs with
     | (false, m) =>

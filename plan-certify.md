@@ -274,12 +274,12 @@ Off by default; normal counting must not get slower.
 2b. `[done]` **Lean checker**, in `lean/`: core Lean 4 only (no Mathlib), no `sorry`, only the
    standard axioms `propext` and `Quot.sound`. `certify CNF CIRCUIT [PROOF]`:
    - Counting rules (`Count.lean`), circuits (`Circuit.lean`), and the reverse direction, i.e.
-     every model of the circuit satisfies the CNF (`Reverse.lean`, `Descend.lean`). Without a proof this
-     gives a lower bound, `checkReverse_le`.
+     every model of the circuit satisfies the CNF (`Reverse.lean`, `Stream.lean`). Without a proof this
+     gives a lower bound, `Reverse.le`.
    - Forward direction, as one LRAT proof (`Rup.lean`, `Forward.lean`): every node gets a
      variable, its definition gives the clauses `node ∨ ¬arc`, and `CNF ∧ definitions ∧ ¬root`
-     must be refuted. `check_sound`: the printed number is the CNF's model count.
-     `check_equiv`: the circuit has exactly the CNF's models.
+     must be refuted. `Checked.sound`: the printed number is the CNF's model count.
+     `Checked.equiv`: the circuit has exactly the CNF's models.
    - At first the proof came from the SAT call of step 1. Learnt clauses
      and node lemmas (step 3) are steps of the same kind, so the checker stays as it is.
    - Trusted: Lean itself, the definition of `modelCount` (`Basic.lean`), and the reader of
@@ -554,8 +554,109 @@ Off by default; normal counting must not get slower.
 - `[wip]` Speed of the Lean checker. Done: constant-time sets (`Marks.lean`), a merge sort for
   the variables, and one pass from the root for the reverse direction (`Descend.lean`) in place
   of one per clause. MC2023 track1_146 (86k clauses, 51 MB circuit as text): 9 s, was over 30 s.
+  2026-12-30: sets of variables as bits, freed after the last parent (`Words.lean`), the implied clauses of all
+  nodes as bits where that pays (`Bits.lean`), proof steps checked without making lists (`rupIds`), a faster varint
+  reader. Whole check, before and after (the last two: 4 runs at a time):
+
+  | | before | after | `cake_ddnnf` |
+  |---|---|---|---|
+  | `2024_054` | 4.0 s | 0.40 s | 0.12 s |
+  | `2023_081` | 5.1 s | 2.9 s | 1.6-1.9 s |
+  | `2024_174` | 112 s, 5.2 GB | 70 s, 4.3 GB | circuit 29 s + proof 25 s |
+  | `2023_133` | 163 s, 4.9 GB | 90 s, 4.6 GB | circuit 23 s + proof 28 s |
+
+  `cake_ddnnf` needs its own marks in the circuit file for the last two, else it runs out of 12 GB.
+- `[done]` **Streaming check** (`Stream.lean`, 2026-12-31), the only one (decided): circuits can have terabytes, so nothing is ever
+  loaded, and what the stream rejects is rejected. Circuit and proof are read side by side, once, so that both directions see
+  the same nodes; also with weights, projection and Arjun's definitions, and from pipes. The theorem: there are nodes and a
+  proof, those that were read, that the specification accepts.
+  - Of a node: its variables, count, weight and implied clauses, as bits, until its delete frame (`spec-bdnnf.md` 3.2). Of a
+    clause: itself, until its deletion. Both are in hash tables by number (`Table.lean`), as large as what is in use. Of the arcs
+    only the last 1024 nodes': the proof was never more than one node behind.
+  - `ganak --certify` ends with a clean-up (`bdnnf_trim.hpp`, also `bdnnf trim`, for files of `--certifytrim 0`), from the end of
+    both files to the start: the first use it sees is the last one, and what has no use by then is not needed and dropped.
+    Then a pass forward writes the new files with new numbers. Only what is in use at one place is in memory. It needs disk
+    space for the new files next to the old ones.
+  - A circuit of several blocks without delete frames is refused.
+  - Removed: the check in memory, the pass from the root (`Descend.lean`), and the estimates that chose between methods.
+  - Against `cake_ddnnf` (2026-12-31), `--arjun 0 --maxcache 2500`, one Lean and one cake check at a time, one run each. Both
+    read the circuit with Ganak's delete frames; cake's proof went through its `reuse_ids` first (not in its time: 14 s,
+    425 MB for the last one). Cake has its default heap limit, its peak may be more than it needs. All counts agree.
+
+    | | circuit, proof | Ganak | Lean | cake |
+    |---|---|---|---|---|
+    | `2023_066` | 43 MB, 137 MB | 30 s, 170 MB | 10 s, 48 MB | 4 s, 266 MB |
+    | `2023_133` | 172 MB, 653 MB | 118 s, 671 MB | 90 s, 316 MB | 33 s, 1.05 GB |
+    | `2024_174` | 127 MB, 390 MB | 103 s, 1.6 GB | 93 s, 321 MB | 43 s, 2.1 GB |
+    | `2023_082` | 365 MB, 1.3 GB | 160 s, 2.8 GB | 192 s, 446 MB | 74 s, 2.1 GB |
+    | `2024_168` | 981 MB, 3.7 GB | 537 s, 2.7 GB | 487 s, 463 MB | 178 s, 4.2 GB |
+  - Many checks at once slow Lean down more than cake (10 at once: `2023_066` 31 s and 6 s), so time them alone or in pairs.
+  - A profile of `2023_066` showed no hot spot but many small allocations. Four fixes (negated literals are not made, single
+    bits from a table instead of Lean's shift, which uses GMP, a loop for the literals in the circuit, nodes without hidden
+    variables are not copied): 13.6 s to 9.3 s alone, circuit only 5.2 s to 2.7 s. To profile: `moreLeancArgs := #["-O3",
+    "-fno-omit-frame-pointer"]` in the lakefile, `perf record --call-graph fp`.
+  - With the clean-up (cake now without `reuse_ids`, one Lean and one cake check at a time). Ganak ran next to other jobs:
+
+    | | nodes needed | circuit, proof | Ganak | Lean | cake |
+    |---|---|---|---|---|---|
+    | `2023_066` | 6% | 2.9 MB, 9.6 MB | 31 s, 178 MB | 0.8 s, 48 MB | 0.3 s, 266 MB |
+    | `2023_133` | 14% | 49 MB, 187 MB | 127 s, 688 MB | 23 s, 265 MB | 8 s, 1.05 GB |
+    | `2024_174` | 40% | 51 MB, 159 MB | 103 s, 1.7 GB | 38 s, 235 MB | 17 s, 1.05 GB |
+    | `2023_082` | 99.99% | 365 MB, 1.3 GB | 210 s, 2.8 GB | 193 s, 447 MB | 78 s, 4.2 GB |
+    | `2024_168` | 60% | 591 MB, 2.3 GB | 595 s, 2.7 GB | 280 s, 463 MB | 119 s, 4.2 GB |
+  - The clean-up took 38 s for `2023_082`, spread over decoding, hash tables and allocations. Now 19 s with 30 MB of memory
+    (`2024_174`: 11.2 to 4.8 s, `2023_066`: 1.0 to 0.5 s; same output): a flat hash table, short numbers decoded inline, and
+    nodes copied, not rebuilt. The table's Ganak times are from before this.
+  - Can Ganak help with the sets of clauses that each node implies? Measured on finished circuits (3M nodes at most): words
+    of these sets read or written per node, if all are, only those from the first to the last that is not 0, or only those
+    that are not 0. "Order": clauses by their first variable in an elimination tree.
+
+    | | all (now) | first to last | the same, order | not 0 | the same, order | share of Lean's time |
+    |---|---|---|---|---|---|---|
+    | `2023_066` | 260 | 193 | 176 | 54 | 39 | 16% |
+    | `2023_133` | 9588 | 4171 | 1164 | 165 | 155 | 10% |
+    | `2024_174` | 271 | 178 | 177 | 57 | 58 | 22% |
+    | `2023_082` | 124 | 20 | 18 | 16 | 15 | 4% |
+
+    So no order from Ganak: without the empty words it hardly matters. Marking what no parent needs is no use either
+    (`2023_066`: 19.1 of 19.3 words are needed). Allocating and freeing is 22 to 33% of the time, checking steps 11 to 39%.
+  - The clause sets of the nodes are kept without their empty words (`Sparse.lean`), but put together in arrays of all words.
+    Billions of instructions and MB, before and after: `2023_066` 6.5, 45 and 6.5, 43; `2023_133` 133, 243 and 120, 166;
+    `2024_174` 303, 236 and 299, 110; `2023_082` 1119, 361 and 1139, 314. So less memory, but hardly faster. Putting them together
+    without the empty words as well was slower (`2024_174`: 491): of the 550 words that go into an OR there, 502 are from
+    literals, whose sets are 60% full, and such a word costs about 7 times as much.
+  - `[todo]` The same for the variable sets: likely also memory only.
+  - No checks of the bounds in the loops over sets and clauses (`csimp`: fast versions, proven equal). Alone on the machine:
+    `2023_082` 94.5 to 84.8 s (1142 to 1090 G instructions), `2024_174` 23.0 s, `2023_133` 8.3 s. cake: 76, 17.3 and 7.8 s.
+  - Where the time goes in `2023_082` before that: proof steps 23%, reading the proof 18%, variable sets 16%, hash table 12%,
+    clause sets 10%, reading the circuit 8%. In all of it, freeing is 23% and allocating 7%. Of its variable sets 13 of 61 words
+    are not empty.
+  - The hash table as flat arrays (linear probing) was tried and dropped: 2 to 7% more instructions, and no clear gain in
+    cycles. Its cost is cache misses, which both have. Spreading the numbers made it worse (`2023_082`), as clauses used
+    together have numbers near each other; with 16 in a row kept together it was even, measured on a busy machine.
+  - The variables of an arc start as those of its first child, not as none (`arc0Fast`, as cake does): `2023_082` 1086 to 1054 G
+    instructions and about 4% fewer cycles, `2024_174` +0.3% and about 3% fewer cycles, `2023_133` and `2023_066` +1% and no
+    clear change in cycles. Measured side by side on a busy machine.
+  - Can the literals' share in the clause sets be cut? Not in a way that pays everywhere. Measured on the first 300k nodes
+    (`2023_133`: 60k). `2024_174` has 9632 clauses over 64 variables, so 93 of 153 words per literal. Of its 520 words from
+    literals per OR, 3% change nothing and 10% are of a list among the last 1024. 58% are in words that end up 0, but that is
+    only known after the AND. Sorting the clauses by literal: `2024_174` 408 words, but `2023_133` 753 to 821 and `2023_066`
+    141 to 160.
+  - `[todo]` Reading the proof without lists. No threads: decided against.
+  - Clauses and hints are flat arrays of numbers, as the proof file has them, not linked lists (`Codes.lean`). Each alone on the
+    machine, with cleaned-up files:
+
+    | | Lean before | Lean | cake |
+    |---|---|---|---|
+    | `2023_066` | 0.68 s, 46 MB | 0.45 s, 45 MB | 0.31 s, 266 MB |
+    | `2023_133` | 19.2 s, 266 MB | 13.3 s, 267 MB | 7.8 s, 1.05 GB |
+    | `2024_174` | 30.3 s, 234 MB | 23.9 s, 230 MB | 17.3 s, 1.05 GB |
+    | `2023_082` | 157 s, 447 MB | 97 s, 365 MB | 76 s, 4.2 GB |
+  - The same for the nodes (`Flat.lean`: proven to give what the list functions give, so the theorems about counts are as
+    before): 0.40, 9.7, 22.7 and 91 s for these four. Little for the last two: in `2024_174` most of the freeing that is left is
+    of the clause sets, as Lean goes over all words of an array to free it.
+  - `[todo]` Arjun's proof is still read as a whole; its size is that of the preprocessing, not of the count.
 - `[todo]` Minimization with binaries: log the binaries used, in reverse order of removal.
-- `[todo]` Delete clauses in the `--certify` proof once no open branch needs them.
 - `[todo]` Repeat the failing-hit measurement on hard instances (with step 5).
-- `[todo]` Lemmas of evicted cache entries stay in memory.
+- `[done]` Lemmas of evicted cache entries are deleted (`keep_nodes`).
 - `[todo]` Replay of learnt clauses at failing hits, only if misses cost too much.

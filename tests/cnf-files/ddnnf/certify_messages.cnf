@@ -10,7 +10,7 @@ c c RUN: printf 'p cnf 6 0\n' > %t.big
 c c RUN: printf 'p cnf 5 1\n1 x 0\n' > %t.bad
 c c RUN: printf '\377\376' > %t.junk
 c c RUN: %certify %s %t.c %t.p > %t.log 2>&1
-c c CHECK: ^c o \[certify\] checked 3 clauses, 6 nodes, 9 arcs$
+c c CHECK: ^c o \[certify\] checked 3 clauses, 6 nodes$
 c c CHECK: ^s CERTIFIED$
 c c CHECK-NEXT: ^c s exact arb int 15$
 c c RUN: %certify --verb 0 %t.gz %t.c %t.p >> %t.log 2>&1
@@ -29,7 +29,7 @@ c c CHECK-NEXT: ^s CERTIFIED$
 c c CHECK-NEXT: ^c s exact arb int 2$
 c c RUN: not %certify %t.more %t.c %t.p >> %t.log 2>&1
 c c CHECK: ^s NOT CERTIFIED$
-c c CHECK-NEXT: ^c the circuit has a model that violates clause 2 of the CNF, \[-2\]$
+c c CHECK-NEXT: ^c step 8: hint 3 does not exist$
 c c RUN: not %certify %t.more %t.c >> %t.log 2>&1
 c c CHECK: ^s NOT CERTIFIED$
 c c CHECK-NEXT: ^c the circuit has a model that violates clause 2 of the CNF, \[-2\]$

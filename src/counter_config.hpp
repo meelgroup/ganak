@@ -57,6 +57,7 @@ struct CounterConfiguration {
   std::vector<std::pair<uint32_t, uint64_t>> compile_defs;
   // With compile_fname: write to this file why no model is missing from the circuit
   std::string certify_fname;
+  int certify_trim = 1;
   std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file
   int64_t lrat_num_input = 0;
   std::vector<std::vector<int>> lrat_inputs;  // for SLOW_DEBUG: these clauses

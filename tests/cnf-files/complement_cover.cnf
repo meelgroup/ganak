@@ -1,0 +1,21 @@
+c c Hidden 7 = 1 and 2, and it excludes 3. Hidden 8 has to hold without 4 and
+c c 5, and excludes 6. So the shown assignments in the cubes 1 2 3 and
+c c -4 -5 6 have no extension: 64 - (8 + 8 - 1) = 49.
+c c RUN: %solver --mode 0 --prob 0 --complementsamples 4 --finitework 0 --circuitwork 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --labelwork 0 --controlwork 0 --elimwork 0 --hammingwork 0 --thresholdwork 0 --projectwork 0 %s | %OutputCheck %s
+c c RUN: %solver --mode 0 --prob 0 --finitework 0 --circuitwork 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --labelwork 0 --controlwork 0 --elimwork 0 --hammingwork 0 --thresholdwork 0 --projectwork 0 %s | %OutputCheck %s --check-prefix=ALL
+c c RUN: %solver --mode 0 --prob 0 --finitework 0 --circuitwork 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --labelwork 0 --controlwork 0 --elimwork 0 --hammingwork 0 --thresholdwork 0 --projectwork 0 --complementwork 0 %s | %OutputCheck %s --check-prefix=BASE
+c c RUN: %solver --mode 0 --prob 0 --finitework 0 --circuitwork 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --labelwork 0 --controlwork 0 --elimwork 0 --hammingwork 0 --thresholdwork 0 --projectwork 0 --complementwork 300 %s | %OutputCheck %s --check-prefix=BASE
+c c CHECK: ^c o \[complement\] cover .* common literals 0 cubes 2 literals 6
+c c CHECK: ^c s exact arb int 49$
+c c BASE-NOT: ^c o \[complement\] (cover|counted)
+c c BASE: ^c s exact arb int 49$
+c c ALL: ^c o \[complement\] counted all 64 visible assignments tried \| 15 without an extension
+c c ALL: ^c s exact arb int 49$
+p cnf 8 6
+c p show 1 2 3 4 5 6 0
+-7 1 0
+-7 2 0
+7 -1 -2 0
+-7 -3 0
+8 4 5 0
+-8 -6 0

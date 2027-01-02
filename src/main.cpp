@@ -55,6 +55,7 @@ THE SOFTWARE.
 #include "utils/file_read_helper.hpp"
 #include "proof/proof_write.hpp"
 #include "direct_count/root_count.hpp"
+#include "direct_count/complement/complement.hpp"
 
 using namespace GanakInt;
 using std::setprecision;
@@ -153,6 +154,8 @@ int poly_nvars = -1;
 int prime_field = -1;
 int strip_opt_indep = 0;
 root::Options direct;
+complement::Options complement_options;
+complement::Result complement_result;
 uint32_t shuffle_vars_seed = 0;
 FG fg = nullptr;
 
@@ -421,6 +424,10 @@ void add_ganak_options()
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--complementwork", complement_options.work, "Work limit (SAT propagations and preprocessing reservations) for counting a projected input through the visible assignments that have no extension (mode 0), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--complementrepairs", complement_options.repairs, "With --complementwork: at most this many repairs of Arjun's function synthesis for the hidden variables that interpolation does not define, 0 = off");
+    add_arg("--complementsamples", complement_options.samples, "With --complementwork: random visible assignments that the gate tries; with at most log2 of this many visible variables, all of them are tried and counted");
+    add_arg("--complementcert", complement_options.cert, "Write the cubes of visible assignments with no extension that --complementwork found to this file");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");
     add_arg("--placementcnt", direct.placement, "If the whole (unweighted, unprojected) input CNF is a labeled exact cover (Sudoku, Latin square, ...), count by branching on whole placements of a label");
@@ -642,6 +649,17 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
         << " and  --puura is: " << do_puura
         << " components may be disconnected, which will interfere with proper TD weight calculation");
     cnf.renumber_sampling_vars_for_ganak();
+  }
+  // A projection that Arjun's cover-drop could not settle and that nearly
+  // every assignment of the independent support extends: count the rest. The
+  // cover's clauses are prime and all its variables visible, so nothing is
+  // left to eliminate.
+  if (mode == 0 && debug_arjun_cnf.empty() && certify_fname.empty()) {
+    complement_result = complement::rewrite(cnf, complement_options, conf);
+    if (complement_result.kind == complement::Result::Kind::replaced) {
+      disconnected_allowed = true;
+      cnf.renumber_sampling_vars_for_ganak();
+    }
   }
   // Preprocessing that hands the counter a much bigger formula is a bug
   uint64_t lits_after = 0;
@@ -1273,6 +1291,8 @@ void check_files(const string& cnf) {
     exit(EXIT_FAILURE);
   };
   const vector<std::pair<string, string>> outs{
+    {"--complementcert", complement_options.cert},
+    {"--complementcert CNF", complement_options.cert.empty() ? "" : complement_options.cert + ".cnf"},
     {"--compile", conf.compile_fname}, {"--certify", certify_fname}, {"--arjundebugcnf", debug_arjun_cnf}};
   for (size_t i = 0; i < outs.size(); i++) {
     if (cnf != "-" && same_output(outs[i].second, cnf)) fail(outs[i].first + " would overwrite the input CNF");
@@ -1456,6 +1476,8 @@ int main(int argc, char *argv[]) try {
     }
   }
 
+  const bool input_projected = cnf.get_projected();
+
   if (!conf.certify_fname.empty()) {
     // ORs on optional vars are exclusive only given the CNF. Arjun's proof shows it
     if (!compile_arjun) strip_opt_indep = 1;
@@ -1471,6 +1493,13 @@ int main(int argc, char *argv[]) try {
     cnf.renumber_sampling_vars_for_ganak();
     disconnected_allowed = true;
   } else run_arjun(cnf);
+  if (complement_result.kind == complement::Result::Kind::counted) {
+    FF total = cnf.get_multiplier_weight()->dup();
+    *total *= ArjunNS::FMpz(complement_result.value);
+    print_count(total, total->is_zero() ? "UNSATISFIABLE" : "SATISFIABLE", input_projected, start_time);
+    mpfr_free_cache();
+    return 0;
+  }
   cnf.remove_equiv_weights();
   if (strip_opt_indep) cnf.strip_opt_sampling_vars();
   if (shuffle_vars_seed) shuffle_vars(cnf, shuffle_vars_seed);
@@ -1517,12 +1546,18 @@ int main(int argc, char *argv[]) try {
   setup_ganak(cnf, counter);
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
-  if (!total->is_zero() || !conf.compile_fname.empty())
-    *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (!total->is_zero() || !conf.compile_fname.empty()) {
+    auto cnt = counter.count(bits_jobs, num_threads, debug_threads);
+    if (complement_result.kind == complement::Result::Kind::replaced) *cnt += ArjunNS::FMpz(complement_result.value);
+    *total *= *cnt;
+  }
   print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
-              cnf.get_projected(), start_time, &counter);
+              input_projected, start_time, &counter);
   mpfr_free_cache();
   return 0;
+} catch (const std::ios_base::failure& e) {
+  cerr << "ERROR: file I/O failed: " << e.what() << endl;
+  return EXIT_FAILURE;
 } catch (const std::bad_alloc&) {
   std::fputs("ERROR: Ganak ran out of memory.\n", stderr);
   return EXIT_FAILURE;

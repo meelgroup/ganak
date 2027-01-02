@@ -1,0 +1,15 @@
+c c Hidden 5 = 1 xor 2, hidden 6 = 3 or not 4, hidden 7 holds if neither does:
+c c every shown assignment extends. Shown 8 is in no clause.
+c c RUN: %solver --mode 0 --prob 0 --complementsamples 4 --finitework 0 --circuitwork 0 --pricedwork 0 --relationwork 0 --composework 0 --coveragework 0 --labelwork 0 --controlwork 0 --elimwork 0 --hammingwork 0 --thresholdwork 0 --projectwork 0 %s | %OutputCheck %s
+c c CHECK: ^c o \[complement\] counted .* common literals 0 cubes 0 literals 0
+c c CHECK: ^c s exact arb int 32$
+p cnf 8 8
+c p show 1 2 3 4 8 0
+-5 1 2 0
+-5 -1 -2 0
+5 -1 2 0
+5 1 -2 0
+6 -3 0
+6 4 0
+-6 3 -4 0
+7 5 6 0

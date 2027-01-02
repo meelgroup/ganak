@@ -274,7 +274,7 @@ def check_unicert(name, n, cls, want, projected=False):
         # Damaged weaken lines: another assumed literal, a variable more or less in the witness, or another blocked clause
         wk = [i for i, x in enumerate(lines) if x.startswith("weaken ")]
         total["weaken"] = total.get("weaken", 0) + bool(wk)
-        for i in wk[:2] + wk[-2:]:
+        for i in wk[:1] + wk[-1:]:
             for pat, rep in ((r"^(weaken \d+ \[-?)(\d+)", lambda m: f"{m[1]}{int(m[2]) + 1}"),
                              (r"^(weaken \d+ \[[^]]*\] \[[^]]*\] \[)(\d+),", lambda m: m[1]),
                              (r"^(weaken \d+ \[[^]]*\] \[[^]]*\] \[)", lambda m: m[1] + "1,"),

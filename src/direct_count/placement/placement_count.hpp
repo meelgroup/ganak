@@ -62,6 +62,8 @@ struct Structure {
   std::vector<std::vector<std::vector<uint32_t>>> scopes;
   // Per label and cell: the label may take the cell / a unit forces it there.
   std::vector<std::vector<uint8_t>> allowed, required;
+  // Back-map for literal prices. Indexed by zero-based input variable.
+  std::vector<uint32_t> label, cell;
   bool contradictory = false;
   const char* certificate = "";
 };
@@ -99,7 +101,8 @@ inline std::optional<Structure> build(uint32_t n, const std::vector<Scope>& fami
   for (const auto& g : rest) for (auto v : g) { labels.join(v, g.front()); constrained[v] = 1; }
   // A variable in no other constraint would let its label take any cell set
   if (std::count(constrained.begin(), constrained.end(), 0)) return {};
-  std::vector<int32_t> id(n, -1), label(n);
+  std::vector<int32_t> id(n, -1);
+  std::vector<uint32_t> label(n);
   uint32_t k = 0;
   for (uint32_t v = 0; v < n; v++) {
     auto r = labels.find(v);
@@ -133,6 +136,8 @@ inline std::optional<Structure> build(uint32_t n, const std::vector<Scope>& fami
   }
   for (uint32_t l = 0; l < k; l++) for (uint32_t c = 0; c < s.cells; c++)
     if (s.required[l][c] && !s.allowed[l][c]) s.contradictory = true;
+  s.label = std::move(label);
+  s.cell.assign(owner.begin(), owner.end());
   return s;
 }
 
@@ -156,6 +161,7 @@ class CellSearch {
   std::vector<Undo> trail;
   std::vector<uint32_t> stamp;
   uint32_t now = 0;
+  circuit::Budget* work;
   uint64_t nodes = 0;
   static constexpr uint64_t max_nodes = 200000;
 
@@ -210,6 +216,7 @@ class CellSearch {
   }
   bool go(uint32_t depth) {
     if (++nodes > max_nodes) return false;
+    if (work) work->charge(n);
     // Most constrained uncovered variable
     int32_t best = -1;
     uint32_t best_live = ~0u;
@@ -236,9 +243,10 @@ class CellSearch {
   }
 
 public:
-  CellSearch(uint32_t _n, const std::vector<Scope>& _family) : n(_n), family(_family),
+  CellSearch(uint32_t _n, const std::vector<Scope>& _family, circuit::Budget* budget) :
+    n(_n), family(_family),
     of_var(_n), block(_n, -1), killed_by(_family.size()), parent(_n), sz(_n, 1),
-    cells_of(_n), stamp(_family.size()) {
+    cells_of(_n), stamp(_family.size()), work(budget) {
     std::iota(parent.begin(), parent.end(), 0u);
     for (uint32_t g = 0; g < family.size(); g++) for (auto v : family[g]) of_var[v].push_back(g);
   }
@@ -253,9 +261,14 @@ public:
 } // namespace detail
 
 template<class Clauses>
-std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
+std::optional<Structure> decode(uint32_t n, const Clauses& clauses, circuit::Budget* work = nullptr) {
   using detail::Scope;
   if (n < 4 || n > max_vars) return {};
+  // The weighted route shares its placement allowance with recognition.
+  if (work) {
+    work->charge(clauses.size());
+    for (const auto& cl : clauses) work->charge(cl.size());
+  }
   std::vector<Scope> pos;
   std::vector<uint64_t> bins;
   std::vector<std::pair<uint32_t,bool>> units;
@@ -290,6 +303,7 @@ std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
     num_pairs += g.size()*(g.size()-1)/2;
   }
   if (num_pairs > 8000000) return {};
+  if (work) work->charge(num_pairs);
   pairs.reserve(num_pairs);
   for (const auto& g : pos)
     for (size_t i = 0; i < g.size(); i++) for (size_t j = i+1; j < g.size(); j++)
@@ -335,7 +349,7 @@ std::optional<Structure> decode(uint32_t n, const Clauses& clauses) {
   if (!blocks.empty()) {
     if (auto result = build(blocks)) return result;
   }
-  if (auto cells = detail::CellSearch(n, pos).run()) return build(*cells);
+  if (auto cells = detail::CellSearch(n, pos, work).run()) return build(*cells);
   return {};
 }
 
@@ -414,6 +428,8 @@ class Counter {
     }
   };
 
+public:
+  // Shared with the weighted join, which uses the same certified domains.
   bool enumerate(uint32_t l, std::vector<C>& out, uint64_t max_out) {
     Enum e;
     const auto& sc = s.scopes[l];
@@ -437,6 +453,7 @@ class Counter {
     return !e.fail;
   }
 
+private:
   // Join: choose placements label by label, always for the label with the
   // fewest placements left after removing those that overlap the cells taken
   // so far (forward checking). A branch dies as soon as some label has none.
@@ -601,7 +618,6 @@ class Counter {
 
   bool uniform() const {
     const uint32_t k = s.scopes.size();
-    if (k < 5) return false;
     auto norm = [](std::vector<std::vector<uint32_t>> v){ std::sort(v.begin(), v.end()); return v; };
     const auto first = norm(s.scopes[0]);
     if (first.empty()) return false;
@@ -614,6 +630,23 @@ class Counter {
   }
 
 public:
+  // The unfilled cells automatically form a valid placement for a
+  // free label. Every scope has k cells and the other k-1 labels take
+  // one each. Required cells are unavailable to every other label.
+  std::vector<uint8_t> free_labels() const {
+    std::vector<uint8_t> result(s.scopes.size());
+    if (!uniform()) return result;
+    std::vector<uint8_t> forced(s.cells);
+    for (const auto& required : s.required)
+      for (uint32_t c = 0; c < s.cells; ++c) forced[c] |= required[c];
+    for (uint32_t l = 0; l < result.size(); ++l) {
+      result[l] = 1;
+      for (uint32_t c = 0; c < s.cells; ++c)
+        if (!forced[c] && !s.allowed[l][c]) result[l] = 0;
+    }
+    return result;
+  }
+
   Counter(const Structure& _s, uint64_t _budget, Stats& _st) : s(_s), budget(_budget), st(_st) {}
 
   std::optional<mpz_class> count(uint64_t max_domain) {
@@ -626,19 +659,8 @@ public:
       if (base[l].empty()) return mpz_class(0);
     }
     member.resize(k);
-    free_ok.assign(k, 0);
-    if (uniform()) {
-      // Only cells not forced by a unit can be left for another label.
-      // Contradictory units were ruled out before enumeration.
-      std::vector<uint8_t> forced(s.cells);
-      for (const auto& required : s.required)
-        for (uint32_t c = 0; c < s.cells; ++c) forced[c] |= required[c];
-      for (uint32_t l = 0; l < k; ++l) {
-        free_ok[l] = 1;
-        for (uint32_t c = 0; c < s.cells; ++c)
-          if (!forced[c] && !s.allowed[l][c]) free_ok[l] = 0;
-      }
-    }
+    if (k >= 5) free_ok = free_labels();
+    else free_ok.assign(k, 0);
     st.fast_join = std::count(free_ok.begin(), free_ok.end(), 1) != 0;
     std::vector<Live> root;
     for (uint32_t l = 0; l < k; l++) root.push_back({l, &base[l]});

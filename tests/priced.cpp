@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "src/direct_count/priced/count.hpp"
+#include "src/direct_count/placement/placement_count.hpp"
 
 #include <algorithm>
 #include <climits>
+#include <numeric>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -378,6 +380,221 @@ void depth_limit() {
           "depth-limited partial count escaped");
 }
 
+// Use the same signed-literal interface as the command line decoder.
+struct TestLit {
+    int value;
+    unsigned var() const { return std::abs(value) - 1; }
+    bool sign() const { return value < 0; }
+};
+
+auto decode(unsigned n, const Clauses &rows, Budget *work = nullptr) {
+    std::vector<std::vector<TestLit>> clauses;
+    for (const auto &row : rows) {
+        auto &target = clauses.emplace_back();
+        for (auto lit : row) target.push_back({lit});
+    }
+    return GanakInt::placement::decode(n, clauses, work);
+}
+
+void decoding_work() {
+    // Two-by-two matching with all four exactly-one constraints explicit.
+    Clauses rows{{1, 2}, {3, 4}, {1, 3}, {2, 4}, {-1, -2}, {-3, -4}, {-1, -3}, {-2, -4}};
+    // Eight rows, sixteen literals, four generated pairs and three
+    // search nodes scanning four variables (including the terminal node).
+    constexpr unsigned cost = 8 + 16 + 4 + 3 * 4;
+    Budget full(cost);
+    check(decode(4, rows, &full) && !full.remaining(), "decode work mismatch");
+    for (unsigned limit : {7u, 23u, 27u, cost - 1}) {
+        Budget short_budget(limit);
+        try {
+            decode(4, rows, &short_budget);
+            check(false, "decode escaped budget");
+        } catch (const GanakInt::circuit::OutOfBudget &) {
+            check(!short_budget.remaining(), "missing decode charge");
+        }
+    }
+}
+
+void weighted_placements() {
+    // Match k labels to k cells. Both explicit exact-one rows and
+    // disjoint cell cliques with the incidence proof force permutations.
+    std::mt19937 rng(170538);
+    for (unsigned round = 0; round < 240; ++round) {
+        unsigned k = 2 + round % 2, n = k*k;
+        bool dense = round % 4 < 2;
+        std::vector<int> names(n);
+        std::iota(names.begin(), names.end(), 1);
+        std::shuffle(names.begin(), names.end(), rng);
+        Clauses rows;
+        auto at_most_one = [&](const Clause &c) {
+            for (unsigned i = 0; i < k; ++i)
+                for (unsigned j = 0; j < i; ++j) rows.push_back({-c[i], -c[j]});
+        };
+        for (unsigned i = 0; i < k; ++i) {
+            Clause cell, label;
+            for (unsigned j = 0; j < k; ++j) {
+                cell.push_back(names[i*k+j]);
+                label.push_back(names[j*k+i]);
+            }
+            at_most_one(cell);
+            rows.push_back(label);
+            if (dense) {
+                rows.push_back(cell);
+                at_most_one(label);
+            }
+        }
+        if (round % 3 == 0) rows.push_back({names[0]});
+        if (round % 5 == 0) rows.push_back({names[1]});
+        if (round % 7 == 0) rows.push_back({-names[0]});
+        std::shuffle(rows.begin(), rows.end(), rng);
+        for (auto &row : rows) std::shuffle(row.begin(), row.end(), rng);
+        auto structure = decode(n, rows);
+        check(bool(structure), "missed matching");
+        auto p = units(n);
+        auto random_price = [&] {
+            mpq_class x = int(rng()%7) - 3;
+            return mpq_class(x / (1 + rng()%5));
+        };
+        for (unsigned v = 1; v <= n; ++v) {
+            for (auto &a : p[v]) a = {random_price(), random_price()};
+            if (rng()%5 == 0) p[v][0] = p[v][1];
+        }
+        Projection visible(n+1, 1);
+        visible[0] = 0;
+        Budget work(default_work);
+        std::string info;
+        auto z = count_placements(*structure, visible, p, 1000, work, info);
+        auto expected = oracle(rows, visible, p);
+        check(z && z->feasible == expected.feasible && z->total.real == expected.total.real &&
+              z->total.imag == expected.total.imag, "weighted placement mismatch " + info);
+        Budget small(work.used() - 1);
+        check(!count_placements(*structure, visible, p, 1000, small, info), "partial histogram escaped");
+        visible[1] = 0;
+        check(!count_placements(*structure, visible, p, 1000, work, info), "projection accepted");
+    }
+
+    // Ordinary Latin squares. At order 5 each unrestricted label has
+    // 120 placements, crossing a word boundary. Restricting two cells
+    // exercises the join with two small terminal domains.
+    for (unsigned k : {4u, 5u, 6u, 8u}) {
+        unsigned n = k*k*k;
+        auto cell = [&](unsigned i, unsigned j, unsigned l) { return int(1 + i*k*k + j*k + l); };
+        Clauses rows;
+        for (unsigned i = 0; i < k; ++i)
+            for (unsigned j = 0; j < k; ++j) {
+                Clause x, y;
+                for (unsigned l = 0; l < k; ++l) {
+                    x.push_back(cell(i, l, j));
+                    y.push_back(cell(l, i, j));
+                    for (unsigned b = 0; b < l; ++b)
+                        rows.push_back({-cell(i,j,l), -cell(i,j,b)});
+                }
+                rows.push_back(x);
+                rows.push_back(y);
+            }
+        auto p = units(n);
+        p[1][1] = {2, 1};
+        Projection visible(n+1, 1);
+        visible[0] = 0;
+        if (k >= 6) {
+            // The six-label domains fit but the join is hopeless under
+            // this allowance. At eight labels even the first domain exceeds
+            // the storage cap, despite the larger user limit.
+            auto s = decode(n, rows);
+            check(bool(s), "missed unrestricted Latin square");
+            std::string info;
+            Budget budget(10'000'000);
+            check(!count_placements(*s, visible, p, 50000, budget, info), "oversized join accepted");
+            if (k == 6)
+                check(info.ends_with("(estimated join too large)") && budget.remaining() > 1'000'000,
+                      "missing early decline " + info);
+            else
+                check(info == "domain limit 16384", "missing effective domain cap");
+            continue;
+        }
+        // Count independently by permuting each row and rejecting
+        // repeated symbols in a column.
+        std::vector<unsigned> occupied(k);
+        auto latin = [&](auto &self, unsigned depth) -> unsigned {
+            if (depth == k) return 1;
+            unsigned sum = 0;
+            std::vector<unsigned> perm(k);
+            std::iota(perm.begin(), perm.end(), 0);
+            do {
+                bool ok = true;
+                for (unsigned j = 0; j < k; ++j) ok &= !(occupied[j] & (1u << perm[j]));
+                if (!ok) continue;
+                for (unsigned j = 0; j < k; ++j) occupied[j] ^= 1u << perm[j];
+                sum += self(self, depth + 1);
+                for (unsigned j = 0; j < k; ++j) occupied[j] ^= 1u << perm[j];
+            } while (std::next_permutation(perm.begin(), perm.end()));
+            return sum;
+        };
+        unsigned total = latin(latin, 0);
+        // Label permutations give equal counts at every first-cell value.
+        for (unsigned clues = 0; clues <= 2; ++clues) {
+            if (clues) rows.push_back({cell(0, clues - 1, clues - 1)});
+            auto s = decode(n, rows);
+            check(bool(s), "missed Latin square");
+            std::string info;
+            Budget budget(default_work);
+            auto ans = count_placements(*s, visible, p, 1000, budget, info);
+            unsigned matches = clues < 2 ? total/k : total/(k*(k-1));
+            unsigned feasible = clues ? matches : total;
+            check(ans && ans->feasible && ans->total.real == feasible + matches &&
+                  ans->total.imag == matches, "Latin mass mismatch");
+            if (clues == 2) {
+                // Labels 2..k-1 are equiprobable in the next cell.
+                // One of them is the forced complement. At order 5
+                // this exercises its bit in the packed four-way join.
+                auto varied = units(n);
+                for (unsigned l = 2; l < k; ++l)
+                    varied[cell(0, 2, l)][1] = {2 * int(l), -1};
+                auto next = count_placements(*s, visible, varied, 1000, budget, info);
+                check(next && next->feasible && next->total.real == (k + 1) * feasible &&
+                      next->total.imag == -int(feasible), "forced label price mismatch");
+            }
+            if (k == 5 && clues == 2) {
+                // Both given labels have 24 placements, the other three
+                // have 72 each. After reserving one for the complement
+                // this leaves two wide groups. A negative unit reduces
+                // one more to 48 without changing the other domains.
+                for (unsigned banned = 0; banned <= 1; ++banned) {
+                    if (banned) rows.push_back({-cell(0, 2, 2)});
+                    auto square = decode(n, rows);
+                    check(bool(square), "missed constrained Latin square");
+                    GanakInt::placement::Stats stats;
+                    auto plain = GanakInt::placement::count(*square, default_work, 1000, stats);
+                    check(std::count(stats.domains.begin(), stats.domains.end(), 72) == 3 - banned,
+                          "unexpected wide domain count");
+                    auto z = count_placements(*square, visible, units(n), 1000, budget, info);
+                    check(plain && *plain == feasible * (3 - banned) / 3 && z && z->feasible &&
+                          z->total.real == *plain && z->total.imag == 0, "wide group count mismatch");
+                    // At the root all four groups fit finish(). The probe
+                    // charges just the words + live candidates + pairs.
+                    // It skips all deeper levels, including the histogram.
+                    const unsigned setup = banned ? 5 + 168 + 9792 : 6 + 192 + 12672;
+                    check(info.find("estimated work " + std::to_string(setup) + ".") != std::string::npos,
+                          "packed tail overcounted: " + info);
+                }
+            }
+            if (!clues) {
+                auto cancelled = p;
+                cancelled[1][1] = {1 - int(k), 0};
+                auto zero = count_placements(*s, visible, cancelled, 1000, budget, info);
+                check(zero && zero->feasible && zero->total.real == 0 && zero->total.imag == 0,
+                      "zero mass need not mean UNSAT");
+                auto dense = p;
+                for (auto &pair : dense) pair[1] = {2, 0};
+                check(!count_placements(*s, visible, dense, 1000, budget, info) &&
+                      info.ends_with("profile limit)"), "oversized histogram accepted");
+                check(!count_placements(*s, visible, p, 1, budget, info) && info == "domain limit 1",
+                      "domain limit ignored");
+            }
+        }
+    }
+}
+
 void malformed() {
     auto reject = [](const Clauses &rows, const Projection &visible, const Prices &p, uint64_t limit = default_work) {
         Budget budget(limit);
@@ -410,6 +627,8 @@ int main() {
     coupled_blocks();
     wide_oracle();
     depth_limit();
+    decoding_work();
+    weighted_placements();
     malformed();
-    std::cout << "Priced counts passed, including 1920 exhaustive CNFs\n";
+    std::cout << "Priced counts passed, including 1920 exhaustive CNFs and 240 weighted placements\n";
 }

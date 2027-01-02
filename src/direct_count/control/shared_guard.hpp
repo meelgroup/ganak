@@ -226,7 +226,7 @@ inline GuardAttempt count_shared(unsigned n, const circuit::Clauses &rows,
     } catch (const circuit::OutOfBudget &) {
         detail = "shared guard work limit";
     } catch (const std::bad_alloc &) {
-        detail.clear();
+        detail = "out of memory";
         return {};
     }
     return {std::nullopt, true};

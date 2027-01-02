@@ -1,0 +1,22 @@
+c c Two independent palettes, three choices per visible row, one free bit.
+c c RUN: %solver %s | %OutputCheck %s --check-prefix=FAST
+c c RUN: %solver --finitework 0 %s | %OutputCheck %s --check-prefix=FALLBACK
+c c FAST: \[color witness\] counted
+c c FAST: ^c s exact arb int 18$
+c c FALLBACK-NOT: \[color witness\] counted
+c c FALLBACK: ^c s exact arb int 18$
+p cnf 14 12
+c t pmc
+c p show 1 2 7 8 13 0
+-1 2 3 0
+4 5 6 0
+7 -8 9 0
+10 11 12 0
+1 -4 0
+-2 -5 0
+-3 -6 0
+-7 -10 0
+8 -11 0
+-9 -12 0
+1 -2 0
+-7 8 0

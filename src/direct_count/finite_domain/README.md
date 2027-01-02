@@ -238,3 +238,29 @@ unique extensions are removed. A second lift uses the remaining work
 after the first attempt and the rewrite. The optional work report lets
 the [component dispatcher](../composition/README.md) debit failed calls
 as well as successful ones.
+
+## Guarded choices
+
+An additional whole-input attempt before the general finite-domain
+recognizer uses at most three million units of the same allowance.
+It applies only to ordinary unprojected counts with at most 2,048
+variables and 100,000 clauses. Binary clauses must orient the
+variables consistently into signed choices and prove complete
+pairwise exclusions within disjoint groups. Every other clause
+must either require a disjunction of choices or require it when a
+particular choice is taken. Each group can be left idle.
+
+The dependencies from disjunctions to guarded groups must be acyclic.
+In topological order, transfer a histogram of which live disjunctions
+are satisfied. Before taking a choice, test all its guards. When a
+disjunction has no further occurrence, check any unconditional
+requirement and discard the bit. Each transition counts one group
+assignment. The terminal count therefore includes every assignment
+once, even if several choices could have satisfied the same guard.
+
+Up to 64 disjunctions and 750,000 states per layer are supported.
+If every group offers identical menus for all terminal requirements
+(those never used as guards), permuting those requirements preserves
+all suffix counts. Keep just their number satisfied, using a
+representative mask. Every offered choice still contributes with
+its full multiplicity. Odd seeds reverse ties in the group order.

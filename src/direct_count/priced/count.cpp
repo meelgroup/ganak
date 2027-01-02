@@ -2,6 +2,7 @@
 #include "count.hpp"
 #include "../circuit/gates.hpp"
 #include "../circuit/simplify.hpp"
+#include "../placement/profiles.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -697,6 +698,54 @@ std::optional<Answer> count(unsigned n, const Clauses &input, const Projection &
         detail = "priced work limit";
     } catch (const std::bad_alloc &) {
         return {};
+    }
+    return {};
+}
+
+std::optional<Answer> count_placements(const placement::Structure &s, const Projection &visible,
+                                       const Prices &prices, uint64_t max_domain,
+                                       Budget &budget, std::string &detail) {
+    const unsigned n = s.label.size();
+    if (prices.size() != n + 1 || visible.size() != n + 1 || visible[0] ||
+        std::find(visible.begin() + 1, visible.end(), 0) != visible.end())
+        return {};
+    try {
+        detail = "unsupported shape";
+        Scaled weights(visible, prices, budget);
+        std::vector<uint8_t> unequal(n);
+        for (unsigned v = 0; v < n; ++v) {
+            const auto &pair = weights.pairs[v + 1];
+            unequal[v] = pair[0] != pair[1];
+        }
+        auto profiles = placement::detail::ProfileJoin(budget).count(s, unequal, max_domain, detail);
+        if (!profiles) return {};
+        IntegerAnswer answer;
+        if (profiles->frequency.empty()) return weights.finish(answer);
+        // Multiply the histogram by prices only after the join. The
+        // factors shared across all nonempty bins can be paid just once.
+        Gaussian common{1, 0};
+        for (unsigned v = 0; v < n; ++v) {
+            unsigned bit = profiles->fixed[v];
+            if (bit < 2) pay_product(common, weights.pairs[v + 1][bit], budget);
+        }
+        unsigned bins = 0;
+        for (unsigned i = 0; i < profiles->frequency.size(); ++i) {
+            if (!profiles->frequency[i]) continue;
+            ++bins;
+            answer.feasible = true;
+            Gaussian term{circuit::integer(profiles->frequency[i]), 0};
+            for (unsigned b = 0; b < profiles->variables.size(); ++b)
+                pay_product(term, weights.pairs[profiles->variables[b] + 1][(i >> b) & 1], budget);
+            budget.charge(words(term.length()) + words(answer.total.length()));
+            answer.total.add(term);
+        }
+        pay_product(answer.total, common, budget);
+        detail += ", " + std::to_string(bins) + " profiles";
+        return weights.finish(answer);
+    } catch (const Unsupported &) {
+        detail = "unsupported prices";
+    } catch (const circuit::OutOfBudget &) {
+        detail = "work limit";
     }
     return {};
 }

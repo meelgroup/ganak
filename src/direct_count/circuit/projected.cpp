@@ -912,6 +912,7 @@ std::optional<mpz_class> count_projected(unsigned variables, const Clauses &clau
             return result;
         } catch (const OutOfBudget &) {
         } catch (const std::bad_alloc &) {
+            detail = "out of memory";
         }
         return {};
     };

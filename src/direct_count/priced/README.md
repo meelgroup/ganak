@@ -75,3 +75,42 @@ equality graphs, cancellation, contradictions and deterministic exhaustion.
 To exercise conditioning, it expands small oracle inputs with unique signed
 copies that force a wide graph. A connected 253-variable case checks that a
 single selector can release twelve independent weighted components.
+
+## Weighted label placements
+
+After the general weighted methods decline, modes 1 and 2 can use the
+placement decoder on fully visible inputs. The decoder proves the
+exactly-one constraints, either by checking all exclusions or by counting
+incidences against disjoint cliques. The weighted join requires all k
+labels to share the same scopes of k cells. It enumerates each label's
+placements once. A label that can take every cell without a given can
+be saved for last. The other k−1 labels cover k−1 distinct cells in
+every scope, so their complement is its unique placement.
+
+Record a bit for each variable whose price differs across polarities
+and which is true in some placements of its label and false in others.
+A placement flips its selected bits on and the last label's bits in
+those cells off. Disjointness guarantees that each bit flips at most
+once. Each complete join contributes to one histogram bin. Only then
+multiply the frequencies by the scaled integer prices. In particular,
+a vanishing sum cannot mask the existence of solutions.
+
+The extra attempt requires both `--pricedwork` and `--placementcnt`.
+It charges `--placementbudget` for input clauses and literals, generated
+pairs, variables per cell-search node, arithmetic, enumeration, mask
+operations, probes and histogram entries. Before joining, 64 deterministic
+random descents sample the charged work in eight groups of eight.
+At uncompressed nodes the estimate weights word scans and candidate
+intersections by the product of earlier live domain sizes. A packed
+four-domain finish contributes only its scans, live candidates and
+pair checks. The probe skips data-dependent triples and histogram
+updates in that case. If three or more domains require more than one
+word, the probe continues into the ordinary subtree, as the join does.
+
+The lower median of group means, capped at the overall mean, limits the
+influence of one unusually deep path. An estimate above four times the
+remaining allowance declines early. The actual join still checks its
+budget independently. The route supports up to 16 labels, 128 cells
+and 20 nonconstant bits. Each domain is limited by `--placementdomain`
+and a storage cap of 16,384 placements, reduced to 2,048 for all domains
+except the one saved for last. Over-limit cases return no partial count.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "cliques/count.hpp"
+#include "project/color_witness.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -11,6 +13,7 @@
 #include "circuit/circuit_proof.hpp"
 #include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
+#include "finite_domain/activated.hpp"
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
 #include "relations/proof.hpp"
@@ -27,6 +30,7 @@
 #include <cryptominisat5/cryptominisat.h>
 
 #include <algorithm>
+#include <ctime>
 #include <functional>
 #include <numeric>
 #include <sstream>
@@ -36,6 +40,20 @@ namespace GanakInt::root {
 namespace {
 using ArjunNS::SimplifiedCNF;
 using Result = std::optional<mpz_class>;
+
+// Only diagnostic output reads this clock. No deadline or dispatch
+// decision depends on it. Phase times are nested in the total root time.
+struct Phase {
+    const CounterConfiguration &conf;
+    const char *name;
+    const std::clock_t start = conf.verb >= 2 ? std::clock() : std::clock_t(-1);
+    ~Phase() {
+        if (start == std::clock_t(-1)) return;
+        const auto end = std::clock();
+        if (end != std::clock_t(-1) && end >= start)
+            verb_print(2, "[root-cpu] " << name << " " << std::to_string((end - start) * 1.0 / CLOCKS_PER_SEC));
+    }
+};
 
 enum class Route { Threshold, Hamming, Search };
 
@@ -191,7 +209,8 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail) {
+                                           std::string &detail, const Options &options, bool projected,
+                                           const CounterConfiguration &conf) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -210,7 +229,35 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    std::optional<priced::Answer> answer;
+    {
+        Phase timer{conf, "priced"};
+        answer = priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    }
+    if (answer || projected || !options.placement || !options.placement_budget ||
+        !options.placement_max_domain || f.nVars() > 2048) return answer;
+    circuit::Budget join(options.placement_budget);
+    std::string info;
+    try {
+        auto placements = [&] {
+            Phase timer{conf, "weighted-decode"};
+            return placement::decode(f.nVars(), f.get_clauses(), &join);
+        }();
+        if (!placements) {
+            if (!detail.empty()) detail += " | ";
+            detail += "placement decode work " + std::to_string(join.used());
+            return {};
+        }
+        Phase timer{conf, "weighted-join"};
+        verb_print(2, "[placement] decode work " << join.used());
+        answer = priced::count_placements(*placements, visible, prices, options.placement_max_domain, join, info);
+    } catch (const circuit::OutOfBudget &) {
+        info = "decode work limit";
+    }
+    if (answer) detail.clear();
+    if (!detail.empty()) detail += " | ";
+    detail += "weighted placements " + info + " | placement work " + std::to_string(join.used());
+    return answer;
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -271,7 +318,6 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     verb_print(1, "[sweep] grouped root " << (z ? "counted" : "declined"));
     return z;
 }
-} // namespace
 
 // For SLOW_DEBUG: every method that can count it on its own, with little work, has to agree. `visible`: as in prove().
 [[maybe_unused]] static void check_all(const unsigned n, const circuit::Clauses &rows, const circuit::Projection *visible,
@@ -302,37 +348,44 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
 }
 
-std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
-                            const CounterConfiguration &conf) {
-    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
-        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
-        return {};
-
-    // A strict show set defines a projection even without a type annotation.
-    const auto original = f.nVars();
-    const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
-    if (projected && mode <= 1) {
-        std::optional<project_enum::CanonicalFormula> canonical;
-        if (options.hamming_work) {
-            if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, canonical, conf))
-                return z;
-        }
-        if (options.threshold_work) {
-            if (auto z = enumerate(f, mode, options.threshold_work, Route::Threshold, canonical, conf))
-                return z;
-        }
-        if (options.project_work) {
-            if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
-                return z;
-        }
+std::optional<Answer> enumerate_projection(const SimplifiedCNF &f, int mode, const Options &options,
+                                           const CounterConfiguration &conf) {
+    std::optional<project_enum::CanonicalFormula> canonical;
+    if (options.hamming_work) {
+        if (auto z = enumerate(f, mode, options.hamming_work, Route::Hamming, canonical, conf))
+            return z;
     }
-    circuit::Budget extra(options.compose_work);
-    compact_unused(f, mode, extra);
-    const auto n = f.nVars();
-    if (original != n)
-        verb_print(1, "[compact] removed " << original - n << " unused variables, active " << n);
+    if (options.threshold_work) {
+        if (auto z = enumerate(f, mode, options.threshold_work, Route::Threshold, canonical, conf))
+            return z;
+    }
+    if (options.project_work) {
+        if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
+            return z;
+    }
+    return {};
+}
 
-    auto integer_answer = [&](const mpz_class &z) {
+struct MethodReport {
+    const CounterConfiguration &conf;
+
+    void operator()(const char *name, bool success, const std::string &detail, uint64_t used) const {
+        verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
+                                          << detail << " | work " << used);
+    }
+};
+
+// The projection flag belongs to the original input. The variable count
+// and every method below use the compacted formula.
+struct RootMethods {
+    const SimplifiedCNF &f;
+    const Options &options;
+    const CounterConfiguration &conf;
+    const bool projected;
+    const unsigned n = f.nVars();
+    const MethodReport report{conf};
+
+    Answer integer_answer(const mpz_class &z) const {
         SLOW_DEBUG_DO({
             circuit::Clauses rows;
             for (const auto &clause : f.get_clauses()) {
@@ -347,7 +400,140 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         *total *= ArjunNS::FMpz(z);
         bool feasible = !total->is_zero();
         return Answer{std::move(total), feasible};
-    };
+    }
+
+    Result count_raw(bool retain) const {
+        // A complete system of signed comparisons can exceed the row-copy
+        // limit and the label allowance. Read the immutable literals in
+        // place. Only a verified certificate reaches the long search.
+        if (options.comparison_work) {
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(options.comparison_work, detail, &used, [&](circuit::Budget &work) {
+                return labels::comparisons::count(n, f.get_clauses(), work, detail);
+            });
+            if (z || used)
+                verb_print((z ? 1 : 2), "[comparisons] " << (z ? "counted " : "declined ")
+                                                         << (detail.empty() ? "no verified classes" : detail)
+                                                         << " | work " << used);
+            if (z) return z;
+        }
+        // Huge exclusion matrices exceed the signed-row copy limit. Stream
+        // the original immutable literals directly into the certificate.
+        if (!retain && options.limits.labels) {
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(options.limits.labels, detail, &used, [&](circuit::Budget &work) {
+                return labels::count_raw(n, f.get_clauses(), work, detail);
+            });
+            verb_print((z ? 1 : 2), "[labels] " << (z ? "counted " : "declined ") << detail
+                                                << " | work " << used);
+            if (z) return z;
+        }
+        if (options.placement) return placements(f, options, conf);
+        return {};
+    }
+
+    Result count_ordinary(const circuit::Clauses &rows, composition::Limits limits, circuit::Budget &extra,
+                          composition::Remainder &remainder) const {
+        if (options.clique_work) {
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(options.clique_work, detail, &used, [&](circuit::Budget &work) {
+                Phase phase{conf, "cliques"};
+                return cliques::count(n, rows, work, detail);
+            });
+            if (z || used || !detail.empty()) report("cliques", bool(z), detail, used);
+            if (z) return z;
+        }
+        if (limits.finite && n <= 2048 && rows.size() <= 100000) {
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(std::min<uint64_t>(limits.finite, 3'000'000),
+                detail, &used, [&](circuit::Budget &work) {
+                    Phase phase{conf, "activated"};
+                    return finite_domain::activated::count(n, rows, work, (conf.seed & 1) != 0, detail);
+                });
+            limits.finite -= used;
+            report("activated", bool(z), detail, used);
+            if (z) return z;
+        }
+        if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report)) return z;
+        if (limits.control && options.condition_work) {
+            control::PrefixCounter prefix = nullptr;
+#ifdef GANAK_CONTROL_CADICAL
+            prefix = control::prefix::extended;
+#endif
+            const auto &rest = remainder.formula;
+            std::string detail;
+            uint64_t used = 0;
+            auto z = circuit::with_budget(options.condition_work, detail, &used, [&](circuit::Budget &b) {
+                if (remainder.completed)
+                    return control::extend(rest.n, rest.clauses, b, detail, prefix);
+                return control::extend(n, rows, b, detail, prefix);
+            });
+            report("conditioning", bool(z), detail, used);
+            if (z && remainder.completed) *z *= remainder.multiplier;
+            return z;
+        }
+        return {};
+    }
+
+    Result count_projection(const circuit::Clauses &rows, const circuit::Projection &visible) const {
+        std::string detail;
+        uint64_t used = 0;
+        if (options.limits.finite && n <= 16384) {
+            auto witness = circuit::with_budget(std::min<uint64_t>(options.limits.finite, 50'000'000),
+                detail, &used, [&](circuit::Budget &work) {
+                    Phase phase{conf, "color-witness"};
+                    return project_enum::color_witness(n, rows, visible, work);
+                });
+            if (witness || used || !detail.empty())
+                report("color witness", bool(witness), witness ? "verified row choices" : detail, used);
+            if (witness) return witness;
+        }
+        auto z = circuit::count_cnf(n, rows, options.limits.circuit, detail, &visible, &used);
+        report("circuit", bool(z), detail, used);
+        return z;
+    }
+
+    std::optional<Answer> count_weighted(int mode, const circuit::Clauses &rows,
+                                         const circuit::Projection &visible) const {
+        std::string detail;
+        circuit::Budget budget(options.priced_work);
+        auto mass = count_prices(f, mode, rows, visible, budget, detail, options, projected, conf);
+        report("priced", bool(mass), detail, budget.used());
+        if (!mass) return {};
+        auto total = f.get_multiplier_weight()->dup();
+        if (mode == 1)
+            *total *= ArjunNS::FMpq(mass->total.real);
+        else
+            *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
+        return Answer{std::move(total), mass->feasible};
+    }
+};
+} // namespace
+
+std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
+                            const CounterConfiguration &conf) {
+    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
+        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
+        return {};
+
+    Phase timer{conf, "total"};
+    // A strict show set defines a projection even without a type annotation.
+    const auto original = f.nVars();
+    const bool projected = f.get_projected() || f.get_sampl_vars().size() < original;
+    if (projected && mode <= 1) {
+        if (auto z = enumerate_projection(f, mode, options, conf)) return z;
+    }
+
+    circuit::Budget extra(options.compose_work);
+    compact_unused(f, mode, extra);
+    const auto n = f.nVars();
+    if (original != n)
+        verb_print(1, "[compact] removed " << original - n << " unused variables, active " << n);
+
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;
@@ -361,85 +547,22 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
-        // A complete system of signed comparisons can exceed the row-copy
-        // limit and the label allowance. Read the immutable literals in
-        // place. Only a verified certificate reaches the long search.
-        if (ordinary && options.comparison_work) {
-            std::string detail;
-            uint64_t used = 0;
-            auto z = circuit::with_budget(options.comparison_work, detail, &used, [&](circuit::Budget &work) {
-                return labels::comparisons::count(n, f.get_clauses(), work, detail);
-            });
-            if (z || used)
-                verb_print((z ? 1 : 2), "[comparisons] " << (z ? "counted " : "declined ")
-                                                         << (detail.empty() ? "no verified classes" : detail)
-                                                         << " | work " << used);
-            if (z) return integer_answer(*z);
+        const RootMethods methods{f, options, conf, projected};
+        if (ordinary) {
+            if (auto z = methods.count_raw(retain)) return methods.integer_answer(*z);
         }
-        // Huge exclusion matrices exceed the signed-row copy limit. Stream
-        // the original immutable literals directly into the certificate.
-        if (ordinary && !retain && limits.labels) {
-            std::string detail;
-            uint64_t used = 0;
-            auto z = circuit::with_budget(limits.labels, detail, &used, [&](circuit::Budget &work) {
-                return labels::count_raw(n, f.get_clauses(), work, detail);
-            });
-            verb_print((z ? 1 : 2), "[labels] " << (z ? "counted " : "declined ") << detail
-                                                << " | work " << used);
-            if (z) return integer_answer(*z);
-        }
-        if (ordinary && options.placement)
-            if (auto z = placements(f, options, conf)) return integer_answer(*z);
         if (!sweep && !retain) return {};
 
         circuit::Clauses rows;
-        if (auto z = read_rows(f, sweep, retain ? &rows : nullptr, conf)) return integer_answer(*z);
+        if (auto z = read_rows(f, sweep, retain ? &rows : nullptr, conf)) return methods.integer_answer(*z);
         if (!retain) return {};
-        auto report = [&](const char *name, bool success, const std::string &detail, uint64_t used) {
-            verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
-                                              << detail << " | work " << used);
-        };
         if (ordinary) {
-            if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
-                return integer_answer(*z);
-            if (limits.control && options.condition_work) {
-                control::PrefixCounter prefix = nullptr;
-#ifdef GANAK_CONTROL_CADICAL
-                prefix = control::prefix::extended;
-#endif
-                const auto &rest = remainder.formula;
-                std::string detail;
-                uint64_t used = 0;
-                auto z = circuit::with_budget(options.condition_work, detail, &used, [&](circuit::Budget &b) {
-                    if (remainder.completed)
-                        return control::extend(rest.n, rest.clauses, b, detail, prefix);
-                    return control::extend(n, rows, b, detail, prefix);
-                });
-                report("conditioning", bool(z), detail, used);
-                if (z) return integer_answer(remainder.completed ? *z * remainder.multiplier : *z);
-            }
+            if (auto z = methods.count_ordinary(rows, limits, extra, remainder)) return methods.integer_answer(*z);
         } else {
             circuit::Projection visible(n + 1);
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
-            std::string detail;
-            if (mode == 0) {
-                uint64_t used = 0;
-                auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
-                report("circuit", bool(z), detail, used);
-                if (z) return integer_answer(*z);
-            } else {
-                circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
-                report("priced", bool(mass), detail, budget.used());
-                if (mass) {
-                    auto total = f.get_multiplier_weight()->dup();
-                    if (mode == 1)
-                        *total *= ArjunNS::FMpq(mass->total.real);
-                    else
-                        *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
-                    return Answer{std::move(total), mass->feasible};
-                }
-            }
+            if (mode != 0) return methods.count_weighted(mode, rows, visible);
+            if (auto z = methods.count_projection(rows, visible)) return methods.integer_answer(*z);
         }
     } catch (const std::bad_alloc &) {
         return {};

@@ -6,11 +6,12 @@ src/proof/horn_cert.cpp).
 Usage: unicert_layers.py GANAK CHECKERS_DIR CASES SEED
 
 CHECKERS_DIR is .lake/build/bin of a checkout of github.com/chris-ai1/model-counting-proof-language that has
-theories/Layers/layers.lib, built with: lake build check. The two libraries have no Lean proof yet, so the checker is 'check',
-which says ACCEPTED, and this test says nothing about PROVEN. Some CNFs with known counts, then the random CNFs of
+theories/Layers/layers.lib, built with: lake build check-layers (or lake build check). Both libraries are proven in Lean
+(model-counting-proof-language #7 and #9), so with 'check-layers' the checker has to say PROVEN; without it, the test falls
+back to the unproven 'check', which says ACCEPTED. Some CNFs with known counts, then the random CNFs of
 scripts/fuzz_polarity.py (hidden variables that clauses force one way only, also outside of that shape), then larger ones:
-the count without --unicert and with it has to be the same, that of brute force where the CNF is small, and 'check' has to
-accept the certificate with that count. A certificate with one number changed is never accepted with another count."""
+the count without --unicert and with it has to be the same, that of brute force where the CNF is small, and the checker has
+to prove (or accept) the certificate with that count. A certificate with one number changed is never accepted with another count."""
 import collections
 import os
 import random
@@ -34,9 +35,18 @@ def run(*args, cwd=None):
     return p.returncode, p.stdout + p.stderr
 
 
+def checker_name():
+    """The sealed, proven checker if it is built, else the unproven generic one"""
+    return "check-layers" if os.path.exists(os.path.join(CHECKERS, "check-layers")) else "check"
+
+
+def verdict():
+    return "PROVEN" if checker_name() == "check-layers" else "ACCEPTED"
+
+
 def checker(cert, cnf):
     # It reads the libraries from 'theories' of the directory it runs in
-    return run(os.path.join(CHECKERS, "check"), os.path.abspath(cert), os.path.abspath(cnf), cwd=REPO)[1]
+    return run(os.path.join(CHECKERS, checker_name()), os.path.abspath(cert), os.path.abspath(cnf), cwd=REPO)[1]
 
 
 def count(out):
@@ -74,7 +84,7 @@ def damage(lines, want, name):
         with open("bad", "w") as f:
             f.write("\n".join(bad) + "\n")
         res = checker("bad", "f.cnf")
-        if not (res.startswith("REJECTED") or res.split() == ["ACCEPTED", str(want)]):
+        if not (res.startswith("REJECTED") or res.split() == [verdict(), str(want)]):
             die(f"{name}: a damaged certificate gives {res!r}, the count is {want}")
         stats["damaged and rejected"] += res.startswith("REJECTED")
         stats["damaged, the same count"] += not res.startswith("REJECTED")
@@ -105,7 +115,7 @@ def check(name, want, arjun, extra=(), need=False):
             die(f"{name}: the certificate is for {lib}", out)
         return
     res = checker("cert", "f.cnf")
-    if res.split() != ["ACCEPTED", str(want)]:
+    if res.split() != [verdict(), str(want)]:
         die(f"{name}: check says {res!r}, the count is {want}", out)
     stats["layers"] += 1
     stats["layers, count 0"] += want == 0
@@ -177,9 +187,9 @@ def larger():
 
 
 def main():
-    if not os.path.exists(os.path.join(CHECKERS, "check")) or not os.path.exists(os.path.join(REPO, "theories", "Layers", "layers.lib")):
+    if not os.path.exists(os.path.join(CHECKERS, checker_name())) or not os.path.exists(os.path.join(REPO, "theories", "Layers", "layers.lib")):
         print("SKIPPED: no 'check' with the library layers, configure with -DPROOF_LANGUAGE_DIR=<checkout of "
-              "github.com/chris-ai1/model-counting-proof-language that has theories/Layers>, built with: lake build check")
+              "github.com/chris-ai1/model-counting-proof-language that has theories/Layers>, built with: lake build check-layers")
         sys.exit(SKIP)
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)

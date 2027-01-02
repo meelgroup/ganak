@@ -417,6 +417,8 @@ void add_ganak_options()
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
+    add_arg("--starwork", direct.star_work, "Work limit for finding a small separator of shown variables and compiling the components behind it (mode 0), 0 = off");
+    add_arg("--starproductwork", direct.star_product_work, "Work limit for multiplying the compiled components of --starwork");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");

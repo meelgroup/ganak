@@ -702,6 +702,7 @@ if(ENABLE_TESTING)
   add_direct_test(shared-guard-test shared_guard)
   add_direct_test(diagram-test diagram)
   add_direct_test(word-order-test word_order)
+  add_direct_test(star-count-test star_counts)
   add_direct_test(project-order-test project_order)
   target_link_libraries(project-order-test PRIVATE cryptominisat5)
   # The headers are copied into the build tree by a separate target.

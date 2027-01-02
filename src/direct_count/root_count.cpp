@@ -302,8 +302,59 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
 }
 
+// A small separator of shown variables with several components behind it
+// (src/direct_count/star): unweighted, projected or not. It runs after the
+// other routes declined, on whatever formula and multiplier they left.
+static std::optional<Answer> star_count(const SimplifiedCNF &f, const Options &options,
+                                        const CounterConfiguration &conf) {
+    const unsigned n = f.nVars();
+    if (!n || f.get_clauses().empty()) return {};
+    try {
+        uint64_t cost = uint64_t(n) + f.get_clauses().size();
+        if (cost > options.star_work) return {};
+        for (const auto &clause : f.get_clauses()) {
+            cost += clause.size();
+            if (cost > options.star_work) return {};
+        }
+        circuit::Clauses rows;
+        rows.reserve(f.get_clauses().size());
+        for (const auto &clause : f.get_clauses()) {
+            rows.emplace_back();
+            rows.back().reserve(clause.size());
+            for (auto l : clause) rows.back().push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+        }
+        const bool projected = f.get_sampl_vars().size() < n;
+        circuit::Projection visible(n + 1);
+        for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
+        std::string detail;
+        star::Stats stats;
+        const auto z = star::count(n, rows, projected ? &visible : nullptr, options.star_work,
+                                   options.star_product_work, detail, &stats);
+        verb_print((z ? 1 : 2), "[star] " << (z ? "counted " : "declined ") << detail << " | work " << stats.work);
+        if (!z) return {};
+        auto total = f.get_multiplier_weight()->dup();
+        *total *= ArjunNS::FMpz(*z);
+        const bool feasible = !total->is_zero();
+        return Answer{std::move(total), feasible};
+    } catch (const std::bad_alloc &) {
+        return {};
+    }
+}
+
+static std::optional<Answer> count_routes(SimplifiedCNF &f, int mode, const Options &options,
+                                          const CounterConfiguration &conf);
+
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                             const CounterConfiguration &conf) {
+    if (auto z = count_routes(f, mode, options, conf)) return z;
+    if (mode != 0 || !options.star_work || f.get_weighted() || f.get_num_no_touch() ||
+        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
+        return {};
+    return star_count(f, options, conf);
+}
+
+static std::optional<Answer> count_routes(SimplifiedCNF &f, int mode, const Options &options,
+                                          const CounterConfiguration &conf) {
     if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};

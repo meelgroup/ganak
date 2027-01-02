@@ -33,6 +33,7 @@ THE SOFTWARE.
 #include <ranges>
 #include <set>
 #include <string>
+#include <unordered_map>
 
 #include "clauseallocator.hpp"
 #include "common.hpp"
@@ -198,6 +199,15 @@ public:
 
   // d-DNNF compile observer. Never null (NullCompiler by default). See compiler.hpp.
   Compiler& get_compiler() { return *compiler; }
+
+  // --unicert: the number (from 1) in the certificate's problem of the clause of the input that an irredundant clause is
+  // what is left of, before false literals went away. For the blocked clauses of BCE
+  [[nodiscard]] static uint64_t uc_bin_key(Lit a, Lit b) {
+    if (b < a) std::swap(a, b);
+    return ((uint64_t)a.raw() << 32) | b.raw();
+  }
+  std::unordered_map<ClauseOfs, int64_t> uc_long_fid;
+  std::unordered_map<uint64_t, std::vector<int64_t>> uc_bin_fid;  // duplicates in the order they were added
 
 private:
   // The compilers read private search state (trail, decisions, components).

@@ -30,7 +30,7 @@ using namespace GanakInt;
 void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint32_t blk_var_start,
     const Clauses& cls, uint32_t _first_bin,
     const std::vector<uint32_t>& _bin_pair, uint32_t num_pairs,
-    uint64_t occ_prod_lim, uint64_t cand_lim) {
+    uint64_t occ_prod_lim, uint64_t cand_lim, const std::vector<char>* keep) {
   const double my_time = cpu_time();
   vals = _vals;
   first_bin = _first_bin;
@@ -77,6 +77,7 @@ void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint
         continue;
       }
       for (const uint32_t* a = p_beg; a != p_end; a++) {
+        if (keep && (*keep)[*a]) continue;  // never blocked
         stamp++;
         for (Lit m : cls[*a]) mark[m.raw()] = stamp;
         Tri tr;
@@ -149,6 +150,12 @@ void BCE::block(uint32_t cl, uint32_t t) {
   if (is_bin(cl)) pair_blocked[bin_pair[cl-first_bin]]++;
   q.push_back(cl);
   stats.blocked++;
+  if (!by_pivot.empty()) {
+    const Lit l = tri[t].l;
+    by_pivot[l.var()].push_back(cl);
+    blk_seq[cl] = ++next_seq;
+    blk_lit[cl] = l;
+  }
 }
 
 void BCE::process_wl(uint32_t c) {
@@ -250,6 +257,11 @@ void BCE::backtrack(uint32_t keep_from) {
         break;
       case EV_BLOCK:
         st[e.id] = 0;
+        if (!by_pivot.empty()) {
+          auto& b = by_pivot[tri[e.t].l.var()];
+          assert(!b.empty() && b.back() == e.id);
+          b.pop_back();
+        }
         if (is_bin(e.id)) pair_blocked[bin_pair[e.id-first_bin]]--;
         to_recheck.push_back(e.t);
         break;
@@ -260,4 +272,31 @@ void BCE::backtrack(uint32_t keep_from) {
   }
   grp_start.resize(min_grp);
   min_grp = NONE;
+}
+
+void BCE::track(const Clauses& cls) {
+  by_pivot.assign(proc_grp.size(), {});
+  blk_seq.assign(st.size(), 0);
+  blk_lit.assign(st.size(), Lit());
+  lit_off.assign(cls.size() + 1, 0);
+  lits.clear();
+  for (uint32_t id = 0; id < cls.size(); id++) {
+    lit_off[id] = lits.size();
+    lits.insert(lits.end(), cls[id].begin(), cls[id].end());
+  }
+  lit_off[cls.size()] = lits.size();
+  uint32_t nl = 0;
+  for (const Lit l : lits) nl = std::max(nl, (uint32_t)l.raw() + 1);
+  all_off.assign(nl + 1, 0);
+  for (const Lit l : lits) all_off[l.raw() + 1]++;
+  for (uint32_t i = 0; i < nl; i++) all_off[i + 1] += all_off[i];
+  all_occ.assign(lits.size(), 0);
+  std::vector<uint32_t> at(all_off.begin(), all_off.end() - 1);
+  for (uint32_t id = 1; id < cls.size(); id++) for (const Lit l : cls[id]) all_occ[at[l.raw()]++] = id;
+}
+
+bool BCE::satisfied(const uint32_t cl) const {
+  if (cl + 1 >= lit_off.size()) return false;
+  for (uint32_t k = lit_off[cl]; k < lit_off[cl + 1]; k++) if ((*vals)[lits[k]] == T_TRI) return true;
+  return false;
 }

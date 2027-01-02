@@ -6604,10 +6604,15 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
   }));
   if (!remove_duplicates(lits)) return ok;
 
+  const int64_t fid = log_input && conf.unicert ? lrat->next_input_id() : 0;
   const int64_t lrat_id = log_input ? lrat->input(lits_orig, lits) : 0;
   if (!ok) return ok;
   Clause* cl = add_cl(lits, false);
   if (log_input && ok) lrat_set_id(lits, cl, lrat_id);
+  if (fid != 0 && ok) {
+    if (cl) uc_long_fid[alloc->get_offset(cl)] = fid;
+    else if (lits.size() == 2) uc_bin_fid[uc_bin_key(lits[0], lits[1])].push_back(fid);
+  }
   if (cl) {
     auto off = alloc->get_offset(cl);
     long_irred_cls.push_back(off);

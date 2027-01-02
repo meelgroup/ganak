@@ -24,11 +24,13 @@ THE SOFTWARE.
 
 #include "proof/unicert.hpp"
 #include "search_compiler.hpp"
+#include "bce.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -77,9 +79,18 @@ public:
         comp_mark[x.var()] = mark;
         assumed.push_back(x);
       }
+      settle(left);
+      settle(right);
       compiled.node = cert.split(first_of(assumed), first_of(left.why.dec), side(left), side(right));
       compiled.lits = std::move(assumed);
     }
+    // The clauses that were blocked on its hidden variables when it was found (those of its free ones are in its branches)
+    std::vector<UniCert::Back> backs;
+    if (const auto it = found.find(&counter.comp_manager->get_super_comp(counter.decisions.top())); it != found.end()) {
+      backs = std::move(it->second);
+      found.erase(it);
+    }
+    if (!backs.empty()) compiled.node = cert.unblock(compiled.node, latest_first(std::move(backs)));
   }
 
   void do_record_comp_node() override {
@@ -107,12 +118,40 @@ public:
     if (c.size() == 1) top_branch().free.push_back(std::abs(c[0]));
     else top_branch().kids.push_back({free_class(v), {}});
   }
-  // A variable that Arjun's autarky set is in no clause: do_finalize_root() has its input variables
-  void do_free_proj_var(const uint32_t v) override { if (!gone(v)) top_branch().chosen.push_back(hidden((int)v)); }
+  // It is chosen, or free if clauses are blocked on it: see settle(). A variable that Arjun's autarky set is in no clause:
+  // do_finalize_root() has its input variables
+  void do_free_proj_var(const uint32_t v) override {
+    if (gone(v)) return;
+    const BCE* b = tracking_bce();
+    if (!b || b->blocked_on(v).empty()) {
+      top_branch().chosen.push_back(hidden((int)v));
+      return;
+    }
+    Branch& br = top_branch();
+    br.free_hidden.push_back(hidden((int)v));
+    for (const uint32_t cl : b->blocked_on(v)) br.backs.push_back(back_of(*b, cl));
+  }
+  void do_bce_comp(const Comp& c, const bool hit) override {
+    const BCE* b = tracking_bce();
+    if (!b) return;
+    std::vector<UniCert::Back> backs;
+    all_vars_in_comp(c, it) {
+      if (*it < counter.opt_indep_support_end) continue;
+      for (const uint32_t cl : b->blocked_on(*it)) backs.push_back(back_of(*b, cl));
+    }
+    if (hit) hit_backs = latest_first(std::move(backs));
+    else if (backs.empty()) found.erase(&c);
+    else found[&c] = std::move(backs);
+  }
   void do_cache_hit(const int node) override {
     release_assert(node >= 0);
     hits++;
-    top_branch().kids.push_back({node, cached.at(node)});
+    int n = node;
+    if (!hit_backs.empty()) {
+      n = cert.unblock(node, hit_backs);
+      hit_backs.clear();
+    }
+    top_branch().kids.push_back({n, cached.at(node)});
   }
 
   // A learnt clause can make a component depend on literals that are not false at every hit
@@ -149,6 +188,7 @@ public:
 
   void do_finalize_root() override {
     Branch& b = top_branch();
+    settle(b);
     if (!b.has_split) b.lits = level0_lits();
     close(b);
     auto s = side(b);
@@ -170,6 +210,9 @@ public:
   void do_finalize_and_write(const bool /*unsat*/) override {
     if (!done) cert.no_model();
     verb_print(1, "[unicert] cache hits: " << hits << " entries refused: " << refused);
+    if (tracking_bce() || cert.unblock_lines) verb_print(1, "[unicert] bce: unblock lines " << cert.unblock_lines
+        << " clauses back " << cert.backs_written << " (partners left out " << cert.backs_dropped << ") already in " << cert.backs_present << " failed " << cert.backs_failed << " (at free variables " << cert.pre_failed << ")"
+        << " not back " << cert.missing + cert.unknown);
   }
 
 private:
@@ -183,6 +226,10 @@ private:
     std::vector<Kid> kids;
     std::vector<int> free;    // in the input's numbering, as the next one
     std::vector<int> chosen;
+    std::vector<int> free_hidden;      // with clauses blocked on them
+    std::vector<UniCert::Back> backs;  // blocked on them
+    std::vector<int> pre_free;         // see settle()
+    std::vector<UniCert::Back> pre_backs;
     LratLog::Branch why;      // once it is closed
   };
   struct Level {
@@ -197,7 +244,89 @@ private:
     b.kids.clear();
     b.free.clear();
     b.chosen.clear();
+    b.backs.clear();
+    b.free_hidden.clear();
+    b.pre_free.clear();
+    b.pre_backs.clear();
     b.why = LratLog::Branch();
+  }
+
+  // A branch with clauses blocked on its free hidden variables: first the component of its children with all its free
+  // variables, as free ones, so that no clause is true by them; then the blocked clauses go back, the latest first; and then
+  // the literals of the branch. No clause that BCE saw as true by the trail is there yet when they go back
+  void settle(Branch& b) {
+    if (b.backs.empty()) {
+      for (const int v : b.free_hidden) b.chosen.push_back(v);
+      b.free_hidden.clear();
+      return;
+    }
+    b.pre_free = b.free;
+    // free_hidden has literals: a hidden variable can be the negation of its variable in the input
+    for (const int l : b.free_hidden) b.pre_free.push_back(std::abs(l));
+    for (const int l : b.chosen) b.pre_free.push_back(std::abs(l));
+    b.free.clear();
+    b.chosen.clear();
+    b.free_hidden.clear();
+    b.pre_backs = latest_first(std::move(b.backs));
+    b.backs.clear();
+  }
+
+  [[nodiscard]] const BCE* tracking_bce() const {
+    if (!counter.comp_manager) return nullptr;
+    const BCE* b = counter.comp_manager->get_ana().get_bce();
+    return b && b->tracking() ? b : nullptr;
+  }
+  mutable std::vector<int> ganak_of;  // of each variable of the certificate's problem: the literal of the search that it is, 0: none
+  // The literal of the search that a literal of the certificate's problem is, none if it has none
+  [[nodiscard]] std::optional<Lit> search_lit(const int q) const {
+    if (ganak_of.empty()) {
+      ganak_of.assign((size_t)conf.compile_nvars + 1, 0);
+      for (uint32_t v = 1; v <= conf.compile_lit_map.size(); v++)
+        for (const int pl : same_as(v)) if ((size_t)std::abs(pl) < ganak_of.size()) ganak_of[std::abs(pl)] = pl > 0 ? (int)v : -(int)v;
+    }
+    const int g = (size_t)std::abs(q) < ganak_of.size() ? ganak_of[std::abs(q)] : 0;
+    if (g == 0) return std::nullopt;
+    const int gl = q > 0 ? g : -g;
+    return Lit((uint32_t)std::abs(gl), gl > 0);
+  }
+  // A blocked clause, with what the trail says now about it and the clauses with its negated pivot (see UniCert::Back)
+  [[nodiscard]] UniCert::Back back_of(const BCE& b, const uint32_t cl) const {
+    UniCert::Back r;
+    r.clause = counter.comp_manager->get_ana().bce_fid_of(cl) - 1;
+    r.lit = hidden(b.pivot_of(cl).to_visual_int());
+    r.seq = b.seq_of(cl);
+    r.sat = b.satisfied(cl);
+    // The clauses with the negated pivot that are true now: they come back from above
+    for (const uint32_t d : b.with_lit(b.pivot_of(cl).neg())) {
+      if (d == cl || !b.satisfied(d)) continue;
+      const int64_t f = counter.comp_manager->get_ana().bce_fid_of(d) - 1;
+      const auto* pd = f >= 0 ? cert.clause_of(f) : nullptr;
+      if (!pd) continue;
+      // The literal that is true since the lowest level: its variable is outside the most components above
+      int best = -1;
+      std::pair<int32_t, uint32_t> at_best{INT32_MAX, 0};
+      for (size_t k = 0; k < pd->size(); k++) {
+        const auto l = search_lit((*pd)[k]);
+        if (!l || !counter.is_true(*l)) continue;
+        const auto& vd = counter.var(*l);
+        const std::pair<int32_t, uint32_t> at{vd.decision_level, vd.sublevel};
+        if (best < 0 || at < at_best) { best = (int)k; at_best = at; }
+      }
+      if (best >= 0) r.sat_partners.push_back({f, best});
+    }
+    std::sort(r.sat_partners.begin(), r.sat_partners.end());
+    // Which of its literals are false now, as the certificate numbers them
+    if (const auto* pc = cert.clause_of(r.clause)) {
+      for (size_t k = 0; k < pc->size() && k < 64; k++)
+        if (const auto l = search_lit((*pc)[k]); l && counter.is_false(*l)) r.falses |= 1ULL << k;
+    }
+    return r;
+  }
+  // Clauses go back in the reverse order of their removal
+  static std::vector<UniCert::Back> latest_first(std::vector<UniCert::Back> bs) {
+    std::sort(bs.begin(), bs.end(), [](const auto& x, const auto& y) { return x.seq > y.seq; });
+    bs.erase(std::unique(bs.begin(), bs.end(), [](const auto& x, const auto& y) { return x.seq == y.seq; }), bs.end());
+    return bs;
   }
 
   // As malloc rounds it
@@ -255,6 +384,8 @@ private:
     s.hints = b.why.hints;
     s.free = b.free;
     s.chosen = b.chosen;
+    s.pre_free = b.pre_free;
+    s.pre_backs = b.pre_backs;
     for (const int l : b.lits) {
       const uint32_t v = std::abs(l);
       if (v < counter.indep_support_end || v == b.why.dec.var()) add_lit(Lit(v, l > 0), s);
@@ -280,6 +411,8 @@ private:
   std::unordered_map<int, std::vector<Lit>> cached;  // by node: the literals that have to be false
   std::unordered_map<uint32_t, int> free_classes;
   UniCert::Side witness;
+  std::unordered_map<const Comp*, std::vector<UniCert::Back>> found;  // of each component on the stack: blocked on it
+  std::vector<UniCert::Back> hit_backs;                                // of the component that is in the cache
   Kid compiled;                               // of build_level_node()
   bool done = false;
   uint64_t lits_bytes = 0;  // of cached

@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include <numeric>
 #include <iomanip>
 #include <unordered_map>
+#include <unordered_set>
 
 using namespace GanakInt;
 
@@ -57,7 +58,8 @@ void CompAnalyzer::initialize(
 
   const bool keep_literals = conf.frontier_states > 0 || conf.grouped_sweep || conf.do_buddy
     || conf.compile_states > 0;
-  const bool bce_enabled = conf.do_bce && !conf.compiling();
+  // --unicert writes the blocked clauses back with the library bce, d-DNNF compilation cannot
+  const bool bce_enabled = conf.do_bce && (!conf.compiling() || conf.unicert);
   // Only a variable outside both support sets can block a clause.
   // With no such variables BCE would build all its tables then discard them.
   const bool use_bce = bce_enabled && counter->get_opt_indep_support_end() <= max_var;
@@ -275,9 +277,30 @@ BCEStats CompAnalyzer::init_bce(const LiteralIndexedVector<LitWatchList>& watche
   // Form the binary views only after the backing vector stops growing.
   bce_cls.reserve(first_bin + binaries.size());
   for (const auto& pair : binaries) bce_cls.emplace_back(pair);
+  // --unicert: each BCE clause is what is left of one clause of the certificate's problem
+  std::vector<char> keep;
+  if (conf.unicert) {
+    bce_fid.assign(bce_cls.size(), 0);
+    for (uint32_t id = 1; id < first_bin; id++) {
+      const auto it = counter->uc_long_fid.find(cls_by_id.at(id - 1));
+      if (it != counter->uc_long_fid.end()) bce_fid[id] = it->second;
+    }
+    std::unordered_map<uint64_t, size_t> used;
+    for (size_t i = 0; i < binaries.size(); i++) {
+      const uint64_t k = Counter::uc_bin_key(binaries[i][0], binaries[i][1]);
+      const auto it = counter->uc_bin_fid.find(k);
+      const size_t j = used[k]++;
+      if (it != counter->uc_bin_fid.end() && j < it->second.size()) bce_fid[first_bin + i] = it->second[j];
+    }
+    if (!conf.bce_keep.empty()) {
+      std::unordered_set<int64_t> no(conf.bce_keep.begin(), conf.bce_keep.end());
+      keep.assign(bce_cls.size(), 0);
+      for (size_t id = 1; id < bce_fid.size(); id++) keep[id] = bce_fid[id] != 0 && no.count(bce_fid[id] - 1);
+    }
+  }
   bce = std::make_unique<BCE>();
   bce->init(&values, max_var, counter->get_opt_indep_support_end(), bce_cls, first_bin,
-      bin_pair, pair_of.size(), conf.bce_occ_lim, conf.bce_cand_lim);
+      bin_pair, pair_of.size(), conf.bce_occ_lim, conf.bce_cand_lim, keep.empty() ? nullptr : &keep);
   const auto summary = bce->get_stats();
   if (bce->useless()) {
     bce.reset();
@@ -287,6 +310,7 @@ BCEStats CompAnalyzer::init_bce(const LiteralIndexedVector<LitWatchList>& watche
   } else {
     bce_st = bce->state();
     bce_pair_blocked = bce->pair_blocked_data();
+    if (conf.unicert) bce->track(bce_cls);
   }
   return summary;
 }

@@ -98,7 +98,8 @@ def cases():
 
 
 def verify(binary, path, mode, budget, expected, compact):
-    cmd = [binary, "--mode", str(mode), "--verb", "2"]
+    # The factor and solutions routes run first and would take some of these inputs.
+    cmd = [binary, "--mode", str(mode), "--verb", "2", "--factorwork", "0", "--solutionwork", "0"]
     if budget is not None:
         cmd.extend(["--pricedwork", str(budget)])
     process = subprocess.run(cmd + [str(path)], capture_output=True, text=True, timeout=30)

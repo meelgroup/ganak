@@ -6,6 +6,7 @@
 #include "composition/count.hpp"
 #include "counter_config.hpp"
 #include "coverage/count.hpp"
+#include "factor/count.hpp"
 #include "priced/count.hpp"
 #include <arjun/arjun.h>
 
@@ -29,6 +30,11 @@ struct Options {
     uint64_t hamming_work = 20'000'000'000;
     uint64_t threshold_work = 100'000'000;
     uint64_t priced_work = priced::default_work;
+    uint64_t factor_work = factor::default_work;
+    // In conflicts of CryptoMiniSat. An input with more solutions than
+    // solution_limit is declined after the first one, or after that many.
+    uint64_t solution_work = 200'000;
+    unsigned solution_limit = 16;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;

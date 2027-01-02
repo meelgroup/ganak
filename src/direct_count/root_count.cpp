@@ -27,9 +27,11 @@
 #include <cryptominisat5/cryptominisat.h>
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <numeric>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
 
 namespace GanakInt::root {
@@ -213,6 +215,180 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
     return priced::count(f.nVars(), rows, visible, prices, budget, detail);
 }
 
+// Weighted private gate outputs become factors over their inputs, which Arjun
+// cannot do: it has to keep every weighted variable. Reads the clauses in place.
+std::optional<Answer> factors(const SimplifiedCNF &f, bool projected, const Options &options,
+                              const CounterConfiguration &conf) {
+    const auto &clauses = f.get_clauses();
+    std::vector<const mpq_class *> weights(2 * size_t(f.nVars()) + 2);
+    for (const auto &[v, w] : f.get_weights()) {
+        auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+        auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+        if (!pos || !neg || v >= f.nVars()) return {};
+        weights[2 * size_t(v) + 2] = &pos->val;
+        weights[2 * size_t(v) + 3] = &neg->val;
+    }
+    circuit::Projection visible;
+    if (projected) {
+        visible.assign(f.nVars() + 1, 0);
+        for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
+    }
+    factor::Source source;
+    source.variables = f.nVars();
+    source.clauses = clauses.size();
+    source.size = [&](size_t i) { return clauses[i].size(); };
+    source.row = [&](size_t i, circuit::Clause &row) {
+        row.clear();
+        for (auto l : clauses[i]) row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+    };
+    source.weight = [&](int l) { return weights[2 * size_t(circuit::var_of(l)) + (l < 0)]; };
+    source.visible = projected ? &visible : nullptr;
+    circuit::Budget budget(options.factor_work);
+    std::string detail;
+    factor::Stats stats;
+    const auto z = factor::count(source, factor::Limits{}, budget, detail, &stats);
+    verb_print((z ? 1 : 2), "[factor] " << (z ? "counted " : "declined ") << detail << " | read " << stats.read_work
+                                << " work " << budget.used());
+    if (!z) return {};
+    auto total = f.get_multiplier_weight()->dup();
+    *total *= ArjunNS::FMpq(z->total);
+    return Answer{std::move(total), z->feasible};
+}
+
+// The variables that are in a parity constraint of 3 to 6 variables, written
+// as its 4 to 32 clauses.
+size_t parity_variables(const SimplifiedCNF &f) {
+    struct Row {
+        uint64_t key;
+        uint32_t signs, clause;
+    };
+    std::vector<Row> rows;
+    std::vector<uint32_t> vars;
+    const auto &clauses = f.get_clauses();
+    for (uint32_t i = 0; i < clauses.size(); ++i) {
+        const auto &clause = clauses[i];
+        if (clause.size() < 3 || clause.size() > 6) continue;
+        vars.clear();
+        for (auto l : clause) vars.push_back(2 * l.var() + l.sign());
+        std::sort(vars.begin(), vars.end());
+        uint64_t key = clause.size();
+        uint32_t signs = 0;
+        for (size_t j = 0; j < vars.size(); ++j) {
+            key = (key ^ (vars[j] >> 1)) * 0x9E3779B97F4A7C15ULL;
+            signs |= (vars[j] & 1) << j;
+        }
+        // the clauses of one constraint have the same variables and the same parity of negations
+        rows.push_back({2 * key + (std::popcount(signs) & 1), signs, i});
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return std::tie(x.key, x.signs) < std::tie(y.key, y.signs); });
+    std::vector<uint8_t> in(f.nVars());
+    for (size_t a = 0, b; a < rows.size(); a = b) {
+        size_t distinct = 0;
+        for (b = a; b < rows.size() && rows[b].key == rows[a].key; ++b) distinct += b == a || rows[b].signs != rows[b - 1].signs;
+        const auto &clause = clauses[rows[a].clause];
+        if (distinct == size_t(1) << (clause.size() - 1))
+            for (auto l : clause) in[l.var()] = 1;
+    }
+    return size_t(std::count(in.begin(), in.end(), 1));
+}
+
+// Few solutions of a weighted input whose variables are mostly in parity
+// constraints, and a refutation of any other solution: the search needs
+// Gauss-Jordan elimination there, which CryptoMiniSat does on the XORs that
+// it recovers from the clauses. Without weights the circuit route counts
+// such an input. Sums the weights of the solutions in the field of the
+// formula, so for every mode, and over the sampling set.
+std::optional<Answer> few_solutions(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
+    const auto &show = f.get_sampl_vars();
+    const auto &weights = f.get_weights();
+    const unsigned limit = options.solution_limit;
+    // Simplification is not conflict limited. Reserve input work and bound
+    // the size of the parity system before constructing a solver.
+    uint64_t prep = uint64_t(f.nVars()) + f.get_clauses().size();
+    if (prep >= options.solution_work || prep > 100000) return {};
+    for (const auto &cl : f.get_clauses()) {
+        prep += cl.size();
+        if (prep >= options.solution_work || prep > 100000) return {};
+    }
+    const uint64_t search_limit = options.solution_work - prep;
+    if (!circuit::within_limits(f.nVars(), f.get_clauses())) return {};
+    if (const size_t in = parity_variables(f); 2 * in < f.nVars() || !in) {
+        verb_print(2, "[solutions] declined parity constraints on " << in << " of " << f.nVars() << " variables");
+        return {};
+    }
+    CMSat::SATSolver solver;
+    solver.new_vars(f.nVars());
+    bool consistent = true;
+    for (const auto &clause : f.get_clauses())
+        if (!(consistent = solver.add_clause(clause))) break;
+    auto total = f.fg->zero();
+    unsigned found = 0;
+    const char *why = nullptr;
+    std::vector<uint8_t> sole; // by variable: the only true literal of some clause
+    while (consistent) {
+        const uint64_t used = solver.get_sum_conflicts();
+        if (used >= search_limit) {
+            why = "conflict limit";
+            break;
+        }
+        solver.set_max_confl(search_limit - used);
+        // finds the XORs, which solve() does only after many conflicts
+        auto answer = found ? CMSat::l_Undef : solver.simplify();
+        if (answer == CMSat::l_Undef) {
+            solver.set_max_confl(search_limit - std::min(search_limit, solver.get_sum_conflicts()));
+            answer = solver.solve();
+        }
+        if (answer == CMSat::l_False) break;
+        if (answer == CMSat::l_Undef) {
+            why = "conflict limit";
+            break;
+        }
+        if (found == limit) {
+            why = "more solutions";
+            break;
+        }
+        const auto &model = solver.get_model();
+        if (!found) {
+            // A sampling variable that can be flipped alone gives another solution.
+            sole.assign(f.nVars(), 0);
+            for (const auto &clause : f.get_clauses()) {
+                uint32_t held = UINT32_MAX;
+                unsigned holds = 0;
+                for (auto l : clause)
+                    if (model[l.var()] == (l.sign() ? CMSat::l_False : CMSat::l_True)) {
+                        held = l.var();
+                        if (++holds == 2) break;
+                    }
+                if (holds == 1) sole[held] = 1;
+            }
+            size_t free = 0;
+            for (auto v : show) free += !sole[v];
+            if (free >= limit) {
+                why = "more solutions by single flips";
+                break;
+            }
+        }
+        auto term = f.fg->one();
+        std::vector<CMSat::Lit> block;
+        for (auto v : show) {
+            const bool value = model[v] == CMSat::l_True;
+            block.emplace_back(v, value);
+            if (const auto it = weights.find(v); it != weights.end()) *term *= *(value ? it->second.pos : it->second.neg);
+        }
+        *total += *term;
+        ++found;
+        consistent = !block.empty() && solver.add_clause(block);
+    }
+    const uint64_t conflicts = solver.get_sum_conflicts();
+    if (why) {
+        verb_print(2, "[solutions] declined " << why << " after " << found << " | conflicts " << conflicts);
+        return {};
+    }
+    verb_print(1, "[solutions] counted " << found << " solution(s), then none | conflicts " << conflicts);
+    *total *= *f.get_multiplier_weight();
+    return Answer{std::move(total), found != 0};
+}
+
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
     auto p = placement::decode(f.nVars(), f.get_clauses());
     if (!p) {
@@ -324,6 +500,20 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         if (options.project_work) {
             if (auto z = enumerate(f, mode, options.project_work, Route::Search, canonical, conf))
                 return z;
+        }
+    }
+    if (mode == 1 && options.factor_work && f.get_weighted()) {
+        try {
+            if (auto z = factors(f, projected, options, conf)) return z;
+        } catch (const std::bad_alloc &) {
+            verb_print(2, "[factor] declined out of memory");
+        }
+    }
+    if (options.solution_work && f.get_weighted()) {
+        try {
+            if (auto z = few_solutions(f, options, conf)) return z;
+        } catch (const std::bad_alloc &) {
+            verb_print(2, "[solutions] declined out of memory");
         }
     }
     circuit::Budget extra(options.compose_work);

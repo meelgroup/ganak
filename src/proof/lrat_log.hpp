@@ -34,6 +34,7 @@ public:
   // returns its ID
   int64_t input(const std::vector<Lit>& orig, const std::vector<Lit>& cl);
   void skip_input() { next_input++; }
+  [[nodiscard]] int64_t next_input_id() const;
   void inputs_done() { reading = false; }
   [[nodiscard]] bool reading_inputs() const { return reading; }
 

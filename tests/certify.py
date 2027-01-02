@@ -92,6 +92,28 @@ UNICERT = [
 ]
 
 
+# Projected CNFs where Ganak's dynamic BCE blocks clauses on hidden variables, for --unicert (library bce). "blocked 119" has clauses
+# that cannot go back: --unicert counts again, where BCE does not block them
+BLOCKED = [
+    ("blocked 2", 9, clauses("-4 -5,-9 6 7,-8 -6,9 3,-3 -5,-8 -9 -7,-8 3 -5,-8 -6,-8 9 6,8 -3 -5,8 6 -7"), None, [1, 6]),
+    ("blocked 10", 8, clauses("-8 4 -5,8 2 5,2 -3 6,1 -2 5,8 4 -6,1 -2 -4,-2 3 -6 -7,3 -4,1 3 -7,8 6,-2 3 -4 -5,8 5,-3 6 7,8 -2,1 -5,8 5 -6,"
+                              "-2 -3 -6,8 -2 -4"), None, [1, 5]),
+    ("blocked 43", 8, clauses("-8 -2 -6,8 2 3 5,-4 6,1 7,-7,-4 5 -6 -7,-1 3 -7,-3 4 -6 -7,-6 -7,2 5 -6,-7,8 4 -7,-2 -4,4 -6"), None,
+     [1, 2, 3, 5, 6, 7, 8]),
+    ("blocked 119", 24, clauses("-24 -18 21,10 -12 -13,11 -5 -22 -7,-8 2 -7,-12 -6 -7,20 -12 13,-8 9 7,-13 -15,18 -19,-21 5 -14,-9 10 15,"
+                                "-19 -20 -15,-5 7,-16 -17,3 -6 -7,8 -2,10 -12 -14,16 2 -13 -7,1 -2,8 -10 7,-3 -5 6 -7 8,-21 -22,13 -12 -21,"
+                                "-9 10 -11 7,22 23,24 22 15,-1 -18 -22,13 10 -21,-17,-9 -4 -5,9 -13 -15,-16 -17,9,9 -10 4 -14,-16 18 -20 22,"
+                                "-16 -1 -20"), None, [1, 2, 4, 11, 17, 20, 21, 23]),
+    ("blocked 180", 15, clauses("6,2 -3 -7,8 -2 4,-9 12 -13,8 -12 7,-8 -10,-8 12 -14,-3 -5,8 -12 14,-8 9 -11 -5,9 -12 15,10 6,9 -6,-8 5 -6,"
+                                "-11 -12,-14 -15,-9 13,8 -10 13 14"), None, [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15]),
+    ("blocked 128", 21, clauses("-2 -3 -6,19 -13 -15,-17 12 13,-11 -6 7,-12 13,2 5 -11 -13 14,-8 18 -14,9 19 4,17 20 21,9 10 6 -7,"
+                                "-9 -11 -6 -7,16 2 -18 4,3 -21 -15,-8 -11 6,16 18 20,4 5 6,-18 15 -7,-1 -13 9,-9 10,-18 4 6,16 17 15,-12 13,"
+                                "8 9 12,8 -2 -3 -7,-10 12 13 -14 -15,-12 14 15,-9 -10 -20 -5,16 -18,-16 11 -14,10 4,10 -15,-9 11 5,"
+                                "18 -20 -21 15,-3 -6 -15,16 -18 11,-17 10 -20,1 4 -6 7,-11 13 14,16 -12,8 -9,-12 20,17 -18 -20,16 10 -14,"
+                                "-16 -15,6 -7,-9 -4"), None, [2, 3, 4, 5, 7, 8, 11, 12, 14, 15, 16, 17, 18, 20, 21]),
+]
+
+
 def die(msg):
     sys.exit(f"FAILED: {msg}")
 
@@ -182,18 +204,21 @@ def check_unicert(name, n, cls, want, projected=False):
     def proven(cert):
         rc, out, err = run(GENERIC, cert, "f.cnf")
         if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
-            die(f"{name}: check-arjun, exit {rc}:\n{out}{err}")
+            die(f"{name}: check-bce, exit {rc}:\n{out}{err}")
         return int(out.split()[1]) if rc == 0 else None
     total = {"zero": want == 0}
     for arjun in ("0", "1"):
         rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert", "f.cnf")
         if rc != 0 or count(out) != want:
             die(f"{name}: --unicert, exit {rc}:\n{out}{err}")
+        total["again"] = total.get("again", 0) + ("counting again without blocking them" in out)
+        if name.startswith("blocked") and arjun == "0" and "[unicert] bce:" not in out:
+            die(f"{name}: --unicert without BCE:\n{out}")
         left = [f for f in os.listdir() if f.startswith("cert.")]
         if left:
             die(f"{name}: --unicert leaves {left}")
         if proven("cert") != want:
-            die(f"{name}: check-arjun does not prove {want}")
+            die(f"{name}: check-bce does not prove {want}")
         rc, out, err = run(GANAK, "--arjun", arjun, "--unicert", "cert.gz", "f.cnf")
         if rc != 0 or proven("cert.gz") != want:
             die(f"{name}: --unicert with .gz, exit {rc}:\n{out}{err}")
@@ -206,11 +231,23 @@ def check_unicert(name, n, cls, want, projected=False):
                 write("bad", "\n".join(lines[:i] + bad + lines[i + 1:]) + "\n")
                 got = proven("bad")
                 if got not in (None, want):
-                    die(f"{name}: check-arjun proves {got}, there are {want}")
+                    die(f"{name}: check-bce proves {got}, there are {want}")
                 total["rejected"] = total.get("rejected", 0) + (got is None)
         total["with Arjun" if any(x.startswith("back ") for x in lines) else "without"] = 1
         total["learnt"] = total.get("learnt", 0) + any(re.search(r"(^|:= )learn ", x) for x in lines)
         total["split"] = total.get("split", 0) + any(x.startswith("split ") for x in lines)
+        total["unblock"] = total.get("unblock", 0) + any(x.startswith("unblock ") for x in lines)
+        # Damaged unblock lines: another clause, or another literal of a clause that has the negated pivot
+        for i in [i for i, x in enumerate(lines) if x.startswith("unblock ")][:3]:
+            for pat, rep in ((r"\[\[(\d+),", lambda m: f"[[{int(m[1]) + 1},"), (r",\[\[(\d+),(\d+)\]", lambda m: f",[[{m[1]},{int(m[2]) + 1}]")):
+                bad = re.sub(pat, rep, lines[i], count=1)
+                if bad == lines[i]:
+                    continue
+                write("bad", "\n".join(lines[:i] + [bad] + lines[i + 1:]) + "\n")
+                got = proven("bad")
+                if got not in (None, want):
+                    die(f"{name}: check-bce proves {got}, there are {want}")
+                total["rejected"] = total.get("rejected", 0) + (got is None)
         os.remove("cert")
     return total
 
@@ -592,7 +629,7 @@ def main():
         print("SKIPPED: no scpog-check, configure with -DSCPOG_DIR=<checkout of github.com/rebryant/scpog>")
         sys.exit(SKIP)
     if MODE == "unicert" and not os.path.exists(GENERIC):
-        print("SKIPPED: no check-arjun, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
+        print("SKIPPED: no check-bce, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
         sys.exit(SKIP)
     if MODE == "arjun":
         with tempfile.TemporaryDirectory() as d:
@@ -615,7 +652,7 @@ def main():
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + PROJECTED + (UNICERT if MODE == "unicert" else [])
+        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + PROJECTED + (BLOCKED + UNICERT if MODE == "unicert" else [])
         for name, n, cls, want, proj in cases:
             write_cnf("f.cnf", n, cls, proj)
             if want is None:
@@ -635,7 +672,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "unblock", "again"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

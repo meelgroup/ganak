@@ -7,7 +7,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <set>
 #include <string>
@@ -45,6 +47,12 @@ public:
   // A clause by unit propagation over the clauses with these IDs, returns its ID. 1.. are those of the problem
   int64_t learn(const std::vector<int>& cl, const std::vector<int64_t>& hints);
 
+  // A clause that the search left out of a component, as it was blocked on a hidden variable of it (BCE)
+  struct Back {
+    int64_t clause = -1;  // its place in the problem, -1: none
+    int lit = 0;          // the pivot, a literal of it
+    uint64_t seq = 0;     // when it was blocked
+  };
   // One side of a decision, see "Branch" in the library
   struct Side {
     std::vector<int> lits;       // the clauses in hints give them
@@ -52,11 +60,30 @@ public:
     std::vector<int> free;
     std::vector<int64_t> hints;  // IDs
     std::vector<int> kids;       // components without a common variable
-    void clear() { lits.clear(); chosen.clear(); free.clear(); hints.clear(); kids.clear(); }
+    // If there are pre_backs: the children, with the variables pre_free, as free ones, and then these clauses, come first
+    std::vector<int> pre_free;
+    std::vector<Back> pre_backs;
+    void clear() { lits.clear(); chosen.clear(); free.clear(); hints.clear(); kids.clear(); pre_free.clear(); pre_backs.clear(); }
   };
   // Components are numbered from 0. assumed: the literals that have to be false
   int split(const std::vector<int>& assumed, int decision, const Side& yes, const Side& no);
   int imply(const std::vector<int>& assumed, const Side& s);
+
+  // The component with these clauses, latest blocked first. Those that it has already stay out
+  int unblock(int component, const std::vector<Back>& backs);
+
+  // Arjun's part, which it wrote to `part`: copies it to the certificate, and finds the clauses of the problem at address
+  // `problem` in it, as the checker has them, for unblock(). False if it cannot (they are then not known)
+  bool take_arjun_part(std::FILE* part, const std::vector<std::vector<int>>& input, int64_t problem, int nvars);
+
+  [[nodiscard]] const std::vector<int>* clause_of(const int64_t i) const { return i >= 0 && i < (int64_t)problem.size() ? &problem[i] : nullptr; }
+
+  // The clauses of the problem, for unblock()
+  void set_formula(std::vector<std::vector<int>> cls, int nvars) {
+    problem = std::move(cls);
+    problem_vars = nvars;
+    for (const auto& c : problem) for (const int l : c) problem_vars = std::max(problem_vars, std::abs(l));
+  }
 
   // The end: all variables, no assumption. Writes what this needs
   void root(const Side& s);
@@ -80,6 +107,8 @@ private:
   void log(const Side& s);
   // A record of the log
   struct Component {
+    int inner = -1;              // >= 0: it is this one with the clauses of backs
+    std::vector<Back> backs;
     std::vector<int> assumed;
     int decision = 0;            // 0: only one side
     Side sides[2];
@@ -88,10 +117,50 @@ private:
   void need_clauses(const Side& s);
   void write_clauses();
   void write_components();
-  Address write_component(const Component& c);
+
+  // --- for unblock(): the clauses that the component makes true, and its variables, as the checker has them. Only those
+  // that unblock() looks at: the clauses that go back, those with their negated pivots, and their variables. Numbered densely
+  struct Sets {
+    std::vector<uint32_t> cls, vars;  // sorted
+    std::vector<int> assumed;         // all of it
+    std::vector<Back> pending;        // that could not go back yet
+  };
+  bool with_sets = false;
+  std::vector<std::vector<int>> problem;
+  int problem_vars = 0;
+  std::vector<int32_t> dense_cl, dense_var;  // -1: not looked at
+  std::vector<std::vector<uint32_t>> occ;    // by literal + problem_vars: the dense clauses with it
+  std::vector<Sets> sets;                    // of each component, while it is used
+  std::vector<uint32_t> left;                // its uses that are not written yet
+  std::set<int> opt;
+  std::vector<int> alias;                    // of each component: it is the same as this one, -1: none
+  std::vector<uint32_t> original;            // of each dense clause, its place in the problem
+  std::vector<uint64_t> mark;                // by literal + problem_vars
+  uint64_t stamp = 0;
+  [[nodiscard]] uint32_t original_of(uint32_t d) const { return original[d]; }
+  void prepare_sets(const std::vector<std::vector<Back>>& all);
+  void add_side(const Side& s, Sets& to);
+  // With its sets, if `out`
+  Address write_component(const Component& c, Sets* out = nullptr);
+  // The components of each side as one, with their sets in got. The next line has to use them
+  void products(const Component& c, Entry (&to)[2], Sets (&got)[2]);
+  void pre_stage(const Side& side, Entry& kid, Sets& got);
+  void take(int component, Sets& to);
+  // The argument of unblock for these backs, "" if none is needed; adds their clauses to st
+  std::string backs_of(const std::vector<Back>& backs, Sets& st);
+  int try_back(const Back& b, Sets& st, std::string& item);
+
+ public:
+  // How unblock() went
+  uint64_t backs_written = 0, backs_present = 0, backs_failed = 0, pre_failed = 0, unblock_lines = 0;
+  uint64_t missing = 0;  // clauses that did not go back: the certificate is not complete
+  std::vector<int64_t> missing_cls;
+  std::set<int64_t> failed_cls;  // that could not go back somewhere
+  uint64_t unknown = 0;  // blocked clauses that are not in the problem
+  // Then count again without BCE
+  [[nodiscard]] bool without_bce() const { return missing > 0 || unknown > 0; }
+ private:
   Entry use(int component);
-  // The components of each side as one. The next line has to use them
-  void products(const Component& c, Entry (&to)[2]);
   void add_side(std::string& to, const Side& s) const;
 
   const std::string name;

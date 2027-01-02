@@ -30,7 +30,7 @@ using namespace GanakInt;
 void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint32_t blk_var_start,
     const Clauses& cls, uint32_t _first_bin,
     const std::vector<uint32_t>& _bin_pair, uint32_t num_pairs,
-    uint64_t occ_prod_lim, uint64_t cand_lim) {
+    uint64_t occ_prod_lim, uint64_t cand_lim, const std::vector<char>* keep) {
   const double my_time = cpu_time();
   vals = _vals;
   first_bin = _first_bin;
@@ -77,6 +77,7 @@ void BCE::init(const LiteralIndexedVector<TriValue>* _vals, uint32_t nvars, uint
         continue;
       }
       for (const uint32_t* a = p_beg; a != p_end; a++) {
+        if (keep && (*keep)[*a]) continue;  // never blocked
         stamp++;
         for (Lit m : cls[*a]) mark[m.raw()] = stamp;
         Tri tr;
@@ -149,6 +150,12 @@ void BCE::block(uint32_t cl, uint32_t t) {
   if (is_bin(cl)) pair_blocked[bin_pair[cl-first_bin]]++;
   q.push_back(cl);
   stats.blocked++;
+  if (!by_pivot.empty()) {
+    const Lit l = tri[t].l;
+    by_pivot[l.var()].push_back(cl);
+    blk_seq[cl] = ++next_seq;
+    blk_lit[cl] = l;
+  }
 }
 
 void BCE::process_wl(uint32_t c) {
@@ -250,6 +257,11 @@ void BCE::backtrack(uint32_t keep_from) {
         break;
       case EV_BLOCK:
         st[e.id] = 0;
+        if (!by_pivot.empty()) {
+          auto& b = by_pivot[tri[e.t].l.var()];
+          assert(!b.empty() && b.back() == e.id);
+          b.pop_back();
+        }
         if (is_bin(e.id)) pair_blocked[bin_pair[e.id-first_bin]]--;
         to_recheck.push_back(e.t);
         break;

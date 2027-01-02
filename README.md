@@ -305,12 +305,16 @@ For unweighted counts, projected or not, Ganak can also write one certificate of
 
 ```bash
 ./ganak --unicert out.cert in.cnf
-check-arjun out.cert in.cnf        # PROVEN and the count
+check-bce out.cert in.cnf          # PROVEN and the count
 ```
 
 It is for [a generic checker](https://github.com/chris-ai1/model-counting-proof-language), that knows nothing about circuits or
-preprocessing: a certificate calls functions of a library that is proven in Lean. The search is the same as with `--compile`,
-but no circuit is written. If the name ends in `.gz`, the certificate is compressed with `gzip`; the checker reads that, too.
+preprocessing: a certificate calls functions of a library that is proven in Lean, here `bce`. The search is the same as with
+`--compile`, but no circuit is written, and dynamic BCE (`--bce`) stays on: a clause that the search left out, as it was blocked on a
+hidden variable, goes back into its component with `unblock`. Where that is not possible (the library needs a literal of the
+component for each clause of it with the negated pivot), Ganak counts again, where BCE does not block those clauses, and after three
+such rounds with `--bce 0`; it says so. If the name ends in `.gz`, the certificate is compressed with `gzip`; the checker reads that,
+too.
 
 ## Probabilistic models: `ganak-model`
 

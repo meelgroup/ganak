@@ -71,7 +71,7 @@ public:
   void init(const LiteralIndexedVector<TriValue>* vals, uint32_t nvars, uint32_t blk_var_start,
       const Clauses& cls, uint32_t first_bin,
       const std::vector<uint32_t>& bin_pair, uint32_t num_pairs,
-      uint64_t occ_prod_lim, uint64_t cand_lim);
+      uint64_t occ_prod_lim, uint64_t cand_lim, const std::vector<char>* keep = nullptr);
 
   const uint8_t* state() const { return st.data(); }
   const uint32_t* pair_blocked_data() const { return pair_blocked.data(); }
@@ -85,6 +85,13 @@ public:
 
   const BCEStats& get_stats() const { return stats; }
   bool useless() const { return tri.empty(); }
+
+  // For --unicert: which clauses are blocked now on a variable, in the order in which they were blocked. Only with track()
+  void track() { by_pivot.assign(proc_grp.size(), {}); blk_seq.assign(st.size(), 0); blk_lit.assign(st.size(), Lit()); }
+  [[nodiscard]] bool tracking() const { return !by_pivot.empty(); }
+  [[nodiscard]] const std::vector<uint32_t>& blocked_on(const uint32_t v) const { return by_pivot[v]; }
+  [[nodiscard]] Lit pivot_of(const uint32_t cl) const { return blk_lit[cl]; }
+  [[nodiscard]] uint64_t seq_of(const uint32_t cl) const { return blk_seq[cl]; }
 
 private:
   enum EvKind : uint8_t { EV_PROC, EV_SAT, EV_BLOCK, EV_RECHECK };
@@ -132,6 +139,11 @@ private:
   std::vector<uint32_t> to_recheck;
   std::vector<uint32_t> tmp_recheck;
   BCEStats stats;
+
+  std::vector<std::vector<uint32_t>> by_pivot;  // by var: the clauses blocked on it now, as they were blocked
+  std::vector<uint64_t> blk_seq;                // by clause: when it was blocked
+  std::vector<Lit> blk_lit;                     // by clause: on which literal
+  uint64_t next_seq = 0;
 };
 
 }

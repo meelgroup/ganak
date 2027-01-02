@@ -117,6 +117,7 @@ void CompManager::record_remaining_comps_for(StackLevel &top) {
         // Cache miss
         comp_stack.push_back(p_new_comp);
         p_new_comp->set_id(cache->add_probe(p_new_comp->nVars(), super_comp));
+        if (compiling && ana.get_bce()) counter->get_compiler().bce_comp(*p_new_comp, false);
 #ifdef VERBOSE_DEBUG
         cout << COLYEL2 "New comp. ID: " << p_new_comp->id()
             << " num vars: " << p_new_comp->nVars() << " vars: ";
@@ -132,6 +133,7 @@ void CompManager::record_remaining_comps_for(StackLevel &top) {
         all_vars_in_comp(*p_new_comp, v) cout << *v << " ";
         cout << endl;
 #endif
+        if (ana.get_bce()) counter->get_compiler().bce_comp(*p_new_comp, true);
         counter->get_compiler().cache_hit(hit_node);
         free_comp(p_new_comp);
       }

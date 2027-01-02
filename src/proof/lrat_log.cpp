@@ -69,6 +69,11 @@ void LratLog::has_arc(const int node, const size_t arc, const std::vector<int>& 
   check.arc(node, arc, std::move(cl));
 }
 
+int64_t LratLog::next_input_id() const {
+  if (next_input >= conf.lrat_input_ids.size()) lrat_fail("more input clauses than in the file");
+  return conf.lrat_input_ids[next_input];
+}
+
 int64_t LratLog::input(const std::vector<Lit>& orig, const std::vector<Lit>& cl) {
   if (next_input >= conf.lrat_input_ids.size()) lrat_fail("more input clauses than in the file");
   const int64_t id = conf.lrat_input_ids[next_input++];

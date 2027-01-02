@@ -151,6 +151,8 @@ public:
   uint32_t get_max_clid() const { return max_clid; }
   uint32_t get_max_var() const { return max_var; }
   BCE* get_bce() { return bce.get(); }
+  // --unicert: of each clause of BCE, its number (from 1) in the certificate's problem, 0: none
+  [[nodiscard]] int64_t bce_fid_of(const uint32_t id) const { return id < bce_fid.size() ? bce_fid[id] : 0; }
 
   // The sweep and BuDDy inspect the same immutable clauses. IDs start at
   // one, with all ternaries before the sentinel-delimited longer clauses.
@@ -186,6 +188,7 @@ private:
   std::unique_ptr<BCE> bce;
   const uint8_t* bce_st = nullptr;
   const uint32_t* bce_pair_blocked = nullptr;
+  vector<int64_t> bce_fid;
   vector<uint32_t> bin_pair_total;
   vector<uint32_t> bin_pair_start; // per var, into bin_pair_ids, parallel to holder's bins
   vector<uint32_t> bin_pair_ids;

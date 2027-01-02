@@ -25,6 +25,9 @@ THE SOFTWARE.
 #include <cryptominisat5/streambuffer.h>
 #include <cryptominisat5/solvertypesmini.h>
 #include <cstdlib>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "ganak.hpp"
 #include "GitSHA1.hpp"
@@ -130,6 +133,8 @@ ArjunNS::SimpConf simp_conf;
 string debug_arjun_cnf;
 int compile_check_thorough = 0;
 string certify_fname;
+string bce_keep_fname;  // --bcekeep
+int bce_round = 0;      // of --unicert's runs that BCE gave clauses that cannot go back
 bool certify_count = false; // --certify without a circuit
 std::unique_ptr<UniCert> unicert;
 int arjun_oracle_find_bins = 6;
@@ -239,7 +244,7 @@ void add_ganak_options()
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
     add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
-    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile");
+    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile, but with BCE");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -367,6 +372,7 @@ void add_ganak_options()
     add_arg("--bce", conf.do_bce, "Dynamic blocked clause elimination on non-indep vars during search");
     add_arg("--bceocclim", conf.bce_occ_lim, "BCE: skip a literal as blocking literal if |occ(l)|*|occ(~l)| is above this");
     add_arg("--bcecandlim", conf.bce_cand_lim, "BCE: stop setting up blocking literals once this many resolution candidates are stored");
+    add_arg("--bcekeep", bce_keep_fname, "BCE: do not block the clauses of this file (written by --unicert for a second run, which removes it)");
     // BuDDy options
     add_arg("--buddy", conf.do_buddy, "Count small components with BuDDy BDDs, weighted too (needs cmake -DBUDDY=ON)");
     add_arg("--buddymaxcls", conf.buddy_max_cls, "BuDDy: max long clauses in a component");
@@ -498,6 +504,17 @@ void parse_supported_options(int argc, char** argv) {
         exit(EXIT_FAILURE);
       }
     }
+    if (!bce_keep_fname.empty()) {
+      std::ifstream in(bce_keep_fname);
+      int64_t x;
+      if (!(in >> bce_round)) {
+        cerr << "ERROR: --bcekeep: cannot read " << bce_keep_fname << endl;
+        exit(EXIT_FAILURE);
+      }
+      while (in >> x) conf.bce_keep.push_back(x);
+      in.close();
+      std::remove(bce_keep_fname.c_str());
+    }
     if (conf.compiling()) {
       // d-DNNF needs a single clean DPLL tree: no restarts, exact cache, no
       // no clause rewriting (vivify), original var
@@ -507,8 +524,8 @@ void parse_supported_options(int argc, char** argv) {
       conf.bj_defer = 0;
       conf.do_probabilistic_hashing = 0;
       conf.do_vivify = 0;
-      // BCE removes clauses: a SAT witness could violate one
-      conf.do_bce = 0;
+      // BCE removes clauses: a SAT witness could violate one. --unicert puts them back (library bce)
+      if (conf.unicert_fname.empty()) conf.do_bce = 0;
       if (shuffle_vars_seed) {
         cout << "c o [compile] --shufflevars is ignored with --compile" << endl;
         shuffle_vars_seed = 0;
@@ -723,7 +740,12 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
 #ifdef GANAK_UNICERT
   ArjunNS::Arjun::UniCert part;
   if (unicert) {
-    part.out = unicert->file();
+    // To read back the clauses of the problem as Arjun wrote them, for BCE's blocked clauses
+    part.out = std::tmpfile();
+    if (!part.out) {
+      cerr << "ERROR: --unicert: cannot make a temporary file" << endl;
+      exit(EXIT_FAILURE);
+    }
     part.for_search = true;
   }
   const bool ok = arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr);
@@ -736,7 +758,13 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
   }
   conf.lrat_num_input = (int64_t)r.cls.size();
 #ifdef GANAK_UNICERT
-  if (unicert) unicert->start({part.next, part.problem, part.reduced, part.determined, part.shown, part.determines, conf.lrat_num_input});
+  if (unicert) {
+    unicert->start({part.next, part.problem, part.reduced, part.determined, part.shown, part.determines, conf.lrat_num_input});
+    if (!unicert->take_arjun_part(part.out, in_file, part.problem, (int)cnf.get_orig_num_vars()) && conf.do_bce) {
+      verb_print(1, "[unicert] the clauses of Arjun's output are not known: no BCE");
+      conf.do_bce = 0;
+    }
+  }
   else
 #endif
   verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
@@ -1527,6 +1555,7 @@ int main(int argc, char *argv[]) try {
       if (conf.compile_projected) shown.insert(conf.compile_proj.begin(), conf.compile_proj.end());
       else for (uint32_t v = 1; v <= cnf.nVars(); v++) shown.insert((int)v);
       unicert->start({1, 0, -1, -1, shown, shown, num});
+      unicert->set_formula(in_file, (int)cnf.nVars());
     }
     if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
     else set_compile_map(cnf, compile_arjun);
@@ -1561,6 +1590,49 @@ int main(int argc, char *argv[]) try {
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || conf.compiling())
     *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (unicert && unicert->without_bce()) {
+    // Some clauses that BCE left out cannot go back: again, where BCE does not block these. After a few rounds without BCE
+    constexpr int max_rounds = 3;
+    const bool keep = unicert->unknown == 0 && bce_round < max_rounds;
+    cout << "c o [unicert] BCE: " << unicert->missing + unicert->unknown << " blocked clauses cannot go back, counting again "
+         << (keep ? "without blocking them" : "with --bce 0") << endl;
+    vector<int64_t> all = conf.bce_keep;
+    all.insert(all.end(), unicert->missing_cls.begin(), unicert->missing_cls.end());
+    all.insert(all.end(), unicert->failed_cls.begin(), unicert->failed_cls.end());
+    unicert.reset();
+    std::remove((conf.unicert_fname + ".sat.tmp").c_str());
+    const string kf = conf.unicert_fname + ".bcekeep";
+    vector<string> args;
+    for (int i = 0; i < argc; i++) {
+      const string a = argv[i];
+      if ((a == "--bce" || a == "--bcekeep") && i + 1 < argc) { i++; continue; }
+      if (a.starts_with("--bce=") || a.starts_with("--bcekeep=")) continue;
+      args.push_back(a);
+    }
+    if (keep) {
+      std::ofstream out(kf);
+      out << bce_round + 1 << "\n";
+      for (const auto x : all) out << x << "\n";
+      out.close();
+      if (!out) {
+        cerr << "ERROR: --unicert: cannot write " << kf << endl;
+        exit(EXIT_FAILURE);
+      }
+      args.insert(args.end(), {"--bcekeep", kf});
+    } else args.insert(args.end(), {"--bce", "0"});
+    vector<char*> cargs;
+    for (auto& a : args) cargs.push_back(a.data());
+    cargs.push_back(nullptr);
+    std::fflush(nullptr);
+#ifndef _WIN32
+    execv("/proc/self/exe", cargs.data());
+    execvp(argv[0], cargs.data());
+#endif
+    cerr << "ERROR: --unicert: cannot run again, run it with: ";
+    for (const auto& a : args) cerr << a << ' ';
+    cerr << endl;
+    exit(EXIT_FAILURE);
+  }
   if (unicert) {
     unicert->finish();
     verb_print(1, "[unicert] wrote " << conf.unicert_fname << size_of_file(conf.unicert_fname));

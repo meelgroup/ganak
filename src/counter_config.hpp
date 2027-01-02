@@ -128,6 +128,8 @@ struct CounterConfiguration {
   int backbone_lucky = 0;
   uint64_t bce_occ_lim = 10000;
   uint64_t bce_cand_lim = 20000000;
+  // --unicert: clauses of the problem (from 0) that BCE does not block, as they could not go back in an earlier run
+  std::vector<int64_t> bce_keep;
   uint32_t buddy_max_cls = 16;
   int buddy_max_nodes = 100000;
   uint64_t buddy_max_work = 4000000;

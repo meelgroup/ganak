@@ -3580,6 +3580,11 @@ void Counter::vivif_setup() {
   for(const auto& l: unit_cls) seen[l.raw()] = 0;
   bool const ret = v_propagate();
   assert(ret);
+  if (lrat) {
+    v_hmark.assign(nVars()+1, 0);
+    v_hstamp = 0;
+    v_log_units();
+  }
 }
 
 bool Counter::vivify_all(bool force, bool only_irred) {
@@ -3702,10 +3707,23 @@ void Counter::v_cl_toplevel_repair(vector<ClauseOfs>& offs) {
     Clause* cl = alloc->ptr(offs[i]);
     assert(!v_unsat(*cl));
     if (v_satisfied(*cl)) {alloc->clause_free(cl);continue;}
+    int64_t id = 0;
+    if (lrat) {
+      v_hints.clear();
+      for (const Lit l : *cl) if (v_val(l) == F_TRI) v_hints.push_back(lrat->unit_of(l.var()));
+      if (!v_hints.empty()) {
+        v_hints.push_back(cl->proof_id());
+        vector<Lit> kept;
+        for (const Lit l : *cl) if (v_val(l) != F_TRI) kept.push_back(l);
+        id = lrat->derive(0, kept, v_hints);
+      } else id = cl->proof_id();
+    }
     v_shrink(*cl);
     assert(cl->size() >= 2);
+    if (lrat) cl->set_proof_id(id);
     if (cl->size() == 2) {
       add_bin_cl((*cl)[0], (*cl)[1], cl->red);
+      if (lrat) lrat->set_bin((*cl)[0], (*cl)[1], id);
       alloc->clause_free(cl);
       continue;
     }
@@ -4099,7 +4117,6 @@ bool Counter::vivify_cl(const ClauseOfs off) {
   if (v_tmp.size() == 1) stats.vivif_unit_dropped++;
   for(uint32_t i = 0; i < 2 && v_tmp.size() < 2; i++)
     if (std::find(v_tmp.begin(), v_tmp.end(), v_tmp2[i]) == v_tmp.end()) v_tmp.push_back(v_tmp2[i]);
-  v_backtrack();
   VERBOSE_DEBUG_DO(cout << "new vivified CL offs: " << off << endl; print_cl(v_tmp));
   uip_clause.clear();
   CHECK_IMPLIED_DO(check_implied(v_tmp));
@@ -4114,11 +4131,15 @@ bool Counter::vivify_cl(const ClauseOfs off) {
     }
   }
 
-  if (removable != 0 &&
+  const bool accept = removable != 0 &&
       // TODO once chronological backtracking works, we can have level-0 stuff. Not now.
       //      so we must skip this
       !propagating_cl(v_tmp) && !conflicting_cl(v_tmp) &&
-      propagation_correctness_of_vivified(v_tmp)) {
+      propagation_correctness_of_vivified(v_tmp);
+  // The proof needs the derivation, which is on the vivification trail
+  const int64_t lemma_id = (accept && lrat) ? v_lemma(v_tmp, true_lit) : 0;
+  v_backtrack();
+  if (accept) {
     watches[cl[0]].del_c(off);
     watches[cl[1]].del_c(off);
     VERBOSE_DEBUG_DO(cout << "orig CL: " << endl; v_print_cl(cl));
@@ -4140,6 +4161,7 @@ bool Counter::vivify_cl(const ClauseOfs off) {
       assert(!(val(cl[0]) == F_TRI && val(cl[1])==F_TRI));
 
       add_bin_cl(cl[0], cl[1], cl.red);
+      if (lrat) lrat->set_bin(cl[0], cl[1], lemma_id);
       if (v_val(cl[0]) == X_TRI && v_val(cl[1]) == F_TRI) {
         // cannot propagate!
         assert(false);
@@ -4150,6 +4172,7 @@ bool Counter::vivify_cl(const ClauseOfs off) {
       alloc->clause_free(off);
       fun_ret = true;
     } else {
+      if (lrat) cl.set_proof_id(lemma_id);
       watches[cl[0]].add_cl(off, cl[cl.sz/2]);
       watches[cl[1]].add_cl(off, cl[cl.sz/2]);
       if (!v_cl_satisfied(cl) && v_val(cl[0]) == X_TRI && v_val(cl[1]) != X_TRI) {
@@ -4274,6 +4297,69 @@ void Counter::v_del_subsumed(const ClauseOfs off) {
   SLOW_DEBUG_DO(for(const auto& l: trail)
       assert(!(var(l).ante.isAClause() && var(l).ante.as_cl() == off)));
   alloc->clause_free(off);
+}
+
+// Hints, in LRAT order, that give the vivification trail's literal of var.
+// What they start from: the units of level 0, and the decisions of level 1,
+// which are the negated literals of the lemma.
+void Counter::v_explain(const uint32_t var0, vector<int64_t>& hints) {
+  auto visit = [&](const uint32_t v) {
+    if (v_hmark[v] == v_hstamp) return;
+    if (v_levs[v] == 0) {
+      v_hmark[v] = v_hstamp;
+      hints.push_back(lrat->unit_of(v));
+    } else if (v_reasons[v].isNull()) v_hmark[v] = v_hstamp;
+    else v_htodo.emplace_back(v, false);
+  };
+  visit(var0);
+  while (!v_htodo.empty()) {
+    const auto [v, expanded] = v_htodo.back();
+    const Antecedent r = v_reasons[v];
+    const Lit t(v, v_val(Lit(v, true)) == T_TRI);
+    if (expanded) {
+      v_htodo.pop_back();
+      hints.push_back(lrat->long_or_bin(r, t));
+      continue;
+    }
+    if (v_hmark[v] == v_hstamp) { v_htodo.pop_back(); continue; }
+    v_hmark[v] = v_hstamp;
+    v_htodo.back().second = true;
+    if (r.isALit()) visit(r.as_lit().var());
+    else for (const Lit l : *alloc->ptr(r.as_cl())) if (l.var() != v) visit(l.var());
+  }
+}
+
+// The step that derives cl, a vivified clause: the negation of its lits
+// propagates to true_lit's negation, or to the conflict v_confl. Returns its ID
+int64_t Counter::v_lemma(const vector<Lit>& cl, const Lit true_lit) {
+  ++v_hstamp;
+  v_hints.clear();
+  v_htodo.clear();
+  if (true_lit != NOT_A_LIT) v_explain(true_lit.var(), v_hints);
+  else if (v_confl.isAClause()) {
+    // also the candidate itself, whose ID is still the old one
+    for (const Lit l : *alloc->ptr(v_confl.as_cl())) v_explain(l.var(), v_hints);
+    v_hints.push_back(lrat->long_or_bin(v_confl));
+  } else {
+    v_explain(v_confl.as_lit().var(), v_hints);
+    v_explain(v_confl_lit.var(), v_hints);
+    v_hints.push_back(lrat->long_or_bin(v_confl, v_confl_lit));
+  }
+  stats.vivif_lemmas_logged++;
+  return lrat->derive(0, cl, v_hints);
+}
+
+// The units that propagation at level 0 of the vivification trail finds
+void Counter::v_log_units() {
+  for (const Lit l : v_trail) {
+    const Antecedent& r = v_reasons[l.var()];
+    if (r.isNull() || lrat->has_unit(l.var())) continue;
+    v_hints.clear();
+    if (r.isALit()) v_hints.push_back(lrat->unit_of(r.as_lit().var()));
+    else for (const Lit o : *alloc->ptr(r.as_cl())) if (o != l) v_hints.push_back(lrat->unit_of(o.var()));
+    v_hints.push_back(lrat->long_or_bin(r, l));
+    lrat->set_unit(l, lrat->derive(0, {l}, v_hints));
+  }
 }
 
 void Counter::v_enqueue(const Lit l, Antecedent ante, bool red) {

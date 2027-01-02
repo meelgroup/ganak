@@ -97,6 +97,7 @@ public:
   uint64_t vivif_subs_red = 0;
   uint64_t vivif_subs_irred = 0;
   uint64_t vivif_subs_promoted = 0;
+  uint64_t vivif_lemmas_logged = 0;
 
   // Toplevel probing
   uint64_t toplevel_probe_runs = 0;

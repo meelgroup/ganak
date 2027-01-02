@@ -578,6 +578,15 @@ private:
   void v_enqueue(const Lit l, Antecedent ante = Antecedent(), bool red = false);
   void v_analyze_into_tmp(Lit true_lit);
   void v_del_subsumed(ClauseOfs off);
+  // --certify/--unicert: the proof of a vivified clause, while the
+  // vivification trail still has its derivation
+  int64_t v_lemma(const vector<Lit>& cl, Lit true_lit);
+  void v_explain(uint32_t var, vector<int64_t>& hints);
+  void v_log_units();
+  vector<uint64_t> v_hmark;
+  uint64_t v_hstamp = 0;
+  vector<std::pair<uint32_t, bool>> v_htodo;
+  vector<int64_t> v_hints;
   vector<Antecedent> v_reasons;
   vector<uint8_t> v_reason_red;
   // Level 0 only: the lit is not a permanent consequence of the irred

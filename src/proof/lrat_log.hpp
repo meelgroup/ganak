@@ -41,6 +41,7 @@ public:
   void set_unit(Lit l, int64_t id) { unit_id[l.var()] = id; }
 
   [[nodiscard]] int64_t unit_of(uint32_t var) const;
+  [[nodiscard]] bool has_unit(uint32_t var) const { return unit_id[var] != 0; }
   [[nodiscard]] std::vector<int64_t> ids_of(const std::vector<ClauseOfs>& offs) const;
 
   void unit_propagated(Lit l, const Antecedent& ante);

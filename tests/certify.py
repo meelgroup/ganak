@@ -200,6 +200,13 @@ def check_unicert(name, n, cls, want, projected=False):
         total["learnt"] = total.get("learnt", 0) + any(re.search(r"(^|:= )learn ", x) for x in lines)
         total["split"] = total.get("split", 0) + any(x.startswith("split ") for x in lines)
         os.remove("cert")
+    # vivification as often as it can: its clauses are lemmas of the certificate
+    rc, out, err = run(GANAK, "--arjun", "0", "--vivifevery", "1", "--vivifmult", "10", "--unicert", "cert", "f.cnf")
+    if rc != 0 or count(out) != want or proven("cert") != want:
+        die(f"{name}: --unicert with vivification, exit {rc}:\n{out}{err}")
+    m = re.search(r"vivif lemmas in the proof\s+(\d+)", out)
+    total["vivified"] = total.get("vivified", 0) + (int(m[1]) if m else 0)
+    os.remove("cert")
     return total
 
 
@@ -623,7 +630,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "vivified"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

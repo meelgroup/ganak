@@ -441,8 +441,7 @@ set(ARJUN_GIT_TAG release/v2.13.0 CACHE STRING "Git tag or branch of Arjun that 
 macro(declare_pinned_deps)
     FetchContent_Declare(cryptominisat5
         GIT_REPOSITORY https://github.com/msoos/cryptominisat
-        GIT_TAG        release/v5.20.0
-        GIT_SHALLOW    TRUE)
+        GIT_TAG        5b8b4dc60d63fe749321c28a864711a37577bbcf) # v5.20.0 and its 'c p show' errors: a release tag again before we release
     FetchContent_Declare(arjun
         GIT_REPOSITORY ${ARJUN_GIT_REPOSITORY}
         GIT_TAG        ${ARJUN_GIT_TAG}

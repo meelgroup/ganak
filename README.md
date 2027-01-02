@@ -163,6 +163,7 @@ unweighted, w = weighted, proj = projected):
 | [`--labelwork`](src/direct_count/labels/README.md) | unw | Label grids, Latin-square orbits, permutation orders, two-bit colorings |
 | [`--finitework`](src/direct_count/finite_domain/README.md) | unw | Finite domains: colorings, small CSPs |
 | [`--circuitwork`](src/direct_count/circuit/README.md) | unw, proj | Affine constraints, circuits |
+| [`--polaritywork`, `--polaritylaterwork`, `--polaritydec`](src/direct_count/polarity/count.hpp) | unw, proj | Hidden variables that clauses force one way only: encodings of pseudo-Boolean constraints (knapsack, auctions). A short attempt before preprocessing; a long one if the search then passes `--polaritydec` decisions |
 | [`--coveragework`](src/direct_count/coverage/README.md) | unw | Local models across crossing clauses |
 | [`--composework`](src/direct_count/composition/README.md) | unw | Components, each by one of the other counters |
 | [`--controlwork`](src/direct_count/control/README.md) | unw | Guarded clauses, feasible guard patterns |

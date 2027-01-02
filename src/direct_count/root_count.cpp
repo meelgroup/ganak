@@ -3,6 +3,7 @@
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
+#include "polarity/count.hpp"
 #include "frontier/grouped_sweep.hpp"
 #include "placement/placement_count.hpp"
 #include "placement/placement_proof.hpp"
@@ -111,6 +112,62 @@ std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit
     else
         *total *= ArjunNS::FMpq(result->mass);
     return Answer{std::move(total), result->models != 0};
+} catch (const std::bad_alloc &) {
+    return {};
+}
+
+// Hidden variables forced one way only: see polarity/count.hpp.
+std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const CounterConfiguration &conf, bool &shape) try {
+    polarity::Stats stats;
+    std::string detail;
+    const auto z = polarity::count(f.n, f.rows, f.visible, limit, stats, detail);
+    shape = stats.shape;
+    if (!z) {
+        verb_print(2, "[polarity] declined " << detail << " functions " << stats.functions << " variables "
+                                               << stats.visible << " nodes " << stats.nodes << " peak states "
+                                               << stats.peak << " states " << stats.states << " slices "
+                                               << stats.slices << " | build work " << stats.build_work
+                                               << " work " << stats.work);
+        return {};
+    }
+    verb_print(1, "[polarity] counted functions " << stats.functions << " gates " << stats.gates << " variables "
+                                                   << stats.visible << " nodes " << stats.nodes << " peak states "
+                                                   << stats.peak << " states " << stats.states << " slices "
+                                                   << stats.slices << " | work " << stats.work);
+    auto total = f.multiplier->dup();
+    *total *= ArjunNS::FMpz(*z);
+    return Answer{std::move(total), *z != 0};
+} catch (const std::bad_alloc &) {
+    return {};
+}
+
+// Work of the short polarity attempt for each clause of the formula.
+constexpr uint64_t polarity_clause_work = 100'000;
+
+std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf,
+                                     std::unique_ptr<Later> *later) try {
+    const uint32_t n = f.nVars();
+    const auto &input = f.get_clauses();
+    if (f.get_sampl_vars().size() >= n || input.size() > 20'000'000) return {};
+    auto copy = std::make_unique<Later>();
+    copy->n = n;
+    copy->visible.assign(n + 1, 0);
+    for (auto v : f.get_sampl_vars()) copy->visible[v + 1] = 1;
+    copy->rows.reserve(input.size());
+    for (const auto &clause : input) {
+        auto &row = copy->rows.emplace_back();
+        row.reserve(clause.size());
+        for (auto l : clause) row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+    }
+    copy->multiplier = f.get_multiplier_weight()->dup();
+    bool shape = false;
+    // The search counts a small formula fast, whatever its shape: the short
+    // attempt gets work in proportion to the clauses. The long one is as before.
+    const uint64_t short_work = std::min<uint64_t>(options.polarity_work, polarity_clause_work * input.size());
+    auto z = polarity_count(*copy, short_work, conf, shape);
+    if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > short_work)
+        *later = std::move(copy);
+    return z;
 } catch (const std::bad_alloc &) {
     return {};
 }
@@ -376,8 +433,27 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
 }
 
+static std::optional<Answer> count_known(SimplifiedCNF &f, int mode, const Options &options,
+                                         const CounterConfiguration &conf);
+
 std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
-                            const CounterConfiguration &conf) {
+                            const CounterConfiguration &conf, std::unique_ptr<Later> *later) {
+    if (auto z = count_known(f, mode, options, conf)) return z;
+    // Last: the circuit counter is much cheaper where both apply (few
+    // functions that share few variables).
+    if (mode != 0 || !options.polarity_work || f.get_weighted() || f.get_num_no_touch() ||
+        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
+        return {};
+    return polarity_route(f, options, conf, later);
+}
+
+std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf) {
+    bool shape;
+    return polarity_count(later, options.polarity_later_work, conf, shape);
+}
+
+static std::optional<Answer> count_known(SimplifiedCNF &f, int mode, const Options &options,
+                                         const CounterConfiguration &conf) {
     if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};

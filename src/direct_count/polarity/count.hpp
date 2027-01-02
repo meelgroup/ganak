@@ -2,6 +2,8 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
+#include <map>
 #include <gmpxx.h>
 #include <optional>
 #include <string>
@@ -33,7 +35,9 @@
 // not enumerate the shared variables, so it reaches further.
 namespace GanakInt::polarity {
 
+using Prices = std::map<uint32_t, std::array<mpz_class, 2>>;
 struct Stats {
+    uint32_t shared = 0;    // shared prefix length when using private ranges
     uint32_t visible = 0;   // visible variables in the functions
     uint32_t functions = 0; // factors of the product
     uint32_t gates = 0;     // hidden variables evaluated
@@ -43,14 +47,26 @@ struct Stats {
     uint64_t work = 0;
     uint64_t build_work = 0; // of it, building the functions
     uint64_t slices = 0;    // layers cut for lack of memory
+    bool polynomial = false;
+    // Work spent before starting a sweep, including a failed join if any.
+    // Record this even when the sweep itself runs out of budget.
+    std::optional<uint64_t> before_sweep;
+    bool fallback = false;  // the split or polynomial counter declined before the sweep
     bool shape = false;     // the formula has the shape; a decline is then for work or memory
 };
 
+// A prediction is future work. Plan and sweep events report work spent.
+enum class Stage { Plan, Prediction, Sweep };
+using PlanObserver = void (*)(Stage, const char *, uint64_t);
+
 // One clause per row, literals as signed one-based integers. visible[v] for
 // v in 1..n. Returns the number of visible assignments that extend to a
-// model, or nothing: wrong shape, or over the work or memory limit.
+// model, or nothing: wrong shape, or over the work or memory limit. With
+// prices, sum positive integer weights on the visible variables instead.
+// Prices use one-based variable indices. The two entries are false then true.
 std::optional<mpz_class> count(uint32_t n, const std::vector<std::vector<int>> &clauses,
                                const std::vector<char> &visible, uint64_t work_limit, Stats &stats,
-                               std::string &detail);
+                               std::string &detail, const Prices *prices = nullptr,
+                               PlanObserver on_plan = nullptr, uint64_t join_limit = UINT64_MAX);
 
 } // namespace GanakInt::polarity

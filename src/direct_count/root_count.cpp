@@ -116,24 +116,37 @@ std::optional<Answer> enumerate(const SimplifiedCNF &f, int mode, uint64_t limit
     return {};
 }
 
+void report_polarity_plan(polarity::Stage stage, const char *plan, uint64_t work) {
+    if (stage == polarity::Stage::Plan)
+        cout << "c o [polarity] plan " << plan << " | work " << work << endl;
+    else if (stage == polarity::Stage::Prediction)
+        cout << "c o [polarity] " << plan << " | predicted work " << work << endl;
+    else
+        cout << "c o [polarity] " << plan << " | prior work " << work << endl;
+}
+
 // Hidden variables forced one way only: see polarity/count.hpp.
-std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const CounterConfiguration &conf, bool &shape) try {
+std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const CounterConfiguration &conf,
+                                     bool &shape, uint64_t join_limit = UINT64_MAX) try {
     polarity::Stats stats;
     std::string detail;
-    const auto z = polarity::count(f.n, f.rows, f.visible, limit, stats, detail);
+    const auto z = polarity::count(f.n, f.rows, f.visible, limit, stats, detail, nullptr,
+                                   conf.verb >= 2 ? report_polarity_plan : nullptr, join_limit);
     shape = stats.shape;
+    if (conf.verb == 1 && stats.fallback)
+        verb_print(1, "[polarity] sweep-fallback | prior work " << *stats.before_sweep);
     if (!z) {
         verb_print(2, "[polarity] declined " << detail << " functions " << stats.functions << " variables "
                                                << stats.visible << " nodes " << stats.nodes << " peak states "
-                                               << stats.peak << " states " << stats.states << " slices "
+                                               << stats.peak << " states " << stats.states << " shared " << stats.shared << " slices "
                                                << stats.slices << " | build work " << stats.build_work
                                                << " work " << stats.work);
         return {};
     }
     verb_print(1, "[polarity] counted functions " << stats.functions << " gates " << stats.gates << " variables "
                                                    << stats.visible << " nodes " << stats.nodes << " peak states "
-                                                   << stats.peak << " states " << stats.states << " slices "
-                                                   << stats.slices << " | work " << stats.work);
+                                                   << stats.peak << " states " << stats.states << " shared " << stats.shared << " slices "
+                                                   << stats.slices << (stats.polynomial ? " polynomial" : "") << (stats.fallback ? " sweep-fallback" : "") << " | work " << stats.work);
     auto total = f.multiplier->dup();
     *total *= ArjunNS::FMpz(*z);
     return Answer{std::move(total), *z != 0};
@@ -144,8 +157,59 @@ std::optional<Answer> polarity_count(const Later &f, uint64_t limit, const Count
 // Work of the short polarity attempt for each clause of the formula.
 constexpr uint64_t polarity_clause_work = 100'000;
 
+// Scale each visible pair by a common denominator. Every visible
+// assignment picks exactly one of the two weights. With strictly positive
+// prices a zero sum also certifies infeasibility.
+bool scale_prices(const SimplifiedCNF &f, const Later &copy, const CounterConfiguration &conf,
+                  polarity::Prices &prices, mpz_class &denominator) {
+    for (const auto &[v, price] : f.get_weights()) {
+        if (v >= copy.n || !copy.visible[v+1]) {
+            verb_print(2, "[polarity] weighted declined hidden weight");
+            return false;
+        }
+        const auto *pos = dynamic_cast<const ArjunNS::FMpq *>(price.pos.get());
+        const auto *neg = dynamic_cast<const ArjunNS::FMpq *>(price.neg.get());
+        if (!pos || !neg) return false;
+        if (pos->val <= 0 || neg->val <= 0) {
+            verb_print(2, "[polarity] weighted declined nonpositive weight");
+            return false;
+        }
+        mpz_class scale;
+        mpz_lcm(scale.get_mpz_t(), pos->val.get_den_mpz_t(), neg->val.get_den_mpz_t());
+        denominator *= scale;
+        if (mpz_sizeinbase(denominator.get_mpz_t(), 2) > 8192) return false;
+        prices[v+1] = {neg->val.get_num() * (scale / neg->val.get_den()),
+                       pos->val.get_num() * (scale / pos->val.get_den())};
+    }
+    return true;
+}
+
+// Mode 1: count with the scaled prices. There is no sweep fallback or
+// long attempt for the weighted counter.
+std::optional<Answer> weighted_polarity(const SimplifiedCNF &f, Later &copy, const Options &options,
+                                        const CounterConfiguration &conf) {
+    polarity::Prices prices;
+    mpz_class denominator = 1;
+    if (!scale_prices(f, copy, conf, prices, denominator)) return {};
+    polarity::Stats stats;
+    std::string detail;
+    const auto z = polarity::count(copy.n, copy.rows, copy.visible, options.polarity_work, stats, detail, &prices,
+                                   conf.verb >= 2 ? report_polarity_plan : nullptr);
+    if (!z) {
+        verb_print(2, "[polarity] weighted declined " << detail << " | work " << stats.work);
+        return {};
+    }
+    verb_print(1, "[polarity] weighted counted functions " << stats.functions << " shared " << stats.shared
+                      << " states " << stats.states << " peak " << stats.peak << " slices " << stats.slices
+                      << " | build work " << stats.build_work << " work " << stats.work);
+    mpq_class mass(*z, denominator);
+    mass.canonicalize();
+    *copy.multiplier *= ArjunNS::FMpq(mass);
+    return Answer{std::move(copy.multiplier), *z != 0};
+}
+
 std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf,
-                                     std::unique_ptr<Later> *later) try {
+                                     std::unique_ptr<Later> *later, int mode) try {
     const uint32_t n = f.nVars();
     const auto &input = f.get_clauses();
     if (f.get_sampl_vars().size() >= n || input.size() > 20'000'000) return {};
@@ -160,11 +224,13 @@ std::optional<Answer> polarity_route(const SimplifiedCNF &f, const Options &opti
         for (auto l : clause) row.push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
     }
     copy->multiplier = f.get_multiplier_weight()->dup();
+    if (mode == 1) return weighted_polarity(f, *copy, options, conf);
     bool shape = false;
     // The search counts a small formula fast, whatever its shape: the short
     // attempt gets work in proportion to the clauses. The long one is as before.
     const uint64_t short_work = std::min<uint64_t>(options.polarity_work, polarity_clause_work * input.size());
-    auto z = polarity_count(*copy, short_work, conf, shape);
+    const uint64_t join_limit = options.polarity_join_work ? options.polarity_join_work : UINT64_MAX;
+    auto z = polarity_count(*copy, short_work, conf, shape, join_limit);
     if (!z && shape && later && options.polarity_decisions && options.polarity_later_work > short_work)
         *later = std::move(copy);
     return z;
@@ -441,10 +507,11 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     if (auto z = count_known(f, mode, options, conf)) return z;
     // Last: the circuit counter is much cheaper where both apply (few
     // functions that share few variables).
-    if (mode != 0 || !options.polarity_work || f.get_weighted() || f.get_num_no_touch() ||
+    if ((mode != 0 && mode != 1) || !options.polarity_work || (mode == 0 && f.get_weighted()) ||
+        (mode == 1 && f.get_sampl_vars().size() > 512) || f.get_num_no_touch() ||
         f.get_num_quant_blocks() || !f.get_red_clauses().empty())
         return {};
-    return polarity_route(f, options, conf, later);
+    return polarity_route(f, options, conf, later, mode);
 }
 
 std::optional<Answer> count_later(const Later &later, const Options &options, const CounterConfiguration &conf) {

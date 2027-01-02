@@ -61,6 +61,9 @@ struct CounterConfiguration {
   // Instead of these two: write a certificate of the count during the search. Set once the clauses are known
   std::string unicert_fname;
   UniCert* unicert = nullptr;
+  // --unicert: this counter counts one bag of ganak.cpp (in its own numbering; compile_lit_map and lrat_input_ids map it to the
+  // problem's). Its root is then a component of the certificate's root, see unicert_root_of_bags()
+  bool unicert_bag = false;
   [[nodiscard]] bool compiling() const { return !compile_fname.empty() || !unicert_fname.empty(); }
   [[nodiscard]] bool certifying() const { return !certify_fname.empty() || !unicert_fname.empty(); }
   std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file

@@ -90,6 +90,9 @@ public:
     for (const auto& c : problem) for (const int l : c) problem_vars = std::max(problem_vars, std::abs(l));
   }
 
+  // --unicert with bags: the component of the root of each bag that was counted, in order
+  std::vector<int> bags;
+  bool bce_seen = false;  // BCE tracked clauses in one of them
   // The end: all variables, no assumption. Writes what this needs
   void root(const Side& s);
   void no_model();

@@ -191,7 +191,7 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
 
 std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
                                            const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail) {
+                                           circuit::Budget &slices, std::string &detail) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -210,7 +210,7 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    return priced::count(f.nVars(), rows, visible, prices, budget, detail, &slices);
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -355,9 +355,11 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
     if (ordinary) limits.enumerate = control::detail::enumerate;
 #endif
     if (!conf.grouped_sweep) limits.coverage = 0;
+    const bool transform = mode == 1 && !projected && options.priced_slice_work &&
+                           n <= priced::transform_variables && f.get_clauses().size() <= priced::transform_clauses;
+    const bool ordinary_prices = n <= priced::max_variables && f.get_clauses().size() <= priced::max_clauses;
     const bool enabled = mode == 0 ? (ordinary ? limits.enabled() : limits.circuit != 0)
-                                   : options.priced_work && f.get_weighted() && n <= priced::max_variables &&
-                                         f.get_clauses().size() <= priced::max_clauses;
+                                   : options.priced_work && f.get_weighted() && (ordinary_prices || transform);
     const bool retain = enabled && circuit::within_limits(n, f.get_clauses());
     composition::Remainder remainder;
     try {
@@ -429,7 +431,10 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                 if (z) return integer_answer(*z);
             } else {
                 circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
+                circuit::Budget slices(options.priced_slice_work);
+                auto mass = count_prices(f, mode, rows, visible, budget, slices, detail);
+                if (slices.used())
+                    detail += " slice-work=" + std::to_string(slices.used());
                 report("priced", bool(mass), detail, budget.used());
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();

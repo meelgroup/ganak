@@ -441,8 +441,7 @@ set(ARJUN_GIT_TAG release/v2.13.0 CACHE STRING "Git tag or branch of Arjun that 
 macro(declare_pinned_deps)
     FetchContent_Declare(cryptominisat5
         GIT_REPOSITORY https://github.com/msoos/cryptominisat
-        GIT_TAG        release/v5.20.0
-        GIT_SHALLOW    TRUE)
+        GIT_TAG        5b8b4dc60d63fe749321c28a864711a37577bbcf) # v5.20.0 and its 'c p show' errors: a release tag again before we release
     FetchContent_Declare(arjun
         GIT_REPOSITORY ${ARJUN_GIT_REPOSITORY}
         GIT_TAG        ${ARJUN_GIT_TAG}
@@ -778,8 +777,13 @@ if(ENABLE_TESTING)
   add_direct_test(obligations-test obligations)
   add_direct_test(projected-extensions-test projected_extensions)
   add_direct_test(priced-test priced)
+  add_direct_test(gauss-field-test gauss_field)
+  target_link_libraries(gauss-field-test PRIVATE arjun)
+  add_dependencies(gauss-field-test ganak) # ganak waits for the copied Arjun headers
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)
+  add_test(NAME weight_scale_cli COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_weight_scale.py $<TARGET_FILE:ganak-bin>)
   # Without Lean, certify_lean is reported as skipped
   if(TARGET cadical AND NOT WIN32)
     set(CERTIFY_LEAN ${CMAKE_CURRENT_SOURCE_DIR}/lean/.lake/build/bin/certify)

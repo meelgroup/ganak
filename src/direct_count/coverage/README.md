@@ -145,6 +145,49 @@ Use `--coveragework 0` to disable this counter, or `--groupedsweep 0` to
 disable the grouped paths together. Unsupported inputs, exhausted budgets
 and builds without 128-bit integer support fall back to ordinary counting.
 
+## Weighted selector covers
+
+In `--mode 1` the optional-selector layout is also counted with a rational
+weight on any literal, for all variables (no projection). [weighted.hpp](weighted.hpp)
+keeps, per block, the weighted mass of its private assignments by support,
+and per block and row two factors: `off`, the weight of the false selector,
+and `on`, the sum of both selector weights. The factors of one block are
+
+    F(T) = Σ over S of mass(S) × ∏ over its rows r of (r in S ∩ T ? on : off)
+
+and the total is the same signed sum over the sets T of allowed rows. All
+weights are first scaled to integers by the common denominator of each
+variable, so the sum is an integer.
+
+Rows are split into a separator and two sides that no support of any block
+meets at once. For a fixed separator state each F is a left part plus a
+right part. The product over the blocks is expanded: identical blocks share
+one exponent, every other block has its own, so the degree is the product
+of (copies + 1). Each side needs the signed sums of all monomials of its
+parts, which costs degree × side states per separator state. Rows with the
+same incidence in every support and the same factors in every block form a
+group with size + 1 states and signed binomial multiplicities.
+
+The sums are taken modulo 31-bit primes, eight per pass in the lanes of one
+AVX2 vector ([lanes.hpp](lanes.hpp), with a plain C++ version of the same
+loops), and recombined by the Chinese remainder theorem. The number of
+primes follows from a proven bound: the product of the F at the full row
+set for nonnegative weights, and 2^rows times the product of the absolute
+sums otherwise.
+
+The work is estimated from the chosen split before the sum starts and
+compared with `--coverwork` (default 10^12 operations on eight residues,
+about what an hour allows; 0 disables the counter). A decline costs the
+recognition and one enumeration of each block. The counter declines
+projected inputs, blocks of more than 24 private variables that carry a
+weight, more than 126 rows, 32 blocks or 16 distinct block types, and a
+zero total when some weight is zero or negative, since the total then does
+not decide satisfiability.
+
+`scripts/fuzz_cover.py` compares the command line with ordinary counting;
+`ctest -R weighted_cover` compares the kernel, in both arithmetic versions,
+with the sum over all assignments.
+
 ## Reading and testing the implementation
 
 Start with [count.cpp](count.cpp) for dispatch, [blocks.hpp](blocks.hpp)

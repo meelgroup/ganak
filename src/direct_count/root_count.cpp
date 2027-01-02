@@ -633,13 +633,16 @@ static std::optional<Answer> with_proof(const Options &options, const CounterCon
         if (counted) return counted;
         dd_cert::Stats dd;
         const auto by_diagrams = options.diagrams.steps ? dd_cert::prove(*cert, options.diagrams, dd) : std::nullopt;
-        if (by_diagrams)
+        if (by_diagrams && options.diagrams.horn)
+            verb_print(1, "[unicert] proof by diagrams: libraries horn and layers (no proof yet), " << dd.taken_out
+                          << " gates, " << dd.hidden << " nodes and facts, " << dd.relations << " parts, " << dd.last
+                          << " states, largest layer " << dd.largest << ", " << dd.exact << " exact gates, "
+                          << dd.exact_tests << " tests with forced literals, " << dd.relative << " covered clauses"
+                          << " | work " << dd.work);
+        else if (by_diagrams)
             verb_print(1, "[unicert] proof by diagrams: " << dd.relations << " diagrams, " << dd.taken_out
                           << " hidden variables taken out, largest " << dd.largest << " nodes, counted " << dd.last
                           << " nodes, " << dd.steps << " steps, " << dd.hidden << " for the hidden variables"
-                          << (options.diagrams.horn ? ", library horn (no proof yet), " + std::to_string(dd.exact)
-                              + " exact gates, " + std::to_string(dd.exact_tests) + " tests with forced literals, "
-                              + std::to_string(dd.relative) + " clauses true where the tests are" : std::string())
                           << " | work " << dd.work);
         else
             verb_print(1, "[unicert] no proof by diagrams: " << (options.diagrams.steps ? dd.why : "switched off")

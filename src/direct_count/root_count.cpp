@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "root_count.hpp"
+#include "projected_forcing.hpp"
+#include "queued_projection.hpp"
+#include "symbolic_projection.hpp"
+#include "projected_csp.hpp"
+#include "coverage/exclusions.hpp"
+#include "control/choices.hpp"
+#include "circuit/forward.hpp"
 #include "project/project_canonical.hpp"
 #include "project/project_hamming.hpp"
 #include "project/project_threshold.hpp"
@@ -11,8 +18,11 @@
 #include "circuit/circuit_proof.hpp"
 #include "circuit/forward_proof.hpp"
 #include "circuit/methods.hpp"
+#include "circuit/products.hpp"
 #include "finite_domain/domains_proof.hpp"
 #include "finite_domain/proof.hpp"
+#include "finite_domain/color_projection.hpp"
+#include "finite_domain/flat_ternary.hpp"
 #include "relations/proof.hpp"
 #include "labels/comparisons.hpp"
 #include "labels/decode.hpp"
@@ -189,9 +199,7 @@ void install_remainder(SimplifiedCNF &f, const composition::Remainder &r) {
     f = std::move(fresh);
 }
 
-std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
-                                           const circuit::Projection &visible, circuit::Budget &budget,
-                                           std::string &detail) {
+std::optional<priced::Prices> read_prices(const SimplifiedCNF &f, int mode, const circuit::Projection &visible) {
     const priced::Price unit{1, 0};
     priced::Prices prices(f.nVars() + 1, {unit, unit});
     for (const auto &[v, w] : f.get_weights()) {
@@ -210,7 +218,48 @@ std::optional<priced::Answer> count_prices(const SimplifiedCNF &f, int mode, con
             }
         }
     }
-    return priced::count(f.nVars(), rows, visible, prices, budget, detail);
+    return prices;
+}
+
+std::optional<Answer> finite_mass(const SimplifiedCNF &f, int mode, const circuit::Clauses &rows,
+                                   const circuit::Projection &visible, uint64_t limit,
+                                   const CounterConfiguration &conf) {
+    namespace color = finite_domain::color_projection;
+    color::Prices prices(f.nVars() + 1, {1, 1});
+    for (const auto &[v, w] : f.get_weights()) {
+        auto *pos = dynamic_cast<const ArjunNS::FMpq *>(w.pos.get());
+        auto *neg = dynamic_cast<const ArjunNS::FMpq *>(w.neg.get());
+        if (mode != 1 || !pos || !neg || v >= f.nVars()) return {};
+        if (!visible[v + 1] && (pos->val != 1 || neg->val != 1)) return {};
+        prices[v + 1] = {neg->val, pos->val};
+    }
+    circuit::Budget budget(limit);
+    std::string detail;
+    namespace flat = finite_domain::flat_ternary;
+    if (mode == 1 && f.nVars() <= flat::max_variables && rows.size() <= flat::max_rows &&
+        std::all_of(rows.begin(), rows.end(), [](const auto &row) { return row.size() == 3; })) {
+        auto z = flat::count(f.nVars(), rows, visible, prices, budget, conf.seed & 1, detail);
+        if (!detail.empty())
+            verb_print(1, "[flat-ternary] " << (z ? "counted " : "declined ") << detail
+                                             << " | work " << budget.used());
+        else
+            verb_print(2, "[flat-ternary] declined | work " << budget.used());
+        if (!z) return {};
+        auto total = f.get_multiplier_weight()->dup();
+        *total *= ArjunNS::FMpq(*z);
+        return Answer{std::move(total), *z != 0}; // strictly positive literal prices
+    }
+    auto answer = color::count(f.nVars(), rows, visible, prices, budget, conf.seed & 1, detail);
+    if (!detail.empty())
+        verb_print(1, "[color-projection] " << (answer ? "counted " : "declined ") << detail
+                                            << " | work " << budget.used());
+    else
+        verb_print(2, "[color-projection] declined | work " << budget.used());
+    if (!answer) return {};
+    auto total = f.get_multiplier_weight()->dup();
+    if (mode == 0) *total *= ArjunNS::FMpz(answer->models);
+    else *total *= ArjunNS::FMpq(answer->mass);
+    return Answer{std::move(total), answer->models != 0};
 }
 
 Result placements(const SimplifiedCNF &f, const Options &options, const CounterConfiguration &conf) {
@@ -302,11 +351,8 @@ Result read_rows(const SimplifiedCNF &f, bool sweep, circuit::Clauses *rows,
     }
 }
 
-std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
-                            const CounterConfiguration &conf) {
-    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
-        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
-        return {};
+static std::optional<Answer> try_direct(SimplifiedCNF &f, int mode, const Options &options,
+                                         const CounterConfiguration &conf, uint64_t &csp_left) {
 
     // A strict show set defines a projection even without a type annotation.
     const auto original = f.nVars();
@@ -348,6 +394,71 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         bool feasible = !total->is_zero();
         return Answer{std::move(total), feasible};
     };
+    // Extend only the large unweighted projection case. The smaller
+    // formulas retain the existing portfolio and work limits below.
+    if (mode == 0 && projected && options.limits.circuit && f.get_weights().empty() &&
+        queued_projection::eligible(n, f.get_clauses().size(), f.get_sampl_vars().size())) {
+        uint64_t used = 0;
+        std::string detail;
+        auto result = circuit::with_budget(std::min<uint64_t>(80000000, options.limits.circuit),
+            detail, &used, [&](circuit::Budget &work) {
+                circuit::Clause show;
+                for (auto v : f.get_sampl_vars()) show.push_back(v + 1);
+                auto decode = [](auto l) { return (l.sign() ? -1 : 1) * int(l.var() + 1); };
+                return queued_projection::count(n, f.get_clauses(), show, decode, work, detail);
+            });
+        if (result) {
+            verb_print(1, "[queued-projection] counted " << detail << " | work " << used);
+            return integer_answer(*result);
+        }
+        verb_print(2, "[queued-projection] declined " << (detail.empty() ? "allocation failed" : detail)
+                                                    << " | work " << used);
+    }
+    if (mode == 0 && projected && options.limits.circuit && f.get_weights().empty() &&
+        n <= 100000 && f.get_clauses().size() <= 500000 &&
+        !f.get_sampl_vars().empty() && f.get_sampl_vars().size() <= 384) {
+        try {
+            circuit::Clauses rows;
+            circuit::Clause show;
+            for (auto v : f.get_sampl_vars()) show.push_back(v + 1);
+            size_t remaining = 4000000;
+            for (const auto &cl : f.get_clauses()) {
+                if (cl.size() > remaining) throw projected_forcing::Stop{};
+                remaining -= cl.size();
+                rows.emplace_back();
+                for (auto l : cl)
+                    rows.back().push_back((l.sign() ? -1 : 1) * int(l.var() + 1));
+            }
+            mpz_class models = 0;
+            try {
+                projected_forcing::Counter reduction(std::min<uint64_t>(60000000, options.limits.circuit));
+                if (reduction.count(n, rows, show, models)) {
+                    verb_print(1, "[projected-forcing] counted " << models);
+                    return integer_answer(models);
+                }
+                verb_print(2, "[projected-forcing] declined " << reduction.reason << " | work "
+                                                             << reduction.work.used());
+            } catch (const projected_forcing::Stop &) {
+                verb_print(2, "[projected-forcing] declined work limit");
+            }
+            uint64_t used = 0;
+            std::string reason;
+            try {
+                if (symbolic_projection::count(n, rows, show, models,
+                        std::min<uint64_t>(200'000'000, options.limits.circuit), &reason, &used)) {
+                    verb_print(1, "[symbolic-projection] counted " << models << " | work " << used);
+                    return integer_answer(models);
+                }
+            } catch (const projected_forcing::Stop &) {
+                reason = "work limit";
+            }
+            verb_print(2, "[symbolic-projection] declined " << reason << " | work " << used);
+        } catch (const std::bad_alloc &) {
+            verb_print(2, "[projection] allocation failed");
+        } catch (const projected_forcing::Stop &) {
+            verb_print(2, "[projection] work limit");
+        }
+    }
     const bool ordinary = mode == 0 && !projected;
     const bool sweep = ordinary && conf.grouped_sweep && n <= 200000;
     auto limits = options.limits;
@@ -395,11 +506,33 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         circuit::Clauses rows;
         if (auto z = read_rows(f, sweep, retain ? &rows : nullptr, conf)) return integer_answer(*z);
         if (!retain) return {};
+        if (mode <= 1 && options.exclusion_work && conf.grouped_sweep) {
+            uint64_t used = 0;
+            unsigned required = 0;
+            auto mass = coverage::exclusions(f, mode == 1, options.exclusion_work, used, required);
+            verb_print((mass ? 1 : 2), "[exclusions] " << (mass ? "counted" : "declined")
+                                                    << " rows " << required << " | work " << used);
+            if (mass) {
+                if (mode == 0) return integer_answer(mass->get_num());
+                auto total = f.get_multiplier_weight()->dup();
+                *total *= ArjunNS::FMpq(*mass);
+                return Answer{std::move(total), *mass != 0};
+            }
+        }
         auto report = [&](const char *name, bool success, const std::string &detail, uint64_t used) {
             verb_print((success ? 1 : 2), "[" << name << "] " << (success ? "counted " : "declined ")
                                               << detail << " | work " << used);
         };
+        auto split = [&](const priced::Prices *prices) {
+            circuit::Budget budget(options.condition_work);
+            std::string info;
+            auto mass = control::choices(n, rows, prices, budget, info);
+            if (budget.used()) report("choices", bool(mass), info, budget.used());
+            return mass;
+        };
         if (ordinary) {
+            if (limits.control && options.condition_work)
+                if (auto mass = split(nullptr)) return integer_answer(mass->get_num());
             if (auto z = composition::count_whole(n, rows, limits, extra, remainder, report))
                 return integer_answer(*z);
             if (limits.control && options.condition_work) {
@@ -421,16 +554,53 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
         } else {
             circuit::Projection visible(n + 1);
             for (auto v : f.get_sampl_vars()) visible[v + 1] = 1;
+            if (mode <= 1 && limits.finite && n <= finite_domain::color_projection::max_vars &&
+                rows.size() <= finite_domain::color_projection::max_rows)
+                if (auto z = finite_mass(f, mode, rows, visible, limits.finite, conf)) return z;
+            if (csp_left) {
+                const auto trial = std::min(csp_left, projected_csp::trial_limit);
+                csp_left -= trial;
+                // Keep the reserve only if the trial exhausts its budget
+                // and its sample permits a retry after the other routes.
+                if (auto z = projected_csp::count(f, mode, trial, conf, &csp_left)) return z;
+            }
             std::string detail;
             if (mode == 0) {
                 uint64_t used = 0;
                 auto z = circuit::count_cnf(n, rows, limits.circuit, detail, &visible, &used);
                 report("circuit", bool(z), detail, used);
                 if (z) return integer_answer(*z);
+                if (used < limits.circuit) {
+                    circuit::Budget budget(limits.circuit - used);
+                    detail.clear();
+                    auto q = circuit::count_products(n, rows, visible, nullptr, budget, detail);
+                    report("products", bool(q), detail, budget.used());
+                    if (q) return integer_answer(q->get_num());
+                }
+                if (limits.coverage) {
+                    z = coverage::project_selectors(n, rows, visible, limits.coverage, detail, &used);
+                    report("projected-selectors", bool(z), detail, used);
+                    if (z) return integer_answer(*z);
+                }
+                if (options.witness_work) {
+                    z = circuit::with_budget(options.witness_work, detail, &used, [&](circuit::Budget &work) {
+                        return circuit::count_witness(n, rows, visible, work, detail);
+                    });
+                    report("witness", bool(z), detail, used);
+                    if (z) return integer_answer(*z);
+                }
             } else {
                 circuit::Budget budget(options.priced_work);
-                auto mass = count_prices(f, mode, rows, visible, budget, detail);
+                auto prices = read_prices(f, mode, visible);
+                if (!prices) return {};
+                auto mass = priced::count(n, rows, visible, *prices, budget, detail);
                 report("priced", bool(mass), detail, budget.used());
+                if (!mass && mode == 1 && projected && budget.remaining()) {
+                    detail.clear();
+                    auto q = circuit::count_products(n, rows, visible, &*prices, budget, detail);
+                    report("products", bool(q), detail, budget.used());
+                    if (q) mass = priced::Answer{{*q, 0}, *q != 0};
+                }
                 if (mass) {
                     auto total = f.get_multiplier_weight()->dup();
                     if (mode == 1)
@@ -438,6 +608,13 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                     else
                         *total *= ArjunNS::FComplex(mass->total.real, mass->total.imag);
                     return Answer{std::move(total), mass->feasible};
+                }
+                if (!projected && mode == 1 && options.condition_work && limits.control) {
+                    if (auto z = split(&*prices)) {
+                        auto total = f.get_multiplier_weight()->dup();
+                        *total *= ArjunNS::FMpq(*z);
+                        return Answer{std::move(total), *z != 0};
+                    }
                 }
             }
         }
@@ -450,6 +627,21 @@ std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
                                                 << remainder.formula.n << " variables");
     }
     return {};
+}
+
+std::optional<Answer> count(SimplifiedCNF &f, int mode, const Options &options,
+                            const CounterConfiguration &conf) {
+    if (mode < 0 || mode > 2 || (mode == 0 && f.get_weighted()) || f.get_num_no_touch() ||
+        f.get_num_quant_blocks() || !f.get_red_clauses().empty())
+        return {};
+
+    // This fallback works directly on the CNF. It is independent of the
+    // circuit and priced row-copy gates, and runs after their early returns.
+    const bool projected = f.get_projected() || f.get_sampl_vars().size() < f.nVars();
+    uint64_t csp_left = projected && mode <= 1 ? options.projected_csp_work : 0;
+    if (auto z = try_direct(f, mode, options, conf, csp_left)) return z;
+    if (!csp_left) return {};
+    return projected_csp::count(f, mode, csp_left, conf);
 }
 
 // The parity counter's own count, when it has one, has to be the proven one.

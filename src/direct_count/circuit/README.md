@@ -148,6 +148,29 @@ Long parity checks and non-injective observations each have a 128-bit
 limit. There are also bounds on live variables, partial walks and
 stored images. A limit causes a decline.
 
+### Signed gate products
+
+After an unsuccessful whole-formula projected circuit attempt, the CLI
+can use the remaining circuit budget for `count_products`. This path
+also accepts strictly positive rational weights on visible variables,
+using leftover work from the priced counter.
+
+Gate recovery protects the visible leaves. If a hidden leaf is forced by
+local tests involving already determined values, a truth table can
+supply its definition. A row permitting neither bit is assigned an
+arbitrary value only while keeping the original constraints. All hidden
+bits must then be determined by the visible tuple. Hence, after tracking
+aliases and free visible variables, ordinary counts suffice.
+
+A local predicate lies inside the Cartesian product of its projections.
+Equal cardinalities certify equality. Recursively use this identity on
+the predicate or, with subtraction, on its complement. The identity
+holds pointwise even when the underlying gates share inputs. Each term
+retains only the needed gate definitions and pins the other unit-priced
+outputs. Count with exact rational arithmetic or simplify integer terms,
+combine identical residual CNFs with signed coefficients, and use factor
+elimination. Every attempt must finish in full before returning a mass.
+
 ## Testing
 
 Configure with `-DENABLE_TESTING=ON`, build, and run
@@ -196,3 +219,63 @@ choose one mask per block before taking their union. Taking a union over
 different hidden witnesses in the same block would accept incompatible
 choices. The projected counter also caps partition attempts and work on
 these retries.
+
+## Compiled projected witnesses
+
+If the earlier unweighted projected counters decline, the CLI can call
+`count_witness` with its own `--witnesswork` budget (zero disables the
+call). The compiler accepts at most 32 visible inputs. It uses the
+existing projection-preserving simplification and dense renumbering.
+Up to 32 million work units are available for this phase and orientation.
+
+View a clause as ready for hidden variable v when every other variable in
+the clause already has a value or a function of the visible inputs. A
+conjunction with all reverse implications or a small complete function
+table among these clauses proves v uniquely. Extra clauses still have to
+be tested. The compiler also accepts one-sided steps. For example, when
+all positive occurrences are ready, choose v true exactly when a positive
+clause needs it. Whenever a satisfying extension chooses true and the
+compiler chooses false, changing v to false still satisfies every positive
+clause and can only help its negative occurrences. Reversing the signs
+gives the other case. Thus any feasible projection has a witness agreeing
+with each successive choice. Each defining clause is satisfied by
+construction. Testing all remaining clauses suffices, even if a projection
+had many witnesses.
+
+If the process stalls, the route declines. Otherwise one circuit over
+the visible bits decides feasibility. Only gates reaching a remaining test
+are live. Try a reduced diagram for a small live circuit and otherwise
+use the same 8,192-assignment forward simulation and prefix specialization
+as for ordinary gates. The budget accounts for compilation and processed
+blocks. The ordinary forward counter retains its existing traversal cap.
+
+### Wide projection by shrinking the hidden part
+
+With 33–256 visible inputs the same entry point tries a bounded
+simplification instead of truth-table simulation. It caps the initial
+reductions at 32 million units. The overall allowance, including optional
+splits, is bounded by both 320 million units and the configured budget.
+Both routes leave the original formula unchanged.
+
+Probe each hidden literal with a short implication search. Only a
+propagation conflict proves a new unit. Then iterate two reductions on
+hidden pivots. A clause blocked on a hidden literal has only tautological
+resolvents on that literal. It can be deleted because a model violating
+it can flip the pivot without falsifying any opposite use. A second
+reduction eliminates a hidden variable by retaining every non-tautological
+resolvent between the two signs. This exactly quantifies that variable.
+The implementation caps the size and number of resolvents and refuses
+any increase in the number of clauses.
+
+For a sufficiently small remainder, conjoin all clauses in a BDD ordered
+with visible variables first. Any non-false suffix admits some hidden
+witness, so replace those suffixes by true.
+
+For more than twelve remaining hidden variables, try a split only if
+the busiest hidden pivot touches at least one sixteenth of the remaining
+clauses. Both branches retain every assigned visible literal as a unit.
+Keep all visible coordinates in the same order, even during renumbering.
+Combine the branch projections by Boolean OR since different witnesses
+may give the same visible assignment. Count the resulting diagram once.
+If a probe, split or diagram exceeds its limits the ordinary solver can
+still take over.

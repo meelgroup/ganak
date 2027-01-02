@@ -402,7 +402,8 @@ struct Solver {
     Tables tables;
     std::unordered_map<Key, mpz_class, Hash> cache;
     uint64_t bytes = 0, hits = 0, branches = 0, eliminated = 0;
-    explicit Solver(Budget &b) : budget(b), tables(b) {}
+    const Branching order;
+    Solver(Budget &b, Branching o) : budget(b), tables(b), order(o) {}
 
     unsigned original = 0;
 
@@ -581,6 +582,33 @@ struct Solver {
         require(tables.bytes <= (80ULL << 20));
     }
 
+    // Estimate both branch reductions with cached slices. Removing a
+    // coordinate from a factor or forcing a local bit can simplify a wide
+    // control cone even where most incident factors have large scopes.
+    unsigned reduction_pivot(const Problem &p) {
+        struct Impact {
+            uint64_t degree = 0, drops[2] = {1, 1};
+            uint64_t score() const { return drops[0] * drops[1] + degree; }
+        };
+        budget.charge(p.n + 2 * width * p.rows.size());
+        std::vector<Impact> impact(p.n);
+        for (auto &f : p.rows) {
+            for (unsigned j = 0; j < f.size; ++j) {
+                auto &v = impact[f.vars[j]];
+                ++v.degree;
+                for (unsigned bit = 0; bit < 2; ++bit) {
+                    auto slice = tables.restrict_bit(f.id, j, bit);
+                    unsigned removed = f.size - 1 - std::popcount(slice.keep);
+                    unsigned fixed = std::popcount(tables.data[slice.id].force);
+                    v.drops[bit] += 2 * removed + 4 * fixed + ((1u << (width - f.size)) / 32);
+                }
+            }
+        }
+        auto best = std::max_element(impact.begin(), impact.end(),
+                                     [](const Impact &a, const Impact &b) { return a.score() < b.score(); });
+        return unsigned(best - impact.begin());
+    }
+
     mpz_class search(Problem p, int branch, unsigned depth, uint64_t ancestors) {
         require(depth <= 512 && ancestors <= 2'000'000);
         budget.charge(1 + p.n + p.rows.size() * width);
@@ -623,7 +651,10 @@ struct Solver {
                     subtotal = std::move(*total);
                 } else {
                     ++branches;
-                    part.pivot = unsigned(std::max_element(score.begin(), score.end()) - score.begin());
+                    if (order == Branching::reduction)
+                        part.pivot = reduction_pivot(part);
+                    else
+                        part.pivot = unsigned(std::max_element(score.begin(), score.end()) - score.begin());
                     subtotal = search(part, 0, depth + 1, ancestors);
                     subtotal += search(part, 1, depth + 1, ancestors);
                 }
@@ -648,9 +679,9 @@ struct Solver {
 } // namespace
 
 std::optional<mpz_class> count(unsigned n, const circuit::Clauses &rows, Budget &budget,
-                               std::string &detail) {
+                               std::string &detail, Branching order) {
     try {
-        Solver s(budget);
+        Solver s(budget, order);
         auto answer = s.search(s.encode(n, rows), -1, 0, 0);
         detail = "eliminated=" + std::to_string(s.eliminated) + " branches=" + std::to_string(s.branches) +
                  " hits=" + std::to_string(s.hits);

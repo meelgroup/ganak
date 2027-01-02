@@ -127,10 +127,12 @@ add_library(ganak-direct STATIC
     direct_count/composition/count.cpp
     direct_count/elimination/count.cpp
     direct_count/control/count.cpp
+    direct_count/control/choices.cpp
     direct_count/labels/count.cpp
     direct_count/relations/count.cpp
     direct_count/priced/count.cpp
     direct_count/coverage/count.cpp
+    direct_count/coverage/project_selectors.cpp
     direct_count/circuit/affine.cpp
     direct_count/circuit/affine_proof.cpp
     direct_count/selector/blocks_proof.cpp
@@ -153,6 +155,7 @@ add_library(ganak-direct STATIC
     direct_count/circuit/image.cpp
     direct_count/circuit/inline.cpp
     direct_count/circuit/projected.cpp
+    direct_count/circuit/products.cpp
     direct_count/circuit/quadratic.cpp
     direct_count/circuit/circuit.cpp
     direct_count/circuit/count.cpp
@@ -160,9 +163,11 @@ add_library(ganak-direct STATIC
     direct_count/circuit/simplify.cpp
     direct_count/finite_domain/count.cpp
     direct_count/finite_domain/lift.cpp
+    direct_count/finite_domain/color_projection.cpp
+    direct_count/finite_domain/flat_ternary.cpp
     direct_count/finite_domain/small_domains.cpp)
 target_link_libraries(ganak-direct PUBLIC PkgConfig::GMP)
-add_executable(ganak-bin main.cpp direct_count/root_count.cpp)
+add_executable(ganak-bin main.cpp direct_count/root_count.cpp direct_count/coverage/exclusions.cpp)
 if(TARGET cadical)
     target_link_libraries(ganak-bin PRIVATE cadical)
     target_compile_definitions(ganak-bin PRIVATE GANAK_CONTROL_CADICAL)

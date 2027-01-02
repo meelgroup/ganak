@@ -17,7 +17,9 @@ struct Simplified {
 };
 // With a projection, keep visible definitions, remap visible roots in place and
 // count only unused visible roots in free. Indices in the mask are one-based.
-Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr);
+// With a projection and a successful simplification, image maps each
+// variable to its signed new representative or zero if it disappeared.
+Simplified simplify(const Formula &input, Budget &budget, Projection *visible = nullptr, Clause *image = nullptr);
 
 // Collapse signed copies certified by complementary binary clauses.
 // Retain all other constraints, including units, and one counted bit

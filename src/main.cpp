@@ -413,13 +413,16 @@ void add_ganak_options()
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
     add_arg("--comparisonwork", direct.comparison_work, "Work limit for signed comparison classes read from the whole input, 0 = off");
     add_arg("--controlwork", direct.limits.control, "Work limit for guarded counting, 0 = off");
-    add_arg("--conditionwork", direct.condition_work, "Extra work for shared guards, control prefixes and residual diagrams, 0 = off");
+    add_arg("--conditionwork", direct.condition_work, "Work per control route for choices, shared guards, prefixes and residual diagrams, 0 = off");
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
+    add_arg("--witnesswork", direct.witness_work, "Work limit for compiling projected witnesses and sweeping visible inputs (mode 0), 0 = off");
+    add_arg("--exclusionwork", direct.exclusion_work, "Work limit for positive clauses over pairwise exclusions within --groupedsweep, 0 = off");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
+    add_arg("--projcspwork", direct.projected_csp_work, "Work limit for counting a projected formula that decodes as a constraint problem over small finite domains, by search over the domains (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--hammingwork", direct.hamming_work, "Deterministic work limit for counting a certified Hamming domain of projected inputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
     add_arg("--projectwork", direct.project_work, "Work limit for enumerating up to 8192 projected models before Arjun (modes 0 and 1, at most 128 shown variables), 0 = off");
     add_arg("--circuitwork", direct.limits.circuit, "Shared deterministic work budget for unweighted parity, circuit and projected constraints, 0 = off. Over budget, fall back to normal counting");

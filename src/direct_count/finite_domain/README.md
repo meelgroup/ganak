@@ -55,14 +55,14 @@ Trillium for MC2023 and MC2024, and 60 s locally for MC2025 and MC2026.
 So the long default costs nothing on this set. On a short benchmark,
 lower `--finitework` accordingly.
 
-**Modes.** It supports unweighted, unprojected model counting in the
+**Modes.** The general lifter supports unweighted, unprojected counting in the
 default integer mode (`--mode 0`) only. It does not run on weighted inputs,
 on projected inputs whose projection set excludes some variables, on
 other `--mode` fields, on inputs with quantifier blocks, or with
 `--compile`. It also does not run on components inside the
 search. Extending it to weights would require per-label weights in the
 tables, and projection would require marking which domains are projected.
-Neither is implemented here.
+The separate whole-formula path below handles a narrower encoding in both modes.
 
 **Size limits.** The recognizer handles up to 255 domains and 64 labels per
 domain. It also requires at most 32768 variables, 10^6 clauses and
@@ -238,3 +238,120 @@ unique extensions are removed. A second lift uses the remaining work
 after the first attempt and the rewrite. The optional work report lets
 the [component dispatcher](../composition/README.md) debit failed calls
 as well as successful ones.
+
+## Projected and weighted colorings
+
+Before preprocessing, `color_projection.cpp` uses `--finitework` to try
+bit-encoded graphs with three to seven colors and two or three bits per
+vertex. This route serves projected integer counts and rational counts.
+It shares the eligibility restrictions of the corresponding root counters.
+Inputs can have up to 8,192 Boolean variables and 50,000 clauses. Each
+connected component can contain up to 256 vertices (128 for six or seven
+colors). Above 24 vertices each degree must be at least the number of colors. Lower degrees can yield many
+easy-to-factor assignments for ordinary search.
+
+The route checks all connected components before starting a search.
+Their visible coordinates are disjoint, so it multiplies their counts and
+masses, using the sum of literal prices for each free visible variable.
+A hidden free variable contributes one. All searches share one work
+allowance. Independent components need no common labeling of colors.
+
+Equal clause incidence proposes groups. The decoder tests all clauses,
+transports the local codebooks across a spanning tree, and checks the
+entire table on every edge. Only exact inequality edges and fully fixed
+or unrestricted vertices pass. Column masks propagate singletons and
+the search prefers two-choice vertices sharing many available colors
+with other constrained vertices. An odd `--seed` changes the scoring
+and reverses its tie-break for checking with another traversal.
+
+The search introduces unfixed colors in first-use order. The branching
+scores and propagation order are invariant under permutations of their
+names. At a leaf, restore the names before reading out visible bits or
+weights. With projection, keep the exact set of extendible bit tuples
+(up to 256 bits each and 12 million distinct tuples). Once visible bits
+are determined, any one extension proves that image possible, including
+all its renamings. With all variables shown, count the multiplicities of
+tuples of up to 16 non-unit price bits. Permutations differing only on
+unused colors give the same coloring, so order their unused images.
+With at most 24 vertices left (22 for six or seven colors), peel leaves
+without prices. If every vertex peels, multiply the prefix multiplicity
+by the number of extensions computed by sum-product on the forest.
+Permutations need only distinguish names used in the prefix because the
+forest count already includes every extension. Otherwise the peeled
+vertices are excluded from branching but remain in the state. Each
+forest count fits in a word (at most 5^24 or 7^22), and checked addition declines
+before a total could overflow.
+
+In both cases the final sum uses integer products after clearing price
+denominators. Report feasibility separately from mass.
+
+Run `scripts/fuzz_color_projection.py --ganak build/ganak` for direct
+Boolean enumeration with arbitrary codebooks, renaming, sign changes,
+clause mutations, signed rational prices and forced fallback.
+
+## Weighted regular ternary clauses
+
+The separate `flat_ternary.cpp` counter recognizes connected 3-CNFs with
+positive rational prices and full visibility. Each triple of variables
+may appear only once. The occurrence counts must lie in 5–12 and differ
+by at most one. Limits are 96 variables and 320 clauses. Above 32
+variables the counter leaves inputs having a greedy minimum-degree order
+of width at most half the variable count to ordinary counting.
+
+DPLL first propagates units. Forced and newly free variables are priced
+when they leave the active set. On residual formulas below 64 variables,
+a bit-set minimum-degree elimination tries to form bags of at most six
+variables. When a wider core remains, branch on a core variable. The
+heuristic counts occurrences of both signs, emphasizing binary clauses
+and the opposite occurrences of neighboring literals. Odd seeds change
+the binary weight and reverse ties.
+
+When all variables peel, each clause restricts a 64-bit truth mask in
+the bag of its first eliminated variable. Multiplying incoming messages
+and summing out that variable gives a table of at most 32 entries. The
+scope fits in the bag of the earliest remaining neighbor by construction
+of the fill edges. Multiply scalar results across components. Clear
+denominators up front and use GMP throughout. Positivity makes the
+result nonzero exactly when a witness exists. The `--finitework` limit
+charges clause scans, variable scans and local assignments. A failed
+recognition or exhausted allowance leaves the ordinary pipeline intact.
+
+Run `scripts/fuzz_flat_ternary.py --ganak build/ganak` for direct Boolean
+enumeration with randomized signs and prices, permutations, malformed
+inputs and low budgets.
+
+## Restrictive binary tables
+
+Before the ordinary dense search, `TightSearch` in `tight_search.hpp` checks
+whether every domain has at least nine labels within a 32-bit mask,
+whether the graph is connected, and whether each vertex has at least
+three neighbors and at least one eighth of the graph (rounded down).
+It multiplies all domain sizes by the fractions of pairs allowed on
+each edge. A product at most 2^20 suggests a small number of solutions
+under independent restrictions. This heuristic only chooses a search
+order. It never removes an assignment or determines the answer.
+
+The search processes singletons first, then domains of size two. It
+removes neighbor values forbidden by every label in the current domain.
+Branching maximizes the cube of a weighted degree plus one, divided by
+the current domain size. Each active neighbor contributes one, with
+additional votes for tables forbidding more than 3/8 and more than 1/2
+of their pairs. A neighbor that already had at most six labels at
+the parent gets one extra vote, and another if the table forbids more
+than 3/8 of its pairs. These neighbors are more likely to become forced
+or fail. Recording a mask during the parent’s scoring pass avoids a second
+scan. Only active neighbors vote. Counts
+use the usual promoted subtotals. Each recursive call charges a unit
+and each group of three 32-bit mask visits another unit. The shared
+finite-domain budget still applies.
+
+Use `scripts/fuzz_tight_domains.py --ganak build/ganak` for direct
+enumeration of one-hot choices, relabeling, sign flips and fallback.
+
+On x86-64 with GCC or Clang, a runtime AVX2 check selects a filter
+that processes eight neighbour domains at a time. Both paths use the
+same pending sets and charge visits to active neighbours, regardless
+of vector width. Only the filter uses an AVX2 target attribute. Set
+`-DGANAK_ENABLE_AVX2=OFF` at configure time to compile it out.
+CTest `tight_avx2` compares results, decisions, conflicts and charged work
+with scalar search, including interrupted searches.

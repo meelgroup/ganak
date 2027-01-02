@@ -16,4 +16,8 @@ std::optional<mpz_class> count(unsigned variables, const circuit::Clauses &claus
 // Standalone calls report work on both a count and a decline.
 std::optional<mpz_class> count(unsigned variables, const circuit::Clauses &clauses, uint64_t work,
                                std::string &method, uint64_t *work_used = nullptr);
+// Unweighted projected models of verified optional-selector blocks.
+std::optional<mpz_class> project_selectors(unsigned variables, const circuit::Clauses &clauses,
+                                          const circuit::Projection &visible, uint64_t work,
+                                          std::string &method, uint64_t *work_used);
 } // namespace GanakInt::coverage

@@ -649,6 +649,10 @@ message(STATUS "PROJECT_VERSION_PATCH: ${PROJECT_VERSION_PATCH}")
 # -----------------------------------------------------------------------------
 set(GANAK_EXPORT_NAME "ganakTargets")
 
+option(GANAK_ENABLE_AVX2 "Enable runtime-dispatched AVX2 finite-domain propagation" ON)
+if(NOT GANAK_ENABLE_AVX2)
+  add_compile_definitions(GANAK_DISABLE_AVX2)
+endif()
 add_subdirectory(src)
 
 # -----------------------------------------------------------------------------
@@ -699,10 +703,37 @@ if(ENABLE_TESTING)
   add_direct_test(elimination-test elimination)
   add_direct_test(control-priority-test control_priority)
   add_direct_test(control-counts-test control_counts)
+  add_direct_test(choice-splits-test choice_splits)
   add_direct_test(shared-guard-test shared_guard)
   add_direct_test(diagram-test diagram)
+  add_direct_test(bdd-growth-test bdd_growth)
   add_direct_test(word-order-test word_order)
   add_direct_test(project-order-test project_order)
+  add_direct_test(queued-projection-test fuzz_queued_projection)
+  add_direct_test(tight-avx2-test tight_avx2)
+  add_executable(verify_queued_projection tests/verify_queued_projection.cpp)
+  target_include_directories(verify_queued_projection PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(verify_queued_projection PRIVATE ganak-direct)
+  add_test(NAME large_projection COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_large_projection.py $<TARGET_FILE:ganak-bin>
+    --generate --verifier $<TARGET_FILE:verify_queued_projection>)
+  add_test(NAME projected_csp_fallback COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projected_csp_fallback.py $<TARGET_FILE:ganak-bin>)
+  add_direct_test(projection-fuzz-test fuzz_projection)
+  add_direct_test(projected-forcing-fuzz-test fuzz_projected_forcing)
+  add_test(NAME fuzz_projected_csp COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_projected_csp.py $<TARGET_FILE:ganak-bin> 20)
+  add_test(NAME projected_box_oracle COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projected_box.py --self-test)
+  add_test(NAME projected_resolution_oracle COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projection_resolution.py --self-test)
+  add_test(NAME projection_controls COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_projection_controls.py --ganak $<TARGET_FILE:ganak-bin>)
+  foreach(method color_projection flat_ternary tight_domains exclusions projected_selectors wide_matching)
+    add_test(NAME fuzz_${method} COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fuzz_${method}.py --ganak $<TARGET_FILE:ganak-bin> --num 20)
+  endforeach()
+  target_include_directories(projected-forcing-fuzz-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/direct_count)
   target_link_libraries(project-order-test PRIVATE cryptominisat5)
   # The headers are copied into the build tree by a separate target.
   if(TARGET CopyPublicHeaders_cryptominisat5)
@@ -739,6 +770,7 @@ if(ENABLE_TESTING)
   add_direct_test(elim-proof-test elim_proof)
   add_direct_test(obligations-test obligations)
   add_direct_test(projected-extensions-test projected_extensions)
+  add_direct_test(projected-witness-test projected_witness)
   add_direct_test(priced-test priced)
   add_test(NAME priced_cli COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_priced.py $<TARGET_FILE:ganak-bin>)

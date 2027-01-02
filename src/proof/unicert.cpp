@@ -138,7 +138,8 @@ bool parse_list(const std::string& t, std::vector<int64_t>& to) {
 }
 }
 
-bool UniCert::take_arjun_part(std::FILE* part, const std::vector<std::vector<int>>& input, const int64_t problem_at, const int nvars) {
+bool UniCert::take_arjun_part(std::FILE* part, const std::vector<std::vector<int>>& input, const int64_t problem_at, const int nvars,
+                              const std::vector<std::vector<int>>* known) {
   std::rewind(part);
   // Of each address that matters here: what it is
   struct Def { int kind = 0; int64_t from = -1; std::vector<std::vector<int>> cls; std::vector<int64_t> places; };
@@ -148,7 +149,7 @@ bool UniCert::take_arjun_part(std::FILE* part, const std::vector<std::vector<int
   int64_t at = 1;
   bool ok = true;
   auto handle = [&] {
-    if (line.empty() || line.starts_with("library") || line.starts_with("delete")) return;
+    if (known || line.empty() || line.starts_with("library") || line.starts_with("delete")) return;
     size_t i = 0;
     if (const auto eq = line.find(" := "); eq != std::string::npos && eq < 24) {
       at = std::stoll(line.substr(0, eq));
@@ -190,6 +191,10 @@ bool UniCert::take_arjun_part(std::FILE* part, const std::vector<std::vector<int
   // The problem: the input, or clauses picked from clauses that follow from it
   problem.clear();
   problem_vars = 0;
+  if (known) {
+    set_formula(*known, nvars);
+    return true;
+  }
   if (!ok) return false;
   std::vector<std::vector<int>> cls;
   if (problem_at == 0) cls = input;

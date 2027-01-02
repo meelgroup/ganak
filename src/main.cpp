@@ -243,7 +243,7 @@ void add_ganak_options()
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
     add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
-    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. For unweighted counts, and for weighted ones over the rationals (--mode 1) and the complex rationals (--mode 2). The search is as with --compile. With weights, Arjun cannot prove its steps yet: the count is then not certified, unless --arjun 0 is given");
+    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. For unweighted counts, and for weighted ones over the rationals (--mode 1) and the complex rationals (--mode 2). The search is as with --compile. With weights, Arjun writes its steps if it was built with them (meelgroup/arjun#70 and later), otherwise the count is not certified, unless --arjun 0 is given");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -507,6 +507,7 @@ void parse_supported_options(int argc, char** argv) {
         exit(EXIT_FAILURE);
       }
     }
+#ifndef GANAK_UNICERT_WEIGHTED
     if (!conf.unicert_fname.empty() && mode != 0 && do_arjun) {
       // What Arjun does to a weighted problem has no certificate yet: an ordinary run, and the output says that the count
       // is not certified. A file of that name from an earlier run would look like its certificate
@@ -516,6 +517,7 @@ void parse_supported_options(int argc, char** argv) {
       conf.unicert_fname.clear();
       uncertified = true;
     }
+#endif
     if (conf.compiling()) {
       // d-DNNF needs a single clean DPLL tree: no restarts, exact cache, no
       // no clause rewriting (vivify), original var
@@ -707,6 +709,19 @@ std::unique_ptr<UniCert::Weights> unicert_weights(const ArjunNS::SimplifiedCNF& 
   return ws;
 }
 
+// Is the count x of the certificate the same number as c?
+bool same_count(const CMSat::Field& c, const UniCert::Num& x) {
+  mpq_class re, im;
+  if (mode == 1) re = static_cast<const ArjunNS::FMpq&>(c).val;
+  else {
+    const auto& z = static_cast<const ArjunNS::FComplex&>(c);
+    re = z.real;
+    im = z.imag;
+  }
+  auto q = [&](const mpz_class& a) { mpq_class r(a, x.den); r.canonicalize(); return r; };
+  return re == q(x.re) && im == q(x.im);
+}
+
 string arjun_proof_fname() { return (unicert ? conf.unicert_fname : conf.certify_fname) + ".arjun"; }
 
 // Compile-safe simplification: only steps whose effect on the models Arjun
@@ -766,6 +781,9 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
   if (unicert) {
     part.out = unicert->file();
     part.for_search = true;
+#ifdef GANAK_UNICERT_WEIGHTED
+    part.weighted = unicert->weighted();
+#endif
   }
   const bool ok = arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr);
 #else
@@ -777,7 +795,19 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
   }
   conf.lrat_num_input = (int64_t)r.cls.size();
 #ifdef GANAK_UNICERT
+#ifdef GANAK_UNICERT_WEIGHTED
+  if (unicert) {
+    unicert->start({part.next, part.problem, part.reduced, part.determined, part.shown, part.determines, conf.lrat_num_input, part.kept});
+    // The weighted search shows the variables it may decide, so it may not choose a value for one of them as for a hidden one.
+    // They are functions of the shown ones, with the weights 1 and 1, so counting them as shown gives the same count
+    if (unicert->weighted()) {
+      const vector<uint32_t> opt = cnf.get_opt_sampl_vars();
+      cnf.set_sampl_vars(opt, true);
+    }
+  }
+#else
   if (unicert) unicert->start({part.next, part.problem, part.reduced, part.determined, part.shown, part.determines, conf.lrat_num_input});
+#endif
   else
 #endif
   verb_print(1, "[certify] wrote " << fname << size_of_file(fname));
@@ -1547,7 +1577,11 @@ int main(int argc, char *argv[]) try {
     }
     // The checker reads the weights from the CNF itself, and takes it as weighted if it has a line 'c t wmc', 'c t pwmc',
     // 'c t wpmc' or 'c p weight'. Otherwise the count is the number of models, also with --mode 1 and 2
+#ifdef GANAK_UNICERT_WEIGHTED
+    release_assert(!cnf.get_weighted() || mode == 1 || mode == 2);
+#else
     release_assert(!cnf.get_weighted() || ((mode == 1 || mode == 2) && !compile_arjun));
+#endif
     unicert->begin(cnf.get_weighted() ? unicert_weights(cnf) : nullptr);
   }
   if (!certify_fname.empty() && mode > 2) {
@@ -1687,6 +1721,11 @@ int main(int argc, char *argv[]) try {
     }
     if (unscale) *total *= *unscale;
     if (unicert) {
+      // The certificate computes its count itself, from the weights of the input. Ganak's count has Arjun's factor and weights
+      if (unicert->weighted() && !same_count(*total, unicert->count())) {
+        cerr << "ERROR: --unicert: the certificate gives another count than the search" << endl;
+        exit(EXIT_FAILURE);
+      }
       unicert->finish();
       verb_print(1, "[unicert] wrote " << conf.unicert_fname << size_of_file(conf.unicert_fname));
     }

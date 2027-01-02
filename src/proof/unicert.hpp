@@ -7,7 +7,9 @@
 //
 // With weights, the certificate is for the library "warjun", and the lines of the search are those of "weights": wimply, wsplit
 // and wproduct in place of imply, split and product. That library does not reduce the numbers it computes, so the number of a
-// component is computed here, too, and written in lowest terms where that differs (wsame).
+// component is computed here, too, and written in lowest terms where that differs (wsame). After Arjun, the search counts
+// Arjun's output with the weights of the input (wover), with all variables that it may decide shown; wreproject and wmove then
+// take this count back to the input.
 
 #pragma once
 
@@ -46,7 +48,7 @@ public:
   [[nodiscard]] const std::string& temp_name() const { return temp; }
   FILE* file() { return f; }
 
-  // The first line. With weights, the count is a weighted one; only the search can be certified then, not Arjun
+  // The first line. With weights, the count is a weighted one
   void begin(std::unique_ptr<Weights> w = nullptr);
   [[nodiscard]] bool weighted() const { return weights != nullptr; }
 
@@ -58,6 +60,7 @@ public:
     std::set<int> shown;
     std::set<int> decided;    // the variables that the search may decide
     int64_t num_clauses = 0;
+    Address kept = -1;        // with weights and Arjun: the clauses of `problem`, as an Implied of the input
   };
   void start(const Start& s);
 
@@ -82,6 +85,8 @@ public:
   void no_model();
   // To its name. Exits if something is wrong
   void finish();
+  // With weights, after root(): the count that the certificate proves
+  [[nodiscard]] const Num& count() const { return last_value; }
 
 private:
   [[noreturn]] void fail(const std::string& m) const;
@@ -123,6 +128,7 @@ private:
   Address next = 1;
   Start from;
   Address det = 0, index = 0, empty = 0;
+  Address search = 0;            // with weights: the problem that the search counts
   std::unique_ptr<Weights> weights;
   std::unordered_map<int, Num> value;  // with weights: of each component that is written and still used
   Num last_value;                      // of the one that write_component() wrote

@@ -28,6 +28,7 @@ THE SOFTWARE.
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <iostream>
 #include <unordered_map>
 #include <vector>
 
@@ -102,10 +103,12 @@ public:
 
   void do_free_var(const uint32_t v) override {
     const auto& c = same_as(v);
+    if (c.empty()) unsupported(v, "is shown and free");
     if (c.size() == 1) top_branch().free.push_back(std::abs(c[0]));
     else top_branch().kids.push_back({free_class(v), {}});
   }
-  void do_free_proj_var(const uint32_t v) override { top_branch().chosen.push_back(hidden((int)v)); }
+  // A variable that Arjun's autarky set is in no clause: do_finalize_root() has its input variables
+  void do_free_proj_var(const uint32_t v) override { if (!gone(v)) top_branch().chosen.push_back(hidden((int)v)); }
   void do_cache_hit(const int node) override {
     release_assert(node >= 0);
     hits++;
@@ -136,7 +139,7 @@ public:
   void do_sat_witness_capture(const int sat_start_dec_level) override {
     witness.chosen.clear();
     all_vars_in_comp(counter.comp_manager->get_super_comp(counter.decisions.at(sat_start_dec_level)), it)
-      witness.chosen.push_back(hidden(counter.val(*it) == F_TRI ? -(int)*it : (int)*it));
+      if (!gone(*it)) witness.chosen.push_back(hidden(counter.val(*it) == F_TRI ? -(int)*it : (int)*it));
   }
   void do_sat_witness_apply() override {
     // The oracle makes its level itself, do_new_decision_level() does not see it
@@ -213,21 +216,33 @@ private:
     b.why.hints.resize(b.why.hints.size() - kids.size());  // of the children themselves
   }
 
-  // The literals of the input that are the same as this variable
+  // The literals of the input that are the same as this variable. None if Arjun's autarky set them: then the clauses of the problem
+  // do not have them, Arjun's part of the certificate defines them, and do_finalize_root() sets them
   [[nodiscard]] const std::vector<int>& same_as(const uint32_t v) const { return conf.compile_lit_map.at(v - 1); }
-  [[nodiscard]] int first_of(const Lit l) const { return l.sign() ? same_as(l.var())[0] : -same_as(l.var())[0]; }
+  [[nodiscard]] bool gone(const uint32_t v) const { return same_as(v).empty(); }
+  // Where the certificate would need such a variable. No certificate is written
+  [[noreturn]] static void unsupported(const uint32_t v, const char* why) {
+    std::cerr << "ERROR: --unicert: variable " << v << " of the search, that Arjun's autarky set, " << why << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
+  [[nodiscard]] int first_of(const Lit l) const {
+    if (gone(l.var())) unsupported(l.var(), "is in a decision or a clause");
+    return l.sign() ? same_as(l.var())[0] : -same_as(l.var())[0];
+  }
   [[nodiscard]] std::vector<int> first_of(const std::vector<Lit>& ls) const {
     std::vector<int> r;
     for (const Lit l : ls) r.push_back(first_of(l));
     return r;
   }
   [[nodiscard]] int hidden(const int l) const {
+    if (gone((uint32_t)std::abs(l))) unsupported((uint32_t)std::abs(l), "is in a branch");
     release_assert(same_as(std::abs(l)).size() == 1);  // the others would be shown
     return first_of(Lit((uint32_t)std::abs(l), l > 0));
   }
 
   void add_lit(const Lit l, UniCert::Side& s) const {
     const auto& c = same_as(l.var());
+    if (c.empty()) unsupported(l.var(), "is in a branch");
     for (size_t i = 0; i < c.size(); i++) {
       const int x = l.sign() ? c[i] : -c[i];
       s.lits.push_back(x);

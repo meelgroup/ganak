@@ -79,6 +79,18 @@ PROJECTED = [
 ] + [(f"projected {s}", n, cls, None, [v for v in range(1, n + 1) if (v * 7 + s) % 5 < 3])
      for s in range(21, 25) for n, cls in [generated(s)]]
 
+# Only for --unicert. Arjun's autarky sets hidden variables: the search still has them, in no clause, and the certificate has their
+# input variables only in Arjun's definitions (it once failed an assertion in hidden())
+UNICERT = [
+    ("autarky leaves free variables", 42, clauses(
+                 "21 -17 -28 19,22 -16 -31 19 -26,35 27 31 23 -21,19 -26 -23 31 -32 25,-21 33 31 28 -27,19 15 -24 27,"
+                 "-22 -32 26 -31,-22 20 -29 17 -27,19 5 8,16 21 18 14,25 -23 31 -20 26 30,-33 26 30 -29 36 -35,"
+                 "-24 32 -33 36,33 -30 21 -19 25 27,-20 28 26,20 -16 -23,-14 13 -8 19,-34 -36 -30 26,"
+                 "24 28 -34 31 20 27,33 -25 32 -29,-30 23 -24,25 -22 31 23 -26 -28,30 -31 22,20 22 8,32 -34 -28 39,"
+                 "-23 -26 -28 -27 -14 -22,16 28 -24 27,25 17 22 19 -24,32 34 29 -19,36 -26 -23 28 -33,29 -26 -39,"
+                 "22 33 34 -27 21 -26,-32 -28 31,-13 -15 -25 -24 17,29 -30 -28 25"), 64, [1, 5, 18, 24, 36, 37]),
+]
+
 
 def die(msg):
     sys.exit(f"FAILED: {msg}")
@@ -603,7 +615,7 @@ def main():
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + PROJECTED
+        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + PROJECTED + (UNICERT if MODE == "unicert" else [])
         for name, n, cls, want, proj in cases:
             write_cnf("f.cnf", n, cls, proj)
             if want is None:

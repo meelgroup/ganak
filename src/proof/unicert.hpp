@@ -79,7 +79,9 @@ public:
 
   // Arjun's part, which it wrote to `part`: copies it to the certificate, and finds the clauses of the problem at address
   // `problem` in it, as the checker has them, for unblock(). False if it cannot (they are then not known)
-  bool take_arjun_part(std::FILE* part, const std::vector<std::vector<int>>& input, int64_t problem, int nvars);
+  // known: the clauses of the problem, if Arjun gave them
+  bool take_arjun_part(std::FILE* part, const std::vector<std::vector<int>>& input, int64_t problem, int nvars,
+                       const std::vector<std::vector<int>>* known = nullptr);
 
   [[nodiscard]] const std::vector<int>* clause_of(const int64_t i) const { return i >= 0 && i < (int64_t)problem.size() ? &problem[i] : nullptr; }
 

@@ -122,6 +122,8 @@ void add_arg2(const char* name1, const char* name2, T& var, const char* hhelp) {
 CounterConfiguration conf;
 int arjun_verb = 1;
 int do_arjun = 1;
+int unicert_arjun = 1;
+int arjun_hash = 0;
 int do_weight_scale = 1;
 int arjun_gates = 1;
 int arjun_extend_max_confl = 30000;
@@ -296,6 +298,8 @@ void add_ganak_options()
     add_arg("--extraoracle", simp_conf.oracle_extra, "Extra oracle at the end of puura");
     add_arg("--resolvsub", simp_conf.do_subs_with_resolvent_clauses, "Sets relevant CMS option: subsume other clauses with resolvent clauses");
     add_arg("--arjunoraclegetlearnt", simp_conf.oracle_vivify_get_learnts, "Arjun's oracle should get learnts");
+    add_arg("--unicertarjun", unicert_arjun, "With --unicert: Arjun takes the steps it takes without it, and the certificate proves them (1), or only those of --compile (0)");
+    add_arg("--arjunhash", arjun_hash, "Print a hash of the formula that the search gets from Arjun (1), and then stop (2); 3: as 2, and also hashes of Arjun's input and of what the minimization gives");
     add_arg("--arjundebugcnf", debug_arjun_cnf, "Write debug arjun CNF into this file. With --compile: the CNF the circuit is compiled from, over the input's vars");
     add_arg("--arjuncmsmult", arjun_cms_glob_mult,  "Pass this multiplier to CMSat through Arjun");
     add_arg("--arjuncmsabsbudget", arjun_cms_abs_budget, "CMSat inside Arjun: absolute intree/distill budgets instead of search-relative ones");
@@ -523,6 +527,11 @@ void parse_supported_options(int argc, char** argv) {
       in.close();
       std::remove(bce_keep_fname.c_str());
     }
+    if (!conf.unicert_fname.empty() && unicert_arjun && etof_conf.cover_drop_mticks > 0 && !program.is_used("--coverdrop")) {
+      // Its proof is not there yet: with the definitions it finds, the certificate can be very large
+      verb_print(1, "[unicert] no --coverdrop: give it to prove it with the functions it finds (slow)");
+      etof_conf.cover_drop_mticks = 0;
+    }
     if (conf.compiling()) {
       // d-DNNF needs a single clean DPLL tree: no restarts, exact cache, no
       // no clause rewriting (vivify), original var
@@ -640,11 +649,39 @@ static bool skip_support_search(const ArjunNS::SimplifiedCNF& cnf) {
          !cnf.get_num_quant_blocks() && cnf.get_red_clauses().empty();
 }
 
-void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
+string arjun_proof_fname() { return (unicert ? conf.unicert_fname : conf.certify_fname) + ".arjun"; }
+
+// --unicert with Arjun's default steps (run_arjun): what certify_arjun() needs to prove them
+struct NormalCert {
+  ArjunNS::Arjun* arjun = nullptr;
+  std::vector<uint32_t> sampl;          // of the input
+  ArjunNS::Arjun::IndepInfo minimized;  // what standalone_minimize_indep did
+  bool unsat = false;
+};
+
+// The hash of the formula that the search gets, for --arjunhash: the same under --unicert as without
+static void print_formula_hash(const ArjunNS::SimplifiedCNF& cnf) {
+  uint64_t h = 1469598103934665603ULL;
+  auto mix = [&](const uint64_t x) { h ^= x; h *= 1099511628211ULL; };
+  auto cls = cnf.get_clauses();
+  for (auto& c : cls) std::sort(c.begin(), c.end());
+  std::sort(cls.begin(), cls.end());
+  for (const auto& c : cls) { for (const auto& l : c) mix(l.toInt()); mix(UINT64_MAX); }
+  mix(1);
+  for (const auto& v : cnf.get_sampl_vars()) mix(v);
+  mix(2);
+  for (const auto& v : cnf.get_opt_sampl_vars()) mix(v);
+  cout << "c o [arjunhash] " << std::hex << h << std::dec << " vars " << cnf.nVars() << " cls " << cls.size()
+       << " sampl " << cnf.get_sampl_vars().size() << " opt " << cnf.get_opt_sampl_vars().size()
+       << " mult " << *cnf.get_multiplier_weight() << endl;
+}
+
+void run_arjun(ArjunNS::SimplifiedCNF& cnf, NormalCert* nc = nullptr) {
   double const my_time = cpu_time();
   uint64_t lits_before = 0;
   for(const auto& cl: cnf.get_clauses()) lits_before += cl.size();
-  ArjunNS::Arjun arjun;
+  ArjunNS::Arjun local;
+  ArjunNS::Arjun& arjun = nc ? *nc->arjun : local;
   ArjunNS::Arjun::InterpConf iconf;
   if (conf.verb == 0) arjun_verb = 0;
   arjun.set_verb(arjun_verb);
@@ -661,14 +698,28 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   arjun.set_cms_abs_budget(arjun_cms_abs_budget);
   arjun.set_cms_sweep(arjun_cms_sweep);
   configure_oracle_dump(arjun);
+  if (arjun_hash >= 3) print_formula_hash(cnf);
+  if (nc) {
+    // The same steps, with the definitions that the proof needs: cnf has need_aig.
+    // No set_certify_log(): CryptoMiniSat simplifies differently while it logs. The proof is then found by search
+    nc->sampl = cnf.get_sampl_vars();
+  }
   if (do_pre_backbone) arjun.standalone_backbone(cnf, pre_backbone_max_confl);
   auto elim = etof_conf;
   if (skip_support_search(cnf)) {
     if (!program.is_used("--arjunextend")) elim.do_extend_indep = false;
     verb_print(1, "[arjun] keeping projection of " << cnf.get_sampl_vars().size()
                   << " out of " << cnf.nVars() << " variables");
+  } else if (nc) {
+    nc->minimized = arjun.standalone_minimize_indep_info(cnf, iconf, elim.all_indep);
   } else {
     arjun.standalone_minimize_indep(cnf, iconf, elim.all_indep);
+  }
+  if (arjun_hash >= 3) print_formula_hash(cnf);
+  if (nc) {
+    // From here on the input of the definitions is the input with the projection that is left
+    cnf.set_orig_clauses(cnf.get_clauses());
+    cnf.set_orig_sampl_vars(cnf.get_sampl_vars());
   }
   arjun.set_extend_ccnr(arjun_extend_ccnr);
   if (cnf.get_sampl_vars().size() >= arjun_further_min_cutoff && do_puura) {
@@ -691,7 +742,6 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   verb_print(1, "Arjun T: " << (cpu_time()-my_time));
 }
 
-string arjun_proof_fname() { return (unicert ? conf.unicert_fname : conf.certify_fname) + ".arjun"; }
 
 // Compile-safe simplification: only steps whose effect on the models Arjun
 // records (need_aig) and that never take an input projection var out. No
@@ -736,7 +786,8 @@ void run_arjun_compile(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf) {
 }
 
 // Proof that Arjun kept the projected models: arjun is the one that simplified cnf. The clauses of its output are then the CNF for the proof of the circuit.
-ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file) {
+ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::SimplifiedCNF& cnf, const vector<vector<int>>& in_file,
+    const NormalCert* nc = nullptr) {
   vector<vector<CMSat::Lit>> input;
   for (const auto& cl : in_file) {
     input.emplace_back();
@@ -755,8 +806,10 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
       exit(EXIT_FAILURE);
     }
     part.for_search = true;
+    part.want_cls = nc != nullptr;
   }
-  const bool ok = arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr);
+  const bool ok = nc ? arjun.standalone_certify_indep(cnf, input, nc->unsat, nc->sampl, nc->minimized, fname, err, &part, &r)
+    : arjun.standalone_certify(cnf, input, false, fname, err, &r, unicert ? &part : nullptr);
 #else
   const bool ok = arjun.standalone_certify(cnf, input, false, fname, err, &r);
 #endif
@@ -768,7 +821,13 @@ ArjunNS::Arjun::Certified certify_arjun(ArjunNS::Arjun& arjun, ArjunNS::Simplifi
 #ifdef GANAK_UNICERT
   if (unicert) {
     unicert->start({part.next, part.problem, part.reduced, part.determined, part.shown, part.determines, conf.lrat_num_input});
-    if (!unicert->take_arjun_part(part.out, in_file, part.problem, (int)cnf.get_orig_num_vars()) && conf.do_bce) {
+    if (nc) {
+      // The search counts what the problem shows: Arjun may have changed it
+      conf.compile_projected = true;
+      conf.compile_proj.assign(part.shown.begin(), part.shown.end());
+    }
+    if (!unicert->take_arjun_part(part.out, in_file, part.problem, (int)cnf.get_orig_num_vars(), nc ? &part.problem_cls : nullptr)
+        && conf.do_bce) {
       verb_print(1, "[unicert] the clauses of Arjun's output are not known: no BCE");
       conf.do_bce = 0;
     }
@@ -1558,11 +1617,17 @@ int main(int argc, char *argv[]) try {
   if (compile_check_thorough && !conf.compile_fname.empty()) compile_orig_cls = cnf.get_clauses();
   // Run Arjun
   ArjunNS::Arjun arjun;
-  if (compile_arjun) run_arjun_compile(arjun, cnf);
+  // --unicert: Arjun as without it, with a proof of its steps
+  std::unique_ptr<NormalCert> normal;
+  if (compile_arjun && unicert && unicert_arjun) {
+    normal = std::make_unique<NormalCert>();
+    normal->arjun = &arjun;
+  }
+  if (compile_arjun && !normal) run_arjun_compile(arjun, cnf);
   else if (!do_arjun) {
     cnf.renumber_sampling_vars_for_ganak();
     disconnected_allowed = true;
-  } else run_arjun(cnf);
+  } else run_arjun(cnf, normal.get());
   cnf.remove_equiv_weights();
   if (strip_opt_indep) cnf.strip_opt_sampling_vars();
   if (shuffle_vars_seed) shuffle_vars(cnf, shuffle_vars_seed);
@@ -1587,7 +1652,7 @@ int main(int argc, char *argv[]) try {
       unicert->start({1, 0, -1, -1, shown, shown, num});
       unicert->set_formula(in_file, (int)cnf.nVars());
     }
-    if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file), cnf.get_orig_num_vars());
+    if (compile_arjun && conf.certifying()) set_compile_map(certify_arjun(arjun, cnf, in_file, normal.get()), cnf.get_orig_num_vars());
     else set_compile_map(cnf, compile_arjun);
     conf.compile_meta = {
       {"input", in_fname},
@@ -1609,8 +1674,17 @@ int main(int argc, char *argv[]) try {
     }
     if (!debug_arjun_cnf.empty() || compile_check_thorough) {
       const auto fp = compile_cnf_clauses(cnf);
-      if (!debug_arjun_cnf.empty()) write_compile_cnf(debug_arjun_cnf, fp);
+      if (!debug_arjun_cnf.empty() && !normal) write_compile_cnf(debug_arjun_cnf, fp);
       if (compile_check_thorough) run_compile_check_thorough(compile_orig_cls, fp, pdef);
+    }
+  }
+  conf.unicert = unicert.get();
+  if (arjun_hash) {
+    print_formula_hash(cnf);
+    if (arjun_hash >= 2) {
+      if (unicert) std::remove(unicert->temp_name().c_str());
+      mpfr_free_cache();
+      return 0;
     }
   }
   // Only the counter gets scaled weights: in Arjun, a variable set to a

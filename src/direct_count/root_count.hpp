@@ -22,6 +22,11 @@ struct Options {
         .elimination = 1'200'000'000,
     };
     uint64_t condition_work = 180'000'000'000;
+    uint64_t normalize_work = 1ULL << 28;
+    // What the direct counters may spend in total on the normalized view,
+    // beyond the witness searches whose ceilings both views share. The view
+    // is speculative: after a decline every counter runs again on the input.
+    uint64_t view_work = 1ULL << 24;
     uint64_t compose_work = composition::default_work;
     uint64_t project_work = 0;
     // On a formula without the structure, the Hamming counter stops after
@@ -29,6 +34,7 @@ struct Options {
     uint64_t hamming_work = 20'000'000'000;
     uint64_t threshold_work = 100'000'000;
     uint64_t priced_work = priced::default_work;
+    uint64_t tensor_work = 1ULL << 37;
     uint64_t comparison_work = 600'000'000'000;
     int placement = 1;
     uint64_t placement_budget = 30'000'000'000;

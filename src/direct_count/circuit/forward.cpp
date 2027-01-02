@@ -24,6 +24,7 @@ struct Definition {
     Clause args;      // input literals for AND, variables for parity
     bool rhs = false; // XOR(args) == rhs
     std::vector<uint32_t> justification;
+    bool mux = false;
 };
 struct Relation {
     int output;
@@ -47,7 +48,7 @@ struct System {
         defs.push_back(std::move(def));
     }
 
-    void recover() {
+    void recover(bool select = false) {
         // Complementary binaries plus their reverse clause define an AND.
         // Equal-scope cubes covering a complete parity class give an XOR.
         BinaryClauses bins;
@@ -74,6 +75,36 @@ struct System {
             if (auto point = forbidden_point(scope); point && scope.size() == c.size())
                 points[std::move(scope)].emplace_back(*point, i);
         }
+        if (select) {
+            // (g | -x | y), (g | x | -y) mean !g => x = y.
+            // Match complementary guards on the same output. A parity
+            // quartet need not be split into guarded equivalences.
+            struct Arm { int input; unsigned a, b; };
+            std::map<std::pair<int, int>, Arm> arms;
+            for (const auto &[scope, rows] : points) {
+                if (scope.size() != 3 || rows.size() != 2) continue;
+                auto [a, i] = rows[0];
+                auto [b, j] = rows[1];
+                if (std::popcount(a ^ b) != 2) continue;
+                unsigned k = std::countr_zero(7u ^ a ^ b);
+                int guard = (a >> k & 1) ? -scope[k] : scope[k];
+                for (unsigned m = 0; m < 3; ++m) {
+                    if (m == k) continue;
+                    unsigned r = 3 - m - k;
+                    int x = scope[m], y = scope[r];
+                    if (!(((a >> m) ^ (a >> r)) & 1)) y = -y;
+                    arms.emplace(std::pair{x, guard}, Arm{y, i, j});
+                }
+            }
+            for (const auto &[key, low] : arms) {
+                auto [x, g] = key;
+                if (g < 0) continue;
+                auto it = arms.find({x, -g});
+                if (it == arms.end()) continue;
+                const auto &high = it->second;
+                append({x, {g, high.input, low.input}, false, {low.a, low.b, high.a, high.b}, true});
+            }
+        }
         for (auto &[scope, rows] : points) {
             const unsigned need = 1u << (scope.size() - 1);
             if (rows.size() < need)
@@ -94,7 +125,7 @@ struct System {
         }
     }
 
-    void orient() {
+    void orient(bool select = false) {
         std::vector<std::vector<unsigned>> use(f.n + 1);
         std::vector<int> missing, parity_xor;
         std::vector<bool> known(f.n + 1), candidate(f.n + 1), covered(f.clauses.size());
@@ -114,6 +145,45 @@ struct System {
             parity_xor.push_back(id);
             budget.charge(d.args.size());
         }
+        std::vector<bool> directed;
+        std::vector<uint64_t> score;
+        if (select) {
+            directed.resize(f.n + 1);
+            score.resize(f.n + 1);
+            // Protect uniquely forced parity outputs from the seed
+            // heuristic. This only ranks candidates, never proves gates.
+            for (const auto &d : defs)
+                if (d.out) directed[var_of(d.out)] = true;
+            std::vector<unsigned> pending;
+            for (unsigned j = 0; j < defs.size(); ++j)
+                if (!defs[j].out) pending.push_back(j);
+            while (!pending.empty()) {
+                auto j = pending.back();
+                pending.pop_back();
+                int sole = 0;
+                budget.charge(defs[j].args.size());
+                for (int x : defs[j].args)
+                    if (!directed[x]) {
+                        if (sole) { sole = 0; break; }
+                        sole = x;
+                    }
+                if (!sole) continue;
+                directed[sole] = true;
+                for (auto k : use[sole])
+                    if (!defs[k].out) pending.push_back(k);
+            }
+            // Defer variables used exclusively in parity chains. Their
+            // values may follow once the directed part is evaluated.
+            for (const auto &d : defs)
+                if (d.out)
+                    for (int x : d.args) score[var_of(x)] = uint64_t(1) << 48;
+            // Prefer a parity seed that can release a full equation
+            // without waiting for any directed output.
+            for (const auto &d : defs) if (!d.out) {
+                bool ready = std::none_of(d.args.begin(), d.args.end(), [&](int v) { return directed[v]; });
+                for (int v : d.args) score[v] += 1 + (ready ? unsigned(defs.size()) : 0);
+            }
+        }
         // Every variable that no relation can determine starts as a leaf.
         // Fire an AND when all inputs are known and a parity row when all
         // but one of its coordinates are known. Additional rows become tests.
@@ -124,6 +194,19 @@ struct System {
                 known[x] = true;
                 queue.push_back(x);
             }
+        if (select) {
+            // Fixed primary inputs do not need a sweep dimension.
+            for (unsigned i = 0; i < f.clauses.size(); ++i) {
+                const auto &c = f.clauses[i];
+                if (c.size() != 1 || candidate[var_of(c[0])]) continue;
+                int v = var_of(c[0]);
+                candidate[v] = true;
+                covered[i] = true;
+                order.push_back({v, unsigned(defs.size())});
+                append({c[0], {}, false, {i}});
+            }
+            std::erase_if(leaves, [&](int x) { return candidate[x]; });
+        }
         if (leaves.size() > 64)
             throw Decline{};
         for (size_t head = 0; queue.size() < f.n;) {
@@ -133,10 +216,12 @@ struct System {
                 // not selected as a definition among the constraints.
                 if (leaves.size() >= 64)
                     throw Decline{};
+                auto rank = [&](int v) {
+                    return std::tuple{!select || !directed[v], select ? score[v] : uint64_t(0), use[v].size()};
+                };
                 int best = 0;
                 for (int x = 1; x <= int(f.n); ++x)
-                    if (!known[x] && (!best || use[x].size() > use[best].size()))
-                        best = x;
+                    if (!known[x] && (!best || rank(x) > rank(best))) best = x;
                 budget.charge(f.n);
                 known[best] = true;
                 queue.push_back(best);
@@ -216,9 +301,16 @@ struct Program {
         for (const auto [v, j] : s.order) {
             const auto &d = s.defs[j];
             int value = d.out ? 1 : (d.rhs ? 1 : -1);
-            for (int x : d.args)
-                if (d.out || x != v)
-                    value = add(value, lit(x), !d.out);
+            if (d.mux) {
+                int g = lit(d.args[0]);
+                int high = add(g, lit(d.args[1]), false);
+                int low = add(-g, lit(d.args[2]), false);
+                value = -add(-high, -low, false);
+            } else {
+                for (int x : d.args)
+                    if (d.out || x != v)
+                        value = add(value, lit(x), !d.out);
+            }
             id[v] = d.out < 0 ? -value : value;
             s.budget.charge(d.args.size());
         }
@@ -295,7 +387,7 @@ struct Schedule {
 };
 
 mpz_class run(const Program &, int, Budget &, std::string &, bool = true, std::vector<Word> * = nullptr,
-              bool = false);
+              bool = false, bool = false);
 
 // Called by the separate unweighted elimination route.
 // Local conjuncts are evaluated on exactly their supports. Inputs with
@@ -578,7 +670,7 @@ mpz_class join_conjuncts(const Program &p, int root, const std::vector<int> &lea
 }
 
 mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, bool prefix,
-              std::vector<Word> *table, bool join) {
+              std::vector<Word> *table, bool join, bool wide) {
     std::vector<unsigned> reads(p.op.size());
     reads[var_of(root)]++;
     for (int v = int(p.op.size()) - 1; v >= 2; --v)
@@ -597,7 +689,7 @@ mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, b
     Schedule schedule(p, root, leaves, std::move(reads));
     const auto &steps = schedule.steps;
     unsigned used = schedule.used;
-    if (prefix)
+    if (prefix || wide)
         detail += " active " + std::to_string(n) + " steps " + std::to_string(steps.size()) + " slots " +
                   std::to_string(used);
     // The block array therefore fits in 32 MiB even on large declines.
@@ -606,7 +698,9 @@ mpz_class run(const Program &p, int root, Budget &budget, std::string &detail, b
     Word blocks = Word(1) << (std::max(n, block_bits) - block_bits);
     // Bound the traversal even with a large shared work allowance.
     // One step processes a block of 8192 assignments.
-    if ((steps.size() + 1) * blocks > 1250000000ull)
+    // A fully covered circuit precharges its entire sweep against the
+    // remaining budget without speculative prefix recompilation.
+    if (!wide && (steps.size() + 1) * blocks > 1250000000ull)
         throw Decline{};
     // Specializing a few inputs can collapse much of the circuit. Compile
     // and count one prefix at a time. The recursive call cannot split
@@ -717,6 +811,41 @@ std::optional<mpz_class> forward(const Formula &f, Budget &budget, std::string &
     }
 }
 } // namespace
+
+std::optional<mpz_class> count_mux(unsigned n, const Clauses &rows, Budget &budget, std::string &detail) {
+    if (!n || n > 60000 || rows.size() > 250000) return {};
+    // At most 64 free inputs and at least one output test. Only
+    // consider short clauses, before copying or indexing any rows.
+    if (rows.size() + 64 < n) return {};
+    bool has_unit = false;
+    for (const auto &c : rows) {
+        budget.charge();
+        if (c.size() > 3) return {};
+        has_unit |= c.size() == 1;
+    }
+    if (!has_unit) return {};
+    Formula f{n, {}};
+    std::vector<int> marks(n + 1);
+    for (const auto &row : rows) {
+        budget.charge(row.size() + 1);
+        for (int l : row) if (!l || l < -int(n) || l > int(n)) return {};
+        auto c = row;
+        if (normalize_clause(c, marks)) f.clauses.push_back(std::move(c));
+    }
+    try {
+        System s{f, budget, {}, {}, {}, {}};
+        s.recover(true);
+        s.orient(true);
+        detail = "mux leaves " + std::to_string(s.leaves.size()) + " residual " +
+                 std::to_string(s.other.size());
+        for (auto i : s.other) if (f.clauses[i].size() != 1) return {};
+        Program p;
+        int root = p.build(s);
+        return run(p, root, budget, detail, false, nullptr, false, true);
+    } catch (const Decline &) {
+        return {};
+    }
+}
 
 std::optional<mpz_class> count_forward(const Formula &f, Budget &budget, std::string &detail) {
     return forward(f, budget, detail, false);

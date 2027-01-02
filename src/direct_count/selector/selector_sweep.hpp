@@ -49,7 +49,7 @@ public:
     return true;
   }
 
-  std::optional<mpz_class> solve(RootStats* stats = nullptr, Word work_limit = 250000000) const {
+  std::optional<mpz_class> solve(RootStats* stats = nullptr, Word work_limit = root_work) const {
     // Mixed binary clauses identify the selector variables. All other variables
     // must occur in one disjoint positive pair. Every selector must occur in
     // exactly one all-selector clause, which requires at least one true selector.

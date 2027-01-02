@@ -72,6 +72,7 @@ void check_dispatch() {
     };
     auto z = composition::count_whole(4, rows, {0, 1, 0, 0}, extra, remainder, observe);
     require(!z && !remainder.completed && calls == 1 && !extra.used(), "exhausted method restarted");
+    require(!remainder.circuit_left, "circuit budget renewed after exhaustion");
     z = composition::count_whole(4, rows, {0, 1000000, 0, 0}, extra, remainder, {});
     require(z && *z == oracle(4, rows) && !extra.used(), "whole-input success retried");
 }

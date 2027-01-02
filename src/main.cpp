@@ -409,6 +409,8 @@ void add_ganak_options()
     add_arg("--allindep", etof_conf.all_indep, "All variables can be made part of the indepedent support. Indep support is given ONLY to help the solver.");
     add_arg("--arjunextendmaxconfl", arjun_extend_max_confl, "Max number of conflicts per extend operation in Arjun");
     add_arg("--stripoptindep", strip_opt_indep, "Strip optional indep support");
+    add_arg("--normalizework", direct.normalize_work, "Work limit for a temporary normalized CNF before direct counting, 0 = off");
+    add_arg("--viewwork", direct.view_work, "Total work the direct counters may spend on the normalized CNF before they return to the input");
     add_arg("--composework", direct.compose_work, "Deterministic allowance for dense remapping, component reuse and clause cuts, 0 = off");
     add_arg("--labelwork", direct.limits.labels, "Work limit for interchangeable labels and signed exclusion matrices, 0 = off");
     add_arg("--comparisonwork", direct.comparison_work, "Work limit for signed comparison classes read from the whole input, 0 = off");
@@ -417,6 +419,7 @@ void add_ganak_options()
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
+    add_arg("--tensorwork", direct.tensor_work, "Work limit for integer tensor contraction after weighted factors, 0 = off");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");

@@ -120,7 +120,7 @@ Result methods(unsigned n, const Clauses &rows, Limits &left, Budget *parent, co
     if (auto z = run("labels", left.labels,
                      [&](Budget &work) { return labels::count(n, rows, work, detail); }))
         return z;
-    if (left.finite && finite_domain::within_limits(n, rows))
+    if (left.finite && finite_domain::within_limits(n, rows, n > 128 ? n : 128))
         if (auto z = run("finite-domain", left.finite,
                          [&](Budget &work) { return finite_domain::count_cnf(n, rows, work, detail); }))
             return z;
@@ -298,6 +298,7 @@ Result count_whole(unsigned n, const Clauses &rows, Limits limits, Budget &budge
         if (answer) return answer;
     }
 
+    partial.circuit_left = limits.circuit;
     limits.finite = limits.circuit = limits.coverage = limits.relations = limits.labels = 0;
     if (!limits.enabled()) return {};
     if (!partial.completed) return methods(n, rows, limits, nullptr, report);

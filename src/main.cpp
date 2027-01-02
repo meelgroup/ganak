@@ -239,7 +239,7 @@ void add_ganak_options()
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
     add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
-    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile");
+    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile, but with vivification and probabilistic hashing");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -505,8 +505,13 @@ void parse_supported_options(int argc, char** argv) {
       // witnesses synthesized vars on projected inputs and never fires otherwise.
       conf.do_restart = 0;
       conf.bj_defer = 0;
-      conf.do_probabilistic_hashing = 0;
-      conf.do_vivify = 0;
+      // --unicert keeps them: each vivified clause is a lemma with hints, and
+      // the checker verifies every reused component itself, so a hash
+      // collision can only make the certificate fail
+      if (conf.unicert_fname.empty()) {
+        conf.do_probabilistic_hashing = 0;
+        conf.do_vivify = 0;
+      }
       // BCE removes clauses: a SAT witness could violate one
       conf.do_bce = 0;
       if (shuffle_vars_seed) {

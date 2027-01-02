@@ -309,6 +309,10 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
     << setw(9) << vivif_subs_red << " "
     << setw(9) << vivif_subs_irred << " "
     << setw(9) << vivif_subs_promoted);
+  if (vivif_lemmas_logged) {
+    stat_line("vivif lemmas in the proof          ",
+      << setw(9) << vivif_lemmas_logged);
+  }
 
   stat_line("toplev subs runs/bins/long-cls ",
     << setw(9) << subsume_runs << " "

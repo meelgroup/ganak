@@ -71,6 +71,21 @@ Details: `RESTART_NOTES.md`.
 1519 -> 1357 MB, -7% time on cache-filling instances. Timeouts are not cache-limited:
 don't expect more solves from cache-memory work.
 
+Eviction order (local, 2026-12-25, `--prob 0`, one thread; no cluster run yet). The old
+default (`--lru 0`) evicted the most recently used half, so the oldest half stayed for good.
+Measured with a ghost table of evicted entries on 32 inputs: 27% of the evicted entries
+that never had a hit are needed again (median over inputs), 51% of those that had one;
+entries that took 4096+ stores to count are needed again 17% of the time, each at the price
+of thousands of stores. `--lru 2` (new default): least recently used first, an entry counts
+as used later by 1/16 of the cache per bit of its cost in stores and by 1/4 of the cache per
+hit. Cache stores to finish, 8 inputs solved in 40-150 s with the cache cut to 1/8 of what
+they fill: `--lru 1` x0.67-0.97 of `--lru 0` (one thrashing input x0.95), `--lru 2`
+x0.49-0.94 (the thrashing input x0.56). 25% more cache with `--lru 0`: x0.92-1.00, so the
+order matters more than the bytes per entry. Hit rates do not show eviction: on 323 inputs
+that evict, the rate is the same before the first eviction and after (lost entries come
+back as ordinary misses). Evicting 25% per pass instead of 50%, and a penalty for big
+entries: no gain. Runs that never fill the cache are unchanged.
+
 ## Counting components without branching
 
 * **Table counters** (`--frontierstates`, `--groupedsweep`), runs `out-ganak-mccomp2324-2893602-*`, `out-ganak-mccomp2324-2916601-*`:

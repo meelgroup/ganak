@@ -45,12 +45,12 @@ c c RUN: printf 'p cnf 3 1\nc p show 4 0\n1 2 0\n' > %t.showvar
 c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.showvar >> %t.log 2>&1
 c c CHECK: ^ERROR: Sampling var 4 is larger than number of vars in formula: 3$
 c c RUN: not %bdnnf to-scpog --cnf %t.showvar --proof %t.p %t.c >> %t.log 2>&1
-c c CHECK: ^bdnnf to-scpog: .*\.showvar: 'c p show' has variable 4, there are only 3$
-c c RUN: printf 'p cnf 3 1\nc p show 1 0\nc p show 2 0\n1 2 0\n' > %t.twice
+c c CHECK: ^ERROR: Sampling var 4 is larger than number of vars in formula: 3$
+c c RUN: printf 'p cnf 3 1\nc p show 1 2 0\nc p show 2 3 0\n1 2 0\n' > %t.twice
 c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.twice >> %t.log 2>&1
-c c CHECK: ^ERROR: Sampling variables have already been set
+c c CHECK: ^ERROR: variable 2 is in more than one 'c p show' line, at line 3$
 c c RUN: not %bdnnf to-scpog --cnf %t.twice --proof %t.p %t.c >> %t.log 2>&1
-c c CHECK: a second 'c p show'$
+c c CHECK: ^ERROR: variable 2 is in more than one 'c p show' line, at line 3$
 c c RUN: printf 'p cnf 2 1\nx1 2 0\n' > %t.xor
 c c RUN: not %solver --arjun 0 --verb 0 --compile %t.c2 --certify %t.p2 %t.xor >> %t.log 2>&1
 c c RUN: not %bdnnf to-scpog --cnf %t.xor --proof %t.p %t.c >> %t.log 2>&1

@@ -2287,6 +2287,7 @@ static double luby(double y, int x){
 }
 
 Counter::RstRet Counter::restart_if_needed() {
+  if (conf.work_limit && search_work() > conf.work_limit) throw WorkLimitReached{};
   if (appmc_timeout_fired) {
     verb_print(1, "[rst] AppMC timeout fired. Restarting.");
     restart_with_cubes();

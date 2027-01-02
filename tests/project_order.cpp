@@ -7,6 +7,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <numeric>
 #include <random>
 
 namespace {
@@ -118,6 +119,142 @@ unsigned brute(const Formula &f) {
     return models;
 }
 
+// Directions in the greedy dependency order are hints. Test the actual
+// remapping and the packed witness against independent scalar search on
+// the original CNF, including variables with no occurrence.
+unsigned check_reordered(std::mt19937 &random) {
+    Formula f;
+    const unsigned n = 4 + random() % 3;
+    for (unsigned i = 0; i < n; ++i)
+        f.show.push_back(f.fresh().var());
+    std::vector<Lit> outputs;
+    for (unsigned j = 0; j < 5; j++) {
+        std::vector<Lit> inputs;
+        for (auto v : f.show)
+            inputs.emplace_back(v, random() % 2);
+        auto output = f.fresh();
+        outputs.push_back(output);
+        link(f, inputs, 1 + random() % n, output);
+    }
+    f.add({outputs[0] ^ bool(random() % 2)});
+    f.add({outputs[1], ~outputs[2], outputs[3]});
+    f.add({~outputs[3], outputs[4]});
+    f.fresh();
+    std::vector<uint32_t> perm(f.vars);
+    std::iota(perm.begin(), perm.end(), 0);
+    std::shuffle(perm.begin(), perm.end(), random);
+    for (auto &v : f.show)
+        v = perm[v];
+    for (auto &row : f.rows) {
+        for (auto &l : row)
+            l = Lit(perm[l.var()], l.sign());
+        std::shuffle(row.begin(), row.end(), random);
+    }
+    std::shuffle(f.rows.begin(), f.rows.end(), random);
+    CanonicalFormula canonical(f);
+    circuit::Budget work(100000000);
+    auto net = reduction::retry(canonical.get_clauses(), f.vars, f.show, work);
+    if (!net)
+        return 0;
+    Packed packed(net->rows, net->n, work, net->rules);
+    std::vector<uint64_t> ones(f.show.size());
+    const unsigned size = 1u << f.show.size();
+    uint64_t expected = 0;
+    for (unsigned m = 0; m < size; m++) {
+        std::vector<Lit> fixed;
+        for (unsigned i = 0; i < f.show.size(); ++i) {
+            bool bit = (m >> i) & 1;
+            fixed.emplace_back(f.show[i], !bit);
+            if (bit)
+                ones[i] |= uint64_t(1) << m;
+        }
+        circuit::Budget reference(100000000);
+        auto answer = Search(f.rows, {}, {}, reference).count(f.vars, fixed);
+        require(answer.has_value(), "Reference search declined on permutation");
+        if (answer->models != 0)
+            expected |= uint64_t(1) << m;
+    }
+    const auto live = UINT64_MAX >> (64 - size);
+    auto [yes, no] = packed.classify(net->show, ones, live);
+    require(!(yes & ~expected) && !(no & expected) && !((yes | no) & ~live),
+            "Wrong packed lane after reordering");
+    return std::popcount(yes | no);
+}
+
+// Changing the sign of a wire is a change of vocabulary. Trace both
+// directions of an exact-distance constraint through signed totalizers.
+// There are too many points to accept an unrestricted enumeration here.
+void signed_distance() {
+    std::mt19937 local(42721);
+    constexpr unsigned width = 32, distance = 2;
+    for (unsigned round = 0; round < 72; ++round) {
+        Formula f;
+        // First test the unique signed copies. Then force the alternate
+        // extraction route with inlining, duplicate copies, guards and
+        // mixtures of the three variants.
+        const unsigned style = round < 40 ? 0 : round < 64 ? 1 + round % 4 : 5;
+        std::vector<Lit> guard;
+        if (style == 3 || style == 4) {
+            guard = {f.fresh(), ~f.fresh()};
+            for (auto l : guard)
+                f.add({~l});
+        }
+        std::vector<uint8_t> center;
+        std::vector<Lit> input;
+        for (unsigned i = 0; i < width; ++i) {
+            const Lit x = f.fresh(), name = f.fresh() ^ bool(local() & 1);
+            f.show.push_back(x.var());
+            center.push_back(local() & 1);
+            const Lit changed = x ^ bool(center.back());
+            const unsigned variant = style == 4 ? 1 + i % 3 : style;
+            if (variant == 1) {
+                input.push_back(changed);
+                continue;
+            }
+            if (variant == 2) {
+                const Lit other = f.fresh();
+                f.add({other, changed});
+                f.add({~other, ~changed});
+            }
+            for (bool sign : {false, true}) {
+                std::vector<Lit> row{~name ^ sign, changed ^ sign};
+                if (variant == 3)
+                    row.insert(row.end(), guard.begin(), guard.end());
+                f.add(std::move(row));
+            }
+            if (variant == 5) {
+                // A second signed name lies between the direct alias and
+                // the distance circuit. Both signs can occur at each hop.
+                const Lit copy = f.fresh() ^ bool(local() & 1);
+                f.add({copy, ~name});
+                f.add({~copy, name});
+                input.push_back(copy);
+            } else {
+                input.push_back(name);
+            }
+        }
+        f.add({~totalizer(f, input)[distance]});
+        for (auto &l : input)
+            l = ~l;
+        f.add({~totalizer(f, input)[width - distance]});
+        std::vector<unsigned> perm(f.vars);
+        std::iota(perm.begin(), perm.end(), 0);
+        std::shuffle(perm.begin(), perm.end(), local);
+        for (auto &v : f.show)
+            v = perm[v];
+        for (auto &row : f.rows)
+            for (auto &l : row)
+                l = Lit(perm[l.var()], l.sign());
+        const auto ball = domain::recognize(CanonicalFormula(f), 10'000'000);
+        require(ball && ball->lo == ball->hi, "Lost signed distance bound");
+        if (ball->lo == width - distance)
+            for (auto &bit : center)
+                bit ^= 1;
+        require((ball->lo == distance || ball->lo == width - distance) && center == ball->center,
+                "Incorrect signed distance certificate");
+    }
+}
+
 struct Outcome {
     std::optional<mpz_class> models;
     uint64_t work;
@@ -146,10 +283,51 @@ Outcome run(const Formula &input, int route) {
 } // namespace
 
 int main() {
+    // Cleanup must preserve empty rows and leave the caller untouched.
+    {
+        Lit a(0, false), b(1, false);
+        Formula f{2, {0}, {{}, {a, b, b}, {b, a}, {a, ~a, b}, {a, a}}};
+        const CanonicalFormula copy(f);
+        require(copy.get_clauses() == Rows{{}, {a}, {a, b}} && f.rows.size() == 5,
+                "Invalid canonical clause cleanup");
+    }
+    {
+        // The XOR result has further uses of both signs. Neither side
+        // alone can own every occurrence until its consumer is placed.
+        Lit use(0, false), x(1, false), a(2, false), b(3, false);
+        Rows rows{{x, a, ~b}, {x, ~a, b}, {~x, a, b}, {~x, ~a, ~b}, {~use, x}, {~use, ~x}};
+        circuit::Budget work(100000);
+        auto rank = reduction::dependency_order(rows, 4, {2, 3}, work);
+        require(rank[1] < rank[0], "Cannot schedule binate gate before its consumer");
+    }
+    {
+        // A two-link signal between complementary cones is a boundary.
+        Lit left(0, false), right(1, false), a(2, false), b(3, false), signal(4, false);
+        Rows rows{{~a, ~b, left}, {a, right}, {b, right}, {~left, signal}, {~right, ~signal}};
+        circuit::Budget work(100000);
+        auto rank = reduction::dependency_order(rows, 5, {2, 3}, work);
+        require(rank[4] < rank[0] && rank[4] < rank[1], "Lost two-link target");
+    }
+    // If the projected bit is true, the last clause is already satisfied
+    // and x is pure. Guessing x=false would require both y and its negation.
+    // The other lane forces x=false and must be rejected.
+    {
+        Lit x(0, false), y(1, false), bit(2, false), copy(3, false);
+        Rows rows{{x, y}, {x, ~y}, {~x, copy}};
+        std::vector<Threshold> gates{{copy.toInt(), 1, {bit.toInt()}},
+                                     {(~copy).toInt(), 1, {(~bit).toInt()}}};
+        circuit::Budget work(100000);
+        Packed packed(rows, 4, work, gates);
+        auto [yes, no] = packed.classify({2}, {1}, 3);
+        require(yes == 1 && no == 2, "Lane-local witness failed");
+    }
+    std::mt19937 permutation(314159);
+    unsigned certified = 0;
     unsigned answered[3] = {}, reduced[2] = {};
     for (int round = 0; round < 200; ++round) {
         auto f = generate(round % 2);
         const unsigned expected = brute(f);
+        certified += check_reordered(permutation);
         std::vector<Outcome> first;
         for (int route = 0; route < 3; ++route) {
             first.push_back(run(f, route));
@@ -169,6 +347,9 @@ int main() {
     }
     std::cout << "answered " << answered[0] << ' ' << answered[1] << ' ' << answered[2] << " with thresholds "
               << reduced[0] << ' ' << reduced[1] << '\n';
+    std::cout << "reordered certified lanes " << certified << std::endl;
+    require(certified > 1000, "Dependency order was never exercised");
+    signed_distance();
     // Declining everywhere would pass the checks above.
     require(reduced[0] >= 20 && reduced[1] >= 30 && answered[2] == 200, "Counters declined too often");
 }

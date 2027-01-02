@@ -98,6 +98,19 @@ class Diagram {
         table.resize(scale);
         cache.resize(scale);
     }
+    // Independent cones share only the interning and apply caches.
+    // A shuffled traversal can destroy most of that sharing. Leave
+    // headroom for the next cone without increasing the table limit.
+    void recycle() {
+        if (nodes.size() < max_table * 5 / 8)
+            return;
+        budget.charge(table.size() + 4ULL * cache.size());
+        std::fill(table.begin(), table.end(), 0);
+        std::fill(cache.begin(), cache.end(), Entry{});
+        nodes.resize(2);
+        ones.resize(2);
+        zeros.resize(2);
+    }
     int make(int v, int lo, int hi) {
         if (lo == hi)
             return lo;
@@ -314,7 +327,11 @@ class Cone {
         : rows(rows_), defs(defs_), budget(budget_), diagram(budget_, rows_.size()), function(n),
           polarity(n, -1) {}
 
-    bool recover(uint32_t target, const RowIds &group, Network &net) {
+    bool recover(uint32_t target, const RowIds &group, Network &net, bool recycle) {
+        // visit() rebuilds every reachable function before it is read.
+        // No node ID escapes into a recovered threshold.
+        if (recycle)
+            diagram.recycle();
         for (auto v : touched)
             polarity[v] = -1;
         touched.clear();
@@ -399,7 +416,7 @@ inline bool compact(Network &net, Definitions &defs, const Rows &rows, uint32_t 
 }
 
 inline std::optional<Network> reduce(const Rows &rows, uint32_t n, const std::vector<uint32_t> &show,
-                                     circuit::Budget &budget) try {
+                                     circuit::Budget &budget, bool recycle = false) try {
     if (rows.size() >= UINT32_MAX)
         return {};
     budget.charge(12ULL * n + 5ULL * rows.size());
@@ -410,7 +427,7 @@ inline std::optional<Network> reduce(const Rows &rows, uint32_t n, const std::ve
     {
         Cone cone(rows, defs, n, budget);
         for (const auto &[target, group] : defs.groups)
-            if (cone.recover(target, group, net))
+            if (cone.recover(target, group, net, recycle))
                 for (auto i : group)
                     defs.keep[i] = 0;
     } // Release the diagram before building the residual formula.

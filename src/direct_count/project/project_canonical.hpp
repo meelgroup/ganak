@@ -43,10 +43,19 @@ class CanonicalFormula {
             start[v] += start[v - 1];
         rows.resize(input.size());
         auto next = start;
+        auto repeated = [](Lit a, Lit b) { return a.var() == b.var(); };
+        bool cleanup = false;
         for (const auto &row : input) {
             auto &copy = rows[next[bucket(row)]++];
             copy.assign(row.begin(), row.end());
             std::sort(copy.begin(), copy.end());
+            // Repeated heads can obscure gates and repeated inputs can
+            // obscure binary aliases. The largest variable stays the same.
+            auto at = std::adjacent_find(copy.begin(), copy.end(), repeated);
+            if (at != copy.end()) {
+                copy.erase(std::unique(at, copy.end()), copy.end());
+                cleanup = true;
+            }
         }
         // Within a group, short rows first and then by literals. Rows that
         // still tie are equal, so the sequence is unique.
@@ -55,6 +64,13 @@ class CanonicalFormula {
         };
         for (size_t v = 0; v <= vars; ++v)
             std::sort(rows.begin() + start[v], rows.begin() + start[v + 1], before);
+        // After removing repeated literals, a repeated variable means
+        // opposite signs. Compact only after using all bucket offsets.
+        if (cleanup)
+            std::erase_if(rows, [&](const auto &row) {
+                return std::adjacent_find(row.begin(), row.end(), repeated) != row.end();
+            });
+        rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
     }
 
     uint32_t nVars() const { return vars; }

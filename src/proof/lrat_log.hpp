@@ -20,8 +20,9 @@ namespace GanakInt {
 
 struct CounterConfiguration;
 class ClauseAllocator;
+class UniCert;
 
-// The proof of --certify --compile: each clause and node lemma that the counter derives is a step.
+// The proof of --certify --compile, or of --unicert: each clause and node lemma that the counter derives is a step.
 class LratLog {
 public:
   LratLog(const CounterConfiguration& conf, const ClauseAllocator& alloc, uint32_t nvars);
@@ -90,6 +91,7 @@ private:
   const std::string written;  // for the destructor, conf is gone by then. Empty: say nothing
   const ClauseAllocator& alloc;
   ProofWriter out;
+  UniCert* const uni;  // --unicert: write there instead, and only clauses
   StepCheck check;  // for SLOW_DEBUG
   bool reading = true;
   size_t next_input = 0;

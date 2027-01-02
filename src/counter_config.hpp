@@ -33,6 +33,7 @@ namespace GanakInt {
 enum class PolarType : int { standard = 0, cache = 1, forced_false = 2, forced_true = 3 };
 enum class DecideType : int { td = 0, ignore_td = 1 };
 
+class UniCert;
 // Thrown by a count that reaches CounterConfiguration::work_limit
 struct WorkLimitReached {};
 
@@ -57,6 +58,11 @@ struct CounterConfiguration {
   std::vector<std::pair<uint32_t, uint64_t>> compile_defs;
   // With compile_fname: write to this file why no model is missing from the circuit
   std::string certify_fname;
+  // Instead of these two: write a certificate of the count during the search. Set once the clauses are known
+  std::string unicert_fname;
+  UniCert* unicert = nullptr;
+  [[nodiscard]] bool compiling() const { return !compile_fname.empty() || !unicert_fname.empty(); }
+  [[nodiscard]] bool certifying() const { return !certify_fname.empty() || !unicert_fname.empty(); }
   std::vector<int64_t> lrat_input_ids;  // of each clause given to the counter: its place in the input file
   int64_t lrat_num_input = 0;
   std::vector<std::vector<int>> lrat_inputs;  // for SLOW_DEBUG: these clauses

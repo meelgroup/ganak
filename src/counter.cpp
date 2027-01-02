@@ -1034,7 +1034,8 @@ void Counter::refute() {
 
 FF Counter::outer_count() {
   fix_weights();
-  if (!conf.compile_fname.empty()) compiler = make_ddnnf_compiler(*this, conf.compile_fname);
+  if (conf.unicert) compiler = make_unicert_compiler(*this);
+  else if (!conf.compile_fname.empty()) compiler = make_ddnnf_compiler(*this, conf.compile_fname);
   if (!ok) {
     refute();
     compiler->finalize_and_write(/*unsat=*/true);
@@ -6517,8 +6518,8 @@ void Counter::new_vars(const uint32_t n) {
     cerr << "ERROR: you can only call new_vars() once!" << endl;
     exit(EXIT_FAILURE);
   }
-  if (!conf.certify_fname.empty()) {
-    sat_proof.start(*sat_solver, conf.certify_fname + ".sat.tmp", conf.lrat_input_ids.size());
+  if (conf.certifying()) {
+    sat_proof.start(*sat_solver, (conf.unicert ? conf.unicert_fname : conf.certify_fname) + ".sat.tmp", conf.lrat_input_ids.size());
     lrat = std::make_unique<LratLog>(conf, *alloc, n);
   }
   sat_solver->new_vars(n);
@@ -6684,7 +6685,7 @@ void Counter::set_lit_weight(Lit l, const FF& w) {
   weights[l.raw()] = w->dup();
   // --compile: the circuit must not depend on the weights, so a zero weight
   // must not strengthen the formula; unset_lit() multiplies the zero in instead.
-  if (w->is_zero() && conf.compile_fname.empty()) {
+  if (w->is_zero() && !conf.compiling()) {
     add_irred_cl({l.neg()});
     verb_print(3, "Weight is zero, adding clause: " << l.neg());
   }

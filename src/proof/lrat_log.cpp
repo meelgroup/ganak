@@ -12,6 +12,7 @@
 #include "clauseallocator.hpp"
 #include "common.hpp"
 #include "counter_config.hpp"
+#include "unicert.hpp"
 
 using namespace GanakInt;
 
@@ -23,8 +24,8 @@ namespace {
 }
 
 LratLog::LratLog(const CounterConfiguration& _conf, const ClauseAllocator& _alloc, const uint32_t nvars)
-    : conf(_conf), written(_conf.verb ? _conf.certify_fname : ""), alloc(_alloc), check(_conf.lrat_inputs), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
-  if (!out.open(conf.certify_fname, conf.compile_nvars, conf.lrat_num_input)) {
+    : conf(_conf), written(_conf.verb ? _conf.certify_fname : ""), alloc(_alloc), uni(_conf.unicert), check(_conf.lrat_inputs), unit_id(nvars + 1, 0), mark(nvars + 1, 0) {
+  if (!uni && !out.open(conf.certify_fname, conf.compile_nvars, conf.lrat_num_input)) {
     std::cerr << "ERROR: cannot write the proof to " << conf.certify_fname << std::endl;
     std::exit(EXIT_FAILURE);
   }
@@ -54,7 +55,7 @@ int64_t LratLog::step(const std::vector<Lit>& cl, const int node) {
 }
 
 int64_t LratLog::add(const std::vector<int>& cl, const std::vector<int64_t>& why) {
-  const int64_t id = out.add(cl, why);
+  const int64_t id = uni ? uni->learn(cl, why) : out.add(cl, why);
   SLOW_DEBUG_DO(check.add(id, cl, why));
   return id;
 }

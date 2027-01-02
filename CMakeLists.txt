@@ -785,16 +785,18 @@ if(ENABLE_TESTING)
       set_target_properties(scpog-check PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
     endif()
     # certify_unicert is skipped, without a checkout of https://github.com/chris-ai1/model-counting-proof-language, built with: lake build check-arjun
+    # certify_wunicert (weighted counts), without: lake build check-warjun
     set(PROOF_LANGUAGE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../model-counting-proof-language CACHE PATH "Checkout of the proof language, for its checker")
-    foreach(mode tools lean arjun weights count scpog unicert)
+    foreach(mode tools lean arjun weights count scpog unicert wunicert)
       add_test(NAME certify_${mode} COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/certify.py ${mode}
         $<TARGET_FILE:ganak-bin> $<TARGET_FILE:bdnnf-bin> ${CERTIFY_LEAN}
         ${PROJECT_BINARY_DIR}/scpog-check ${PROOF_LANGUAGE_DIR}/.lake/build/bin/check-arjun)
       set_tests_properties(certify_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     endforeach()
+    set_tests_properties(certify_wunicert PROPERTIES TIMEOUT 300)
     if(NOT GANAK_UNICERT)
-      set_tests_properties(certify_unicert PROPERTIES DISABLED TRUE)  # no --unicert: Arjun without UniCert
+      set_tests_properties(certify_unicert certify_wunicert PROPERTIES DISABLED TRUE)  # no --unicert: Arjun without UniCert
     endif()
   endif()
 

@@ -301,7 +301,7 @@ input ([format](https://github.com/meelgroup/arjun/blob/master/spec-certify.md))
 
 ### One certificate: `--unicert`
 
-For unweighted counts, projected or not, Ganak can also write one certificate of the count, that covers preprocessing, too:
+Ganak can also write one certificate of the count, projected or not, that covers preprocessing, too:
 
 ```bash
 ./ganak --unicert out.cert in.cnf
@@ -311,6 +311,18 @@ check-arjun out.cert in.cnf        # PROVEN and the count
 It is for [a generic checker](https://github.com/chris-ai1/model-counting-proof-language), that knows nothing about circuits or
 preprocessing: a certificate calls functions of a library that is proven in Lean. The search is the same as with `--compile`,
 but no circuit is written. If the name ends in `.gz`, the certificate is compressed with `gzip`; the checker reads that, too.
+
+Weighted counts have a certificate, too, with exact rational (`--mode 1`) or complex rational (`--mode 2`) weights. Its checker
+is `check-warjun`, which reads the weights from the CNF, and prints the count as `[re, im, den]`, for `(re + im i) / den`:
+
+```bash
+./ganak --mode 1 --arjun 0 --unicert out.cert in.cnf
+check-warjun out.cert in.cnf       # PROVEN [21, 0, 10]
+```
+
+Only the search is certified then, so this needs `--arjun 0`: Arjun cannot prove what it does to a weighted problem yet. With
+Arjun, the run is an ordinary one, `out.cert` is not written (a file of that name from an earlier run is removed), and the output
+has the lines `c o [unicert] UNCERTIFIED: ...` and `c s certificate none`.
 
 ## Probabilistic models: `ganak-model`
 

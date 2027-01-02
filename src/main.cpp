@@ -135,6 +135,7 @@ int compile_check_thorough = 0;
 string certify_fname;
 bool certify_count = false; // --certify without a circuit
 std::unique_ptr<UniCert> unicert;
+bool uncertified = false;  // --unicert, but the count has no proof
 int arjun_oracle_find_bins = 6;
 double arjun_cms_glob_mult = -1.0;
 int arjun_cms_abs_budget = 1;
@@ -242,7 +243,7 @@ void add_ganak_options()
     add_arg("--compilecheckthorough", compile_check_thorough, "With --compile, also check by SAT calls that Arjun's definitions extend every model of the CNF the circuit is compiled from to a model of the input, and that the vars the circuit branches on outside the projection are defined by it");
     add_arg("--prover", direct.prover, "For --certify without --compile: use only this one of sat (CryptoMiniSat, if there is no solution), blocks, domains, labels, placement, circuit, control, parity, inputs, join, relations, solutions (few of them)");
     add_arg("--certify", certify_fname, "Write a proof to this file, for the checker in lean/ (see README.md). With --compile: that the circuit has all models of the CNF, and unless --arjun 0 is given a 2nd file, FILE.arjun, that Arjun kept them. Without, needs --arjun 0: of the count, if a direct counter can prove it, otherwise it is an error");
-    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. Only for unweighted counting. The search is as with --compile");
+    add_arg("--unicert", conf.unicert_fname, "Write one certificate of the count to this file, also for what Arjun did, for the generic checker in https://github.com/chris-ai1/model-counting-proof-language. For unweighted counts, and for weighted ones over the rationals (--mode 1) and the complex rationals (--mode 2). The search is as with --compile. With weights, Arjun cannot prove its steps yet: the count is then not certified, unless --arjun 0 is given");
     add_arg("--compile", conf.compile_fname, "Compile the search trace into a (Decision-)d-DNNF circuit and write it to this file (BDNNF binary format, see spec-bdnnf.md). Forces a clean single-threaded search (no restarts, exact cache, no vivify/BCE). Arjun only runs steps that keep every model, and never eliminates a projection var; the circuit is over the input's vars, with AIG (Skolem) definitions for the eliminated non-projection vars.");
 
     // Arjun options
@@ -500,11 +501,20 @@ void parse_supported_options(int argc, char** argv) {
       exit(EXIT_FAILURE);
 #endif
       const char* why = !conf.compile_fname.empty() ? "cannot be used with --compile" : !certify_fname.empty() ? "cannot be used with --certify"
-        : mode != 0 ? "is only for unweighted counting, --mode 0" : conf.compile_states > 0 ? "cannot be used with --compilestates" : nullptr;
+        : mode > 2 ? "is only for --mode 0, 1 and 2" : conf.compile_states > 0 ? "cannot be used with --compilestates" : nullptr;
       if (why) {
         cerr << "ERROR: --unicert " << why << endl;
         exit(EXIT_FAILURE);
       }
+    }
+    if (!conf.unicert_fname.empty() && mode != 0 && do_arjun) {
+      // What Arjun does to a weighted problem has no certificate yet: an ordinary run, and the output says that the count
+      // is not certified. A file of that name from an earlier run would look like its certificate
+      std::remove(conf.unicert_fname.c_str());
+      if (conf.verb) cout << "c o [unicert] UNCERTIFIED: Arjun cannot prove its steps on a weighted input yet, " << conf.unicert_fname
+        << " is not written. With --arjun 0 the search counts the input itself, and writes the certificate" << endl;
+      conf.unicert_fname.clear();
+      uncertified = true;
     }
     if (conf.compiling()) {
       // d-DNNF needs a single clean DPLL tree: no restarts, exact cache, no
@@ -672,6 +682,29 @@ void run_arjun(ArjunNS::SimplifiedCNF& cnf) {
   assert(lits_after <= 10 * lits_before + 100000);
   (void)lits_before; (void)lits_after;
   verb_print(1, "Arjun T: " << (cpu_time()-my_time));
+}
+
+// The weights of the input for the certificate: as the checker reads them, before anything changes them
+std::unique_ptr<UniCert::Weights> unicert_weights(const ArjunNS::SimplifiedCNF& cnf) {
+  auto num = [](const CMSat::Field& w) {
+    mpq_class re, im;
+    if (mode == 1) re = static_cast<const ArjunNS::FMpq&>(w).val;
+    else {
+      const auto& c = static_cast<const ArjunNS::FComplex&>(w);
+      re = c.real;
+      im = c.imag;
+    }
+    re.canonicalize();
+    im.canonicalize();
+    UniCert::Num x;
+    mpz_lcm(x.den.get_mpz_t(), re.get_den_mpz_t(), im.get_den_mpz_t());
+    x.re = re.get_num() * (x.den / re.get_den());
+    x.im = im.get_num() * (x.den / im.get_den());
+    return x;
+  };
+  auto ws = std::make_unique<UniCert::Weights>(cnf.nVars());
+  for (const auto& [v, w] : cnf.get_weights()) (*ws)[v] = {num(*w.pos), num(*w.neg)};
+  return ws;
 }
 
 string arjun_proof_fname() { return (unicert ? conf.unicert_fname : conf.certify_fname) + ".arjun"; }
@@ -1228,6 +1261,8 @@ static void print_count(const FF& cnt, const char* status, bool projected, doubl
         << std::fixed << (cpu_time() - start_time) << endl;
 
     cout << "s " << status << endl;
+    // --unicert: no checker can confirm this count
+    if (uncertified) cout << "c s certificate none" << endl;
     if (mode == 0 || mode == 1 || mode == 2 || mode == 6 || mode == 7) {
       std::stringstream ss;
       ss << std::scientific << setprecision(40);
@@ -1479,7 +1514,18 @@ int main(int argc, char *argv[]) try {
     verb_print(1, "[buddy] not thread-safe, turned off with --threads");
     conf.do_buddy = 0;
   }
+  const size_t num_weights = cnf.get_weights().size();
   cnf.clean_idiotic_mccomp_weights();
+  if (unicert && cnf.get_weights().size() != num_weights) {
+    // Weights on hidden variables do not count, and Ganak drops them. The checker's reader refuses such a file, so
+    // the count is not certified: an ordinary run, and the output says so
+    unicert.reset();
+    std::remove(conf.unicert_fname.c_str());
+    if (conf.verb) cout << "c o [unicert] UNCERTIFIED: the input has weights on variables that are not shown, which the"
+      << " checker does not accept. " << conf.unicert_fname << " is not written" << endl;
+    conf.unicert_fname.clear();
+    uncertified = true;
+  }
   cnf.check_cnf_sampl_sanity();
   cnf.check_cnf_vars();
   verb_print(1, "CNF projection set size: " << cnf.get_sampl_vars().size());
@@ -1494,9 +1540,15 @@ int main(int argc, char *argv[]) try {
     cerr << "ERROR: --certify without --compile is only for unweighted counting, --mode 0" << endl;
     exit(EXIT_FAILURE);
   }
-  if (unicert && weighted) {
-    cerr << "ERROR: --unicert is only for unweighted counting" << endl;
-    exit(EXIT_FAILURE);
+  if (unicert) {
+    if (!cnf.get_multiplier_weight()->is_one()) {
+      cerr << "ERROR: --unicert: 'c MUST MULTIPLY BY' is not supported" << endl;
+      exit(EXIT_FAILURE);
+    }
+    // The checker reads the weights from the CNF itself, and takes it as weighted if it has a line 'c t wmc', 'c t pwmc',
+    // 'c t wpmc' or 'c p weight'. Otherwise the count is the number of models, also with --mode 1 and 2
+    release_assert(!cnf.get_weighted() || ((mode == 1 || mode == 2) && !compile_arjun));
+    unicert->begin(cnf.get_weighted() ? unicert_weights(cnf) : nullptr);
   }
   if (!certify_fname.empty() && mode > 2) {
     cerr << "ERROR: --certify is only for --mode 0, 1 and 2" << endl;

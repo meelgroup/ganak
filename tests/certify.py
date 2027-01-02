@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 
-"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog|unicert GANAK BDNNF LEAN_CHECKER SCPOG_CHECK CHECK_ARJUN"""
+"""End-to-end test of certified counting. Usage: certify.py tools|lean|arjun|weights|count|scpog|unicert|wunicert GANAK BDNNF LEAN_CHECKER SCPOG_CHECK CHECK_ARJUN"""
 
 import gzip
 import itertools
@@ -384,6 +384,108 @@ def check_weights():
     print(f"{len(cases)} CNFs OK, {nonzero} counts not 0")
 
 
+def check_wunicert():
+    """--unicert with weights: the generic checker proves the weighted count, which is that of brute force. With Arjun, the count is not certified."""
+    checker = os.path.join(os.path.dirname(GENERIC), "check-warjun")
+
+    def proven(cert):
+        rc, out, err = run(checker, cert, "f.cnf")
+        if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
+            die(f"check-warjun, exit {rc}:\n{out}{err}")
+        if rc != 0:
+            return None
+        a, b, den = map(int, re.findall(r"-?\d+", out))
+        return Fraction(a, den), Fraction(b, den)
+    rng = random.Random(2)
+    cases = [(*c[:4], None) for c in CASES] + PROJECTED + [c[:5] for c in ARJUN]
+    cases = [c for c in cases if c[1] <= 12]
+    for i in range(40):  # random ones: many weights are 0, so many counts are, too
+        n = rng.randint(1, 8)
+        cls = [[rng.choice([-1, 1]) * v for v in rng.sample(range(1, n + 1), rng.randint(1, min(3, n)))] for _ in range(rng.randint(0, 2 * n))]
+        cases.append((f"random {i}", n, cls, None, rng.choice([None, sorted(rng.sample(range(1, n + 1), rng.randint(0, n)))])))
+    total = {}
+    for (name, n, cls, _, proj), mode in itertools.product(cases, (1, 2)):
+        name = f"{name}, --mode {mode}"
+        shown = set(range(1, n + 1) if proj is None else proj)
+        lines, weights, _ = random_weights(rng, n, mode == 2)
+        # The checker takes no weight of a hidden variable, and no factor for the count
+        lines = [x for x in lines if x.startswith("c p weight") and abs(int(x.split()[3])) in shown]
+        weights = {lit: w for lit, w in weights.items() if abs(lit) in shown}
+        write_cnf("f.cnf", n, cls, proj)
+        with open("f.cnf") as f:
+            text = f.read().replace("c t pmc\n", "")
+        write("f.cnf", ("c t pwmc\n" if proj is not None else "c t wmc\n") + text + "".join(lines))
+        want = brute(n, cls, proj, weights, ONE)
+        write("cert", "old\n")
+        rc, out, err = run(GANAK, "--mode", str(mode), "--arjun", "0", "--unicert", "cert", "f.cnf")
+        if rc != 0 or value(out) != want or "certificate none" in out:
+            die(f"{name}: --unicert, exit {rc}, expected {want}:\n{out}{err}")
+        left = [f for f in os.listdir() if f.startswith("cert.")]
+        if left:
+            die(f"{name}: --unicert leaves {left}")
+        if proven("cert") != want:
+            die(f"{name}: check-warjun does not prove {want}")
+        with open("cert") as f:
+            lines = f.read().splitlines()
+        if lines[0] != "library warjun input":
+            die(f"{name}: the certificate is for {lines[0]}")
+        for i in range(1, len(lines), 1 + len(lines) // 4):  # its last number is another one, or it is not there
+            last = re.search(r"\d+(?=\D*$)", lines[i])
+            for bad in ([lines[i][:last.start()] + str(int(last[0]) + 1) + lines[i][last.end():]], []):
+                write("bad", "\n".join(lines[:i] + bad + lines[i + 1:]) + "\n")
+                got = proven("bad")
+                if got not in (None, want):
+                    die(f"{name}: check-warjun proves {got}, the count is {want}")
+                total["rejected"] = total.get("rejected", 0) + (got is None)
+        for key, found in (("zero", want == (0, 0)), ("not zero", want != (0, 0)), ("complex", want[1] != 0), ("projected", proj is not None),
+                           ("weight 0", (0, 0) in weights.values()), ("learnt", any(x.startswith("learn ") for x in lines)),
+                           *((f, any(x.startswith(f + " ") for x in lines)) for f in ("wsplit", "wimply", "wproduct", "wsame", "wunsat"))):
+            total[key] = total.get(key, 0) + found
+        os.remove("cert")
+    # Compressed
+    rc, out, err = run(GANAK, "--mode", "2", "--arjun", "0", "--unicert", "cert.gz", "f.cnf")
+    if rc != 0 or proven("cert.gz") != want:
+        die(f"--unicert with .gz and weights, exit {rc}:\n{out}{err}")
+    os.remove("cert.gz")
+    # What Arjun does to a weighted problem has no certificate yet: the count is there, and the output says that it has no proof
+    write("f.cnf", "c t pwmc\np cnf 4 3\nc p show 1 2 3 0\nc p weight 1 0.25 0\nc p weight 2 1/3 0\nc p weight -2 2 0\n1 2 0\n-2 3 4 0\n-1 -4 0\n")
+    want = brute(4, clauses("1 2,-2 3 4,-1 -4"), [1, 2, 3], {1: (Fraction(1, 4), 0), 2: (Fraction(1, 3), 0), -2: (Fraction(2), 0)}, ONE)
+    write("cert", "old\n")
+    rc, out, err = run(GANAK, "--mode", "1", "--unicert", "cert", "f.cnf")
+    if rc != 0 or value(out) != want or "\nc s certificate none\n" not in out or "UNCERTIFIED" not in out or os.path.exists("cert"):
+        die(f"--unicert with weights and Arjun, exit {rc}, expected {want} without a certificate:\n{out}{err}")
+    rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "f.cnf")
+    if rc != 0 or value(out) != want or "certificate none" in out or proven("cert") != want:
+        die(f"--unicert with weights, exit {rc}, expected {want}:\n{out}{err}")
+    # A weight on a hidden variable does not count, and the checker refuses the file: the count is there, without a certificate
+    write("h.cnf", "c t pwmc\np cnf 4 3\nc p show 1 2 3 0\nc p weight 1 0.25 0\nc p weight 2 1/3 0\nc p weight -2 2 0\nc p weight 4 0.5 0\n"
+          "1 2 0\n-2 3 4 0\n-1 -4 0\n")
+    write("cert", "old\n")
+    rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "h.cnf")
+    if rc != 0 or value(out) != want or "\nc s certificate none\n" not in out or "UNCERTIFIED" not in out or os.path.exists("cert"):
+        die(f"--unicert with a weight on a hidden variable, exit {rc}, expected {want} without a certificate:\n{out}{err}")
+    # A CNF without weights has the certificate of an unweighted count, also with --mode 1
+    write("u.cnf", "p cnf 3 2\n1 2 0\n-2 3 0\n")
+    rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "u.cnf")
+    with open("cert") as f:
+        first = f.readline()
+    rc2, out2, _ = run(GENERIC, "cert", "u.cnf")
+    if rc != 0 or value(out) != (4, 0) or first != "library arjun input\n" or rc2 != 0 or out2 != "PROVEN 4\n":
+        die(f"--unicert with --mode 1 and no weights, exit {rc}:\n{out}{err}{out2}")
+    # Weights need a mode with exact numbers, and the checker takes no factor for the count
+    os.remove("cert")
+    with open("f.cnf") as f:
+        text = f.read()
+    write("g.cnf", text + "c MUST MULTIPLY BY 2 0\n")
+    for mode, cnf in (("7", "f.cnf"), ("1", "g.cnf")):
+        rc, out, err = run(GANAK, "--mode", mode, "--arjun", "0", "--unicert", "cert", cnf)
+        if rc == 0 or "ERROR: --unicert" not in err or os.path.exists("cert"):
+            die(f"--unicert with weights, --mode {mode} and {cnf} is not refused, exit {rc}:\n{out}{err}")
+    print(f"{len(cases)} CNFs OK, {total}")
+    if not all(total.get(k) for k in ("zero", "not zero", "complex", "projected", "weight 0", "learnt", "wsplit", "wimply", "wproduct", "wsame", "wunsat", "rejected")):
+        die("something is not tested")
+
+
 PROVERS = ["sat", "blocks", "domains", "labels", "placement", "circuit", "control", "parity", "inputs", "join", "relations", "solutions"]
 
 
@@ -592,6 +694,15 @@ def main():
                 check_arjun(name, n, cls, want, proj, in_proof)
             os.chdir("/")
         print(f"{len(ARJUN)} CNFs OK")
+        return
+    if MODE == "wunicert":
+        if not os.path.exists(os.path.join(os.path.dirname(GENERIC), "check-warjun")):
+            print("SKIPPED: no check-warjun, configure with -DPROOF_LANGUAGE_DIR=<checkout of github.com/chris-ai1/model-counting-proof-language>")
+            sys.exit(SKIP)
+        with tempfile.TemporaryDirectory() as d:
+            os.chdir(d)
+            check_wunicert()
+            os.chdir("/")
         return
     if MODE == "weights":
         with tempfile.TemporaryDirectory() as d:

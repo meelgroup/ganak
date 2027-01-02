@@ -56,6 +56,8 @@ THE SOFTWARE.
 #include "proof/proof_write.hpp"
 #include "proof/unicert.hpp"
 #include "direct_count/root_count.hpp"
+#include "modes/weight_scale.hpp"
+#include "modes/mgauss.hpp"
 
 using namespace GanakInt;
 using std::setprecision;
@@ -117,6 +119,7 @@ void add_arg2(const char* name1, const char* name2, T& var, const char* hhelp) {
 CounterConfiguration conf;
 int arjun_verb = 1;
 int do_arjun = 1;
+int do_weight_scale = 1;
 int arjun_gates = 1;
 int arjun_extend_max_confl = 30000;
 int do_pre_backbone = 0;
@@ -245,6 +248,7 @@ void add_ganak_options()
 
     // Arjun options
     add_arg("--arjun", do_arjun, "Use arjun");
+    add_arg("--weightscale", do_weight_scale, "Exact rational/complex weights: scale the two weights of each variable to coprime integers, divide the count once at the end");
     add_arg("--arjunverb", arjun_verb, "Arjun verb");
     add_arg("--arjungates", arjun_gates, "Use arjun's gate detection");
     add_arg("--arjunextend", etof_conf.do_extend_indep, "Extend the independent support with Arjun. An explicit setting overrides --skipdupminvars for extension");
@@ -355,7 +359,7 @@ void add_ganak_options()
     add_arg("--cache", conf.do_use_cache, "Use (i.e. store and retrieve) cache");
     add_arg("--maxcache", conf.maximum_cache_size_MB, "Max cache size in MB, can be a fraction");
     add_arg("--cachetime", conf.cache_time_update, "2 = set to mid-point");
-    add_arg("--lru", conf.lru_eviction, "Cache eviction: 1 = LRU (evict oldest), 0 = reverse-LRU/default (evict newest)");
+    add_arg("--lru", conf.lru_eviction, "Cache eviction: 2 = LRU, where an entry lives longer the more work its count took and the more hits it had, 1 = LRU (evict oldest), 0 = reverse-LRU (evict newest)");
 
     // Bounded table counters
     add_arg("--frontierstates", conf.frontier_states, "Count residual components of at most 62 independent vars with bounded table methods (word table, bucket elimination, clause-frontier sweep); the max states or table entries per step. 0 = off");
@@ -421,6 +425,10 @@ void add_ganak_options()
     add_arg("--elimwork", direct.limits.elimination, "Work limit for stand-alone factor elimination and circuit support joins, 0 = off");
     add_arg("--relationwork", direct.limits.relations, "Work limit for verified label sets and symmetry counting, 0 = off");
     add_arg("--pricedwork", direct.priced_work, "Work limit for exact rational and complex weighted factors, 0 = off");
+    add_arg("--simpelimquick", direct.simplified_quick, "Part of --simpelimwork for the greedy elimination order alone; over it, the order of a tree decomposition is tried as well");
+    add_arg("--simpelimfirst", direct.simplified_first, "An elimination after Arjun estimated above this many units waits until the counter has had a head start of as many of its own work units (about a CPU cycle each)");
+    add_arg("--simpelimhead", direct.simplified_head, "Cap of that head start. 0 = the elimination always goes first");
+    add_arg("--simpelimwork", direct.simplified_work, "Work limit for exact elimination on the formula after Arjun (modes 0, 1, 2), about 1 ns per unit, 0 = off; also off with --pricedwork 0 (--circuitwork 0 in mode 0)");
     add_arg("--finitework", direct.limits.finite, "Work budget for counting a recognized finite-domain input (graph coloring, CSP over small domains) directly, in deterministic units of about 10 ns, 0 = off. Over budget: fall back to normal counting");
     add_arg("--coveragework", direct.limits.coverage, "Work limit for guarded blocks and clause separators within --groupedsweep, 0 = off");
     add_arg("--thresholdwork", direct.threshold_work, "Deterministic work limit for projected counting through a small set of threshold outputs (modes 0 and 1), 0 = off. Over the limit: fall back to normal counting");
@@ -1173,6 +1181,28 @@ void compute_collision_prob(mpfr_t result, const uint64_t lookups, uint64_t elem
     mpfr_clear(e);
 }
 
+static bool complex_weights_are_integers(const ArjunNS::SimplifiedCNF& f) {
+  for (const auto& entry : f.get_weights())
+    for (const CMSat::Field* w : {entry.second.pos.get(), entry.second.neg.get()}) {
+      const auto* c = dynamic_cast<const ArjunNS::FComplex*>(w);
+      if (!c || c->real.get_den() != 1 || c->imag.get_den() != 1) return false;
+    }
+  return true;
+}
+
+// setup_ganak() for a counter over FGauss: converts the FComplex weights
+struct GaussWeights {
+  Ganak& counter;
+  void new_vars(const uint32_t n) { counter.new_vars(n); }
+  void set_indep_support(const std::set<uint32_t>& s) { counter.set_indep_support(s); }
+  void set_optional_indep_support(const std::set<uint32_t>& s) { counter.set_optional_indep_support(s); }
+  void set_lit_weight(const GanakInt::Lit l, const FF& w) {
+    counter.set_lit_weight(l, std::make_unique<FGauss>(static_cast<const ArjunNS::FComplex&>(*w)));
+  }
+  auto add_irred_cl(const std::vector<GanakInt::Lit>& cl) { return counter.add_irred_cl(cl); }
+  auto add_red_cl(const std::vector<GanakInt::Lit>& cl) { return counter.add_red_cl(cl); }
+};
+
 // A zero total may be due to cancellation or a zero price. For the
 // general solver, retain a bounded copy before preprocessing changes the
 // support. This check affects only the SAT status, never the count.
@@ -1606,20 +1636,76 @@ int main(int argc, char *argv[]) try {
       if (compile_check_thorough) run_compile_check_thorough(compile_orig_cls, fp, pdef);
     }
   }
-  conf.unicert = unicert.get();
-  Ganak counter(conf, fg);
-  setup_ganak(cnf, counter);
-  FF total = cnf.get_multiplier_weight()->dup();
-  // Compilation must still write a circuit for a zero multiplier.
-  if (!total->is_zero() || conf.compiling())
-    *total *= *counter.count(bits_jobs, num_threads, debug_threads);
-  if (unicert) {
-    unicert->finish();
-    verb_print(1, "[unicert] wrote " << conf.unicert_fname << size_of_file(conf.unicert_fname));
+  // Only the counter gets scaled weights: in Arjun, a variable set to a
+  // literal of weight 1 would multiply a long factor into the multiplier.
+  // A compiled circuit and the debug export keep the weights of the input.
+  FF unscale;
+  const bool scale = (mode == 1 || mode == 2) && do_weight_scale
+    && !conf.compiling() && debug_arjun_cnf.empty();
+  if (scale) unscale = scale_weights_to_integers(cnf);
+  if (unscale) verb_print(1, "[weight-scale] weights scaled to coprime integers");
+  // Short integer weights also keep the tables of the elimination small.
+  // An expensive plan waits until the counter has had a head start of as
+  // many work units, at most --simpelimhead: the counter may be done in seconds.
+  root::SimplifiedPlan plan;
+  const bool head_start = direct.simplified_head && num_threads == 1 && !debug_threads && conf.appmc_timeout <= 0;
+  auto print_direct = [&](root::Answer& result) {
+    if (unscale) *result.total *= *unscale;
+    print_count(result.total, result.total->is_zero() ? zero_status.decide() : "SATISFIABLE",
+                cnf.get_projected(), start_time);
+    mpfr_free_cache();
+  };
+  if (!conf.compiling() && debug_arjun_cnf.empty()) {
+    if (auto result = root::count_simplified(cnf, mode, direct, conf, head_start ? &plan : nullptr)) {
+      print_direct(*result);
+      return 0;
+    }
   }
-  print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
-              cnf.get_projected(), start_time, &counter);
-  mpfr_free_cache();
+  // Integer complex weights are counted over FGauss, the CNF stays over FComplex
+  const bool gauss = mode == 2 && scale && complex_weights_are_integers(cnf);
+  // False if the counter stopped at the work limit
+  auto count_general = [&](const uint64_t work_limit) {
+    conf.work_limit = work_limit;
+    std::unique_ptr<CMSat::FieldGen> count_fg = gauss ? std::make_unique<FGenGauss>() : fg->dup();
+    conf.unicert = unicert.get();
+    Ganak counter(conf, count_fg);
+    if (gauss) {
+      GaussWeights to_gauss{counter};
+      setup_ganak(cnf, to_gauss);
+    } else setup_ganak(cnf, counter);
+    FF total = cnf.get_multiplier_weight()->dup();
+    // Compilation must still write a circuit for a zero multiplier.
+    if (!total->is_zero() || conf.compiling()) {
+      FF cnt;
+      try {
+        cnt = counter.count(bits_jobs, num_threads, debug_threads);
+      } catch (const GanakInt::WorkLimitReached&) {
+        return false;
+      }
+      if (gauss) cnt = std::make_unique<ArjunNS::FComplex>(static_cast<const FGauss&>(*cnt).to_complex());
+      *total *= *cnt;
+    }
+    if (unscale) *total *= *unscale;
+    if (unicert) {
+      unicert->finish();
+      verb_print(1, "[unicert] wrote " << conf.unicert_fname << size_of_file(conf.unicert_fname));
+    }
+    print_count(total, total->is_zero() ? zero_status.decide() : "SATISFIABLE",
+                cnf.get_projected(), start_time, &counter);
+    mpfr_free_cache();
+    return true;
+  };
+  if (plan.estimate) {
+    const uint64_t head = std::min(plan.estimate, direct.simplified_head);
+    verb_print(1, "[priced] the counter goes first, for " << head << " work units");
+    if (count_general(head)) return 0;
+    verb_print(1, "[priced] the counter stopped at its work limit T: " << (cpu_time() - start_time));
+    if (auto result = root::count_postponed(cnf, mode, direct, conf, plan)) {
+      print_direct(*result);
+      return 0;
+    }
+  }
+  count_general(0);
   return 0;
 } catch (const std::bad_alloc&) {
   std::fputs("ERROR: Ganak ran out of memory.\n", stderr);

@@ -152,3 +152,62 @@ backtracking in backward, FlowCutter early stop, brute-forcing tiny components.
   work (`rot-work`) is not charged to the oracle budget; on big CNFs where sparsify is
   budget-bound it grew ~10x (mc2024_track1_176, 387K cls: 3.9G -> 40.7G, 42 s -> 180 s,
   same oracle work, same result). To fix: charge rot-work to the budget.
+* **Definition completion** (`--defcomplete`, `src/defcomplete.hpp`, 2026-12-26, local
+  A/B only so far, one thread, times noisy): one-sided (Plaisted-Greenbaum, totalizer)
+  auxiliaries of a projected formula get their missing direction (Clark completion of
+  acyclic single-head rules), which keeps the projected count and makes them functions
+  of the projection, so they join the optional sampling set instead of being eliminated.
+  Without it Arjun turns one big pseudo-Boolean constraint into a clique over the
+  projection (knapsack: 23 vars / 43.7K clauses, no TD; with it 75 vars / 349 clauses,
+  tw 19-24). Results, counts equal everywhere (73 solved inputs compared):
+  one knapsack pwmc input that times out at 3600 s is counted in 9-18 s (tw 18-20, 3K
+  decisions); 14 solved knapsack inputs 522 s -> 239 s in total (best 105 s -> 3.4 s,
+  worst 12.7 s -> 23.6 s); 3 random-graph-coloring 32 s -> 0.8 s; 5 auction 76 s -> 102 s
+  (one 10.7 s -> 37 s). Unsolved knapsack inputs with hundreds of projection variables
+  get tw 270-1160 and stay unsolved. Gates, each from a measured loss: one connected
+  group of the completed variables must touch the whole projection (first 50%; else the
+  baseline TD is fine and the completed one is worse: auction tw 37 -> 319); completed
+  >= 2x projection variables; new variables <= 1.5x completed (algebra-structures has
+  DNF-like definitions, 2-7 new variables each: x1.5-x4 slower, one 100 s -> 405 s).
+  Cover-drop is off when it applies (it would re-eliminate the completed variables).
+  First server run (139 inputs where the gate fires, 3600 s, against older develop): +1
+  (the knapsack pwmc input, 14 s), -2 (auction 1229 s and knapsack 863 s -> timeout),
+  two auction inputs x3-x6 slower; 0 count differences in 84 pairs. All four keep
+  thousands of completed variables after Arjun (optional/sampling 64-198, vars about as
+  many as without completion), and counting over them costs 3-30x the decisions; the
+  wins have a ratio <= 13 and a formula several times smaller. Keeping the completion
+  clauses but not the optional variables is also slower (3x fewer decisions/s). Hence
+  `--defcompletemaxopt`: if the optional set is more than that many times the sampling set after
+  preprocessing, preprocessing starts again from the formula without completion. That
+  wastes the first pass (locally 150-1130 s on the four) but the count then runs as on
+  develop: the two losses are solved again (971 s vs 686 s off; auction 767 s vs 383 s
+  off instead of 2177 s on the server). The algebra-structures and nn-verification
+  differences of that run are not from this change (completion declined, resp. base).
+  Against the real base (c5445a80, same list) the first run also lost a knapsack input
+  that develop solves in 2630 s (ratio 6.1; 22.9M decisions at the timeout vs 18.7M).
+  Decisions drop clearly only up to ratio 4.8 (x4 or more fewer); at 7.6 and 12.9 they
+  are x0.74 (the time gain there is preprocessing), so the default is now 5, not 20.
+  Second server run (threshold 5, 91 inputs, vs c5445a80): +1, -0, 0 count differences
+  in 45 pairs; solved knapsack 5976 -> 4337 s, but solved auction 4558 -> 6900 s: the
+  rejected first pass (345 -> 628 s, 1051 -> 1916 s, 1347 -> 2018 s). Hence
+  `--defcompleteprobe 30`: after the minimization, one Puura pass without oracle and
+  backbone on a copy; more than 30x the sampling set of variables left -> start again
+  now. In the first run's logs that count is 57-436x for the solved auction inputs and
+  the lost knapsack one (rejected after 18-240 s instead of 75-1096 s), <= 21x for the
+  kept inputs except one (64x, x3 faster with completion, now at develop's time), and
+  24x for the input lost at ratio 6.1, which the test after preprocessing still catches.
+  Locally: auction 251 s (was 767 s with the late test alone), knapsack 413 s (was 972 s).
+  Third server run (probe 30, 50 inputs): +1, -0; solved auction 4558 -> 5424 s (was
+  6900 s), but solved knapsack 5976 -> 5222 s (was 4337 s): the probe repeats the first
+  iteration on kept inputs and rejects one that was x3 faster. Then seen in the first
+  run's data: on every auction input that got slower or was lost the completed group
+  touches only 55-93% of the projection, on every faster knapsack input but one (80%,
+  104 -> 23 s) all of it. So `--defcompletejoin` is now 100 (was 50) and the probe is off
+  (`--defcompleteprobe 0`): of the 24 auction inputs only one trivial one (5 s) is still
+  completed, the others run as on develop from the start.
+  With #187 (polarity counter, runs before Arjun on the same shape, unweighted only)
+  merged locally both work: #187 counts the pmc inputs first, this applies to what it
+  declines and to pwmc.
+  Fuzzer `scripts/fuzz_defcomplete.py` also checks on the `--arjundebugcnf` dump that
+  every optional sampling variable is a function of the sampling set: comparing counts
+  alone did not catch a mutant without the acyclicity check.

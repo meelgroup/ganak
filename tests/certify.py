@@ -115,6 +115,24 @@ BLOCKED = [
 ]
 
 
+# Cache hits whose assumed literals do not all hold: with --arjun 0 some of them are used through weaken (a witness outside
+# of the component, and the blocked clauses of the component when it was found)
+HOLES = [
+    ("weaken 20034", 73, clauses("58 54 55,-26 28,-32 33 -35,-42 -36 -37 39,57 58,-41 -19 -57,46 -47,43 -61 55,-72 9 43 -47 -21,8 -9 -7,"
+                                 "-48 -43 45,-58 63,-65 -34,36 37 38,-60 -63,-42 -44 -39,-65 -60 -63,41 69 38 -71,52 -54 -55,48 -50 -46 47,"
+                                 "49 -45,37 -20 -25 -26 29,-73 -21,8 -11,-12 -45 -23 24 -31,-58 -59,-48 -50 -44 -47,-16 -36 45,-41 -37 38 -39,"
+                                 "45 -30 -22,56 59 -11,-65 68 -69 71,-67 68 -63,-11 -60 -5 46,-32 -16 -36,-43 37,49 44 39,-56 -53 55,-51 -52,"
+                                 "-25 -28 -31,-67 68 -69 -70 -71,-50 -38 -39,-65 42,-17 18 19 13,-33 45 -14 22,-48 -50 -51 52,17 11 -68 -59,"
+                                 "-48 52 -47,33 35 -36,-25 -27,-40 21 -63,-56 57 -62,-56 -53 -54,4 7,42 38 39,49 44,-32 -29 31,-72 67,-16 -13,"
+                                 "25 20,5 6 7,49 52 -46,32 -33,57 -54,-9 13 14,-19 -23,16 -13 15,-1 44 -6,56 58 18,-41 -36 39,17 -11 -13,"
+                                 "-32 -34 -37 -38,33 -59 28,30 31,-60 -61 62,61 -53 22,57 67 -52,20 14,-59 60 -61,40 55,-73 42 39 -55,18 -12,"
+                                 "-73 47,67 -27 -52 22,-33 -15 21 -39,-44,35 36 -39,48 -52 -47,-9 -19 -21 62,-51 35,51 -4,-32 36 37 -31,17 -18,"
+                                 "73 9"), 9463672629568,
+     [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22, 24, 25, 26, 27, 28, 29, 31, 32, 33, 34, 35, 38, 39, 41, 42,
+      44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 61, 62, 63, 64, 65, 66, 68, 69, 70, 71, 72, 73]),
+]
+
+
 def die(msg):
     sys.exit(f"FAILED: {msg}")
 
@@ -245,6 +263,24 @@ def check_unicert(name, n, cls, want, projected=False):
         for i in ub[:3] + [i for i in ub if ",-1]" in lines[i]][:3]:
             for pat, rep in ((r"\[\[(\d+),", lambda m: f"[[{int(m[1]) + 1},"), (r",\[\[(\d+),(\d+)\]", lambda m: f",[[{m[1]},{int(m[2]) + 1}]"),
                              (r"\[(\d+),-1\]", lambda m: f"[{int(m[1]) + 1},-1]"), (r",-1\]", lambda m: ",0]")):
+                bad = re.sub(pat, rep, lines[i], count=1)
+                if bad == lines[i]:
+                    continue
+                write("bad", "\n".join(lines[:i] + [bad] + lines[i + 1:]) + "\n")
+                got = proven("bad")
+                if got not in (None, want):
+                    die(f"{name}: check-bce proves {got}, there are {want}")
+                total["rejected"] = total.get("rejected", 0) + (got is None)
+        # Damaged weaken lines: another assumed literal, a variable more or less in the witness, or another blocked clause
+        wk = [i for i, x in enumerate(lines) if x.startswith("weaken ")]
+        total["weaken"] = total.get("weaken", 0) + bool(wk)
+        for i in wk[:2] + wk[-2:]:
+            for pat, rep in ((r"^(weaken \d+ \[-?)(\d+)", lambda m: f"{m[1]}{int(m[2]) + 1}"),
+                             (r"^(weaken \d+ \[[^]]*\] \[[^]]*\] \[)(\d+),", lambda m: m[1]),
+                             (r"^(weaken \d+ \[[^]]*\] \[[^]]*\] \[)", lambda m: m[1] + "1,"),
+                             (r"^(weaken \d+ \[[^]]*\] \[)(\d+),", lambda m: m[1]),
+                             (r"\[\[(\d+),(\d+)\]", lambda m: f"[[{int(m[1]) + 1},{m[2]}]"),
+                             (r",\[(\d+),(\d+)\]\]$", lambda m: "]")):
                 bad = re.sub(pat, rep, lines[i], count=1)
                 if bad == lines[i]:
                     continue
@@ -657,7 +693,7 @@ def main():
     total = {}
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
-        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + PROJECTED + (BLOCKED + UNICERT if MODE == "unicert" else [])
+        cases = [(*c, None) for c in CASES + (COUNTED if MODE == "count" else [])] + PROJECTED + (BLOCKED + UNICERT + HOLES if MODE == "unicert" else [])
         for name, n, cls, want, proj in cases:
             write_cnf("f.cnf", n, cls, proj)
             if want is None:
@@ -677,7 +713,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "unblock", "drop"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "unblock", "drop", "weaken"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

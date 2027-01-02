@@ -217,6 +217,9 @@ private:
   friend struct AnalyzerTest;  // tests/comp_analyzer.cpp
   std::unique_ptr<Compiler> compiler;
   std::unique_ptr<LratLog> lrat;  // null without --certify
+  // The search of a certificate, also with --certsearch (which writes none)
+  [[nodiscard]] bool cert_like() const { return compiler->active() || conf.cert_search; }
+  [[nodiscard]] bool lrat_like() const { return lrat || conf.cert_search; }
   void lrat_set_id(const vector<Lit>& cl, Clause* long_cl, int64_t id);
 
   FG fg;

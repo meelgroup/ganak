@@ -77,6 +77,22 @@ public:
   // The component with these clauses, latest blocked first. Those that it has already stay out
   int unblock(int component, const std::vector<Back>& backs);
 
+  // A component of the cache that the search uses where some literals that its count assumes (`old`, those of the component)
+  // are not false: the same with the assumption `assumed`, by weaken (library bce). `inside` has its variables. At the end, a
+  // witness for the variables outside is found with CryptoMiniSat: a model of the clauses that are not inside
+  // `blocked`: the clauses that BCE blocked on its hidden variables, as pairs clause, pivot, the earliest first
+  int weaken(int component, const std::vector<int>& assumed, const std::vector<int>& inside, const std::vector<int>& old,
+             const std::vector<int>& blocked);
+  [[nodiscard]] bool knows_problem() const { return problem_known; }
+  [[nodiscard]] size_t num_problem_clauses() const { return problem.size(); }
+  [[nodiscard]] int problem_nvars() const { return problem_vars; }
+  int64_t hole_confl = 1000000;  // conflicts for each witness
+  // How weaken() went
+  uint64_t blocked_failed = 0;
+  uint64_t holes_logged = 0, holes_written = 0, witnesses = 0, witnesses_reused = 0, witness_vars = 0;
+  bool holes_failed = false;     // a witness was not found: the certificate is not written, count again with --unicertholes 0
+  std::string holes_why;
+
   // Arjun's part, which it wrote to `part`: copies it to the certificate, and finds the clauses of the problem at address
   // `problem` in it, as the checker has them, for unblock(). False if it cannot (they are then not known)
   bool take_arjun_part(std::FILE* part, const std::vector<std::vector<int>>& input, int64_t problem, int nvars);
@@ -86,6 +102,7 @@ public:
   // The clauses of the problem, for unblock()
   void set_formula(std::vector<std::vector<int>> cls, int nvars) {
     problem = std::move(cls);
+    problem_known = true;
     problem_vars = nvars;
     for (const auto& c : problem) for (const int l : c) problem_vars = std::max(problem_vars, std::abs(l));
   }
@@ -112,7 +129,9 @@ private:
   void log(const Side& s);
   // A record of the log
   struct Component {
-    int inner = -1;              // >= 0: it is this one with the clauses of backs
+    int inner = -1;              // >= 0: it is this one with the clauses of backs, or weakened
+    bool weakened = false;       // then assumed is its assumption, and inside and old are those of weaken()
+    std::vector<int> inside, old, blocked;
     std::vector<Back> backs;
     std::vector<int> assumed;
     int decision = 0;            // 0: only one side
@@ -133,7 +152,11 @@ private:
   };
   bool with_sets = false;
   std::vector<std::vector<int>> problem;
+  bool problem_known = false;
   int problem_vars = 0;
+  // The witnesses of the weakened components that are used, by component: the variables that are true
+  std::unordered_map<int, std::vector<int>> witness_of;
+  bool find_witnesses(const std::vector<int>& weakened);
   std::vector<int32_t> dense_cl, dense_var;  // -1: not looked at
   std::vector<std::vector<uint32_t>> occ;    // by literal + problem_vars: the dense clauses with it
   std::vector<Sets> sets;                    // of each component, while it is used

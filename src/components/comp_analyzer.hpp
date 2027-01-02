@@ -153,6 +153,7 @@ public:
   BCE* get_bce() { return bce.get(); }
   // --unicert: of each clause of BCE, its number (from 1) in the certificate's problem, 0: none
   [[nodiscard]] int64_t bce_fid_of(const uint32_t id) const { return id < bce_fid.size() ? bce_fid[id] : 0; }
+  [[nodiscard]] uint32_t bce_fid_count() const { return (uint32_t)bce_fid.size(); }
 
   // The sweep and BuDDy inspect the same immutable clauses. IDs start at
   // one, with all ternaries before the sentinel-delimited longer clauses.

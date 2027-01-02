@@ -130,6 +130,12 @@ struct CounterConfiguration {
   uint64_t bce_cand_lim = 20000000;
   // --unicert: clauses of the problem (from 0) that BCE does not block, as they could not go back in an earlier run
   std::vector<int64_t> bce_keep;
+  // --unicert: a cache hit whose assumed literals are not all false is used as without --unicert (library bce: weaken). 0: such
+  // hits are refused, and the component is counted again
+  int unicert_holes = 1;
+  // --certsearch: search as --unicert does, without a certificate, to compare the two searches
+  int cert_search = 0;
+  int64_t unicert_hole_confl = 1000000;  // conflicts of CryptoMiniSat for the witness of such a hit
   uint32_t buddy_max_cls = 16;
   int buddy_max_nodes = 100000;
   uint64_t buddy_max_work = 4000000;

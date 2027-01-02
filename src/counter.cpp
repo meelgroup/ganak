@@ -1068,10 +1068,32 @@ FF Counter::outer_count() {
   verb_print(1, "Opt sampling set size: " << ((opt_indep_support_end>0) ? (opt_indep_support_end-1) : 0));
   init_activity_scores();
   if (conf.verb) stats.print_short_formula_info(this);
-  if (indep_support_end <= 6 && compiler->allows_cms_shortcut()) {
+  if (indep_support_end <= 6 && compiler->allows_cms_shortcut() && !conf.cert_search) {
     auto count = enumerate_cms(*sat_solver);
     if (conf.verb > 0) sat_solver->print_stats();
     return count;
+  }
+  // Without --unicert, at most 5 shown variables are counted by CryptoMiniSat alone, with no search. The certificate needs the
+  // search below, and its count has to be the same. The clauses that block the models found have a new literal, which is false
+  // afterwards, so they are gone for the search
+  FF by_cms;
+  if (indep_support_end <= 6 && conf.unicert && !weighted()) {
+    by_cms = fg->zero();
+    sat_solver->new_var();
+    const CMSat::Lit act(sat_solver->nVars() - 1, false);
+    const vector<CMSat::Lit> assume{act};
+    vector<CMSat::Lit> ban;
+    while (true) {
+      const auto r = sat_solver->solve(&assume);
+      release_assert(r != CMSat::l_Undef);
+      if (r == CMSat::l_False) break;
+      const auto& model = sat_solver->get_model();
+      *by_cms += *fg->one();
+      ban = {~act};
+      for (uint32_t v = 1; v < indep_support_end; ++v) ban.emplace_back(v - 1, model[v - 1] == CMSat::l_True);
+      sat_solver->add_clause(ban);
+    }
+    sat_solver->add_clause({~act});
   }
   auto ret = sat_solver->solve();
   if (ret == CMSat::l_False) refute();
@@ -1130,6 +1152,13 @@ FF Counter::outer_count() {
       cerr << "ERROR: Not done, so we should be doing appmc, but it's weighted!!!" << endl;
       exit(EXIT_FAILURE);
     } else *cnt += *do_appmc_count();
+  }
+  if (by_cms) {
+    verb_print(1, "[unicert] at most 5 shown variables: CryptoMiniSat counts " << *by_cms << ", as the search");
+    if (!(*by_cms == *cnt)) {
+      cerr << "ERROR: --unicert: the search counts " << *cnt << ", CryptoMiniSat " << *by_cms << endl;
+      exit(EXIT_FAILURE);
+    }
   }
   compiler->finalize_and_write(/*unsat=*/false);
   collect_bce_stats();
@@ -1730,7 +1759,7 @@ bool Counter::try_sweep() {
   const auto& comp = *comp_manager->at(index);
   const unsigned n = comp.nVars();
   // run 2963257: the field recounts lost 4-14 solves on track2/4, off by default
-  const bool compiling = compiler->active();
+  const bool compiling = cert_like();
   if ((compiling && conf.compile_states <= 0) || n < 4 || n > 62 || (weighted() && conf.frontier_field_states <= 0)) return false;
   const unsigned num_clauses = comp.num_long_cls() + comp.num_bin_cls()/2;
   const bool sweep_enabled = (compiling || conf.frontier_states > 0) && int(n) >= conf.frontier_min_vars;
@@ -1950,12 +1979,12 @@ void Counter::count_loop() {
     while (comp_manager->find_next_remain_comp_of(decisions.top())) {
       // weighted zero != UNSAT, but an UNSAT comp here would pollute the cache.
       // --compile must still compile these comps: the circuit can't depend on weights.
-      if (decisions.top().branch_is_zero() && !compiler->active()) {
+      if (decisions.top().branch_is_zero() && !cert_like()) {
         is_indep = false;
         if (run_sat_solver(state, true)) continue;
         goto start11;
       }
-      if ((compiler->active() || conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
+      if ((cert_like() || conf.frontier_states > 0 || (conf.grouped_sweep && sweep_stats.grouped_attempts < 32))
           && try_sweep()) {
         if (decisions.top().branch_found_unsat()) goto backtrack;
         continue;
@@ -3223,7 +3252,7 @@ RetState Counter::resolve_conflict() {
   // --compile: a flip sets the lit at backj-1 without resetting that level, so
   // what it implies in a sibling comp not yet searched is on no arc (issue #132)
   if (!flipped_declit || (sat_mode() && backj-1 >= sat_start_dec_level)
-      || (compiler->active() && (!sat_mode() || lrat))) {
+      || (cert_like() && (!sat_mode() || lrat_like()))) {
     debug_print("---- NOT FLIPPED DECLIT ----------");
     VERBOSE_DEBUG_DO(print_trail(true, false));
     VERBOSE_DEBUG_DO(print_conflict_info());
@@ -3234,7 +3263,7 @@ RetState Counter::resolve_conflict() {
     // (which derived it themselves) and by its own level: not decomposable.
     // Backjumping to its level resets that branch, so it is compiled once.
     // (Also in SAT mode: a lit it asserts below its start would be lost too.)
-    if (compiler->active()) go_back_to(lev_to_set);
+    if (cert_like()) go_back_to(lev_to_set);
     else go_back_to(backj-1, !sat_mode());
     auto ant = add_uip_confl_cl(uip_clause);
     if (lrat) lrat_set_id(uip_clause, ant.isAClause() ? alloc->ptr(ant.as_cl()) : nullptr, lrat_id);
@@ -3530,7 +3559,7 @@ void Counter::minimize_uip_cl() {
 
   stats.uip_lits_ccmin+=tmp_cl_minim.size();
   // A || (!A && C) simplifies to A || C
-  if (!lrat && (stats.rem_lits_tried <= (200ULL*1000ULL) ||
+  if (!lrat_like() && (stats.rem_lits_tried <= (200ULL*1000ULL) ||
       ((double)stats.rem_lits_with_bins/(double)stats.rem_lits_tried > 3)))
     minimize_uip_cl_with_bins(tmp_cl_minim);
   stats.final_cl_sz+=tmp_cl_minim.size();
@@ -5252,7 +5281,7 @@ bool Counter::try_buddy() {
   const Comp& comp = *comp_manager->at(index);
   const uint32_t n = comp.nVars();
   if (n <= 3 || n >= 62 || comp.num_long_cls() > conf.buddy_max_cls) return false;
-  if (compiler->active()) return false;
+  if (cert_like()) return false;
   // no var to count: the SAT oracle path handles it
   if (comp.vars_begin()[0] >= indep_support_end) return false;
 #ifdef BUDDY_ENABLED
@@ -6590,7 +6619,7 @@ void Counter::lrat_set_id(const vector<Lit>& cl, Clause* long_cl, const int64_t 
 bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
   if (!ok) return ok;
   const bool sat_ok = sat_solver->add_clause(ganak_to_cms_cl(lits_orig));
-  if (!sat_ok) { ok = false; if (!lrat) return ok; }
+  if (!sat_ok) { ok = false; if (!lrat_like()) return ok; }
 
   const bool log_input = lrat && lrat->reading_inputs();
   vector<Lit> lits;
@@ -6621,7 +6650,7 @@ bool Counter::add_irred_cl(const vector<Lit>& lits_orig) {
 }
 
 bool Counter::add_red_cl(const vector<Lit>& lits_orig, int lbd) {
-  if (lrat) return ok; // there is no proof of them
+  if (lrat_like()) return ok; // there is no proof of them
   vector<Lit> lits;
   if (filter_lits(lits_orig, lits)) return ok;
   assert(std::all_of(lits.begin(), lits.end(), [this](Lit l) {

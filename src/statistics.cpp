@@ -327,6 +327,9 @@ void DataAndStatistics::print_short(const Counter* counter, const std::unique_pt
   double vm_usage = 0;
   stat_line("Mem used                       ",
     << setprecision(2) << static_cast<double>(mem_used(vm_usage)) / 1e9  << " GB");
+  // Exact, to compare searches (with and without --unicert)
+  verb_print(1, "[search] decisions " << decisions << " conflicts " << conflicts << " cache lookups " << num_cache_look_ups
+    << " hits " << num_cache_hits);
   stat_line("cache pollutions call/removed  ",
     << cache_pollutions_called << "/"
     << cache_pollutions_removed);

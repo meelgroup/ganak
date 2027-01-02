@@ -3,6 +3,7 @@
 #include "unicert.hpp"
 
 #include <arjun/arjun.h>
+#include <cryptominisat5/cryptominisat.h>
 
 #include <algorithm>
 #include <charconv>
@@ -282,7 +283,7 @@ int UniCert::imply(const std::vector<int>& assumed, const Side& s) { return log(
 int UniCert::unblock(const int component, const std::vector<Back>& backs) {
   const uint64_t i = components.size();
   if (i >= INT32_MAX) fail("too many components");
-  components.num(i - component);
+  components.num(2 * (i - component));
   components.num(backs.size());
   for (const auto& b : backs) {
     components.num((uint64_t)(b.clause + 1));
@@ -296,10 +297,33 @@ int UniCert::unblock(const int component, const std::vector<Back>& backs) {
   return (int)i;
 }
 
+int UniCert::weaken(const int component, const std::vector<int>& assumed, const std::vector<int>& inside, const std::vector<int>& old,
+                    const std::vector<int>& blocked) {
+  const uint64_t i = components.size();
+  if (i >= INT32_MAX) fail("too many components");
+  components.num(2 * (i - component) + 1);
+  components.literals(assumed);
+  components.literals(inside);
+  components.literals(old);
+  components.literals(blocked);
+  components.end_record();
+  holes_logged++;
+  return (int)i;
+}
+
 void UniCert::read(Spool::Record r, const int i, Component& to) const {
   to.backs.clear();
+  to.weakened = false;
   if (const uint64_t w = r.num(); w != 0) {
-    to.inner = i - (int)w;
+    to.inner = i - (int)(w >> 1);
+    if (w & 1) {
+      to.weakened = true;
+      r.literals(to.assumed);
+      r.literals(to.inside);
+      r.literals(to.old);
+      r.literals(to.blocked);
+      return;
+    }
     for (uint64_t n = r.num(); n > 0; n--) {
       Back b;
       b.clause = (int64_t)r.num() - 1;
@@ -603,13 +627,15 @@ void UniCert::root(const Side& s) {
   need_clauses(s);
   Component c;
   std::vector<std::vector<Back>> all_backs;
+  std::vector<int> weak;  // the weakened components that are used
   if (!s.pre_backs.empty()) all_backs.push_back(s.pre_backs);
   components.backward([&](const uint64_t i, const Spool::Record& r) {
     if (uses[i] == 0) return;
     read(r, (int)i, c);
     if (c.inner >= 0) {
       uses[c.inner]++;
-      all_backs.push_back(c.backs);
+      if (c.weakened) weak.push_back((int)i);
+      else all_backs.push_back(c.backs);
       return;
     }
     for (int b = 0; b < (c.decision == 0 ? 1 : 2); b++) {
@@ -618,6 +644,8 @@ void UniCert::root(const Side& s) {
       if (!c.sides[b].pre_backs.empty()) all_backs.push_back(c.sides[b].pre_backs);
     }
   });
+  // Without a witness for each, there is no certificate
+  if (!weak.empty() && !find_witnesses(weak)) return;
   write_clauses();
   with_sets = !all_backs.empty();
   if (with_sets) prepare_sets(all_backs);
@@ -625,6 +653,37 @@ void UniCert::root(const Side& s) {
   components.forward([&](const uint64_t i, const Spool::Record& r) {
     if (uses[i] == 0) return;
     read(r, (int)i, c);
+    if (c.inner >= 0 && c.weakened) {
+      std::string a, in, w;
+      add_list(a, c.assumed);
+      add_list(in, c.inside);
+      add_list(w, witness_of.at((int)i));
+      std::string bs = "[";
+      {
+        std::set<int64_t> seen;
+        for (size_t k = 0; k + 1 < c.blocked.size(); k += 2) {
+          const auto& pc = problem[c.blocked[k]];
+          if (!seen.insert(c.blocked[k]).second) continue;
+          if (bs.size() > 1) bs += ',';
+          bs += '[';
+          add_num(bs, c.blocked[k]);
+          bs += ',';
+          add_num(bs, std::find(pc.begin(), pc.end(), c.blocked[k + 1]) - pc.begin());
+          bs += ']';
+        }
+      }
+      bs += ']';
+      address[i] = call("weaken", use(c.inner), a, in, w, bs);
+      holes_written++;
+      if (lines.size() > max_line) flush();
+      if (with_sets) {
+        Sets st;
+        take(c.inner, st);
+        st.assumed = c.assumed;
+        sets[i] = std::move(st);
+      }
+      return;
+    }
     if (c.inner >= 0) {
       Sets st;
       take(c.inner, st);
@@ -855,4 +914,193 @@ void UniCert::finish() {
   f = nullptr;
   if (!ok || std::rename(temp.c_str(), name.c_str()) != 0) fail("cannot write " + name);
   complete = true;
+}
+
+// --- the witnesses of weaken()
+
+// For each weakened component: an assignment W of the variables outside of it, given by those that are true. Each clause of the
+// problem has a literal outside that W makes true, or all its literals outside are assumed to be false, or it is one of the
+// blocked clauses; W makes the literals that the component assumed false. So a model of the clauses that are not inside, where
+// those literals are false. Then each blocked clause, the latest first, can be made true by its pivot: each other clause with
+// the negated pivot, but the blocked ones before it, has a literal whose negation is in the blocked clause, or a literal outside
+// that W makes true. One W may do for several components: each is tried first
+bool UniCert::find_witnesses(const std::vector<int>& weak) {
+  auto failed = [&](const char* why) { holes_failed = true; holes_why = why; };
+  if (!problem_known) {
+    failed("the clauses of the problem are not known");
+    return false;
+  }
+  const int n = problem_vars;
+  std::vector<char> ins((size_t)n + 1, 0), no(2 * (size_t)n + 1, 0), w((size_t)n + 1, 0);
+  std::vector<int> in_b(problem.size(), 0);    // place + 1 among the blocked clauses
+  std::vector<char> pivot((size_t)n + 1, 0);
+  std::vector<uint64_t> lmark(2 * (size_t)n + 1, 0);
+  uint64_t lstamp = 0;
+  std::vector<std::vector<uint32_t>> locc(2 * (size_t)n + 1);  // by literal
+  for (size_t k = 0; k < problem.size(); k++) for (const int l : problem[k]) if (std::abs(l) <= n) {
+    auto& o = locc[n + l];
+    if (o.empty() || o.back() != k) o.push_back((uint32_t)k);
+  }
+  std::vector<std::vector<int>> found;  // witnesses so far
+  auto holds = [&](const int l) { return l < 0 ? !w[-l] : (bool)w[l]; };
+  Component c;
+  std::vector<int> todo(weak);
+  std::sort(todo.begin(), todo.end());
+  size_t at = 0;
+  components.forward([&](const uint64_t i, const Spool::Record& r) {
+    if (holes_failed || at >= todo.size() || (int)i != todo[at]) return;
+    at++;
+    read(r, (int)i, c);
+    auto inside = [&](const int l) { return std::abs(l) <= n && ins[std::abs(l)]; };
+    for (const int v : c.inside) if (v > 0 && v <= n) ins[v] = 1;
+    for (const int l : c.assumed) if (l != 0 && std::abs(l) <= n) no[n + l] = 1;
+    // the blocked clauses, and the place of each pivot
+    std::vector<std::pair<uint32_t, int>> bl;
+    bool bad = false;
+    for (size_t k = 0; k + 1 < c.blocked.size(); k += 2) {
+      const int64_t cl = c.blocked[k];
+      const int p = c.blocked[k + 1];
+      if (cl < 0 || cl >= (int64_t)problem.size() || in_b[cl]) { bad = bad || cl < 0 || cl >= (int64_t)problem.size(); continue; }
+      const auto& pc = problem[cl];
+      const auto f = std::find(pc.begin(), pc.end(), p);
+      if (f == pc.end() || from.decided.count(std::abs(p))) { bad = true; continue; }
+      in_b[cl] = (int)bl.size() + 1;
+      bl.push_back({(uint32_t)cl, (int)(f - pc.begin())});
+    }
+    auto done = [&] {
+      for (const int v : c.inside) if (v > 0 && v <= n) ins[v] = 0;
+      for (const int l : c.assumed) if (l != 0 && std::abs(l) <= n) no[n + l] = 0;
+      for (const auto& [cl, at] : bl) { in_b[cl] = 0; pivot[std::abs(problem[cl][at])] = 0; }
+    };
+    if (bad) { failed("a blocked clause is not known, or its pivot is not hidden"); done(); return; }
+    // The pivots: outside, the witness changes there, so nothing may depend on W there
+    std::vector<int> piv;
+    for (const auto& [cl, at] : bl) piv.push_back(std::abs(problem[cl][at]));
+    for (const int v : piv) pivot[v] = 1;
+    bool old_pivot = false;
+    for (const int a : c.old) old_pivot = old_pivot || (std::abs(a) <= n && pivot[std::abs(a)]);
+    if (old_pivot) { failed("a pivot is a variable of what the component assumes"); done(); return; }
+    for (const int a : c.old) if (a == 0 || std::abs(a) > n || inside(a)) {
+      failed("a literal that the component assumes is inside of it");
+      done();
+      return;
+    }
+    // A clause that W has to make true, by its literals outside
+    auto needs = [&](const size_t k) {
+      if (in_b[k]) return false;
+      for (const int l : problem[k]) if (!inside(l) && !no[n + l]) return true;
+      return false;
+    };
+    auto out_true = [&](const std::vector<int>& cl) {
+      for (const int l : cl) if (!inside(l) && holds(l)) return true;
+      return false;
+    };
+    // The blocked clauses can be made true by their pivots, under W
+    // The partners of blocked clauses without a literal whose negation is in the blocked clause: W has to make them true
+    // outside, by a variable that is no pivot
+    std::vector<uint32_t> partners;
+    for (size_t s = 0; s < bl.size(); s++) {
+      const auto& bc = problem[bl[s].first];
+      const int p = bc[bl[s].second];
+      ++lstamp;
+      for (const int l : bc) lmark[n + l] = lstamp;
+      for (const uint32_t d : locc[n - p]) {
+        if (d == bl[s].first || (in_b[d] && in_b[d] - 1 < (int)s)) continue;
+        bool hit = false;
+        for (const int x : problem[d]) hit = hit || (x != -p && lmark[n - x] == lstamp);
+        if (!hit) partners.push_back(d);
+      }
+    }
+    auto blocks = [&] {
+      for (size_t s = 0; s < bl.size(); s++) {
+        const auto& bc = problem[bl[s].first];
+        const int p = bc[bl[s].second];
+        ++lstamp;
+        for (const int l : bc) lmark[n + l] = lstamp;
+        for (const uint32_t d : locc[n - p]) {
+          if (d == bl[s].first || (in_b[d] && in_b[d] - 1 < (int)s)) continue;
+          bool hit = false;
+          for (const int x : problem[d]) hit = hit || (x != -p && lmark[n - x] == lstamp);
+          bool kept = false;
+          for (const int l : problem[d]) kept = kept || (!inside(l) && !pivot[std::abs(l)] && holds(l));
+          if (!hit && !kept) return false;
+        }
+      }
+      return true;
+    };
+    auto fits = [&](const std::vector<int>& t) {
+      for (const int v : t) w[v] = 1;
+      bool ok = true;
+      for (const int a : c.old) ok = ok && !holds(a);
+      for (size_t k = 0; ok && k < problem.size(); k++) if (needs(k)) ok = out_true(problem[k]);
+      ok = ok && blocks();
+      for (const int v : t) w[v] = 0;
+      return ok;
+    };
+    for (const auto& t : found) if (fits(t)) {
+      witness_of[(int)i] = t;
+      witnesses_reused++;
+      done();
+      return;
+    }
+    CMSat::SATSolver s;
+    s.set_verbosity(0);
+    s.set_max_confl(hole_confl);
+    s.new_vars(n);
+    std::vector<CMSat::Lit> cl;
+    auto lit = [](const int l) { return CMSat::Lit((uint32_t)std::abs(l) - 1, l < 0); };
+    for (size_t k = 0; k < problem.size(); k++) {
+      if (!needs(k)) continue;
+      cl.clear();
+      for (const int l : problem[k]) if (!inside(l)) cl.push_back(lit(l));
+      s.add_clause(cl);
+    }
+    for (const int a : c.old) s.add_clause({lit(-a)});
+    for (const uint32_t d : partners) {
+      cl.clear();
+      for (const int l : problem[d]) if (!inside(l) && !pivot[std::abs(l)]) cl.push_back(lit(l));
+      s.add_clause(cl);
+    }
+    const auto ret = s.solve();
+    witnesses++;
+    if (ret != CMSat::l_True) {
+      failed(ret == CMSat::l_False ? "the clauses outside of a component have no model" : "no witness within --unicertholeconfl conflicts");
+      done();
+      return;
+    }
+    const auto& m = s.get_model();
+    auto val = [&](const int v) { return m[(size_t)v - 1] == CMSat::l_True; };
+    // All variables that are true in the model, so that partners of blocked clauses that are true outside stay so
+    std::vector<int> t;
+    for (int v = 1; v <= n; v++) if (!ins[v] && val(v)) t.push_back(v);
+    if (!fits(t)) {
+      blocked_failed++;
+      failed("a blocked clause cannot be made true by its pivot");
+      done();
+      return;
+    }
+    // Fewer: only the variables that are needed true, the others false, if that still fits
+    std::vector<int> few;
+    for (size_t k = 0; k < problem.size(); k++) {
+      if (!needs(k)) continue;
+      bool by_false = false;
+      int pos = 0;
+      for (const int l : problem[k]) {
+        if (inside(l)) continue;
+        if (l < 0 && !val(-l)) by_false = true;
+        if (l > 0 && val(l) && (pos == 0 || w[l])) pos = l;
+      }
+      if (!by_false && pos != 0 && !w[pos]) { w[pos] = 1; few.push_back(pos); }
+    }
+    for (const int a : c.old) if (a < 0 && !w[-a]) { w[-a] = 1; few.push_back(-a); }
+    for (const int v : few) w[v] = 0;
+    std::sort(few.begin(), few.end());
+    if (fits(few)) t = std::move(few);
+    witness_vars += t.size();
+    witness_of[(int)i] = t;
+    found.push_back(std::move(t));
+    done();
+  });
+  if (components.failed) fail("cannot use " + temp + ".components");
+  return !holes_failed;
 }

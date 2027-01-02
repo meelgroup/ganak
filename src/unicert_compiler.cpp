@@ -31,6 +31,7 @@ THE SOFTWARE.
 #include <cstdlib>
 #include <iostream>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -90,6 +91,12 @@ public:
       backs = std::move(it->second);
       found.erase(it);
     }
+    // weaken() needs them, too
+    made_blocked.clear();
+    if (const auto it = found_touch.find(&counter.comp_manager->get_super_comp(counter.decisions.top())); it != found_touch.end()) {
+      made_blocked = std::move(it->second);
+      found_touch.erase(it);
+    }
     if (!backs.empty()) compiled.node = cert.unblock(compiled.node, latest_first(std::move(backs)));
   }
 
@@ -99,6 +106,13 @@ public:
     auto& to = cached[compiled.node];
     to = compiled.lits;
     to.shrink_to_fit();
+    // Only a component that assumes something can be weakened
+    if (!made_blocked.empty() && !compiled.lits.empty()) {
+      auto& mb = node_blocked[compiled.node];
+      mb = std::move(made_blocked);
+      mb.shrink_to_fit();
+      made_blocked.clear();
+    }
     lits_bytes += bytes_of(to);
     count_bytes();
   }
@@ -142,22 +156,30 @@ public:
     if (hit) hit_backs = latest_first(std::move(backs));
     else if (backs.empty()) found.erase(&c);
     else found[&c] = std::move(backs);
+    if (!hit && holes()) {
+      auto t = blocked_touching(c);
+      if (t.empty()) found_touch.erase(&c);
+      else found_touch[&c] = std::move(t);
+    }
   }
-  void do_cache_hit(const int node) override {
+  void do_cache_hit(const int node, const Comp& c) override {
     release_assert(node >= 0);
     hits++;
     int n = node;
+    std::vector<Lit> lits = cached.at(node);
+    if (holes() && !all_false(lits)) n = weaken(node, c, lits);
     if (!hit_backs.empty()) {
-      n = cert.unblock(node, hit_backs);
+      n = cert.unblock(n, hit_backs);
       hit_backs.clear();
     }
-    top_branch().kids.push_back({n, cached.at(node)});
+    top_branch().kids.push_back({n, std::move(lits)});
   }
 
-  // A learnt clause can make a component depend on literals that are not false at every hit
+  // A learnt clause can make a component depend on literals that are not false at every hit. With --unicertholes 1, such a hit
+  // is used as without --unicert: do_cache_hit() weakens it
   bool node_usable(const int node) override {
-    const auto& ls = cached.at(node);
-    const bool ok = std::all_of(ls.begin(), ls.end(), [&](Lit l) { return counter.val(l) == F_TRI; });
+    if (holes()) return true;
+    const bool ok = all_false(cached.at(node));
     if (!ok) refused++;
     return ok;
   }
@@ -165,6 +187,7 @@ public:
   void keep_nodes(const std::vector<int>& nodes) override {
     auto live = nodes;
     std::sort(live.begin(), live.end());
+    std::erase_if(node_blocked, [&](const auto& kv) { return !std::binary_search(live.begin(), live.end(), kv.first); });
     std::erase_if(cached, [&](const auto& kv) {
       if (std::binary_search(live.begin(), live.end(), kv.first)) return false;
       lits_bytes -= bytes_of(kv.second);
@@ -209,13 +232,131 @@ public:
 
   void do_finalize_and_write(const bool /*unsat*/) override {
     if (!done) cert.no_model();
-    verb_print(1, "[unicert] cache hits: " << hits << " entries refused: " << refused);
+    verb_print(1, "[unicert] cache hits: " << hits << " entries refused: " << refused << " weakened: " << weakened);
+    if (weakened) verb_print(1, "[unicert] weaken: lines " << cert.holes_written << " witnesses " << cert.witnesses
+        << " (reused " << cert.witnesses_reused << ", true variables " << cert.witness_vars << ")"
+        << " assumed literals " << weak_lits << " not first " << weak_not_first
+        << (cert.holes_failed ? " FAILED: " + cert.holes_why : std::string()));
     if (tracking_bce() || cert.unblock_lines) verb_print(1, "[unicert] bce: unblock lines " << cert.unblock_lines
         << " clauses back " << cert.backs_written << " (partners left out " << cert.backs_dropped << ") already in " << cert.backs_present << " failed " << cert.backs_failed << " (at free variables " << cert.pre_failed << ")"
         << " not back " << cert.missing + cert.unknown);
   }
 
 private:
+  [[nodiscard]] bool holes() const { return conf.unicert_holes && cert.knows_problem(); }
+  [[nodiscard]] bool all_false(const std::vector<Lit>& ls) const {
+    return std::all_of(ls.begin(), ls.end(), [&](Lit l) { return counter.val(l) == F_TRI; });
+  }
+
+  // The hit of `node`, whose literals `lits` are not all false now, as a component that assumes only what its clauses need:
+  // the false literals outside of it of the clauses of the problem that have a variable of it and are not true now. They are
+  // false now, and `lits` becomes them
+  int weaken(const int node, const Comp& c, std::vector<Lit>& lits) {
+    weakened++;
+    const int pn = cert.problem_nvars();
+    const std::vector<int> inside = mark_inside(c);
+    std::vector<int> assumed;
+    std::vector<Lit> now;
+    for (const int v : inside) for (const uint32_t k : pocc[v]) {
+      if (pcl_mark[k] == pstamp) continue;
+      pcl_mark[k] = pstamp;
+      const auto& cl = *cert.clause_of(k);
+      bool sat = false;
+      for (const int q : cl) if (const auto g = search_lit(q); g && counter.is_true(*g)) sat = true;
+      if (sat) continue;
+      for (const int q : cl) {
+        if (pvar_mark[std::abs(q)] == pstamp) continue;
+        const auto g = search_lit(q);
+        if (!g || !counter.is_false(*g) || plit_mark[pn + q] == pstamp) continue;
+        // The certificate has only the first of equivalent literals in assumptions
+        if (first_of(*g) != q) { weak_not_first++; continue; }
+        plit_mark[pn + q] = pstamp;
+        assumed.push_back(q);
+        now.push_back(*g);
+      }
+    }
+    weak_lits += assumed.size();
+    // The clauses with a variable of it that BCE blocked when it was counted, the earliest first
+    std::vector<std::tuple<uint64_t, int, int>> all;
+    if (const auto it = node_blocked.find(node); it != node_blocked.end()) all = it->second;
+    std::sort(all.begin(), all.end());
+    std::vector<int> blocked;
+    for (const auto& [seq, cl, l] : all) {
+      blocked.push_back(cl);
+      blocked.push_back(l);
+    }
+    const int r = cert.weaken(node, assumed, inside, first_of(lits), blocked);
+    lits = std::move(now);
+    return r;
+  }
+  std::vector<uint32_t> bce_of;  // of each clause of the problem: its number in BCE
+  std::vector<std::tuple<uint64_t, int, int>> made_blocked;  // of build_level_node(): seq, clause, pivot
+  std::unordered_map<int, std::vector<std::tuple<uint64_t, int, int>>> node_blocked;
+  std::vector<std::vector<uint32_t>> pocc;  // of each variable of the problem: its clauses
+  // Marks the variables of the problem of c with pstamp, and gives them
+  std::vector<int> mark_inside(const Comp& c) {
+    const int pn = cert.problem_nvars();
+    if (pocc.empty()) {
+      pocc.assign((size_t)pn + 1, {});
+      for (size_t k = 0; k < cert.num_problem_clauses(); k++)
+        for (const int q : *cert.clause_of((int64_t)k)) if (std::abs(q) <= pn && (pocc[std::abs(q)].empty() || pocc[std::abs(q)].back() != k)) pocc[std::abs(q)].push_back((uint32_t)k);
+      pvar_mark.assign((size_t)pn + 1, 0);
+      plit_mark.assign(2 * (size_t)pn + 1, 0);
+      pcl_mark.assign(cert.num_problem_clauses(), 0);
+    }
+    ++pstamp;
+    std::vector<int> inside;
+    all_vars_in_comp(c, it) {
+      if (gone(*it)) continue;
+      for (const int l : same_as(*it)) if (std::abs(l) <= pn && pvar_mark[std::abs(l)] != pstamp) {
+        pvar_mark[std::abs(l)] = pstamp;
+        inside.push_back(std::abs(l));
+      }
+    }
+    return inside;
+  }
+  // The clauses with a variable of c that BCE blocks now, as seq, clause, pivot: if c is weakened later, they are made true
+  // by their pivots
+  std::vector<std::tuple<uint64_t, int, int>> blocked_touching(const Comp& c) {
+    std::vector<std::tuple<uint64_t, int, int>> r;
+    const BCE* bce = tracking_bce();
+    if (!bce) return r;
+    if (bce_of.empty()) {
+      bce_of.assign(cert.num_problem_clauses(), UINT32_MAX);
+      const auto& ana = counter.comp_manager->get_ana();
+      for (uint32_t id = 0; id < ana.bce_fid_count(); id++) {
+        const int64_t f = ana.bce_fid_of(id) - 1;
+        if (f >= 0 && f < (int64_t)bce_of.size()) bce_of[f] = id;
+      }
+    }
+    const auto& ana = counter.comp_manager->get_ana();
+    std::vector<uint32_t> todo;
+    auto add = [&](const uint32_t id) {
+      const int64_t k = ana.bce_fid_of(id) - 1;
+      if (k < 0 || k >= (int64_t)pcl_mark.size() || pcl_mark[k] == pstamp) return;
+      pcl_mark[k] = pstamp;
+      // a blocked clause that is true by the trail is left to the witness
+      if (!(bce->state()[id] & BCE::BLOCKED) || bce->satisfied(id)) return;
+      r.push_back({bce->seq_of(id), (int)k, hidden(bce->pivot_of(id).to_visual_int())});
+      todo.push_back(id);
+    };
+    for (const int v : mark_inside(c)) for (const uint32_t k : pocc[v]) {
+      if (pcl_mark[k] == pstamp || bce_of[k] == UINT32_MAX) continue;
+      add(bce_of[k]);
+    }
+    // and the blocked clauses that they were blocked by, and so on
+    while (!todo.empty()) {
+      const uint32_t id = todo.back();
+      todo.pop_back();
+      for (const uint32_t d : bce->with_lit(bce->pivot_of(id).neg())) add(d);
+    }
+    return r;
+  }
+  std::unordered_map<const Comp*, std::vector<std::tuple<uint64_t, int, int>>> found_touch;
+  std::vector<uint64_t> pvar_mark, plit_mark, pcl_mark;
+  uint64_t pstamp = 0;
+  uint64_t weakened = 0, weak_lits = 0, weak_not_first = 0;
+
   struct Kid {
     int node = -1;            // the component's number in the log
     std::vector<Lit> lits;    // that have to be false

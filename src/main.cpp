@@ -372,6 +372,9 @@ void add_ganak_options()
     add_arg("--bce", conf.do_bce, "Dynamic blocked clause elimination on non-indep vars during search");
     add_arg("--bceocclim", conf.bce_occ_lim, "BCE: skip a literal as blocking literal if |occ(l)|*|occ(~l)| is above this");
     add_arg("--bcecandlim", conf.bce_cand_lim, "BCE: stop setting up blocking literals once this many resolution candidates are stored");
+    add_arg("--certsearch", conf.cert_search, "Search as --unicert does, but write no certificate: to compare the two searches. Only with --arjun 0 (the Arjun of --unicert differs)");
+    add_arg("--unicertholes", conf.unicert_holes, "--unicert: 1 uses cache hits whose assumptions do not hold now, as without --unicert, with a witness (library bce: weaken); 0 refuses them, and counts the component again");
+    add_arg("--unicertholeconfl", conf.unicert_hole_confl, "--unicert: conflicts of CryptoMiniSat to find the witness of such a hit; if it finds none, it counts again with --unicertholes 0");
     add_arg("--bcekeep", bce_keep_fname, "BCE: do not block the clauses of this file (written by --unicert for a second run, which removes it)");
     // BuDDy options
     add_arg("--buddy", conf.do_buddy, "Count small components with BuDDy BDDs, weighted too (needs cmake -DBUDDY=ON)");
@@ -515,7 +518,11 @@ void parse_supported_options(int argc, char** argv) {
       in.close();
       std::remove(bce_keep_fname.c_str());
     }
-    if (conf.compiling()) {
+    if (conf.cert_search && (conf.compiling() || do_arjun)) {
+      cerr << "ERROR: --certsearch is only without --compile, --unicert, and with --arjun 0" << endl;
+      exit(EXIT_FAILURE);
+    }
+    if (conf.compiling() || conf.cert_search) {
       // d-DNNF needs a single clean DPLL tree: no restarts, exact cache, no
       // no clause rewriting (vivify), original var
       // numbering (Arjun/Puura off), one thread. SAT oracle stays on; it
@@ -525,7 +532,7 @@ void parse_supported_options(int argc, char** argv) {
       conf.do_probabilistic_hashing = 0;
       conf.do_vivify = 0;
       // BCE removes clauses: a SAT witness could violate one. --unicert puts them back (library bce)
-      if (conf.unicert_fname.empty()) conf.do_bce = 0;
+      if (conf.unicert_fname.empty() && !conf.cert_search) conf.do_bce = 0;
       if (shuffle_vars_seed) {
         cout << "c o [compile] --shufflevars is ignored with --compile" << endl;
         shuffle_vars_seed = 0;
@@ -1447,7 +1454,7 @@ int main(int argc, char *argv[]) try {
   check_files(in_fname);
   vector<vector<int>> in_file;
   if (!conf.unicert_fname.empty()) unicert = std::make_unique<UniCert>(conf.unicert_fname);
-  if (certify_fname.empty() && !unicert) read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
+  if (certify_fname.empty() && !unicert && !conf.cert_search) read_in_a_file(in_fname, &cnf, etof_conf.all_indep, fg);
   else {
     CertifiedCNF read(fg);
     if (compile_arjun) read.set_need_aig();
@@ -1509,7 +1516,7 @@ int main(int argc, char *argv[]) try {
   }
 
   // Compilation and debug exports require every original variable identity.
-  if (!conf.compiling() && debug_arjun_cnf.empty()) {
+  if (!conf.compiling() && !conf.cert_search && debug_arjun_cnf.empty()) {
     if (auto result = root::count(cnf, mode, direct, conf)) {
       print_count(result->total, result->feasible ? "SATISFIABLE" : "UNSATISFIABLE",
                   cnf.get_projected(), start_time);
@@ -1518,7 +1525,7 @@ int main(int argc, char *argv[]) try {
     }
   }
 
-  if (conf.certifying()) {
+  if (conf.certifying() || conf.cert_search) {
     // ORs on optional vars are exclusive only given the CNF. Arjun's proof shows it
     if (!compile_arjun) strip_opt_indep = 1;
   }
@@ -1584,12 +1591,39 @@ int main(int argc, char *argv[]) try {
     }
   }
   conf.unicert = unicert.get();
+  if (unicert) unicert->hole_confl = conf.unicert_hole_confl;
   Ganak counter(conf, fg);
   setup_ganak(cnf, counter);
   FF total = cnf.get_multiplier_weight()->dup();
   // Compilation must still write a circuit for a zero multiplier.
   if (!total->is_zero() || conf.compiling())
     *total *= *counter.count(bits_jobs, num_threads, debug_threads);
+  if (unicert && unicert->holes_failed) {
+    // A cache hit whose assumptions do not hold has no witness: again, where the search refuses such hits
+    cout << "c o [unicert] weaken: " << unicert->holes_why << ", counting again with --unicertholes 0" << endl;
+    unicert.reset();
+    std::remove((conf.unicert_fname + ".sat.tmp").c_str());
+    vector<string> args;
+    for (int i = 0; i < argc; i++) {
+      const string a = argv[i];
+      if (a == "--unicertholes" && i + 1 < argc) { i++; continue; }
+      if (a.starts_with("--unicertholes=")) continue;
+      args.push_back(a);
+    }
+    args.insert(args.end(), {"--unicertholes", "0"});
+    vector<char*> cargs;
+    for (auto& a : args) cargs.push_back(a.data());
+    cargs.push_back(nullptr);
+    std::fflush(nullptr);
+#ifndef _WIN32
+    execv("/proc/self/exe", cargs.data());
+    execvp(argv[0], cargs.data());
+#endif
+    cerr << "ERROR: --unicert: cannot run again, run it with: ";
+    for (const auto& a : args) cerr << a << ' ';
+    cerr << endl;
+    exit(EXIT_FAILURE);
+  }
   if (unicert && unicert->without_bce()) {
     // Some clauses that BCE left out cannot go back: again, where BCE does not block these. After a few rounds without BCE
     constexpr int max_rounds = 3;

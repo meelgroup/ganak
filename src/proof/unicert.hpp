@@ -10,6 +10,10 @@
 // component is computed here, too, and written in lowest terms where that differs (wsame). After Arjun, the search counts
 // Arjun's output with the weights of the input (wover), with all variables that it may decide shown; wreproject and wmove then
 // take this count back to the input.
+//
+// With a factor in the input ('c MUST MULTIPLY BY'), the library is "scaled". The checker reads the input as [problem, factor]:
+// the certificate takes the problem out of it first (unscaled), and its last line multiplies the count by the factor of the input
+// (scaled).
 
 #pragma once
 
@@ -48,9 +52,13 @@ public:
   [[nodiscard]] const std::string& temp_name() const { return temp; }
   FILE* file() { return f; }
 
-  // The first line. With weights, the count is a weighted one
-  void begin(std::unique_ptr<Weights> w = nullptr);
+  // The first lines. With weights, the count is a weighted one. With a factor, too: the input has a line 'c MUST MULTIPLY BY',
+  // and this is what Ganak read from it
+  void begin(std::unique_ptr<Weights> w = nullptr, std::unique_ptr<Num> factor = nullptr);
   [[nodiscard]] bool weighted() const { return weights != nullptr; }
+  // The weighted problem of the input: the input, or what unscaled takes out of it. And the first free address after begin()
+  [[nodiscard]] Address problem() const { return input; }
+  [[nodiscard]] Address first_free() const { return next; }
 
   struct Start {
     Address next = 1;         // the first free address (0 is the input)
@@ -85,8 +93,8 @@ public:
   void no_model();
   // To its name. Exits if something is wrong
   void finish();
-  // With weights, after root(): the count that the certificate proves
-  [[nodiscard]] const Num& count() const { return last_value; }
+  // With weights, after root(): the count that the certificate proves, with the factor
+  [[nodiscard]] Num count() const;
 
 private:
   [[noreturn]] void fail(const std::string& m) const;
@@ -130,6 +138,8 @@ private:
   Address det = 0, index = 0, empty = 0;
   Address search = 0;            // with weights: the problem that the search counts
   std::unique_ptr<Weights> weights;
+  std::unique_ptr<Num> factor;   // of the input, if it has one
+  Address input = 0;
   std::unordered_map<int, Num> value;  // with weights: of each component that is written and still used
   Num last_value;                      // of the one that write_component() wrote
   Address learnt = 0;            // all clauses so far

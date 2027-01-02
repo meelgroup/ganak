@@ -386,12 +386,14 @@ def check_weights():
 
 def check_wunicert():
     """--unicert with weights: the generic checker proves the weighted count, which is that of brute force, with and without Arjun."""
-    checker = os.path.join(os.path.dirname(GENERIC), "check-warjun")
-
-    def proven(cert):
-        rc, out, err = run(checker, cert, "f.cnf")
+    def proven(cert, cnf="f.cnf"):
+        # An input with a factor ('c MUST MULTIPLY BY') has a certificate of scaled.lib
+        with open(cnf) as f:
+            scaled = any(x.startswith("c MUST MULTIPLY BY ") for x in f)
+        checker = os.path.join(os.path.dirname(GENERIC), "check-scaled" if scaled else "check-warjun")
+        rc, out, err = run(checker, cert, cnf)
         if not out.startswith("PROVEN " if rc == 0 else "REJECTED "):
-            die(f"check-warjun, exit {rc}:\n{out}{err}")
+            die(f"{checker}, exit {rc}:\n{out}{err}")
         if rc != 0:
             return None
         a, b, den = map(int, re.findall(r"-?\d+", out))
@@ -410,15 +412,17 @@ def check_wunicert():
     for (name, n, cls, _, proj), mode, arjun in itertools.product(cases, (1, 2), ("0", "1")):
         name = f"{name}, --mode {mode} --arjun {arjun}"
         shown = set(range(1, n + 1) if proj is None else proj)
-        lines, weights, _ = random_weights(rng, n, mode == 2)
-        # The checker takes no weight of a hidden variable, and no factor for the count
-        lines = [x for x in lines if x.startswith("c p weight") and abs(int(x.split()[3])) in shown]
-        weights = {lit: w for lit, w in weights.items() if abs(lit) in shown}
+        lines, weights, scale = random_weights(rng, n, mode == 2)
+        # Weights of hidden variables do not count. With more than one factor, the last one counts
+        if scale != ONE and rng.randrange(3) == 0:
+            lines.insert(0, f"c MUST MULTIPLY BY {rng.randint(-9, 9)}/{rng.randint(1, 9)}" + (f" + {rng.randint(-3, 3)}i" if mode == 2 else "") + " 0\n")
         write_cnf("f.cnf", n, cls, proj)
         with open("f.cnf") as f:
             text = f.read().replace("c t pmc\n", "")
         write("f.cnf", ("c t pwmc\n" if proj is not None else "c t wmc\n") + text + "".join(lines))
-        want = brute(n, cls, proj, weights, ONE)
+        want = brute(n, cls, proj, weights, scale)
+        factors = sum(x.startswith("c MUST") for x in lines)
+        scaled = factors > 0
         write("cert", "old\n")
         rc, out, err = run(GANAK, "--mode", str(mode), "--arjun", arjun, "--unicert", "cert", "f.cnf")
         if rc != 0 or value(out) != want or "certificate none" in out:
@@ -430,7 +434,7 @@ def check_wunicert():
             die(f"{name}: check-warjun does not prove {want}")
         with open("cert") as f:
             lines = f.read().splitlines()
-        if lines[0] != "library warjun input":
+        if lines[0] != ("library scaled input" if scaled else "library warjun input"):
             die(f"{name}: the certificate is for {lines[0]}")
         for i in range(1, len(lines), 1 + len(lines) // 4):  # its last number is another one, or it is not there
             last = re.search(r"\d+(?=\D*$)", lines[i])
@@ -440,7 +444,8 @@ def check_wunicert():
                 if got not in (None, want):
                     die(f"{name}: check-warjun proves {got}, the count is {want}")
                 total["rejected"] = total.get("rejected", 0) + (got is None)
-        # Another weight in the input: the certificate is refused, or it proves the count of that input
+        # Another weight in the input: the certificate is refused, or it proves the count of that input. For a weight of a hidden
+        # variable that is always the same count
         if weights:
             lit = rng.choice(sorted(weights))
             w2 = dict(weights)
@@ -452,12 +457,30 @@ def check_wunicert():
             os.rename("f.cnf", "f.orig")
             write("f.cnf", "\n".join(cnf) + "\n")
             got = proven("cert")
-            other = brute(n, cls, proj, w2, ONE)
-            if got not in (None, other):
-                die(f"{name}: with weight {w2[lit]} for {lit}, check-warjun proves {got}, the count is {other}")
-            total["weight changed, rejected"] = total.get("weight changed, rejected", 0) + (got is None)
+            other = brute(n, cls, proj, w2, scale)
+            if got not in (None, other) or (abs(lit) not in shown and got != want):
+                die(f"{name}: with weight {w2[lit]} for {lit}, the checker proves {got}, the count is {other}")
+            key = "weight changed, rejected" if abs(lit) in shown else "hidden weight changed, same count"
+            total[key] = total.get(key, 0) + (got is None or abs(lit) not in shown)
+            os.rename("f.orig", "f.cnf")
+        # Another factor in the input: the certificate takes the factor from the input, so it proves the count of that input
+        if scaled:
+            with open("f.cnf") as f:
+                cnf = [x for x in f.read().splitlines() if not x.startswith("c MUST MULTIPLY BY ")]
+            f2 = plus(scale, (Fraction(-2, 7), Fraction(0)))
+            cnf.append(f"c MUST MULTIPLY BY {f2[0]}" + (f" + {f2[1]}i" if mode == 2 else "") + " 0")
+            os.rename("f.cnf", "f.orig")
+            write("f.cnf", "\n".join(cnf) + "\n")
+            got = proven("cert")
+            other = brute(n, cls, proj, weights, f2)
+            if got != other:
+                die(f"{name}: with the factor {f2}, the checker proves {got}, the count is {other}")
+            total["factor changed, its count"] = total.get("factor changed, its count", 0) + 1
             os.rename("f.orig", "f.cnf")
         for key, found in (("zero", want == (0, 0)), ("not zero", want != (0, 0)), ("complex", want[1] != 0), ("projected", proj is not None),
+                           ("factor", scaled), ("factor 0", scaled and scale == (0, 0)), ("negative factor", scaled and scale[0] < 0),
+                           ("complex factor", scaled and scale[1] != 0), ("two factors", factors > 1),
+                           ("hidden weight", any(abs(x) not in shown for x in weights)),
                            ("weight 0", (0, 0) in weights.values()), ("learnt", any(x.startswith("learn ") for x in lines)),
                            *((f, any(x.startswith(f + " ") for x in lines)) for f in ("wsplit", "wimply", "wproduct", "wsame", "wunsat", "wmove", "wreproject")),
                            ("keep", any(" := keep " in x for x in lines)), ("define", any(" := define " in x for x in lines))):
@@ -476,13 +499,22 @@ def check_wunicert():
         rc, out, err = run(GANAK, "--mode", "1", "--arjun", arjun, "--unicert", "cert", "f.cnf")
         if rc != 0 or value(out) != want or "certificate none" in out or proven("cert") != want:
             die(f"--unicert with weights and --arjun {arjun}, exit {rc}, expected {want}:\n{out}{err}")
-    # A weight on a hidden variable does not count, and the checker refuses the file: the count is there, without a certificate
+    # A weight on a hidden variable does not count, in Ganak and in the checker
     write("h.cnf", "c t pwmc\np cnf 4 3\nc p show 1 2 3 0\nc p weight 1 0.25 0\nc p weight 2 1/3 0\nc p weight -2 2 0\nc p weight 4 0.5 0\n"
           "1 2 0\n-2 3 4 0\n-1 -4 0\n")
+    for arjun in ("1", "0"):
+        write("cert", "old\n")
+        rc, out, err = run(GANAK, "--mode", "1", "--arjun", arjun, "--unicert", "cert", "h.cnf")
+        if rc != 0 or value(out) != want or "certificate none" in out or proven("cert", "h.cnf") != want:
+            die(f"--unicert with a weight on a hidden variable and --arjun {arjun}, exit {rc}, expected {want}:\n{out}{err}")
+    # Arjun extends the projection to variables that are functions of the shown ones: the weighted search makes them shown. Before
+    # that fix, the checker refused this certificate at a wsplit (found by a random search, then shrunk)
+    write("x.cnf", "c t pwmc\np cnf 21 23\nc p show 1 2 3 4 5 6 7 8 9 10 11 12 0\nc p weight 12 1/3 0\n"
+          + "".join(c + " 0\n" for c in ("-13 9", "-13 -6", "-13 -5", "13 -9 6 5", "16 12 6 -4", "-17 -3", "-18 -1", "-19 14 18 -9", "20 14", "-21 -17", "21 -16 7 17", "-20 -15", "7 3 20 -8", "-21 -14 6", "-20 10 13", "7 15 2 -11", "-14 12", "-6 19 13", "-21 -4 12 -19", "4 17 12", "-7 -6 -4 -8", "8 16 17 -11", "3 -15")))
     write("cert", "old\n")
-    rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "h.cnf")
-    if rc != 0 or value(out) != want or "\nc s certificate none\n" not in out or "UNCERTIFIED" not in out or os.path.exists("cert"):
-        die(f"--unicert with a weight on a hidden variable, exit {rc}, expected {want} without a certificate:\n{out}{err}")
+    rc, out, err = run(GANAK, "--mode", "1", "--unicert", "cert", "x.cnf")
+    if rc != 0 or value(out) != (Fraction(2900, 3), 0) or "certificate none" in out or proven("cert", "x.cnf") != (Fraction(2900, 3), 0):
+        die(f"--unicert on a CNF where Arjun extends the projection, exit {rc}, expected 2900/3:\n{out}{err}")
     # A CNF without weights has the certificate of an unweighted count, also with --mode 1
     write("u.cnf", "p cnf 3 2\n1 2 0\n-2 3 0\n")
     rc, out, err = run(GANAK, "--mode", "1", "--arjun", "0", "--unicert", "cert", "u.cnf")
@@ -491,18 +523,33 @@ def check_wunicert():
     rc2, out2, _ = run(GENERIC, "cert", "u.cnf")
     if rc != 0 or value(out) != (4, 0) or first != "library arjun input\n" or rc2 != 0 or out2 != "PROVEN 4\n":
         die(f"--unicert with --mode 1 and no weights, exit {rc}:\n{out}{err}{out2}")
-    # Weights need a mode with exact numbers, and the checker takes no factor for the count
+    # Weights need a mode with exact numbers
     os.remove("cert")
+    rc, out, err = run(GANAK, "--mode", "7", "--arjun", "0", "--unicert", "cert", "f.cnf")
+    if rc == 0 or "ERROR: --unicert" not in err or os.path.exists("cert"):
+        die(f"--unicert with weights and --mode 7 is not refused, exit {rc}:\n{out}{err}")
+    # A factor: the count is the factor times the weighted count, also without weights. With --mode 0, and with a factor that
+    # Ganak's parser cannot read to its end, there is no certificate: in --mode 2 a factor has to be complex, as a weight
     with open("f.cnf") as f:
         text = f.read()
     write("g.cnf", text + "c MUST MULTIPLY BY 2 0\n")
-    for mode, cnf in (("7", "f.cnf"), ("1", "g.cnf")):
-        rc, out, err = run(GANAK, "--mode", mode, "--arjun", "0", "--unicert", "cert", cnf)
-        if rc == 0 or "ERROR: --unicert" not in err or os.path.exists("cert"):
-            die(f"--unicert with weights, --mode {mode} and {cnf} is not refused, exit {rc}:\n{out}{err}")
+    write("k.cnf", "p cnf 3 2\n1 2 0\n-2 3 0\nc MUST MULTIPLY BY -3/2 0\n")
+    write("m.cnf", "c t wmc\np cnf 2 1\n1 2 0\nc p weight 1 1/2 + 1i 0\nc MUST MULTIPLY BY 2 0\n")
+    for arjun in ("1", "0"):
+        for cnf, mode, good in (("g.cnf", "1", times((Fraction(2), Fraction(0)), want)), ("k.cnf", "1", (Fraction(-6), Fraction(0))),
+                                ("k.cnf", "0", None), ("m.cnf", "2", None)):
+            write("cert", "old\n")
+            rc, out, err = run(GANAK, "--mode", mode, "--arjun", arjun, "--unicert", "cert", cnf)
+            if good is not None:
+                if rc != 0 or value(out) != good or "certificate none" in out or proven("cert", cnf) != good:
+                    die(f"--unicert with a factor, {cnf}, --mode {mode} --arjun {arjun}, exit {rc}, expected {good}:\n{out}{err}")
+            elif rc != 0 or "\nc s certificate none\n" not in out or "UNCERTIFIED" not in out or os.path.exists("cert"):
+                die(f"--unicert with a factor, {cnf}, --mode {mode} --arjun {arjun}: not uncertified, exit {rc}:\n{out}{err}")
     print(f"{len(cases)} CNFs OK, {total}")
     if not all(total.get(k) for k in ("zero", "not zero", "complex", "projected", "weight 0", "learnt", "wsplit", "wimply", "wproduct", "wsame", "wunsat",
-                                      "wmove", "keep", "define", "rejected", "weight changed, rejected")):
+                                      "wmove", "keep", "define", "rejected", "weight changed, rejected", "factor", "factor 0", "negative factor",
+                                      "complex factor", "two factors", "hidden weight", "hidden weight changed, same count",
+                                      "factor changed, its count")):
         die("something is not tested")
 
 

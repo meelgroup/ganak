@@ -34,6 +34,8 @@ enum class PolarType : int { standard = 0, cache = 1, forced_false = 2, forced_t
 enum class DecideType : int { td = 0, ignore_td = 1 };
 
 class UniCert;
+// Thrown by a count that reaches CounterConfiguration::work_limit
+struct WorkLimitReached {};
 
 struct CounterConfiguration {
   int verb = 1;
@@ -78,6 +80,9 @@ struct CounterConfiguration {
   uint64_t compile_frame = 128 * 1024;  // bytes of node records per BDNNF frame
 
   int do_restart = 0;
+  // The search gives up with WorkLimitReached after this many of its work
+  // units (Counter::search_work, about a CPU cycle each). 0 = no limit
+  uint64_t work_limit = 0;
   uint64_t rst_sat_confl = 20000; // budget of the SAT call that guards the kept cache at a restart
   int rst_min_tw = 20; // no restarts below this TD width
   int bj_defer = 1; // backjump: keep the target level's finished comps, drop them if it turns out UNSAT
@@ -99,7 +104,10 @@ struct CounterConfiguration {
   bool disconnected_allowed = true; // allow disconnected components in the input CNF
                                     // normally a BAD idea, but on small instances, it's OK
   int cache_time_update = 2;
-  int lru_eviction = 0; // 0 = evict most-recently-used (old default), 1 = evict least-recently-used
+  // 0 = evict most-recently-used, 1 = evict least-recently-used,
+  // 2 = least-recently-used, but an entry lives longer the more stores its count took
+  //     and the more hits it had
+  int lru_eviction = 2;
 
   int decide = 0; // 0 = TD, 1 = ignore TD
   uint32_t rdb_cls_target = 15000;

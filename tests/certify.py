@@ -89,6 +89,14 @@ UNICERT = [
                  "24 28 -34 31 20 27,33 -25 32 -29,-30 23 -24,25 -22 31 23 -26 -28,30 -31 22,20 22 8,32 -34 -28 39,"
                  "-23 -26 -28 -27 -14 -22,16 28 -24 27,25 17 22 19 -24,32 34 29 -19,36 -26 -23 28 -33,29 -26 -39,"
                  "22 33 34 -27 21 -26,-32 -28 31,-13 -15 -25 -24 17,29 -30 -28 25"), 64, [1, 5, 18, 24, 36, 37]),
+    # Bags (ganak.cpp: disconnected parts, counted one by one in their own numbering). The certificate has their product
+    ("bags", 14, clauses("1 2 3,-1 -2,-2 -3,4 5,-4 6,-5 -6,7 -8 9,-7 8,-9 -8,10 11,-10 -11 12,12 13,-13 -12 14"), None, None),
+    ("projected bags", 14, clauses("1 2 3,-1 -2,-2 -3,4 5,-4 6,-5 -6,7 -8 9,-7 8,-9 -8,10 11,-10 -11 12,12 13,-13 -12 14"), None,
+     [1, 2, 4, 7, 8, 10, 14]),
+    # bags that are not counted: hidden variables in no clause, and one clause twice over hidden ones only
+    ("bags not counted", 9, clauses("1 2,-1 3,5 6,5 6,-3 4"), None, [1, 2, 3]),
+    # the second bag has no model: the first is counted, then the certificate is its empty clause
+    ("bag without models", 6, clauses("1 2,3 4,3 -4,-3 4,-3 -4,5 6"), 0, None),
 ]
 
 
@@ -239,6 +247,9 @@ def check_unicert(name, n, cls, want, projected=False):
         total["split"] = total.get("split", 0) + any(x.startswith("split ") for x in lines)
         total["unblock"] = total.get("unblock", 0) + any(x.startswith("unblock ") for x in lines)
         total["drop"] = total.get("drop", 0) + any(x.startswith("unblock ") and ",-1]" in x for x in lines)
+        if m := re.search(r"\[unicert\] bags: (\d+) counted, (\d+)", out):
+            total["bags"] = total.get("bags", 0) + (int(m[1]) > 1)
+            total["not counted"] = total.get("not counted", 0) + (int(m[2]) > 0)
         # Damaged unblock lines: another clause, or another literal of a clause that has the negated pivot; a clause that leaves the
         # set is another one, or has a hit instead
         ub = [i for i, x in enumerate(lines) if x.startswith("unblock ")]
@@ -677,7 +688,7 @@ def main():
         os.chdir("/")
     print(f"{len(cases)} CNFs OK, {total}")
     # otherwise the CNFs above no longer test what they are for
-    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "unblock", "drop"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
+    if not all(total.get(k) for k in {"tools": ["rejected"], "lean": ["hits", "swept", "wrong projection"], "scpog": ["witness", "product", "step"], "unicert": ["with Arjun", "without", "learnt", "split", "zero", "rejected", "unblock", "drop", "bags", "not counted"], "count": [*PROVERS, "rejected", "projected"]}[MODE]):
         die("nothing was learnt, cached, swept or judged")
 
 

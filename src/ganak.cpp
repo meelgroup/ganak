@@ -23,6 +23,8 @@ THE SOFTWARE.
 #include "ganak.hpp"
 #include "common.hpp"
 #include "outer_counter.hpp"
+#include "compiler.hpp"
+#include "proof/unicert.hpp"
 #include <algorithm>
 #include <numeric>
 #include <set>
@@ -62,7 +64,16 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
   // circuit is one self-contained file. The bag-splitting path below would renumber
   // vars per bag and overwrite the file each bag. Internal component analysis still
   // decomposes disconnected parts, so the count is unchanged.
-  if (cdat->conf.compiling()) {
+  // --unicert counts the bags as without it. Each bag's counter logs in the numbering of the certificate's problem (through its own
+  // compile_lit_map and lrat_input_ids), and the root of the certificate is their product, see unicert_root_of_bags(). That needs the
+  // ID of each clause; with an empty clause the count is 0 anyway
+  UniCert* const uni = cdat->conf.unicert;
+  const bool has_empty = std::any_of(cdat->irred_cls.begin(), cdat->irred_cls.end(), [](const auto& cl) { return cl.empty(); });
+  const bool uni_bags = uni && !has_empty && cdat->conf.lrat_input_ids.size() == cdat->irred_cls.size()
+    && cdat->conf.compile_lit_map.size() == cdat->nvars;
+  if (uni && !uni_bags && !has_empty && cdat->conf.verb)
+    cout << "c o [unicert] the clauses or variables of the search are not known one by one: no bags" << endl;
+  if (cdat->conf.compiling() && !uni_bags) {
     OuterCounter out_cnt(cdat->conf, cdat->fg->dup());
     out_cnt.new_vars(cdat->nvars);
     out_cnt.set_indep_support(cdat->indeps);
@@ -78,8 +89,7 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
   }
 
   // Check for empty clause
-  if (std::any_of(cdat->irred_cls.begin(), cdat->irred_cls.end(),
-      [](const auto& cl) { return cl.empty(); })) {
+  if (has_empty) {
     if (cdat->conf.verb) cout << "c o empty clause in formula, count = 0" << endl;
     if (cdat->conf.verb) cout << "c o intermediate count: " << *cdat->fg->zero() << endl;
     return cdat->fg->zero();
@@ -97,10 +107,13 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
   }
   vector<vector<vector<GanakInt::Lit>>> bag_to_irred_cls(bags.size());
   vector<vector<std::pair<vector<GanakInt::Lit>, uint32_t>>> bag_to_red_cls(bags.size());
-  for(const auto& cl: cdat->irred_cls) {
+  vector<vector<uint32_t>> bag_to_irred_idx(uni_bags ? bags.size() : 0);  // --unicert: their places in irred_cls
+  for(uint32_t k = 0; k < cdat->irred_cls.size(); k++) {
+    const auto& cl = cdat->irred_cls[k];
     assert(!cl.empty() && "We filtered out empty clauses above");
     const int b = var_to_bag[cl[0].var()];
     bag_to_irred_cls[b].push_back(cl);
+    if (uni_bags) bag_to_irred_idx[b].push_back(k);
   }
   for(const auto& cl_p: cdat->red_cls) {
     assert(!cl_p.first.empty());
@@ -110,6 +123,23 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
       [&](const auto& l) { return var_to_bag[l.var()] == b; });
     if (ok) bag_to_red_cls[b].push_back(cl_p);
   }
+
+  // --unicert: what is in the numbering of the whole search stays here, so that each bag's conf is small
+  CounterConfiguration whole;
+  auto keep_whole = [&](CounterConfiguration& from, CounterConfiguration& to) {
+    to.compile_lit_map = std::move(from.compile_lit_map);
+    to.compile_proj = std::move(from.compile_proj);
+    to.lrat_input_ids = std::move(from.lrat_input_ids);
+    to.lrat_unit_ids = std::move(from.lrat_unit_ids);
+    to.lrat_equiv_ids = std::move(from.lrat_equiv_ids);
+    to.compile_defs = std::move(from.compile_defs);
+    to.compile_def_nodes = std::move(from.compile_def_nodes);
+    to.compile_root_units = std::move(from.compile_root_units);
+    to.compile_root_free = std::move(from.compile_root_free);
+    to.compile_meta = std::move(from.compile_meta);
+  };
+  if (uni_bags) keep_whole(cdat->conf, whole);
+  vector<GanakInt::Lit> uni_chosen;  // --unicert: how the bags that are not counted are set
 
   uint32_t cls_added = 0;
   for(uint32_t i = 0; i < bags.size(); i++) {
@@ -159,13 +189,37 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
         << sub_c.opt_indeps.size() << " optional independent vars" << endl;
 
     if (sub_c.indeps.empty()) sub_c.conf.verb = 0;
-    if (sub_c.indeps.empty() && sub_c.irred_cls.empty()) continue;
+    if (sub_c.indeps.empty() && sub_c.irred_cls.empty()) {
+      if (uni_bags) for (const auto v : bag) uni_chosen.emplace_back(v, true);
+      continue;
+    }
     if (sub_c.indeps.empty() && sub_c.irred_cls.size() < 10) {
       assert(!sub_c.irred_cls.empty());
       const auto& one = sub_c.irred_cls[0];
       assert(!one.empty());
       if (std::all_of(sub_c.irred_cls.begin() + 1, sub_c.irred_cls.end(),
-          [&](const auto& cl) { return cl == one; })) continue;
+          [&](const auto& cl) { return cl == one; })) {
+        // Its first literal makes the clause true
+        if (uni_bags) {
+          const GanakInt::Lit t = bag_to_irred_cls[i][0][0];
+          uni_chosen.push_back(t);
+          for (const auto v : bag) if (v != t.var()) uni_chosen.emplace_back(v, true);
+        }
+        continue;
+      }
+    }
+    if (uni_bags) {
+      // Its counter logs in the numbering of the whole search
+      auto& c = sub_c.conf;
+      c.unicert_bag = true;
+      c.compile_lit_map.assign(sub_c.nvars, {});
+      for (const auto v : bag) {
+        const auto& m = whole.compile_lit_map.at(v - 1);
+        c.compile_lit_map[var_map[v] - 1] = m;
+        for (size_t k = 1; k < m.size(); k++) for (const int x : {m[k], -m[k]})
+          if (const auto it = whole.lrat_equiv_ids.find(x); it != whole.lrat_equiv_ids.end()) c.lrat_equiv_ids.insert(*it);
+      }
+      for (const auto k : bag_to_irred_idx[i]) c.lrat_input_ids.push_back(whole.lrat_input_ids[k]);
     }
 
     // run counter
@@ -186,6 +240,11 @@ DLL_PUBLIC FF Ganak::count(uint8_t bits_jobs, int num_threads, bool debug_thread
     if (cnt->is_zero()) break;
   }
   assert(cls_added == cdat->irred_cls.size()  || cnt->is_zero()); // either early-exit or we went through all components
+  if (uni_bags) {
+    keep_whole(whole, cdat->conf);
+    // A bag without models has written the certificate: the empty clause
+    if (!cnt->is_zero()) unicert_root_of_bags(cdat->conf, uni_chosen);
+  }
   return cnt;
 }
 

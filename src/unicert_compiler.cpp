@@ -36,6 +36,21 @@ THE SOFTWARE.
 
 namespace GanakInt {
 
+// The variables of the certificate's problem that are not in the search (in no class of compile_lit_map): Arjun's units, with their
+// clauses, and the others free if shown, else chosen (Arjun's definitions give them)
+static void add_outside(const CounterConfiguration& conf, UniCert::Side& s) {
+  std::vector<char> seen(conf.compile_nvars + 1, 0);
+  for (const auto& c : conf.compile_lit_map) for (const int l : c) seen[std::abs(l)] = 1;
+  for (const auto& [l, id] : conf.lrat_unit_ids) {
+    seen[std::abs(l)] = 1;
+    s.lits.push_back(l);
+    s.hints.push_back(id);
+  }
+  std::vector<char> shown(conf.compile_nvars + 1, !conf.compile_projected);
+  for (const uint32_t v : conf.compile_proj) shown[v] = 1;
+  for (int v = 1; v <= (int)conf.compile_nvars; v++) if (!seen[v]) (shown[v] ? s.free : s.chosen).push_back(v);
+}
+
 class UniCertCompiler final : public SearchCompiler {
 public:
   explicit UniCertCompiler(Counter& _counter) : SearchCompiler(_counter), cert(*counter.get_conf().unicert), conf(counter.get_conf()), levels(1) {}
@@ -192,25 +207,24 @@ public:
     if (!b.has_split) b.lits = level0_lits();
     close(b);
     auto s = side(b);
-    // The variables that are not in the search
-    std::vector<char> seen(conf.compile_nvars + 1, 0);
-    for (const auto& c : conf.compile_lit_map) for (const int l : c) seen[std::abs(l)] = 1;
-    for (const auto& [l, id] : conf.lrat_unit_ids) {
-      seen[std::abs(l)] = 1;
-      s.lits.push_back(l);
-      s.hints.push_back(id);
-    }
-    std::vector<char> shown(conf.compile_nvars + 1, !conf.compile_projected);
-    for (const uint32_t v : conf.compile_proj) shown[v] = 1;
-    for (int v = 1; v <= (int)conf.compile_nvars; v++) if (!seen[v]) (shown[v] ? s.free : s.chosen).push_back(v);
-    cert.root(s);
     done = true;
+    // A bag: the root comes later, with all of them
+    if (conf.unicert_bag) {
+      cert.bags.push_back(cert.imply({}, s));
+      return;
+    }
+    add_outside(conf, s);
+    cert.root(s);
   }
 
   void do_finalize_and_write(const bool /*unsat*/) override {
     if (!done) cert.no_model();
     verb_print(1, "[unicert] cache hits: " << hits << " entries refused: " << refused);
-    if (tracking_bce() || cert.unblock_lines) verb_print(1, "[unicert] bce: unblock lines " << cert.unblock_lines
+    if (conf.unicert_bag) cert.bce_seen |= tracking_bce() != nullptr;
+    else if (tracking_bce() || cert.unblock_lines) print_bce(conf, cert);
+  }
+  static void print_bce(const CounterConfiguration& conf, const UniCert& cert) {
+    verb_print(1, "[unicert] bce: unblock lines " << cert.unblock_lines
         << " clauses back " << cert.backs_written << " (partners left out " << cert.backs_dropped << ") already in " << cert.backs_present << " failed " << cert.backs_failed << " (at free variables " << cert.pre_failed << ")"
         << " not back " << cert.missing + cert.unknown);
   }
@@ -421,5 +435,23 @@ private:
 };
 
 std::unique_ptr<Compiler> make_unicert_compiler(Counter& counter) { return std::make_unique<UniCertCompiler>(counter); }
+
+void unicert_root_of_bags(const CounterConfiguration& conf, const std::vector<Lit>& chosen) {
+  UniCert& cert = *conf.unicert;
+  UniCert::Side s;
+  s.kids = cert.bags;
+  // The bags that were not counted have no shown variable: one way to set them. Each of their variables is hidden, so it has one
+  // variable of the problem, or none if Arjun's autarky set it (it is then in no clause, and add_outside() has it)
+  for (const Lit l : chosen) {
+    const auto& c = conf.compile_lit_map.at(l.var() - 1);
+    if (c.empty()) continue;
+    release_assert(c.size() == 1);
+    s.chosen.push_back(l.sign() ? c[0] : -c[0]);
+  }
+  add_outside(conf, s);
+  cert.root(s);
+  verb_print(1, "[unicert] bags: " << cert.bags.size() << " counted, " << chosen.size() << " variables of bags that were not");
+  if (cert.bce_seen || cert.unblock_lines) UniCertCompiler::print_bce(conf, cert);
+}
 
 }

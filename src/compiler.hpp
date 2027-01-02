@@ -115,5 +115,10 @@ protected:
 std::unique_ptr<Compiler> make_null_compiler();
 std::unique_ptr<Compiler> make_ddnnf_compiler(Counter& counter, const std::string& fname);
 std::unique_ptr<Compiler> make_unicert_compiler(Counter& counter);
+struct CounterConfiguration;
+// --unicert with bags (ganak.cpp): the root of the certificate is the product of the roots of the bags (UniCert::bags), with what is
+// not in the search: the variables of no bag, those of the bags that were not counted (hidden, each set as in `chosen`, in Ganak's
+// numbering before the bags), and Arjun's units
+void unicert_root_of_bags(const CounterConfiguration& conf, const std::vector<Lit>& chosen);
 
 }

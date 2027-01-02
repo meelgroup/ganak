@@ -1,0 +1,12 @@
+c c Only four variables occur. The unused hidden variables have no cost.
+c c Disable root compaction to exercise the guarded route directly.
+c c RUN: %solver --prob 0 --projectwork 0 --hammingwork 0 --thresholdwork 0 --composework 0 %s | %OutputCheck %s
+c c CHECK: ^c o \[guarded\] words 2 guards 2 candidates 4
+c c CHECK: ^s SATISFIABLE$
+c c CHECK: ^c s exact arb int 3$
+p cnf 20000 3
+c t pmc
+c p show 1 19999 0
+1 3 0
+19999 20000 0
+-3 -20000 0

@@ -153,6 +153,7 @@ add_library(ganak-direct STATIC
     direct_count/circuit/image.cpp
     direct_count/circuit/inline.cpp
     direct_count/circuit/projected.cpp
+    direct_count/circuit/sweep.cpp
     direct_count/circuit/quadratic.cpp
     direct_count/circuit/circuit.cpp
     direct_count/circuit/count.cpp

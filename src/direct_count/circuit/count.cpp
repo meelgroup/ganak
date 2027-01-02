@@ -8,6 +8,7 @@
 #include "image.hpp"
 #include "projected.hpp"
 #include "simplify.hpp"
+#include "sweep.hpp"
 
 #include <algorithm>
 #include <new>
@@ -114,8 +115,26 @@ std::optional<mpz_class> count_cnf(unsigned variables, const Clauses &clauses, B
     auto inlined = inline_disjunction_tree(variables, clauses, budget, visible ? &reduced : nullptr);
     if (inlined) {
         auto result = normalized(inlined->n, inlined->clauses, visible ? &reduced : nullptr);
-        if (result) detail = "inlined " + std::to_string(variables - inlined->n) + " ORs, " + detail;
-        return result;
+        if (result) {
+            detail = "inlined " + std::to_string(variables - inlined->n) + " ORs, " + detail;
+            return result;
+        }
+    }
+    if (visible) {
+        try {
+            if (auto z = budget.limited(32'000'000, [&](Budget &b) {
+                    return count_projection_sweep(variables, clauses, *visible, b, detail);
+                })) return z;
+        } catch (const OutOfBudget &) {
+            detail = "projection sweep work limit";
+        }
+        try {
+            return budget.limited(64'000'000, [&](Budget &b) {
+                return count_grouped_projection(variables, clauses, *visible, b, detail);
+            });
+        } catch (const OutOfBudget &) {
+            detail = "grouped projection work limit";
+        }
     }
     return {};
 }

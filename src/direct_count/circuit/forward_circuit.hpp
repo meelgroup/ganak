@@ -10,6 +10,7 @@
 #include "truth_table.hpp"
 
 #include <bit>
+#include <cassert>
 #include <functional>
 #include <map>
 #include <numeric>
@@ -47,7 +48,7 @@ struct Circuit {
     Circuit(const Problem &q, Budget &b, const Projection *in, size_t most)
         : p(q), budget(b), size(size_t(q.vars.back()) + 1), inputs(in), limit(most) {}
 
-    void recover() {
+    void recover(bool paired_constants = false) {
         BinaryClauses pairs;
         std::map<Clause, std::map<unsigned, unsigned>> points;
         for (unsigned i = 0; i < p.rows.size(); ++i)
@@ -61,6 +62,15 @@ struct Circuit {
             if (std::adjacent_find(sorted.begin(), sorted.end(),
                                    [](int a, int b) { return var_of(a) == var_of(b); }) != sorted.end())
                 continue;
+            // (y or x) and (y or -x) prove -y = x and -x. Keep x
+            // as an input so that no helper clause has an unknown wire.
+            if (paired_constants && c.size() == 2)
+                for (unsigned j = 0; j < 2; ++j) {
+                    const int x = c[j], y = c[1 - j];
+                    if (x < 0) continue;
+                    auto it = pairs.find(pair_key(-x, y));
+                    if (it != pairs.end()) gates.push_back({-y, {x, -x}, false, {i, it->second}});
+                }
             if (c.size() > 2)
                 for (int x : c) {
                     Gate g{x, {}, false, {i}};
@@ -82,19 +92,38 @@ struct Circuit {
             }
     }
 
-    void orient() {
+    // A gate may be evaluated with only these wires available, even
+    // when other known variables are outside the cone being counted.
+    void cover(const Gate &g, int output, std::vector<char> &covered) const {
+#ifndef NDEBUG
+        auto in_scope = [&](int l) {
+            return var_of(l) == output || std::any_of(g.args.begin(), g.args.end(),
+                [&](int a) { return var_of(a) == var_of(l); });
+        };
+        for (auto i : g.help)
+            assert(std::all_of(p.rows[i].begin(), p.rows[i].end(), in_scope));
+#else
+        (void)output;
+#endif
+        for (auto i : g.help) covered[i] = 1;
+    }
+
+    // When requested, prefer seeds that are neither directed outputs
+    // nor endpoints of an equivalence. The choice only affects coverage.
+    void orient(bool prefer_sources = false, bool allow_tables = true) {
         std::vector<std::vector<unsigned>> use(size);
         std::vector<int> missing, unknown;
         std::vector<char> known(size), candidate(size), covered(p.rows.size());
         for (unsigned j = 0; j < gates.size(); ++j) {
             const Gate &g = gates[j];
-            if (g.out) candidate[var_of(g.out)] = 1;
+            if (g.out) candidate[var_of(g.out)] = 2;
             int id = 0;
             missing.push_back(int(g.args.size()) - !g.out);
             for (int x : g.args) {
                 use[var_of(x)].push_back(j);
                 if (!g.out) {
-                    candidate[x] = 1;
+                    if (g.args.size() == 2) candidate[x] = 2;
+                    else if (!candidate[x]) candidate[x] = 1;
                     id ^= x;
                 }
             }
@@ -110,10 +139,11 @@ struct Circuit {
         };
         for (int x : p.vars)
             if (inputs ? (*inputs)[size_t(x)] != 0 : !candidate[x]) leaf(x);
-        std::vector<std::vector<unsigned>> rows(inputs ? size : 0);
+        const bool tables = inputs && allow_tables;
+        std::vector<std::vector<unsigned>> rows(tables ? size : 0);
         std::vector<unsigned> open(p.rows.size()); // variables that are not known
         std::vector<int> changed; // they may have a definition now
-        if (inputs)
+        if (tables)
             for (unsigned i = 0; i < p.rows.size(); ++i)
                 for (int l : p.rows[i]) {
                     rows[var_of(l)].push_back(i);
@@ -121,16 +151,20 @@ struct Circuit {
                 }
         for (size_t head = 0; queue.size() < p.vars.size() || head < queue.size();) {
             if (head == queue.size()) {
-                if (table_gates(rows, open, known, changed, covered, queue)) continue;
+                if (tables && table_gates(rows, open, known, changed, covered, queue)) continue;
                 int best = 0;
-                for (int x : p.vars)
-                    if (!known[x] && (!best || use[x].size() > use[best].size())) best = x;
+                for (int x : p.vars) {
+                    if (known[x]) continue;
+                    const bool rank = prefer_sources && candidate[x] != candidate[best];
+                    if (!best || (rank ? candidate[x] < candidate[best] : use[x].size() > use[best].size()))
+                        best = x;
+                }
                 budget.charge(p.vars.size());
                 leaf(best);
             }
             const int x = queue[head++];
             budget.charge(use[x].size() + 1);
-            if (inputs)
+            if (tables)
                 for (unsigned i : rows[x])
                     if (--open[i] == 1)
                         for (int l : p.rows[i])
@@ -144,7 +178,7 @@ struct Circuit {
                 known[v] = 1;
                 queue.push_back(v);
                 order.emplace_back(v, j);
-                for (auto i : g.help) covered[i] = 1;
+                cover(g, v, covered);
             }
         }
         for (unsigned i = 0; i < covered.size(); ++i)
@@ -192,8 +226,8 @@ struct Circuit {
             auto table = definition(x, ready, g.help);
             if (!table) continue;
             g.args = std::move(table->inputs);
+            cover(g, x, covered);
             for (unsigned i : g.help) {
-                covered[i] = 1;
                 if (std::find(p.rows[i].begin(), p.rows[i].end(), x) == p.rows[i].end()) continue;
                 Clause cube;
                 for (int l : p.rows[i])

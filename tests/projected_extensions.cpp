@@ -214,6 +214,32 @@ void random_cuts() {
     check_cuts(saved, mask, 9);
 }
 
+// A hidden pair shared by two visible groups and a singleton control.
+// Keep one more free bit, and sometimes pin it. Witness multiplicities
+// vary across assignments and must disappear under prefix abstraction.
+void grouped() {
+    unsigned solved = 0;
+    for (unsigned i = 0; i < 300; ++i) {
+        Projection show{0, 0, 0, 1, 1, 1, 1, 1, 1};
+        Clauses rows{{1, 2, 3, 4}, {-1, 2, 5, 6}, {1, -2, 7}, {-1, -2, -3, 4}};
+        if (rng() & 1) rows.push_back({8});
+        for (unsigned j = rng() % 9; j; --j) {
+            const int v = rng() & 1 ? 3 : 5;
+            rows.push_back({rng() & 1 ? 1 : -1, rng() & 1 ? -2 : 2,
+                            rng() & 1 ? v : -v, rng() & 1 ? v + 1 : -v - 1});
+        }
+        scramble(rows, show, rng);
+        Budget b(default_work_limit);
+        std::string info;
+        auto r = count_grouped_projection(8, rows, show, b, info);
+        if (!r) continue;
+        require(*r == brute(rows, show), "Wrong grouped projection");
+        ++solved;
+        ++checked;
+    }
+    require(solved > 100, "Too few grouped projections");
+}
+
 // Each block requires its visible bit and introduces two private hidden
 // variables tied to a single common input. The first root is common and
 // each block needs another. There is no cut of size four between blocks.
@@ -250,6 +276,7 @@ int main() {
     cycles();
     choices();
     random_cuts();
+    grouped();
     limits();
     std::cout << "checked " << checked << " projected extensions\n";
     return 0;

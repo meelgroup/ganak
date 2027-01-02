@@ -196,3 +196,154 @@ choose one mask per block before taking their union. Taking a union over
 different hidden witnesses in the same block would accept incompatible
 choices. The projected counter also caps partition attempts and work on
 these retries.
+
+### Projected bucket sweep
+
+For at most 8,192 variables, 32,768 clauses and 24 literals per clause,
+try a hidden split after simplifying the formula. Choose a control by
+maximizing the smaller binary implication reach of its two signs. On
+both sides of the split, repeat simplification and restore all visible
+coordinates, including their original signs, pins and aliases.
+
+To find a narrow order, omit conjunction trees from the ordering graph
+and compare breadth-first orders from opposite peripheral vertices.
+Place omitted gates near the last of their inputs. Evaluate every clause,
+including the ones omitted from the ordering graph. Bucket BDD factors
+by the first hidden level in their support. Join a bucket before ORing
+the two cofactors at its level. This eliminates each hidden variable
+after all its occurrences have been processed. The reverse visible
+order lets successive factors reuse suffixes.
+
+Translate both projected relations into a common BDD on the visible
+coordinates. Count their union to avoid double counting tuples admitted
+by both signs of the cut. Allow 4 million nodes per branch, 2 million
+in the union and 32 million work units from the shared circuit allowance.
+
+### Grouped visible order
+
+A further circuit retry handles a single projected factor with at most
+eight hidden roots and 96 visible bits. It requires two or more
+nontrivial connected components of the visible co-occurrence graph
+and at least one isolated bit. These groups only choose the BDD order.
+Hidden variables can couple the groups, so no independence is assumed.
+
+Place the hidden roots first. Attach an isolated visible bit to the
+front of a component if it reaches just that component via a hidden
+neighbour. Put the remaining isolated bits before the other components.
+Sort components by increasing size and their members by decreasing
+occurrence count. Compile the complete relation, then repeatedly OR the
+low and high cofactors while a prefix level remains. Divide the resulting
+BDD count by the number of assignments to the now-unused prefix, and
+restore any free visible bits. This retry uses up to 12 million nodes
+and 64 million work units. Both BDD retries limit their ITE caches to
+2^20 entries.
+
+### SAT certificates for projected counts
+
+After the other unweighted projected circuit attempts decline, CLI
+builds with CaDiCaL can try a certificate. This spends at most 64 million
+charged operations from the unused circuit allowance. The main search
+applies to at most 20,000 variables, 65,536 clauses, 128 literals per
+clause and 512 occurrences per variable. Beyond the variable or clause
+limit the binary link test can run on up to 65,536 variables, 262,144
+clauses, 1,048,576 literals and 4,096 literals per clause. Wider inputs
+have a separate, restricted attempt as described below.
+
+* Delete clauses blocked on hidden pivots. A model of the residual after
+  erasing the visible literals handles every visible assignment. Restore
+  deleted clauses in reverse by flipping a hidden pivot when needed.
+* Look for a single binary link whose two variables do not occur together
+  in any other row. Delete the link and prove total projection by removing
+  hidden variables whose cross-resolvents are all tautological. Restore
+  in reverse, since no assignment to the other variables can require both
+  polarities at once. Every excluded visible tuple must now have a witness
+  falsifying the link in the relaxed formula. Set either link literal
+  false and derive necessary visible constraints by propagation and
+  projection-preserving simplification. Only UNSAT of those constraints
+  together with the original formula proves they describe exactly the
+  excluded tuples. Count them by ordinary simplification and subtract
+  from the full domain. Decline if residual clauses remain. On the main
+  search this test uses at most eight million units and a quarter of the
+  remaining budget.
+* Otherwise, recover total acyclic gates on the original rows, with every
+  visible variable an input. For several residual tests, try up to 32
+  fixed assignments to the hidden inputs. One solver looks for a visible
+  tuple missed by all assignments. A second solver either extends that
+  tuple to a new witness or proves a cube of rejected inputs from failed
+  assumptions. Block up to 32 such cubes. Once the first solver proves
+  that no missed tuple remains outside their union, subtract its exact
+  size by inclusion-exclusion. Prune incompatible intersections and
+  decline if more than 65,536 nonempty intersections are needed.
+* Try a constant or a two-entry table indexed by a neighbouring visible
+  bit for each hidden input. A SAT instance looks for a violated residual
+  clause, enforcing all gate definitions. Each counterexample adds a new
+  copy of the input constraints to a second solver, sharing only the
+  table entries. At most 32 such examples are used. Only UNSAT of the
+  violation check proves totality.
+* More than 64 unit tests can indicate many copies of one circuit.
+  Look for conjunctions of parity comparisons against the same visible
+  inputs. Try copying those visible bits to the hidden inputs. Select
+  the definitions needed by the units. Split their rows into components
+  joined by hidden variables and check that every component projects
+  to true with a BDD. Each component has at most 1,024 variables, 4,096
+  clauses and 64 circuit inputs. Use up to three million nodes before
+  projection and 262,144 afterwards.
+
+  Signed incidence colours propose a variable order. Reuse a projection
+  only for exactly equal renamed clauses and projection masks. Share a
+  hidden witness only if the corresponding signed visible inputs also
+  agree. Try identifying matching gates in the remaining circuit. Recheck
+  this restriction by hidden blocking with all component variables fixed.
+  Finally require UNSAT of the remaining clauses together with a
+  violation of the single linking test. This proves a full projection.
+* For more than 64 residual clauses, skip the fixed-assignment and
+  table searches.
+  There and after failed witness synthesis, try a single guard. Keep only
+  gates defined by visible bits and earlier retained gates. A complementary
+  pair of binaries can define a constant. If the remaining clauses read
+  these gates only through a single signed literal `g`, prove that the
+  residual with `g` true admits a witness for every visible tuple by the
+  hidden blocking test. No hidden variable of that residual occurs in a
+  retained gate.
+
+  Enumerate visible tuples under `g` false, splitting on every visible bit
+  read by the residual and on those feeding several direct inputs of the
+  guard gate. A SAT witness for the residual accepts every tuple agreeing
+  on the bits it reads. Otherwise block only the current split tuple and
+  subtract its exact multiplicity. A BDD on the remaining inputs of the
+  guard counts that tuple's completions, with bits outside the guard
+  accounted for by a power of two. Rejected tuples are disjoint. Only
+  UNSAT of the enumeration solver closes the cover. Limits are 4,096
+  tuples, 256 rejected tuples and 512 levels and 262,144 nodes per BDD.
+
+  If the 512-level bound precludes this enumeration, try to match the
+  projections onto their shared visible bits directly. On the gate side
+  force the guard false. On the residual side try at most 16 comparison
+  branches, one at a time. Simplify while preserving the shared inputs,
+  delete clauses blocked on the other variables, then compare all renamed
+  rows and the exact signed shared inputs. Equality for any branch
+  suffices for full coverage. Any gate-side assignment then gives a
+  shared tuple admitted by that restricted residual.
+
+* For widths above the applicable limit, try a circuit with unit
+  tests. This attempt handles up to 131,072 variables, 524,288 clauses,
+  1,048,576 literals, 8,192 literals per clause and 64 units. It requires
+  a width above 128, or above 4,096 where the binary link limit applies.
+  Find signed aliases and conjunctions by checking their defining
+  clauses. Orient them from visible and other inputs. Decline unless all
+  remaining tests are units. Build a shared AND graph with signed edges
+  and at most 262,144 nodes for these tests.
+
+  A conjunction containing complementary implications can suggest
+  functions for hidden inputs. For example, `(!x | !f) & (x | f)`
+  suggests setting `x` to `!f`. Make all substitutions simultaneously
+  using the original expressions. Treat any hidden inputs they read
+  as fresh parameters, even for cyclic guesses. Enumerate at most five
+  parameters and refute joint failure of all choices by SAT. If joint
+  failure requires two wide conjunctions to fail, learn easy units on
+  the larger one. Then consider a false input of the smaller one at a
+  time. Each case must be UNSAT. This suffices since a failed
+  conjunction has at least one false input.
+
+Failure of these sufficient conditions carries no information about the
+count. The caller resumes its existing search on the untouched input.
